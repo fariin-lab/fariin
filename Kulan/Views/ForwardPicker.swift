@@ -418,7 +418,22 @@ struct ForwardPicker: View {
         }
         let queued = onQueued, failed = onFailed
         onSent()
-        dismiss()
+        // ⛔ ONE OTHER CHAT: THE SHEET GOES AT ONCE, NOT SLIDING (owner 2026-11-14, screen recording:
+        // the sheet slid away, he sat on the source chat ~0.75 s, THEN the target opened with the
+        // forward already in it). The open below goes through MainShell.clearCovers, which waits
+        // (PresentationGate.whenClear) for any sheet still being dismissed before it touches the
+        // path, because a chat pushed under a sliding sheet never got its appearance. That wait was
+        // the whole stop. Taken down without animation the sheet is gone on the next tick, so the
+        // gate opens at once and the target chat arrives with its pending bubble already drawn,
+        // the reference app's feel. Several chats (toast, stay put) and forwarding into the chat
+        // you are in (no navigation) keep the normal slide.
+        if targets.count == 1, let only = targets.first, only != src {
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { dismiss() }
+        } else {
+            dismiss()
+        }
         // the reference app model (owner's 416 report: "i still land on where i sent from"): forwarding to
         // ONE chat lands you IN that chat — watching your forward arrive IS the confirmation, so no
         // toast there. Several chats can't all be landed in → stay put, the toast confirms instead.
