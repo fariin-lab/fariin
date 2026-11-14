@@ -54,6 +54,27 @@ enum ChatService {
         return (d["available"] as? Bool ?? false, d["reason"] as? String)
     }
 
+    /// Whether a rename is allowed right now, asked when the Username page opens (owner 2026-11-14:
+    /// say so up front, not after Done). nil = allowed, or the server could not say; the page then
+    /// works as before and Done still asks `claimUsername`, which decides.
+    struct UsernameLock: Equatable {
+        enum Reason: String { case hoarding, daily }
+        let reason: Reason
+        let until: Date?
+        /// Given-up names still in their hold that may be taken back (lowercase).
+        let takeBack: [String]
+    }
+    static func usernameChangeStatus() async -> UsernameLock? {
+        guard let res = try? await Functions.functions(region: "me-central1")
+            .httpsCallable("usernameChangeStatus").call() else { return nil }
+        let d = res.data as? [String: Any] ?? [:]
+        guard (d["canChange"] as? Bool) == false else { return nil }
+        let reason = UsernameLock.Reason(rawValue: d["reason"] as? String ?? "") ?? .daily
+        let until = (d["until"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+        let back = (d["takeBack"] as? [String] ?? []).map { $0.lowercased() }
+        return UsernameLock(reason: reason, until: until, takeBack: back)
+    }
+
     /// TAKE it. One transaction on the server decides, so two people pressing Done on the same name
     /// at the same instant cannot both win. Throws with the server's own words on failure.
     static func claimHandle(_ h: String) async throws {

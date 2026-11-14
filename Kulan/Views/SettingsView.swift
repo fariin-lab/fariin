@@ -2421,8 +2421,34 @@ struct UsernameEditView: View {
     @State private var claiming = false
     /// Free names offered under a taken one (owner 2026-10-31), already checked with the server.
     @State private var suggestions: [String] = []
+    /// The server's answer to "may I rename now?" (owner 2026-11-14). nil = yes, or unknown.
+    @State private var lock: ChatService.UsernameLock?
 
     private var clean: String { ChatService.sanitizeHandle(draft) }
+    /// While locked, the one name that may still be saved: a given-up name tapped from the list.
+    private var pickedTakeBack: Bool { lock?.takeBack.contains(clean.lowercased()) == true }
+    /// Done shows unless locked; when locked, only once a take-back name is picked.
+    private var showDone: Bool { lock == nil || pickedTakeBack }
+
+    /// "You can change your username again on December 14, 2026." Within a day: today/tomorrow at a time.
+    private func lockLine(_ l: ChatService.UsernameLock) -> String {
+        guard let until = l.until else { return "You can't change your username right now." }
+        let cal = Calendar.current
+        if until.timeIntervalSinceNow < 86_400 {
+            let time = until.formatted(date: .omitted, time: .shortened)
+            if cal.isDateInToday(until) { return "You can change your username again today at \(time)." }
+            if cal.isDateInTomorrow(until) { return "You can change your username again tomorrow at \(time)." }
+        }
+        let day = until.formatted(.dateTime.month(.wide).day().year())
+        return "You can change your username again on \(day)."
+    }
+
+    private func refreshLock() async {
+        let l = await ChatService.usernameChangeStatus()
+        let newlyLocked = l != nil && lock == nil
+        withAnimation(.smooth(duration: 0.2)) { lock = l }
+        if newlyLocked { focused = false; status = .quiet; suggestions = [] }
+    }
     /// The field wears a red edge while the name cannot be used.
     private var fieldIsWrong: Bool {
         switch status { case .taken, .problem: return true; default: return false }
@@ -2441,14 +2467,28 @@ struct UsernameEditView: View {
 
     var body: some View {
         Form {
+            // LOCKED, SAID ON OPEN (owner 2026-11-14): the reference app does not let you type a
+            // name it will refuse. The field below is disabled and Done is hidden.
+            if let lock {
+                Section {
+                    Text(lockLine(lock))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 0, trailing: 4))
+                }
+            }
             Section {
                 HStack(spacing: 2) {
                     Text("@").foregroundStyle(.secondary)
                     TextField("username", text: $draft)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focused)
+                        .disabled(lock != nil)
+                        .foregroundStyle(lock != nil ? .secondary : .primary)
                         .onChange(of: draft) { _, v in
                             let c = ChatService.sanitizeHandle(v)
                             if c != v { draft = c }
+                            if lock != nil { status = .quiet; return }
                             schedule(c)
                         }
                     // HOW MANY LETTERS ARE LEFT, and only once that is a real question.
@@ -2474,7 +2514,7 @@ struct UsernameEditView: View {
                             .accessibilityLabel("\(remaining) characters left")
                     }
                     // Clear, inside the field, only while there is something to clear.
-                    if !draft.isEmpty {
+                    if !draft.isEmpty && lock == nil {
                         Button { draft = ""; status = .quiet; lastAsked = ""; focused = true } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 17))
@@ -2505,6 +2545,22 @@ struct UsernameEditView: View {
                 statusLine
                     .animation(.smooth(duration: 0.22), value: status)
             }
+            // Given-up names still in their hold: taking one back is allowed while locked.
+            if let lock, lock.reason == .hoarding, !lock.takeBack.isEmpty {
+                Section("You can still take back:") {
+                    ForEach(lock.takeBack, id: \.self) { name in
+                        Button { draft = name } label: {
+                            HStack {
+                                Text("@\(name)").foregroundStyle(.primary)
+                                Spacer()
+                                if clean.lowercased() == name {
+                                    Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         .navigationTitle("Username")
         .navigationBarTitleDisplayMode(.inline)
@@ -2520,6 +2576,7 @@ struct UsernameEditView: View {
                 CloseXButton { dismiss() }
             }
             .sharedBackgroundVisibility(.hidden)
+            if showDone {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Done") { Task { await done() } }
                     .fontWeight(.semibold)
@@ -2530,6 +2587,7 @@ struct UsernameEditView: View {
                     // where the field is still on screen (audit).
                     .disabled(claiming || (clean.count < Limits.usernameMinChars && !ownerShortName) || status == .taken)
             }
+            }
         }
         // ⚠️ THE FOCUS WAITS FOR THE PRESENTATION TO LAND. Asking for it in `onAppear` means asking
         // while the screen is still arriving, and iOS then animates the keyboard along whatever
@@ -2539,8 +2597,10 @@ struct UsernameEditView: View {
         .onAppear { draft = handle }
         .task {
             try? await Task.sleep(nanoseconds: 350_000_000)
-            focused = true
+            if lock == nil { focused = true }
         }
+        // Asked in parallel with the focus wait; a lock that lands later puts the keys away.
+        .task { await refreshLock() }
     }
 
     /// THE RULES STAY PUT (owner 2026-08-04: they vanished the moment the checker answered).
@@ -2730,6 +2790,9 @@ struct UsernameEditView: View {
             claiming = false
             let msg = (error as NSError).localizedDescription
             withAnimation { status = msg.lowercased().contains("taken") ? .taken : .problem(msg) }
+            // The refusal may be the limit: ask again so the page shows the lock line instead
+            // (spec step 3). A lock clears the red line; the lock line says it plainly.
+            await refreshLock()
         }
     }
 }
