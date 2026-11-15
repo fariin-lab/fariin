@@ -497,7 +497,10 @@ struct VideoApprovalView: View {
     // MARK: - Clip switching
 
     private func stashCurrent() {
-        guard duration > 0 else { return }
+        // Not before the filmstrip is in: a stash with no thumbnails (switched away mid-load) came
+        // back with duration > 0, so the load was skipped and that clip never showed its trim strip.
+        // Nothing can be trimmed before the strip shows, so no cut is lost.
+        guard duration > 0, !thumbnails.isEmpty else { return }
         stash[activeClipId] = ClipTrim(duration: duration, trimStart: trimStart, trimEnd: trimEnd,
                                        videoSize: videoSize, thumbnails: thumbnails)
     }
@@ -647,6 +650,9 @@ struct VideoApprovalView: View {
     }
 
     private func loadVideo() async {
+        // The clip this load is for. Switching clips cancels the task, but the awaits below finish
+        // anyway, and their writes landed on the NEXT clip (its duration, size or filmstrip).
+        let clipId = activeClipId
         let asset = AVURLAsset(url: activeURL)
         let dur = (try? await asset.load(.duration).seconds) ?? 0
         guard dur > 0 else { return }
@@ -656,9 +662,14 @@ struct VideoApprovalView: View {
            let tf = try? await track.load(.preferredTransform) {
             let r = CGRect(origin: .zero, size: sz).applying(tf)
             let natural = CGSize(width: abs(r.width), height: abs(r.height))
-            await MainActor.run { videoSize = natural }
+            await MainActor.run { if activeClipId == clipId { videoSize = natural } }
         }
-        await MainActor.run { duration = dur; trimEnd = dur }
+        let stillThisClip: Bool = await MainActor.run {
+            guard activeClipId == clipId else { return false }
+            duration = dur; trimEnd = dur
+            return true
+        }
+        guard stillThisClip else { return }
 
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
@@ -670,7 +681,7 @@ struct VideoApprovalView: View {
             let t = CMTime(seconds: dur * Double(i) / Double(count - 1), preferredTimescale: 600)
             if let cg = try? await gen.image(at: t).image { imgs.append(UIImage(cgImage: cg)) }
         }
-        await MainActor.run { thumbnails = imgs }
+        await MainActor.run { if activeClipId == clipId { thumbnails = imgs } }
     }
 
     private func send() {
