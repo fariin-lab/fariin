@@ -77,6 +77,8 @@ struct VideoPlayerScreen: View {
     @State private var timeObserver: Any?
     @State private var endObserver: NSObjectProtocol?
     @State private var interruptObserver: NSObjectProtocol?
+    /// Headphones out and leaving the app (see `startPlayer`).
+    @State private var pauseObservers: [NSObjectProtocol] = []
     /// The player layer has drawn its first picture. Until then the poster is what is on screen.
     @State private var firstFrameShown = false
     /// The spinner waits a beat: a clip on this phone has its player well inside it, and a spinner
@@ -982,7 +984,8 @@ struct VideoPlayerScreen: View {
         if let o = timeObserver { player?.removeTimeObserver(o) }
         if let e = endObserver { NotificationCenter.default.removeObserver(e) }
         if let i = interruptObserver { NotificationCenter.default.removeObserver(i) }
-        timeObserver = nil; endObserver = nil; interruptObserver = nil
+        pauseObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        timeObserver = nil; endObserver = nil; interruptObserver = nil; pauseObservers = []
         player?.pause()
         player = nil
         firstFrameShown = false
@@ -1066,6 +1069,25 @@ struct VideoPlayerScreen: View {
                   AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
             isPlaying = false; showChrome = true
         }
+        // The same for the other two ways the clip stops by itself: headphones taken out (AVPlayer
+        // pauses when the route it played on goes away) and leaving the app (the system pauses a
+        // video in a player layer). The screen kept the pause button up and the controls hidden,
+        // with no play button, so the first tap on it only "paused" a clip already stopped.
+        pauseObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        pauseObservers = [
+            NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification,
+                                                   object: nil, queue: .main) { note in
+                guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable,
+                      isPlaying else { return }
+                player?.pause(); isPlaying = false; showChrome = true
+            },
+            NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                                   object: nil, queue: .main) { _ in
+                guard isPlaying else { return }
+                player?.pause(); isPlaying = false; showChrome = true
+            },
+        ]
         // The state flips now so the button is right at once; `play()` itself is in the task above.
         isPlaying = true
     }
@@ -1084,6 +1106,7 @@ struct VideoPlayerScreen: View {
         if let o = timeObserver { player?.removeTimeObserver(o) }
         if let e = endObserver { NotificationCenter.default.removeObserver(e) }
         if let i = interruptObserver { NotificationCenter.default.removeObserver(i) }
+        pauseObservers.forEach { NotificationCenter.default.removeObserver($0) }
         player?.pause()
     }
 }
