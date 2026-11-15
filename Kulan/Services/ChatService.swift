@@ -2217,7 +2217,7 @@ enum ChatService {
         if let replyEnc { imgMsg["replyTo"] = replyEnc }
         if let clientId { imgMsg["clientId"] = clientId }   // reconcile the optimistic bubble
         if viewOnce { imgMsg["viewOnce"] = true }           // view-once photo
-        if let o = forwardOriginNow { imgMsg["origin"] = o }   // owner 2026-11-15
+        if let o = await sealedOrigin(forwardOriginNow, cid: cid, members: members) { imgMsg["origin"] = o }   // sealed in a sealed chat (bug 3)
         if forwarded {
             imgMsg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { imgMsg["fwd"] = fwd }
@@ -2716,7 +2716,7 @@ enum ChatService {
         ]
         if let clientId { msg["clientId"] = clientId }   // reconcile the optimistic bubble in place
         if let replyEnc { msg["replyTo"] = replyEnc }    // voice notes can be replies too (Bug 1)
-        if let o = forwardOriginNow { msg["origin"] = o }   // owner 2026-11-15
+        if let o = await sealedOrigin(forwardOriginNow, cid: cid, members: members) { msg["origin"] = o }   // sealed in a sealed chat (bug 3)
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
@@ -2820,7 +2820,7 @@ enum ChatService {
             if let sealed, !sealed.isEmpty { msg["thumb"] = sealed }
         }
         if let clientId { msg["clientId"] = clientId }
-        if let o = forwardOriginNow { msg["origin"] = o }   // owner 2026-11-15
+        if let o = await sealedOrigin(forwardOriginNow, cid: cid, members: members) { msg["origin"] = o }   // sealed in a sealed chat (bug 3)
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
@@ -3004,7 +3004,7 @@ enum ChatService {
             if let sealed, !sealed.isEmpty { msg["thumb"] = sealed }
         }
         if let clientId { msg["clientId"] = clientId }
-        if let o = forwardOriginNow { msg["origin"] = o }   // owner 2026-11-15
+        if let o = await sealedOrigin(forwardOriginNow, cid: cid, members: members) { msg["origin"] = o }   // sealed in a sealed chat (bug 3)
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
@@ -3113,7 +3113,7 @@ enum ChatService {
         if let sealedName { msg["fileNameEnc"] = sealedName }
         for (k, v) in thumbFields { msg[k] = v }
         if let clientId { msg["clientId"] = clientId }
-        if let o = forwardOriginNow { msg["origin"] = o }   // owner 2026-11-15
+        if let o = await sealedOrigin(forwardOriginNow, cid: cid, members: members) { msg["origin"] = o }   // sealed in a sealed chat (bug 3)
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
@@ -3247,8 +3247,52 @@ enum ChatService {
 
     /// The `origin` of the file a forward in flight carries (owner 2026-11-15, `Message.origin`): set
     /// for one `forwardMessage` like `forwardSourceNow`, so the single-file send paths write it
-    /// without a new parameter. A plain storage path, only a key for the receiver's media cache.
+    /// without a new parameter. The CLEAR form, "<key>.<size>" (`MediaOrigin.payload`): every writer
+    /// seals it for the target chat through `sealedOrigin`, never writes it as it is.
     @TaskLocal static var forwardOriginNow: String?
+
+    /// The `origin` field for a message going into `cid`, nil when there is none (bug 3, 2026-11-15).
+    /// Sealed exactly like `fwd`: the conversation key in a 1:1, the group seal in an end-to-end
+    /// group; a plain group or channel (whose seal hands the text back unchanged) stores it as is.
+    /// The server knows every storage path, so a clear key in a sealed chat would tell it where a
+    /// forwarded file came from. A seal that fails drops the field: the receiver downloads.
+    static func sealedOrigin(_ payload: String?, cid: String, members: [String]?) async -> String? {
+        guard let payload, MediaOrigin.parse(payload) != nil else { return nil }
+        let sealed: String?
+        if let members {
+            sealed = try? await Crypto.shared.sealForGroup(payload, members: members, cid: cid)
+        } else {
+            sealed = try? await Crypto.shared.encryptForConversation(cid, payload)
+        }
+        guard let sealed, !sealed.isEmpty else { return nil }
+        return sealed
+    }
+
+    /// The clear `origin` a forward of `m` carries (bug 4, 2026-11-15): the key of the file's first
+    /// home and the byte count of the file this phone holds for `m` (its own copy, never an alias),
+    /// else the count `m` itself was forwarded with. No count known = the key alone, which a
+    /// receiver never serves from another file. nil for an album (its items carry their own).
+    static func originPayload(for m: Message) -> String? {
+        guard !m.isAlbum, let key = m.mediaOrigin else { return nil }
+        var size: Int?
+        switch m.type {
+        case "video": size = VideoCache.diskBytes(for: m.id)
+        case "image": size = m.imageUrl.flatMap { DiskImageCache.shared.ownBytes(for: $0) }
+        case "file": size = m.fileSize
+        default: size = nil
+        }
+        if (size ?? 0) <= 0 { size = m.originSize }
+        return MediaOrigin.payload(key: key, size: size)
+    }
+
+    /// `originPayload` for album item `i` of `m`.
+    static func originPayload(for it: Message.AlbumItem, at i: Int, of m: Message) -> String? {
+        guard let key = it.mediaOrigin else { return nil }
+        var size: Int? = it.isVideo ? VideoCache.diskBytes(for: "\(m.id)-\(i)")
+                                    : DiskImageCache.shared.ownBytes(for: it.imageUrl)
+        if (size ?? 0) <= 0 { size = it.originSize }
+        return MediaOrigin.payload(key: key, size: size)
+    }
 
     /// The `fwd` field for a forwarded message going into `cid`, nil when there is none. Sealed like
     /// the text: the conversation key in a 1:1, the group seal in an end-to-end group; a plain group
@@ -3317,8 +3361,9 @@ enum ChatService {
                                clientId: String? = nil, source: ForwardSource? = nil) async throws {
         let src = isForward(m, from: sourceCid, to: targetCid) ? source : nil
         // The file's first home goes along (owner 2026-11-15, `Message.origin`): the old way below
-        // writes it from here; an album's items are not carried that way.
-        let origin = m.isAlbum ? nil : m.mediaOrigin
+        // writes it from here; an album's items are not carried that way. Clear "<key>.<size>" here,
+        // sealed for the target chat by each writer (bugs 3 and 4).
+        let origin = originPayload(for: m)
         try await $forwardSourceNow.withValue(src) {
             try await $forwardOriginNow.withValue(origin) {
                 try await forwardMessageBody(m, from: sourceCid, to: targetCid, clientId: clientId)
@@ -3664,7 +3709,7 @@ enum ChatService {
 
             if m.isAlbum {
                 var out: [[String: Any]] = []
-                for it in m.album {
+                for (i, it) in m.album.enumerated() {
                     guard let img = moved(it.imageUrl) else { throw ForwardError.sourceUnavailable }
                     var row: [String: Any] = ["kind": it.isVideo ? "video" : "image", "imageUrl": img.url,
                                               "enc": img.meta.asDict, "width": it.width, "height": it.height]
@@ -3673,7 +3718,12 @@ enum ChatService {
                         row["videoUrl"] = clip.url; row["videoEnc"] = clip.meta.asDict
                         row["duration"] = MediaDuration.clean(it.duration) ?? 0
                     }
-                    if let o = it.mediaOrigin { row["origin"] = o }   // the item's first home (owner 2026-11-15)
+                    // The item's first home (owner 2026-11-15), with its byte count, sealed (bugs 3, 4).
+                    // A group seal carries one key wrap per member, so in a big end-to-end group ten
+                    // items could push the document toward its size limit: over 4 KB an item goes
+                    // without (it downloads, nothing else changes).
+                    if let o = await sealedOrigin(originPayload(for: it, at: i, of: m), cid: targetCid,
+                                                  members: sealMembers), o.utf8.count <= 4096 { row["origin"] = o }
                     out.append(row)
                 }
                 msg["type"] = "album"; msg["album"] = out
@@ -3723,8 +3773,11 @@ enum ChatService {
             }
             if let clientId { msg["clientId"] = clientId }
             // The file's first home (owner 2026-11-15, `Message.origin`): a phone that already holds
-            // it under the source message shows this one from that copy, with no download.
-            if !m.isAlbum, let o = m.mediaOrigin { msg["origin"] = o }
+            // it under the source message shows this one from that copy, with no download. Sealed
+            // like `fwd` in a sealed chat (bug 3), bound to the file's byte count (bug 4).
+            if let o = await sealedOrigin(originPayload(for: m), cid: targetCid, members: sealMembers) {
+                msg["origin"] = o
+            }
             if forwarded {
                 msg["forwarded"] = true
                 if let fwd = await sealedForwardSource(cid: targetCid, members: sealMembers) { msg["fwd"] = fwd }

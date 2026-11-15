@@ -17,6 +17,15 @@ import FirebaseAuth
 ///   · `origin` is a one-way key (`key(forPath:)`), never the path itself: a sealed message must not
 ///     tell anyone which chat the file came from. It is ONLY a local lookup key; nothing fetches a
 ///     different address because of it.
+///   · SEALED IN A SEALED CHAT (bug 3, 2026-11-15): the server knows every storage path, so it could
+///     hash them all and match a clear key to the chat it came from. In a 1:1 and an end-to-end group
+///     the field is sealed like `fwd` (`ChatService.sealedOrigin`); a plain group or channel stores it
+///     as is. A clear key from an older build is still read (`open`).
+///   · BOUND TO THE FILE'S BYTES (bug 4, 2026-11-15): the field is "<key>.<size>", the plaintext byte
+///     count of the file the forwarder holds. The index keeps the byte count of each cached file, and
+///     a slot is served from another message's file only when key, byte count and pictured size (and
+///     length, for a clip) all match. No size in the field (older builds, a forwarder without the
+///     file) = never served from another file: it downloads.
 ///   · Only a FORWARDED message may be served from another message's file, and only when its size
 ///     (and length, for a clip) matches. An alias copy is never forward input: the forward paths read
 ///     the message's own file only (`VideoCache.ownURL`, `DiskImageCache.ownRawData`).
@@ -27,12 +36,16 @@ import FirebaseAuth
 enum MediaOrigin {
     /// One message's media slot: what file it carries, its size for the check, and whether it may
     /// be served from another message's file (forwards only).
-    private struct Slot { let origin: String; let sig: String; let forwarded: Bool }
+    /// `size`: the byte count the message claims for the file (`Claim.size`), nil = unknown.
+    private struct Slot { let origin: String; let sig: String; let forwarded: Bool; let size: Int? }
     /// Where this phone holds one origin: a VideoCache key and/or a DiskImageCache url.
+    /// `vb` / `ib`: the byte count of that local file (bug 4). nil in an index from an older build:
+    /// that alias serves nothing until the file is seen again and measured.
     private struct Alias: Codable {
         var v: String? = nil, vs: String? = nil
         var i: String? = nil, isig: String? = nil
         var t: Double = 0
+        var vb: Int? = nil, ib: Int? = nil
     }
     /// The persisted index: the aliases, and the slots whose copy was cleared (never re-filled).
     private struct Stored: Codable {
@@ -106,6 +119,42 @@ enum MediaOrigin {
         return s
     }
 
+    /// What the `origin` field says once opened: the key, and the file's plaintext byte count when
+    /// the forwarder knew it.
+    struct Claim: Equatable {
+        let key: String
+        let size: Int?
+    }
+
+    /// The clear form of the field: "<key>.<size>", or "<key>" alone when the size is not known.
+    static func payload(key: String, size: Int?) -> String {
+        guard let size, size > 0 else { return key }
+        return key + "." + String(size)
+    }
+
+    /// The clear form read back. A key alone (older builds) is a claim without a size. Anything else
+    /// (a bad key, a size that is not 1 to 15 digits, the sentinel of a failed open) is no origin.
+    static func parse(_ s: String?) -> Claim? {
+        guard let s, !s.isEmpty, s.utf8.count <= keyLength + 16 else { return nil }
+        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2, let key = valid(String(parts[0])) else { return nil }
+        guard parts.count == 2 else { return Claim(key: key, size: nil) }
+        let digits = parts[1]
+        guard !digits.isEmpty, digits.utf8.count <= 15, digits.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),
+              let n = Int(digits), n > 0 else { return nil }
+        return Claim(key: key, size: n)
+    }
+
+    /// The `origin` field of a message (or album item) as stored: clear (an older build's key, or a
+    /// plain group or channel) or sealed like the text (a 1:1, an end-to-end group). A seal that does
+    /// not open is no origin: the message then downloads its own file, as any message does.
+    static func open(_ raw: Any?, cid: String, authorId: String, crypto: Crypto) -> Claim? {
+        guard let s = raw as? String, !s.isEmpty, s.utf8.count <= 512 * 1024 else { return nil }   // a group seal grows per member
+        if let clear = parse(s) { return clear }
+        guard s.hasPrefix("enc1:") || s.hasPrefix("encg1:") else { return nil }
+        return parse(crypto.decrypt(s, cid: cid, authorId: authorId))
+    }
+
     static func videoSig(width: Double?, height: Double?, duration: Double?) -> String {
         "\(Int((width ?? 0).rounded()))x\(Int((height ?? 0).rounded()))d\(Int((duration ?? 0).rounded()))"
     }
@@ -177,20 +226,25 @@ enum MediaOrigin {
         var vids: [(String, Slot)] = []
         var imgs: [(String, Slot)] = []
         let fw = m.forwarded
+        // The claimed byte count goes with the claimed key only; a message's own key has none.
+        let mSize = valid(m.origin) != nil ? m.originSize : nil
         if m.type == "video", let o = m.mediaOrigin {
             vids.append((m.id, Slot(origin: o, sig: videoSig(width: m.width, height: m.height, duration: m.duration),
-                                    forwarded: fw)))
+                                    forwarded: fw, size: mSize)))
         } else if m.type == "image", let u = m.imageUrl, !u.isEmpty, let o = m.mediaOrigin {
-            imgs.append((u, Slot(origin: o, sig: imageSig(width: m.width, height: m.height), forwarded: fw)))
+            imgs.append((u, Slot(origin: o, sig: imageSig(width: m.width, height: m.height), forwarded: fw,
+                                 size: mSize)))
         }
         for (i, it) in m.album.enumerated() {
             guard let o = it.mediaOrigin else { continue }
+            let iSize = valid(it.origin) != nil ? it.originSize : nil
             if it.isVideo {
                 vids.append(("\(m.id)-\(i)", Slot(origin: o, sig: videoSig(width: it.width, height: it.height,
-                                                                           duration: it.duration), forwarded: fw)))
+                                                                           duration: it.duration), forwarded: fw,
+                                                 size: iSize)))
             } else {
                 imgs.append((it.imageUrl, Slot(origin: o, sig: imageSig(width: it.width, height: it.height),
-                                               forwarded: fw)))
+                                               forwarded: fw, size: iSize)))
             }
         }
         guard !vids.isEmpty || !imgs.isEmpty else { return }
@@ -204,22 +258,32 @@ enum MediaOrigin {
 
     // MARK: - Videos (VideoCache keys). Hot paths: no Auth, no disk.
 
-    /// The clip for slot `key` is on this phone as its own VideoCache file `file`.
-    static func videoCached(key: String, file: String) {
+    /// The clip for slot `key` is on this phone as its own VideoCache file `file`. `bytes` measures
+    /// that file; it is asked only when the index has to change (not on every hit), outside the lock.
+    static func videoCached(key: String, file: String, bytes: () -> Int?) {
+        lock.lock()
+        guard loadedUid != nil, let slot = videoSlots[key] else { lock.unlock(); return }
+        if let a = aliases[slot.origin], a.v == file, a.vs == slot.sig, a.vb != nil { lock.unlock(); return }
+        lock.unlock()
+        guard let n = bytes(), n > 0 else { return }
+        // A forward whose file is not the size it claims says something untrue about it: its file
+        // names nothing for other messages (bug 4).
+        if slot.forwarded, let claimed = slot.size, claimed != n { return }
         lock.lock(); defer { lock.unlock() }
-        guard loadedUid != nil, let slot = videoSlots[key] else { return }
+        guard loadedUid != nil else { return }
         var a = aliases[slot.origin] ?? Alias()
-        if a.v == file, a.vs == slot.sig { return }
-        a.v = file; a.vs = slot.sig; a.t = Date().timeIntervalSince1970
+        a.v = file; a.vs = slot.sig; a.vb = n; a.t = Date().timeIntervalSince1970
         aliases[slot.origin] = a
         scheduleSaveLocked()
     }
 
-    /// Another VideoCache key holding the same file as `key`, or nil. Forwarded slots only.
+    /// Another VideoCache key holding the same file as `key`, or nil. Forwarded slots only, and only
+    /// when the forward names the file's byte count and the file here has exactly that many (bug 4).
     static func videoSource(for key: String) -> String? {
         lock.lock(); defer { lock.unlock() }
-        guard loadedUid != nil, let slot = videoSlots[key], slot.forwarded, let a = aliases[slot.origin],
-              let v = a.v, v != key, a.vs == slot.sig else { return nil }
+        guard loadedUid != nil, let slot = videoSlots[key], slot.forwarded, let size = slot.size,
+              let a = aliases[slot.origin], let v = a.v, v != key, a.vs == slot.sig, a.vb == size
+        else { return nil }
         return v
     }
 
@@ -229,28 +293,33 @@ enum MediaOrigin {
         videoSlots.remove(key)
         guard loadedUid != nil else { return }
         cleared.insert("v:" + key)
-        for (o, a) in aliases where a.v == key { aliases[o]?.v = nil; aliases[o]?.vs = nil }
+        for (o, a) in aliases where a.v == key { aliases[o]?.v = nil; aliases[o]?.vs = nil; aliases[o]?.vb = nil }
         scheduleSaveLocked()
     }
 
     // MARK: - Pictures (DiskImageCache urls). Hot paths: no Auth, no disk.
 
-    /// The picture for download url `url` is in DiskImageCache as its own file.
-    static func imageCached(url: String) {
+    /// The picture for download url `url` is in DiskImageCache as its own file of `bytes` bytes.
+    static func imageCached(url: String, bytes: Int) {
+        guard bytes > 0 else { return }
         lock.lock(); defer { lock.unlock() }
         guard loadedUid != nil, let slot = imageSlots[url] else { return }
+        // A forward whose file is not the size it claims names nothing for other messages (bug 4).
+        if slot.forwarded, let claimed = slot.size, claimed != bytes { return }
         var a = aliases[slot.origin] ?? Alias()
-        if a.i == url, a.isig == slot.sig { return }
-        a.i = url; a.isig = slot.sig; a.t = Date().timeIntervalSince1970
+        if a.i == url, a.isig == slot.sig, a.ib == bytes { return }
+        a.i = url; a.isig = slot.sig; a.ib = bytes; a.t = Date().timeIntervalSince1970
         aliases[slot.origin] = a
         scheduleSaveLocked()
     }
 
-    /// Another download url whose cached picture is the same file as `url`'s, or nil. Forwarded only.
+    /// Another download url whose cached picture is the same file as `url`'s, or nil. Forwarded only,
+    /// and only when the forward names the file's byte count and that file has exactly that many.
     static func imageSource(for url: String) -> String? {
         lock.lock(); defer { lock.unlock() }
-        guard loadedUid != nil, let slot = imageSlots[url], slot.forwarded, let a = aliases[slot.origin],
-              let i = a.i, i != url, a.isig == slot.sig else { return nil }
+        guard loadedUid != nil, let slot = imageSlots[url], slot.forwarded, let size = slot.size,
+              let a = aliases[slot.origin], let i = a.i, i != url, a.isig == slot.sig, a.ib == size
+        else { return nil }
         return i
     }
 
@@ -260,7 +329,7 @@ enum MediaOrigin {
         imageSlots.remove(url)
         guard loadedUid != nil else { return }
         cleared.insert("i:" + url)
-        for (o, a) in aliases where a.i == url { aliases[o]?.i = nil; aliases[o]?.isig = nil }
+        for (o, a) in aliases where a.i == url { aliases[o]?.i = nil; aliases[o]?.isig = nil; aliases[o]?.ib = nil }
         scheduleSaveLocked()
     }
 

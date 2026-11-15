@@ -29,7 +29,9 @@ enum VideoCache {
     /// file is. For playing and showing only: forward input reads `ownURL` (never an alias copy).
     static func url(for messageId: String) -> URL? {
         if let have = ownFile(messageId) {
-            MediaOrigin.videoCached(key: messageId, file: have.deletingPathExtension().lastPathComponent)
+            MediaOrigin.videoCached(key: messageId, file: have.deletingPathExtension().lastPathComponent) {
+                fileBytes(have)
+            }
             return have
         }
         let alias = aliasURL(messageId)
@@ -95,7 +97,7 @@ enum VideoCache {
         do { try fm.moveItem(at: file, to: dest) } catch { return nil }
         try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
                               ofItemAtPath: dest.path)
-        MediaOrigin.videoCached(key: messageId, file: messageId)
+        MediaOrigin.videoCached(key: messageId, file: messageId) { fileBytes(dest) }
         return dest
     }
 
@@ -104,7 +106,7 @@ enum VideoCache {
     static func copy(from: String, to: String) {
         guard let have = ownFile(from), ownFile(to) == nil else { return }   // never an alias copy
         try? FileManager.default.copyItem(at: have, to: fileURL(to))
-        MediaOrigin.videoCached(key: to, file: to)
+        MediaOrigin.videoCached(key: to, file: to) { fileBytes(fileURL(to)) }
     }
 
     /// Thrown by a send whose own copy could not be kept on this phone.
@@ -118,6 +120,11 @@ enum VideoCache {
         try? FileManager.default.removeItem(at: fileURL(messageId))
         try? FileManager.default.removeItem(at: aliasURL(messageId))
         MediaOrigin.forget(videoKey: messageId)   // a clear sticks: not filled again from another message
+    }
+
+    /// A file's byte count, nil when it is not there. For `MediaOrigin`'s size check (bug 4).
+    private static func fileBytes(_ u: URL) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: u.path)[.size] as? NSNumber)?.intValue
     }
 
     /// One clip's bytes on this phone, 0 when it is not here (a chat's "Storage used" row).
