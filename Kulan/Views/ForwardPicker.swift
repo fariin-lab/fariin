@@ -412,13 +412,15 @@ struct ForwardPicker: View {
             dismiss()
             NotificationCenter.default.post(name: .forwardStaged, object: nil)
         } else {
-            // Taken down without animation, as a one-chat send did (owner 2026-11-14 recording):
-            // MainShell waits for a sheet still sliding away before it pushes the chat.
-            var t = Transaction()
-            t.disablesAnimations = true
-            withTransaction(t) { dismiss() }
+            // ⛔ THE SAME SEQUENCE AS QUOTE'S PICK (owner 2026-11-15: "use exactly the animation you
+            // use when I Quote and click a chat"): the sheet slides away as usual, then MainShell
+            // (which waits for it to be gone, `clearCovers`) PUSHES the chat on top of the one this
+            // was opened from, so it comes in from the right and Back returns to the source chat.
+            // See ThreadView.startQuote: pendingChatPush + pendingChatId, nothing else.
+            dismiss()
             router.pendingChatName = c.displayName(me)
             router.pendingChatPhoto = c.displayPhoto(me)
+            router.pendingChatPush = true
             router.pendingChatId = id
         }
     }
