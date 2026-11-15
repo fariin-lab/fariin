@@ -20,6 +20,8 @@ struct ForwardPicker: View {
     var onPick: ((Conversation) -> Void)? = nil
     /// Quote's empty list: Create Channel pushed here (owner 2026-11-10).
     @State private var showNewChannel = false
+    /// A one-tap pick has been made (Quote or a staged forward): further taps do nothing.
+    @State private var picked = false
 
     /// Quote: choose where a channel post goes.
     init(pickOne onPick: @escaping (Conversation) -> Void) {
@@ -323,13 +325,14 @@ struct ForwardPicker: View {
             return
         }
         if let onPick, let c = repo.conversations.first(where: { $0.id == id }) {
+            guard takePick() else { return }
             // Quote into the chat on screen: nothing to open, the sheet just slides away.
             if AppRouter.shared.activeChatId == c.id {
                 dismiss()
                 onPick(c)
             } else {
                 // Another chat: startQuote sets pendingChatId; it is opened under this sheet first.
-                openUnderSheet { onPick(c) }
+                openUnderSheet(cid: c.id) { onPick(c) }
             }
             return
         }
@@ -403,6 +406,7 @@ struct ForwardPicker: View {
         // Same last door as sendAll: the No Forwarding switch may have come on while this was open.
         guard isShare || !ChatRestrictions.isOn(.noForwarding, cid: sourceCid) else { return }
         guard let c = repo.conversations.first(where: { $0.id == id }) else { return }
+        guard takePick() else { return }
         let src = sourceCid
         let srcConv = repo.conversations.first { $0.id == src }
             ?? ChannelFollows.shared.conversations.first { $0.id == src }
@@ -420,7 +424,7 @@ struct ForwardPicker: View {
         } else {
             // The same sequence as Quote's pick (`openUnderSheet`): the chat is pushed on top of the
             // one this was opened from, so Back returns to the source chat.
-            openUnderSheet {
+            openUnderSheet(cid: id) {
                 router.pendingChatName = c.displayName(me)
                 router.pendingChatPhoto = c.displayPhoto(me)
                 router.pendingChatPush = true
@@ -431,22 +435,41 @@ struct ForwardPicker: View {
 
     /// ⛔ THE CHOSEN CHAT IS OPEN BEFORE THIS SHEET LEAVES (owner 2026-11-15, the reference app's
     /// order: it puts the target chat under the picker, then takes the picker away). `request`
-    /// sets `pendingChatId` (+ push); MainShell sees `pendingChatImmediate`, pushes the chat
+    /// sets `pendingChatId` (+ push); MainShell sees `pendingChatImmediateCid`, pushes the chat
     /// without animation right under this sheet, and a turn later runs `afterImmediatePush`, our
     /// normal animated dismiss, so the sheet slides down over a chat already drawn with its
     /// staged card. Before: the sheet went first and MainShell waited for it (`clearCovers`),
     /// which was a visible stop on the source chat. If nothing takes the intent (no chat-list
     /// stack mounted), the sheet still closes after half a second instead of staying up.
-    private func openUnderSheet(_ request: () -> Void) {
+    /// ONE PICK PER SHEET (review 2026-11-15): a second fast tap, while the first is still opening
+    /// its chat, would push a second chat and stage / call onSent twice. False = already picked.
+    private func takePick() -> Bool {
+        guard !picked, AppRouter.shared.immediateToken == nil else { return false }
+        picked = true
+        return true
+    }
+
+    private func openUnderSheet(cid: String, _ request: () -> Void) {
         let router = AppRouter.shared
         let close = dismiss
+        let token = UUID()
         router.afterImmediatePush = { close() }
-        router.pendingChatImmediate = true
+        router.pendingChatImmediateCid = cid
+        router.immediateToken = token
         request()
+        // Nobody took it (no chat-list stack listening): close the sheet and drop the whole
+        // intent, so neither the chat nor its staged card turns up later by surprise.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            guard router.pendingChatImmediate || router.afterImmediatePush != nil else { return }
-            router.pendingChatImmediate = false
-            router.afterImmediatePush = nil
+            guard router.immediateToken == token else { return }
+            router.takeImmediate()
+            if router.pendingChatId == cid {
+                router.pendingChatId = nil
+                router.pendingChatPush = false
+                router.pendingChatName = nil
+                router.pendingChatPhoto = nil
+            }
+            if router.pendingForward?.cid == cid { router.pendingForward = nil }
+            if router.pendingQuote?.cid == cid { router.pendingQuote = nil }
             close()
         }
     }

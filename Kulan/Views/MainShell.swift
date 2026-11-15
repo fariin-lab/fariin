@@ -3695,15 +3695,26 @@ struct ChatsView: View {
         // animation, under the picker sheet that is still up, and the sheet is told to slide down a
         // turn later, so it reveals the chat already open. No cover wait: the only cover is that
         // sheet, and it is the one leaving. This stack is not inside the sheet, so the push lands.
-        if router.pendingChatImmediate {
-            router.pendingChatImmediate = false
-            let thenDismiss = router.afterImmediatePush
-            router.afterImmediatePush = nil
-            var t = Transaction()
-            t.disablesAnimations = true
-            withTransaction(t) { openPendingChatTarget(cid) }
-            DispatchQueue.main.async { thenDismiss?() }
-            return
+        // Only when the picker is the ONE thing over the source chat (review 2026-11-15): a chat
+        // on screen, no search, no other sheet or cover (the video viewer) under or over it.
+        // Otherwise the sheet closes normally and the old path below waits for the covers.
+        if let want = router.pendingChatImmediateCid {
+            let thenDismiss = router.takeImmediate()
+            if want == cid, router.activeChatId != nil, !searchPresented,
+               PresentationGate.onlyOneSheetUp() {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { openPendingChatTarget(cid) }
+                DispatchQueue.main.async { thenDismiss?() }
+                return
+            }
+            if want != cid {
+                // Another writer (a notification tap) replaced the picker's chat: what was staged
+                // for it goes, so it does not turn up later when that chat is opened by hand.
+                if router.pendingForward?.cid == want { router.pendingForward = nil }
+                if router.pendingQuote?.cid == want { router.pendingQuote = nil }
+            }
+            thenDismiss?()
         }
         // CLOSE WHATEVER IS COVERING THIS STACK FIRST (audit). The chat is pushed onto the path
         // underneath, so with the Archive sheet, a story cover, the compose sheet or a profile sheet
@@ -5753,6 +5764,23 @@ private struct ChatPeekPreview: View {
 /// away is waited for; a sheet left up is closed first. A full-screen cover (the call screen, a
 /// photo) is never closed from here; the door then goes ahead as it always did.
 @MainActor enum PresentationGate {
+    /// Exactly one sheet over the app window, settled (not arriving, not leaving), and nothing over
+    /// it: the Forward / Quote picker alone over a chat, so a chat may be pushed under it at once.
+    static func onlyOneSheetUp() -> Bool {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .filter { $0.windowLevel == .normal && !$0.isHidden && $0.rootViewController != nil }
+        guard let root = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController,
+              let top = root.presentedViewController,
+              top.presentedViewController == nil,
+              !top.isBeingDismissed, !top.isBeingPresented else { return false }
+        switch top.modalPresentationStyle {
+        case .fullScreen, .overFullScreen, .custom: return false
+        default: return true
+        }
+    }
+
     static func whenClear(tries: Int = 40, then: @escaping () -> Void) {
         let windows = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }

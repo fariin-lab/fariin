@@ -584,9 +584,21 @@ extension Notification.Name {
     /// only then does that sheet slide down (owner 2026-11-15, the reference app's order: the chosen
     /// chat is already open behind the Forward / Quote sheet as it leaves). Skips every cover wait
     /// in `MainShell.openPendingChat`. Set only by `ForwardPicker`'s one-chat tap; cleared with the
-    /// intent. `afterImmediatePush` is that sheet's dismiss, run one turn after the push.
-    var pendingChatImmediate = false
+    /// intent. Tagged with the chat it is for: a `pendingChatId` naming any other chat (a
+    /// notification tap in the same moment) does not take the immediate path, and clears it.
+    /// `afterImmediatePush` is that sheet's dismiss, run one turn after the push.
+    /// `immediateToken` tells the picker's 0.5 s fallback whether its own request is still waiting.
+    @ObservationIgnored var pendingChatImmediateCid: String?
     @ObservationIgnored var afterImmediatePush: (() -> Void)?
+    @ObservationIgnored var immediateToken: UUID?
+    /// Drops the immediate request, handing back the sheet's dismiss so the caller can run it.
+    @discardableResult func takeImmediate() -> (() -> Void)? {
+        let close = afterImmediatePush
+        pendingChatImmediateCid = nil
+        afterImmediatePush = nil
+        immediateToken = nil
+        return close
+    }
     /// The chat takes the place of the page on top (a public group's page that learned I am a
     /// member), in one update, so Back still returns to where that page came from (audit N3).
     var pendingChatReplaceTop = false

@@ -7007,14 +7007,13 @@ struct ThreadView: View {
     /// keyboard rose 0.1s into the pop. This walks down to the navigation controllers themselves.
     /// A sheet over the window is still coming up or going down (the Quote picker leaving after it
     /// opened this chat under itself). Only the quote's keyboard wait asks this.
+    /// Still PRESENTED counts, not only mid-slide (review 2026-11-15): the chat is pushed under the
+    /// picker a turn before its dismiss starts, so at first it is up and not yet moving. The
+    /// caller's loop gives up after 2 s, so a sheet that stays up cannot hold the keyboard forever.
     private static func sheetIsMoving() -> Bool {
-        var vc = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first?.presentedViewController
-        while let p = vc {
-            if p.isBeingDismissed || p.isBeingPresented { return true }
-            vc = p.presentedViewController
-        }
-        return false
+        UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first?
+            .presentedViewController != nil
     }
 
     private static func navigationIsMoving() -> Bool {
