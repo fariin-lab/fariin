@@ -251,7 +251,10 @@ struct VideoApprovalView: View {
 
     private var trimmed: Bool { duration > 0 && (trimStart > 0.05 || trimEnd < duration - 0.05) }
     // 9:16 or taller → long-portrait presentation (rounded corners on the video itself).
-    private var isTallVideo: Bool { videoSize.width > 0 && videoSize.height >= videoSize.width * (16.0 / 9.0) - 1 }
+    // Until the track's size loads, the poster's size stands in, so a tall clip opened from a tile
+    // is laid out tall from the first frame.
+    private var tallSize: CGSize { videoSize.width > 0 ? videoSize : (poster?.size ?? .zero) }
+    private var isTallVideo: Bool { isTall(tallSize) }
 
     // ⛔ ALWAYS DARK — owner 2026-10-17: the editor sits on black, and in light mode its glass buttons, tool
     // row and caption bar drew light grey. The whole editor resolves as dark whatever the phone is set to.
@@ -286,14 +289,14 @@ struct VideoApprovalView: View {
                     }
                 if !clipReady {
                     posterStandIn   // the file cannot be played yet (see `pendingLoad`)
-                } else if isTallVideo {
-                    // TODO: videoSize arrives after the player is built, so a tall clip flips branch and the player (AVPlayer) is made twice on open; needs one identity for both layouts.
-                    // LONG PORTRAIT (9:16+, user spec): the view takes the video's own fitted rect and the
-                    // ROUNDED CORNERS hug the video itself — standard ratios keep the untouched chain.
-                    base.aspectRatio(videoSize.width / videoSize.height, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 } else {
-                    base
+                    // LONG PORTRAIT (9:16+, user spec): the view takes the video's own fitted rect and the
+                    // ROUNDED CORNERS hug the video itself; standard ratios fill the area as before.
+                    // ONE view for both layouts: the size loads after the player exists, so an if/else
+                    // here rebuilt the player (a second AVPlayer, a first-frame flash, a restart) when a
+                    // tall clip's size arrived. Only the layout's ratio and the corner radius change now.
+                    VideoFitLayout(ratio: isTallVideo ? tallSize.width / tallSize.height : nil) { base }
+                        .clipShape(RoundedRectangle(cornerRadius: isTallVideo ? 22 : 0, style: .continuous))
                 }
             }
                 .scaleEffect(max(1, zoom * pinch))
@@ -813,6 +816,37 @@ private struct ApprovalTrimHost: View {
                        playhead: $playhead.seconds, scrubTime: $scrubTime,
                        playing: $playing, draggingPlayhead: $draggingPlayhead,
                        stripHeight: stripHeight, handleW: handleW, minDuration: minDuration)
+    }
+}
+
+/// Lays out its one child either filling the proposed space (`ratio == nil`) or at the largest
+/// rect of `ratio` (width / height) that fits it, like `.aspectRatio(ratio, contentMode: .fit)`.
+/// The child keeps the same identity whichever way it is laid out, so switching never rebuilds it.
+private struct VideoFitLayout: Layout {
+    var ratio: CGFloat?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let ratio, ratio > 0 else {
+            return subviews.first?.sizeThatFits(proposal) ?? .zero
+        }
+        switch (proposal.width, proposal.height) {
+        case let (w?, h?):
+            let width = min(w, h * ratio)
+            return CGSize(width: width, height: width / ratio)
+        case let (w?, nil):
+            return CGSize(width: w, height: w / ratio)
+        case let (nil, h?):
+            return CGSize(width: h * ratio, height: h)
+        case (nil, nil):
+            let ideal = subviews.first?.sizeThatFits(.unspecified) ?? .zero
+            return CGSize(width: ideal.width, height: ideal.width / ratio)
+        }
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+            subview.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+        }
     }
 }
 
