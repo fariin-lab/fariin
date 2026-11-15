@@ -988,6 +988,76 @@ private final class StoryQueueGate: @unchecked Sendable {
     }
 }
 
+/// One part of a long story video: its place in the clip and the slice of the source it covers.
+fileprivate struct StoryVideoPart: Sendable {
+    let index: Int
+    let range: CMTimeRange
+}
+
+/// One part, prepared and waiting to be sent: the mp4 on disk plus what the story document says
+/// about it. Whoever holds it deletes `file` when the part is finished with.
+fileprivate struct PreparedStoryPart: Sendable {
+    let file: URL
+    let thumbnail: Data
+    let duration: Double
+    let width: Double
+    let height: Double
+    let bytes: Int
+}
+
+/// The prepared parts on disk that nobody has finished with yet. `close` deletes them all and makes
+/// any later `keep` refuse, so a part the producer finishes after the upload ended is deleted by the
+/// producer itself instead of being left in the temp folder.
+fileprivate final class StoryPartFiles: @unchecked Sendable {
+    private let lock = NSLock()
+    private var files: Set<URL> = []
+    private var closed = false
+
+    /// False once closed: the caller must delete `url` itself.
+    func keep(_ url: URL) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed else { return false }
+        files.insert(url)
+        return true
+    }
+
+    func drop(_ url: URL) {
+        lock.lock(); files.remove(url); lock.unlock()
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func close() {
+        lock.lock()
+        closed = true
+        let left = files
+        files = []
+        lock.unlock()
+        for url in left { try? FileManager.default.removeItem(at: url) }
+    }
+}
+
+/// The two streams between a long story video's producer (cuts or encodes parts, in order) and its
+/// uploader (sends them, in order). `parts` carries each prepared part, or the error that stopped the
+/// producer at it; `credits` is the backpressure: the producer takes one before each part, the
+/// uploader gives one back as it takes a part, and it starts with `ahead`, so no more than `ahead`
+/// prepared parts are ever waiting.
+fileprivate final class StoryVideoPipe: @unchecked Sendable {
+    static let ahead = 2
+    typealias Arrival = (part: StoryVideoPart, result: Result<PreparedStoryPart, Error>)
+    let partStream: AsyncStream<Arrival>
+    let parts: AsyncStream<Arrival>.Continuation
+    let credits: AsyncStream<Void>
+    let creditsIn: AsyncStream<Void>.Continuation
+    let files = StoryPartFiles()
+
+    init() {
+        let p = AsyncStream.makeStream(of: Arrival.self)
+        partStream = p.stream; parts = p.continuation
+        let c = AsyncStream.makeStream(of: Void.self)
+        credits = c.stream; creditsIn = c.continuation
+    }
+}
+
 @Observable
 final class StoriesService {
     static let shared = StoriesService()
@@ -2406,20 +2476,108 @@ final class StoriesService {
         }
 
         let count = Int(ceil(min(total, Double(Limits.storyVideoPickSeconds)) / cap))
+        // The parts still to post, in order. The boundaries are NOMINAL (`offset + i * cap`) and never
+        // depend on what a cut produced, so a resume after a kill cuts exactly the parts the first run
+        // cut, and the outbox's `done` ids still mean the same slices. Producer and uploader both walk
+        // THIS list, so a part already landed is neither prepared nor sent.
+        var todo: [StoryVideoPart] = []
         for i in 0..<count {
-            try Task.checkCancellation()
             let start = offset + Double(i) * cap
             let len = min(cap, (offset + total) - start)
             guard len > 0.05 else { break }
             if let id = partId(i), done.contains(id) { continue }   // landed before the app died
-            let range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600),
-                                    duration: CMTime(seconds: len, preferredTimescale: 600))
+            todo.append(StoryVideoPart(index: i, range: CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600),
+                                                                    duration: CMTime(seconds: len, preferredTimescale: 600))))
+        }
+        let plan = todo
+        guard !plan.isEmpty else { return }
+        // ⛔ CUT WITHOUT RE-ENCODING ONLY WHAT NOBODY EDITED. Any editor work (text, pen, crop, zoom,
+        // brightness, mute, a hand trim), a repost, or a post card needs real frames rendered, so it
+        // keeps the encoder. `storyTrimCopy` then checks the file itself and may still refuse.
+        let trimCopy = trim == nil && !muted && (burn == nil || burn?.isEmpty == true)
+            && repostOf == nil && StoryPostLink.ref(in: stickers) == nil
+
+        // ⛔ PREPARE AHEAD, SEND IN ORDER (2026-11-15). Part N+1 used to start encoding only after
+        // part N had uploaded, so the phone and the network took turns. Now one producer prepares
+        // the parts in order while this task uploads them in order, which keeps the SEQUENTIAL rule
+        // above intact (one upload at a time, so `createdAt` order is the part order).
+        //
+        // At most `StoryVideoPipe.ahead` prepared parts wait on disk (never in memory) for the uploader:
+        // the producer takes a credit before each part and the uploader hands one back as it takes a
+        // part, so a ten-minute clip never sits on the phone as seven finished files.
+        let pipe = StoryVideoPipe()
+        let producer = Task { [weak self] in
+            var credits = pipe.credits.makeAsyncIterator()
+            for part in plan {
+                guard await credits.next() != nil, !Task.isCancelled, let self else { break }
+                // Up to three tries, as a part's encode used to get inside the old per-part retry.
+                var result: Result<PreparedStoryPart, Error> = .failure(CancellationError())
+                for attempt in 0..<3 {
+                    do {
+                        let prepared = try await self.prepareVideoSegment(videoURL: videoURL, range: part.range,
+                                                                          muted: muted, burn: burn, repostOf: repostOf,
+                                                                          trimCopy: trimCopy)
+                        result = .success(prepared); break
+                    } catch {
+                        result = .failure(error)
+                        if error is CancellationError || Task.isCancelled { break }
+                        if attempt < 2 { try? await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (attempt + 1))) }
+                    }
+                }
+                if case .success(let p) = result, !pipe.files.keep(p.file) {
+                    try? FileManager.default.removeItem(at: p.file)   // the uploader has already gone
+                    break
+                }
+                if case .terminated = pipe.parts.yield((part, result)) {
+                    if case .success(let p) = result { pipe.files.drop(p.file) }
+                    break
+                }
+                if case .failure = result { break }   // the uploader stops at this part; nothing after it
+            }
+            pipe.parts.finish()
+        }
+        // Whatever ends the upload (done, error, the X), the producer stops and every prepared part
+        // still on disk goes. `close` also makes a part that finishes after this delete itself.
+        defer {
+            producer.cancel()
+            pipe.creditsIn.finish()
+            pipe.files.close()
+        }
+        for _ in 0..<StoryVideoPipe.ahead { pipe.creditsIn.yield(()) }
+
+        var arrivals = pipe.partStream.makeAsyncIterator()
+        for part in plan {
+            let i = part.index
+            try Task.checkCancellation()
+            guard let arrival = await arrivals.next() else {
+                try Task.checkCancellation()
+                throw NSError(domain: "Fariin", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Couldn't process this video. Try a shorter clip or a different video."])
+            }
+            let (got, outcome) = arrival
+            assert(got.index == i, "story parts out of order")
+            pipe.creditsIn.yield(())   // this part has left the waiting room: the producer may cut one more
+            let ready: PreparedStoryPart
+            switch outcome {
+            case .success(let p): ready = p
+            case .failure(let error):
+                if error is CancellationError { throw CancellationError() }
+                throw NSError(domain: "Fariin", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Part \(i + 1) of \(count) didn't upload. The parts before it were posted — try again to send the rest.",
+                    NSUnderlyingErrorKey: error,
+                ])
+            }
+            defer { pipe.files.drop(ready.file) }   // sent or given up on, this part's file is finished with
+            // THE PHONE'S HALF OF THIS PART IS OVER — see `postVideoSegment`.
+            await markSending()
             // The caption belongs to the story, not to every slice of it: repeating it on all seven
             // reads as a stutter. It rides the FIRST segment, which is the one people see first.
+            // A retry SENDS THE SAME PREPARED PART again; it never cuts or encodes it a second time.
             var lastError: Error?
             for attempt in 0..<3 {
                 do {
-                    let landedId = try await postVideoSegment(videoURL: videoURL, range: range,
+                    let landedId = try await sendVideoSegment(ready, range: part.range,
                                                caption: i == 0 ? caption : "", muted: muted, burn: burn,
                                                // Only the FIRST segment of a long clip keeps them:
                                                // the tap areas were placed against one frame, and a
@@ -2465,10 +2623,38 @@ final class StoriesService {
                                   captureProtected: Bool = false,
                                   repostOf: StoryRepost? = nil,
                                   fixedId: String? = nil, replaceExisting: Bool = false) async throws -> String {
-        let me = uid
         // A quiet `return` here read as SUCCESS to the background poster — see `PostRefusal.signedOut`.
-        guard !me.isEmpty else { throw PostRefusal.signedOut }
+        guard !uid.isEmpty else { throw PostRefusal.signedOut }
         try Task.checkCancellation()
+        let prepared = try await prepareVideoSegment(videoURL: videoURL, range: range, muted: muted, burn: burn,
+                                                     repostOf: repostOf, trimCopy: false)
+        defer { try? FileManager.default.removeItem(at: prepared.file) }
+        // THE PHONE'S HALF IS OVER — and on video it is the long half. Past here it is upload only,
+        // and the clip is already playable from the local file, so the ring must stop. See
+        // `uploadPhase`.
+        await markSending()
+        return try await sendVideoSegment(prepared, range: range, caption: caption, muted: muted, burn: burn,
+                                          stickers: stickers, expiryHours: expiryHours, excluded: excluded,
+                                          included: included, everyone: everyone, allowsReplies: allowsReplies,
+                                          tag: tag, captureProtected: captureProtected, repostOf: repostOf,
+                                          fixedId: fixedId, replaceExisting: replaceExisting)
+    }
+
+    /// The phone's half of one story from a video, and nothing else: no network, no document. The
+    /// result is on DISK (`PreparedStoryPart.file`), so a long clip's parts can wait for the uploader
+    /// without holding tens of megabytes each in memory, and a retried upload sends these same bytes.
+    /// The caller owns the file and deletes it.
+    ///
+    /// `trimCopy`: the part may be cut with a passthrough trim instead of encoded (see
+    /// `VideoTranscoder.storyTrimCopy`); only a long, unedited clip's parts ask for it.
+    private func prepareVideoSegment(videoURL: URL, range: CMTimeRange?, muted: Bool, burn: StoryBurnIn?,
+                                     repostOf: StoryRepost?, trimCopy: Bool) async throws -> PreparedStoryPart {
+        try Task.checkCancellation()
+        var quick: VideoTranscoder.Prepared? = nil
+        if trimCopy, let range {
+            quick = await VideoTranscoder.storyTrimCopy(videoURL, range: range, canvasAspect: burn?.canvasAspect)
+            try Task.checkCancellation()
+        }
 
         // Transcode BEFORE creating the doc — a failed/cancelled transcode leaves zero server state.
         // The editor's text, pen and crop ride the SAME export the trim and the 90-second split
@@ -2491,7 +2677,9 @@ final class StoriesService {
                 else { ((try? await AVURLAsset(url: videoURL).load(.duration))?.seconds) ?? Double(Limits.storyVideoSeconds) }
             repostRate = min(750_000, 23_000_000 / max(1, min(seconds, Double(Limits.storyVideoSeconds))))
         }
-        guard let prepared = await VideoTranscoder.prepare(videoURL, maxSeconds: Double(Limits.storyVideoSeconds), stripAudio: muted, hd: repostQuality, range: range,
+        var candidate = quick
+        if candidate == nil {
+            candidate = await VideoTranscoder.prepare(videoURL, maxSeconds: Double(Limits.storyVideoSeconds), stripAudio: muted, hd: repostQuality, range: range,
                                                            overlay: burn?.overlay, cropRect: burn?.cropRect,
                                                            canvasAspect: burn?.canvasAspect,
                                                            contentScale: burn?.contentScale ?? 1,
@@ -2499,14 +2687,39 @@ final class StoriesService {
                                                            storyBackdrop: true,
                                                            brightness: burn?.brightness ?? 0,
                                                            holeCorner: burn?.holeCorner ?? 0,
-                                                           bytesPerSecond: repostRate) else {
+                                                           bytesPerSecond: repostRate)
+        }
+        guard let made = candidate else {
             throw NSError(domain: "Fariin", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Couldn't process this video. Try a shorter clip or a different video."])
         }
-        // THE PHONE'S HALF IS OVER — and on video it is the long half. Past here it is upload only,
-        // and the clip is already playable from the local file, so the ring must stop. See
-        // `uploadPhase`.
-        await markSending()
+        try Task.checkCancellation()
+        // ⛔ FROM A FILE, NOT FROM MEMORY (reference-app research, 2026-10-12): the upload is
+        // file-backed so the SDK can resume a dropped session. Written once, here.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("story-up-\(UUID().uuidString).mp4")
+        do { try made.data.write(to: file, options: .atomic) }
+        catch {
+            throw NSError(domain: "Fariin", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Couldn't process this video. Try a shorter clip or a different video.",
+                                     NSUnderlyingErrorKey: error])
+        }
+        return PreparedStoryPart(file: file, thumbnail: made.thumbnail, duration: made.duration,
+                                 width: made.width, height: made.height, bytes: made.data.count)
+    }
+
+    /// The network half of one story from a video: the document, the poster and the mp4, then both
+    /// URLs in one write. It never prepares anything, so a retry sends the very same `prepared` part.
+    /// It does not delete `prepared.file`; the caller does, once the part is finished with.
+    private func sendVideoSegment(_ prepared: PreparedStoryPart, range: CMTimeRange?, caption: String, muted: Bool,
+                                  burn: StoryBurnIn? = nil, stickers: [StoryTapTarget] = [],
+                                  expiryHours: Double, excluded: Set<String>, included: Set<String>,
+                                  everyone: Bool, allowsReplies: Bool, tag: StoryAudienceTag,
+                                  captureProtected: Bool = false,
+                                  repostOf: StoryRepost? = nil,
+                                  fixedId: String? = nil, replaceExisting: Bool = false) async throws -> String {
+        let me = uid
+        // A quiet `return` here read as SUCCESS to the background poster — see `PostRefusal.signedOut`.
+        guard !me.isEmpty else { throw PostRefusal.signedOut }
         try Task.checkCancellation()
 
         Task.detached { [weak self] in await self?.countStoryAgainstBudget() }   // never in front of the post
@@ -2560,8 +2773,8 @@ final class StoriesService {
             // stories take time"), and the whole file when the file is smaller than that.
             "width": prepared.width,
             "height": prepared.height,
-            "bytes": prepared.data.count,
-            "preloadPrefix": min(prepared.data.count, 1536 * 1024),
+            "bytes": prepared.bytes,
+            "preloadPrefix": min(prepared.bytes, 1536 * 1024),
             "caption": caption,
             "audience": ["mode": everyone ? "everyone" : mode, "listId": "my-story"],
             // The label only — the custom name stays on this device. See StoryAudienceTag.
@@ -2611,15 +2824,10 @@ final class StoriesService {
                 // ⛔ FROM A FILE, NOT FROM MEMORY (reference-app research, 2026-10-12). A data upload
                 // starts over from zero after any drop; the SDK's file-backed upload can resume the
                 // same session from where it got to, which is what a story on a weak network needs.
-                // The bytes are written once to a private file and removed when the put is done.
-                let file = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("story-up-\(UUID().uuidString).mp4")
-                if (try? prepared.data.write(to: file, options: .atomic)) != nil {
-                    defer { try? FileManager.default.removeItem(at: file) }
-                    try await Self.putStoppable { videoRef.putFile(from: file, metadata: videoMeta) }
-                } else {
-                    try await Self.putStoppable { videoRef.putData(prepared.data, metadata: videoMeta) }
-                }
+                // The bytes were written once to a private file by `prepareVideoSegment`; the
+                // caller removes it when this part is finished with (a retry sends it again).
+                let file = prepared.file
+                try await Self.putStoppable { videoRef.putFile(from: file, metadata: videoMeta) }
             }()
             _ = try await (thumbPut, videoPut)
             }
@@ -2660,7 +2868,9 @@ final class StoriesService {
             // "after the upload finishes it keeps showing the loading state". The uploaded bytes
             // ARE what the URL returns; put them where StoryUI's video cache looks and the story
             // plays with zero network.
-            if let u = URL(string: videoUrl) { StoryVideoSeed.seed(prepared.data, for: u) }
+            if let u = URL(string: videoUrl), let bytes = try? Data(contentsOf: prepared.file) {
+                StoryVideoSeed.seed(bytes, for: u)
+            }
         } catch {
             try? await docRef.delete()
             try? await Storage.storage().reference().child(videoPath).delete()

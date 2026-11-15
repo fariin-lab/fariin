@@ -472,4 +472,82 @@ extension VideoTranscoder {
         guard !located else { return nil }
         return try? Data(contentsOf: out)
     }
+
+    /// ONE PART OF A LONG, UNEDITED STORY CLIP, CUT WITHOUT RE-ENCODING (2026-11-15). The reference
+    /// app cuts every part of a long status video with a passthrough trim and only then sends; a full
+    /// HEVC encode per 90-second part was most of the wait before each part could start uploading.
+    ///
+    /// nil means "not eligible, encode it as before", never "the part failed". The caller only asks
+    /// for a part of a clip with NO editor work (no burn-in, crop, brightness, mute, hand trim,
+    /// repost or post card); this checks the rest, the same things `storyCopy` checks, minus the
+    /// bitrate allowance: the file must already be the story canvas's shape, H.264 or HEVC, SDR,
+    /// inside the size box the encoder would use, and the cut part must fit `budgetBytes`.
+    ///
+    /// ⚠️ KEYFRAMES. A passthrough cut cannot start between keyframes, so the part may begin up to
+    /// one GOP before `range.start` (or exactly at it, when the export writes an edit list). The
+    /// caller keeps the NOMINAL part boundaries anyway, so a part never loses frames and a resume
+    /// cuts exactly the same parts as the first run; the price is a small repeat at the seam, which
+    /// is bounded here: a part more than `maxLead` seconds longer than asked is refused.
+    static func storyTrimCopy(_ url: URL, range: CMTimeRange, canvasAspect: CGFloat?) async -> Prepared? {
+        let maxLead = 3.0
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let natural = try? await track.load(.naturalSize),
+              let transform = try? await track.load(.preferredTransform),
+              let formats = try? await track.load(.formatDescriptions), let first = formats.first else { return nil }
+        let codec = CMFormatDescriptionGetMediaSubType(first)
+        guard codec == kCMVideoCodecType_HEVC || codec == kCMVideoCodecType_H264 else { return nil }
+        let traits = (try? await track.load(.mediaCharacteristics)) ?? []
+        guard !traits.contains(.containsHDRVideo) else { return nil }
+        if let tf = CMFormatDescriptionGetExtension(first, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String,
+           tf == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
+            || tf == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) { return nil }
+
+        // Same shape test as `prepareStory`: a clip that is not the canvas's shape gets the gradient
+        // baked in, which only an encode can do.
+        let d = natural.applying(transform)
+        let shown = CGSize(width: abs(d.width), height: abs(d.height))
+        let target = canvasAspect ?? (9.0 / 16.0)
+        guard abs(shown.width / max(1, shown.height) - target) <= 0.02 else { return nil }
+        // Same box as `storyCopy`, with the HD rule `prepareStory` applies (short side >= 1000).
+        let hd = min(shown.width, shown.height) >= 1000
+        let long = max(shown.width, shown.height), short = min(shown.width, shown.height)
+        guard long <= (hd ? 1920 : 1280) + 1, short <= (hd ? 1080 : 720) + 1 else { return nil }
+
+        // A cheap guess first, so a clip that is plainly too heavy never pays for the export.
+        let seconds = range.duration.seconds
+        guard seconds > 0.05 else { return nil }
+        var rate = Double((try? await track.load(.estimatedDataRate)) ?? 0)
+        for audio in (try? await asset.loadTracks(withMediaType: .audio)) ?? [] {
+            rate += Double((try? await audio.load(.estimatedDataRate)) ?? 0)
+        }
+        if rate > 0, (seconds + maxLead) * rate / 8 > StoryVideoEncoder.budgetBytes { return nil }
+
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("storytrim-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: out) }
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough)
+        else { return nil }
+        session.timeRange = range
+        session.shouldOptimizeForNetworkUse = true
+        session.metadataItemFilter = AVMetadataItemFilter.forSharing()
+        do { try await session.export(to: out, as: .mp4) } catch { return nil }
+        if Task.isCancelled { return nil }
+
+        guard let bytes = try? out.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              bytes > 0, Double(bytes) <= StoryVideoEncoder.budgetBytes else { return nil }
+        let result = AVURLAsset(url: out)
+        // Nothing lost at the end, and no more than `maxLead` repeated at the start.
+        guard let real = try? await result.load(.duration).seconds,
+              real >= seconds - 0.25, real <= seconds + maxLead else { return nil }
+        let meta = ((try? await result.load(.metadata)) ?? []) + ((try? await result.load(.commonMetadata)) ?? [])
+        let located = meta.contains { item in
+            item.commonKey == .commonKeyLocation
+                || ((item.key as? String)?.lowercased().contains("location") ?? false)
+        }
+        guard !located, let data = try? Data(contentsOf: out) else { return nil }
+        // The poster comes from the CUT file (`posted`), so it is the part's real first picture even
+        // when the cut starts on an earlier keyframe; the source frame stands in if that fails.
+        return await finish(data: data, asset: asset, duration: real,
+                            startAt: range.start.seconds, posted: result)
+    }
 }
