@@ -99,7 +99,7 @@ final class ComposerBannerView: UIView {
         if b.footnote != nil { text += 2 + ceil(M.caption2.lineHeight) }
         switch b.style {
         case .reply, .quote, .forward: return max(b.thumb != nil ? M.thumb : M.barH, text)
-        case .edit:  return max(M.barH, text)
+        case .edit:  return max(b.thumb != nil ? M.thumb : M.barH, text)   // a photo/video edit shows its picture
         case .link:  return max(b.thumb != nil ? M.linkThumb : 0, text)
         }
     }
@@ -115,7 +115,8 @@ final class ComposerBannerView: UIView {
         banner = b
         bar.isHidden = b.style == .link
         bar.backgroundColor = accent
-        pencil.isHidden = b.style != .edit
+        // Editing a photo/video: its picture stands where the pencil would (owner 2026-11-15).
+        pencil.isHidden = b.style != .edit || b.thumb != nil
         pencil.tintColor = accent
         thumb.isHidden = b.thumb == nil
         thumb.load(b.thumb)
