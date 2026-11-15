@@ -2987,12 +2987,13 @@ struct ThreadView: View {
 
     /// Messages tapped onto this chat in the Forward sheet (owner 2026-11-15): staged above the
     /// composer, keyboard left as it is, nothing sent until Send. From `.task` when the sheet opened
-    /// this chat, and from `.forwardStaged` when this chat was already on screen. A hand-off older
-    /// than a minute never reached its chat (a failed open) and is dropped, not shown later.
+    /// this chat, and from `.forwardStaged` when this chat was already on screen. Only right after
+    /// the pick (`StagedForward.takeWindow`): an older hand-off never reached its chat (a failed
+    /// open) and is dropped, not shown later. The picker also clears it once that window is over.
     private func takePendingForward() {
         guard !quiet, let f = AppRouter.shared.pendingForward, f.cid == cid else { return }
         AppRouter.shared.pendingForward = nil
-        guard Date().timeIntervalSince(f.at) < 60, !f.messages.isEmpty else { return }
+        guard Date().timeIntervalSince(f.at) < StagedForward.takeWindow, !f.messages.isEmpty else { return }
         withAnimation(.easeInOut(duration: 0.2)) {
             replyingTo = nil   // one card above the field, as a quote does
             quoting = nil
