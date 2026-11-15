@@ -29,6 +29,9 @@ struct SendContactSheet: View {
     /// so the bubble shows the post: channel photo and name, its words and picture. A quote that
     /// cannot be made (Quotes off, offline) sends the link with its plain card instead.
     var postQuote: (() -> String)? = nil
+    /// "Repost to Story" (owner 2026-11-15): set only for a channel post that may become a story
+    /// (`PostToStory.eligible`). It is the grid's first circle; the tap closes the sheet and runs this.
+    var repostToStory: (() -> Void)? = nil
     /// Customize screenshot (owner 2026-11-13): pictures sent as photo messages instead of a link
     /// (several go as one album). With pictures, the empty-selection button saves them to Photos and
     /// the round share button opens the system sheet with them.
@@ -285,6 +288,15 @@ struct SendContactSheet: View {
         // it is first there. Not alphabetical, not arbitrary.
         ScrollView {
             LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 16) {
+                // First, before any chat, and not among search results (it is not a chat).
+                if let repostToStory, query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Button {
+                        dismiss()
+                        repostToStory()
+                    } label: { repostTile }
+                    .buttonStyle(.plain)
+                    .disabled(sending)
+                }
                 ForEach(people) { c in
                     Button { toggle(c.id) } label: { personTile(c) }
                         .buttonStyle(.plain)
@@ -310,6 +322,33 @@ struct SendContactSheet: View {
                 content
             }
         }
+    }
+
+    /// "Repost to Story": a face-sized circle with a blue, purple and pink ring around a dark middle
+    /// and a plus, named in two lines in the same type as the chats beside it.
+    private var repostTile: some View {
+        VStack(spacing: 4) {
+            ZStack {
+                Circle().fill(AngularGradient(
+                    colors: [Color(red: 0.16, green: 0.52, blue: 1.0), Color(red: 0.62, green: 0.32, blue: 0.98),
+                             Color(red: 1.0, green: 0.33, blue: 0.62), Color(red: 0.16, green: 0.52, blue: 1.0)],
+                    center: .center))
+                Circle().fill(Color(white: 0.11)).padding(3)
+                Image(systemName: "plus.circle")
+                    .font(.system(size: 26, weight: .regular))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: Self.face, height: Self.face)
+            Text("Repost to\nStory")
+                .font(.system(size: 13))
+                .foregroundStyle(.primary)
+                .lineLimit(2).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Repost to Story")
+        .accessibilityAddTraits(.isButton)
     }
 
     @ViewBuilder private func personTile(_ c: Conversation) -> some View {

@@ -634,6 +634,8 @@ struct ThreadView: View {
     @State private var forwardIsQuote = false
     /// A channel post's share arrow: the Share with sheet (owner 2026-10-31).
     @HeapState private var sharePost: Message? = nil
+    /// A channel post drawn as a story, waiting on the audience sheet (`PostToStory`).
+    @HeapState private var postStoryDraft: PostStoryDraft? = nil
     /// A plain flag now that the field is a `UITextView`: in, it asks the field to take or give up
     /// first responder; out, the field's delegate writes what actually happened (see
     /// `ChatComposerView.syncText`). `@FocusState` only ever spoke for a SwiftUI `TextField`.
@@ -2360,6 +2362,14 @@ struct ThreadView: View {
             }
         }
         .sheet(item: $sharePost) { m in postShareSheet(m) }
+        // Repost to Story: the post's story card on the normal audience sheet (`PostToStory`).
+        .sheet(item: $postStoryDraft) { d in
+            ShareStorySheet(image: d.image, video: d.video, stickers: d.stickers,
+                            onPosted: {
+                                postStoryDraft = nil
+                                showJumpToast("Posting to your story")
+                            })
+        }
         .sheet(isPresented: $showPinnedSheet) {
             PinnedMessagesSheet(
                 // items, not messages — same hidden-filter reason as the pin bar above, and the same
@@ -5346,10 +5356,21 @@ struct ThreadView: View {
     @ViewBuilder private func postShareSheet(_ m: Message) -> some View {
         if let link = postLink(m) {
             SendContactSheet(contactText: link, sourceCid: cid, postQuote: postQuoteMaker(m),
+                             repostToStory: repostToStoryAction(m),
                              onSent: { showJumpToast($0) })
         } else {
             SendContactSheet(contactText: channelShareLink, forwardMessages: [m], sourceCid: cid,
                              onSent: { showJumpToast($0) })
+        }
+    }
+
+    /// The Share with sheet's "Repost to Story" circle for this post, or nil when it may not become
+    /// a story (`PostToStory.eligible`). The sheet closes itself; the story card is built here and
+    /// opens on the audience sheet (`postStoryDraft`).
+    private func repostToStoryAction(_ m: Message) -> (() -> Void)? {
+        guard let conv = conversation, PostToStory.eligible(m, in: conv) else { return nil }
+        return {
+            PostToStory.start(m, in: conv, toast: { showJumpToast($0) }, ready: { postStoryDraft = $0 })
         }
     }
 
