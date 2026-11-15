@@ -1885,7 +1885,11 @@ struct StoryViewer: View {
                 // Checked before anything moves (`ChannelPostLink.storyTarget`): plain ids, and only
                 // a channel; any other post link does nothing.
                 case .post(let name, let cid, let mid) where Flags.postToStory:
+                    // A double tap (pill, then bubble) must not open the channel twice.
+                    guard !StoryZoomPresenter.chatShowing else { return }
+                    StoryZoomPresenter.postOpening = true
                     Task { @MainActor in
+                        defer { StoryZoomPresenter.postOpening = false }
                         guard let target = await ChannelPostLink.storyTarget(
                             ChannelPostLink.Target(name: name, cid: cid, mid: mid)) else { return }
                         // ⛔ THE CHANNEL IS PUSHED OVER THE STORY (owner 2026-11-15, second word on
@@ -5375,9 +5379,18 @@ struct StoryViewer: View {
     /// tap area that is that post's link. The name is the one the story carries, else the channel as
     /// this phone knows it; unknown leaves the line out.
     private func postChrome(_ s: Story, url: String) -> StoryUI.StoryTapChrome? {
-        guard Flags.postToStory, let post = s.post, post.liveChrome,
-              let linked = StoryPostLink.ref(fromURL: url), linked.cid == post.cid, linked.mid == post.mid
-        else { return nil }
+        guard Flags.postToStory, let linked = StoryPostLink.ref(fromURL: url) else { return nil }
+        // The public mirror drops `post` (its keys are a fixed list), so a stranger's copy has none.
+        // The link's `?n=` came in with the live pill (v2), so a link carrying it stands in for
+        // `post`; an older card's link has no `n` and its pill is baked into the picture.
+        let post: StoryPostLink.Ref
+        if let p = s.post {
+            guard p.liveChrome, linked.cid == p.cid, linked.mid == p.mid else { return nil }
+            post = p
+        } else {
+            guard linked.name != nil else { return nil }
+            post = linked
+        }
         let known = ConversationsRepository.shared.conversations.first { $0.id == post.cid }
             ?? ChannelFollows.shared.conversations.first { $0.id == post.cid }
         let title = known.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) }

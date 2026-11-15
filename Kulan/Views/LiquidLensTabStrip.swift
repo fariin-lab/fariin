@@ -25,7 +25,9 @@ import UIKit
 // ⚠️ ONE-LINE KILL SWITCH: `LiquidLens.enabled = false` sends every caller to the public bar.
 enum LiquidLens {
     /// Turn the private lens off everywhere. The public glass bar takes its place.
-    static let enabled = true
+    /// Also a server switch (`liquidLens`, off-only): if a future iOS misbehaves, it is turned off
+    /// from the admin panel without a new build. Read once per launch (`lensClass`).
+    static let enabled = RemoteFeatures.offOnly("liquidLens", default: true)
 
     /// The class name, assembled backwards so the plain string is not in the binary.
     fileprivate static let className = String("weiVsneLdiuqiLIU_".reversed())
@@ -181,8 +183,12 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
             // frame by the pager, so that guess has nothing true to work from. Off, as upstream does.
             if lens.responds(to: LiquidLens.flexInteraction),
                let flex = lens.value(forKey: "flexInteraction") as? NSObject,
-               flex.responds(to: LiquidLens.setPreferredFlexSources) {
-                flex.setValue(0 as NSNumber, forKey: "preferredFlexSources")
+               flex.responds(to: LiquidLens.setPreferredFlexSources),
+               let imp = flex.method(for: LiquidLens.setPreferredFlexSources) {
+                // A typed call, not key-value coding: KVC raises an uncatchable exception if a later
+                // iOS changes the property's type; an integer setter called with 0 cannot.
+                typealias Fn = @convention(c) (AnyObject, Selector, Int) -> Void
+                unsafeBitCast(imp, to: Fn.self)(flex, LiquidLens.setPreferredFlexSources, 0)
             }
         } else {
             fallbackPill.isUserInteractionEnabled = false

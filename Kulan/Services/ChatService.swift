@@ -3652,7 +3652,9 @@ enum ChatService {
                 : Functions.functions(region: "me-central1").httpsCallable("forwardMedia")
             // Never shorter than the server's own 300 s: a client that gives up first would undo a copy
             // the server is still writing.
-            callable.timeoutInterval = 310
+            // A plain copy moves no bytes: 30 s, so a stalled call falls back to the old way fast
+            // (it is keyed on the new message id and undone on failure).
+            callable.timeoutInterval = movesBytes ? 310 : 30
             // Marked before the call: an answer lost on the way back may still have copied.
             copied = true
             var payload: [String: Any] = [
@@ -3775,7 +3777,10 @@ enum ChatService {
             // The file's first home (owner 2026-11-15, `Message.origin`): a phone that already holds
             // it under the source message shows this one from that copy, with no download. Sealed
             // like `fwd` in a sealed chat (bug 3), bound to the file's byte count (bug 4).
-            if let o = await sealedOrigin(originPayload(for: m), cid: targetCid, members: sealMembers) {
+            // Capped like an album item's: in a very large sealed group the per-member wraps could
+            // push the document toward the 1 MB limit; without `origin` the forward just downloads.
+            if let o = await sealedOrigin(originPayload(for: m), cid: targetCid, members: sealMembers),
+               o.utf8.count <= 4096 {
                 msg["origin"] = o
             }
             if forwarded {

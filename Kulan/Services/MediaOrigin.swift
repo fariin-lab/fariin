@@ -37,7 +37,14 @@ enum MediaOrigin {
     /// One message's media slot: what file it carries, its size for the check, and whether it may
     /// be served from another message's file (forwards only).
     /// `size`: the byte count the message claims for the file (`Claim.size`), nil = unknown.
-    private struct Slot { let origin: String; let sig: String; let forwarded: Bool; let size: Int? }
+    private struct Slot {
+        let origin: String; let sig: String; let forwarded: Bool; let size: Int?
+        /// The origin is one the message CLAIMS (its `origin` field), not the key of its own path.
+        /// A claimed slot may read an alias but never write one: a member who knows a file's path
+        /// could otherwise name their own same-size file as that origin and have later honest
+        /// forwards show their pixels (final check 2026-11-15).
+        var claimed: Bool = false
+    }
     /// Where this phone holds one origin: a VideoCache key and/or a DiskImageCache url.
     /// `vb` / `ib`: the byte count of that local file (bug 4). nil in an index from an older build:
     /// that alias serves nothing until the file is seen again and measured.
@@ -230,10 +237,10 @@ enum MediaOrigin {
         let mSize = valid(m.origin) != nil ? m.originSize : nil
         if m.type == "video", let o = m.mediaOrigin {
             vids.append((m.id, Slot(origin: o, sig: videoSig(width: m.width, height: m.height, duration: m.duration),
-                                    forwarded: fw, size: mSize)))
+                                    forwarded: fw, size: mSize, claimed: valid(m.origin) != nil)))
         } else if m.type == "image", let u = m.imageUrl, !u.isEmpty, let o = m.mediaOrigin {
             imgs.append((u, Slot(origin: o, sig: imageSig(width: m.width, height: m.height), forwarded: fw,
-                                 size: mSize)))
+                                 size: mSize, claimed: valid(m.origin) != nil)))
         }
         for (i, it) in m.album.enumerated() {
             guard let o = it.mediaOrigin else { continue }
@@ -241,10 +248,10 @@ enum MediaOrigin {
             if it.isVideo {
                 vids.append(("\(m.id)-\(i)", Slot(origin: o, sig: videoSig(width: it.width, height: it.height,
                                                                            duration: it.duration), forwarded: fw,
-                                                 size: iSize)))
+                                                 size: iSize, claimed: valid(it.origin) != nil)))
             } else {
                 imgs.append((it.imageUrl, Slot(origin: o, sig: imageSig(width: it.width, height: it.height),
-                                               forwarded: fw, size: iSize)))
+                                               forwarded: fw, size: iSize, claimed: valid(it.origin) != nil)))
             }
         }
         guard !vids.isEmpty || !imgs.isEmpty else { return }
@@ -262,7 +269,7 @@ enum MediaOrigin {
     /// that file; it is asked only when the index has to change (not on every hit), outside the lock.
     static func videoCached(key: String, file: String, bytes: () -> Int?) {
         lock.lock()
-        guard loadedUid != nil, let slot = videoSlots[key] else { lock.unlock(); return }
+        guard loadedUid != nil, let slot = videoSlots[key], !slot.claimed else { lock.unlock(); return }
         if let a = aliases[slot.origin], a.v == file, a.vs == slot.sig, a.vb != nil { lock.unlock(); return }
         lock.unlock()
         guard let n = bytes(), n > 0 else { return }
@@ -303,7 +310,7 @@ enum MediaOrigin {
     static func imageCached(url: String, bytes: Int) {
         guard bytes > 0 else { return }
         lock.lock(); defer { lock.unlock() }
-        guard loadedUid != nil, let slot = imageSlots[url] else { return }
+        guard loadedUid != nil, let slot = imageSlots[url], !slot.claimed else { return }
         // A forward whose file is not the size it claims names nothing for other messages (bug 4).
         if slot.forwarded, let claimed = slot.size, claimed != bytes { return }
         var a = aliases[slot.origin] ?? Alias()

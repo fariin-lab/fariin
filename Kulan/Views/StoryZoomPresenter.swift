@@ -136,8 +136,15 @@ enum StoryZoomPresenter {
 
     /// Push a chat over the story on screen (see `StoryZoomContainerVC.showChat`), landing on
     /// `messageId` when given. False when no viewer is up or one chat is already over it.
+    /// A "View post" tap is on its way (lookups run before the push). A second tap meanwhile, or
+    /// while the chat is up, is swallowed: it used to fall through to close-then-open and push a
+    /// second copy of the channel in the main stack.
+    static var postOpening = false
+    static var chatShowing: Bool { postOpening || (container?.hasChat ?? false) }
+
     static func pushChat(_ chat: ChatTarget, messageId: String) -> Bool {
-        guard let vc = container, vc.isViewLoaded, !vc.hasChat else { return false }
+        guard let vc = container, vc.isViewLoaded else { return false }
+        if vc.hasChat { return true }   // one chat is already over the story: nothing to do
         if !messageId.isEmpty {
             // Spent by the chat's ThreadView as it opens, as a post link's jump is.
             AppRouter.shared.pendingMessageId = messageId

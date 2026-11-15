@@ -405,6 +405,9 @@ struct PollComposerSheet: View {
     /// cannot bounce straight back while the List is still re-measuring).
     @State private var rowFrames: [UUID: CGRect] = [:]
     @State private var draggingOpt: UUID?
+    /// True while a finger holds a handle. SwiftUI resets it on a cancelled drag too (the List's
+    /// scroll can take the touch, and then `onEnded` never runs), which ends the drag below.
+    @GestureState private var handleHeld = false
     @State private var dragSlots: [CGFloat] = []
 
     enum EndChoice: Hashable, CaseIterable {
@@ -589,10 +592,12 @@ struct PollComposerSheet: View {
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .updating($handleHeld) { _, held, _ in held = true }
                             .onChanged { v in dragHandle(id, toY: v.location.y) }
                             .onEnded { _ in endDrag() }
                     )
                     .accessibilityLabel("Reorder")
+                    .onChange(of: handleHeld) { _, held in if !held { endDrag() } }
             }
         }
         .scaleEffect(draggingOpt == id ? 1.03 : 1)
