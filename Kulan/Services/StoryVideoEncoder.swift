@@ -161,9 +161,11 @@ enum StoryVideoEncoder {
 
     // MARK: Writer
 
-    private static func write(asset: AVURLAsset, track: AVAssetTrack, composition: AVVideoComposition,
-                              range: CMTimeRange, stripAudio: Bool, size: CGSize, fps: Double,
-                              to out: URL) async -> Bool {
+    /// Internal, not private: a channel post's story (`PostStoryVideo`) writes its own composition
+    /// through this same writer, so it lands at the story bitrate and is posted without a re-encode.
+    static func write(asset: AVURLAsset, track: AVAssetTrack, composition: AVVideoComposition,
+                      range: CMTimeRange, stripAudio: Bool, size: CGSize, fps: Double,
+                      to out: URL) async -> Bool {
         guard let reader = try? AVAssetReader(asset: asset),
               let writer = try? AVAssetWriter(outputURL: out, fileType: .mp4) else { return false }
         reader.timeRange = range
