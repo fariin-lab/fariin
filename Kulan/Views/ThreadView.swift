@@ -1971,7 +1971,8 @@ struct ThreadView: View {
                             },
                             onDeleteForMe: { m in deleteForMe(m) },
                             clipProvider: { MediaOpenRects.clipRect },
-                            arrival: viewerPhotoArrival)
+                            arrival: viewerPhotoArrival,
+                            albumMessage: { id in repo.items.first { $0.id == id } })
             .ignoresSafeArea(.keyboard)   // as the single-photo cover: the keys never lay it out
             // NO `.navigationTransition(.zoom)` here any more. The album viewer was the last place the
             // SYSTEM zoom transition still ran for chat media, and it is a third pipeline: it scales the
