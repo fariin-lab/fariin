@@ -15,6 +15,10 @@ enum Flags {
     /// HIDDEN, owner 2026-10-29: "remove or hide, I don't need it now". The code stays; true brings
     /// both doors back.
     static let schedulePosts = false
+    /// "Repost to Story" on a channel post's Share sheet (owner 2026-11-15, his approved mockups):
+    /// the post drawn as a card on a story, with a "View post" link back. False hides the circle,
+    /// and the story viewer's in-app opening of post links with it. See `PostToStory`.
+    static let postToStory = true
     /// Unfinished: the admin panel can only switch it OFF (RemoteFeatures, next open).
     /// ON for testing — owner 2026-10-18: "turn on all group doors, will turn off later". Off again
     /// from the panel (config/features groups=false, next open) or by flipping this back.

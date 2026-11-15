@@ -177,6 +177,9 @@ struct Story: Identifiable, Hashable, Codable {
     var groupId: String? = nil
     var groupName: String? = nil
     var groupPhoto: String? = nil
+    /// A story made from a channel post ("Repost to Story", owner 2026-11-15): the post it shows.
+    /// See `StoryPostLink`. Optional so the row cache from older builds decodes.
+    var post: StoryPostLink.Ref? = nil
     /// The ring this story sits in for somebody else: the group's for a group story, else the author's.
     var ringKey: String {
         guard let g = groupId, !g.isEmpty else { return authorUid }
@@ -2173,6 +2176,8 @@ final class StoriesService {
             ]
             // A repost carries where it came from; an ordinary post carries no such key at all.
             if let repostOf { payload["repostOf"] = repostOf.asData }
+            // A channel post's story names the post (`StoryPostLink`); every other story has no key.
+            if StoryPostLink.enabled, let post = StoryPostLink.ref(in: stickers) { payload["post"] = post.asData }
             payload.merge(await Self.groupStoryFields(tag)) { _, new in new }
             try await docRef.setData(payload)
             StoryPrefs.rememberAudienceName(storyId: storyId, tag: tag)
@@ -2573,6 +2578,8 @@ final class StoriesService {
         ]
         // A video repost carries its credit exactly as a photo repost does (owner 2026-10-11).
         if let repostOf { payload["repostOf"] = repostOf.asData }
+        // A channel post's story names the post, as the photo path does (`StoryPostLink`).
+        if StoryPostLink.enabled, let post = StoryPostLink.ref(in: stickers) { payload["post"] = post.asData }
         payload.merge(await Self.groupStoryFields(tag)) { _, new in new }
         try await docRef.setData(payload)
         StoryPrefs.rememberAudienceName(storyId: storyId, tag: tag)
@@ -3556,7 +3563,8 @@ final class StoriesRepository {
                      recipientTokens: author == me ? data["recipientUids"] as? [String] : nil,
                      groupId: (data["groupId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                      groupName: data["groupName"] as? String,
-                     groupPhoto: data["groupPhoto"] as? String)
+                     groupPhoto: data["groupPhoto"] as? String,
+                     post: StoryPostLink.from(data["post"]))
     }
 
     // Optimistically advance my LOCAL per-author watermark to the story just shown, so the
