@@ -222,7 +222,11 @@ struct VideoApprovalView: View {
     @State private var trimEnd: Double = 0
     @State private var thumbnails: [UIImage] = []
     @State private var scrubTime: Double? = nil   // non-nil while dragging a handle → seek preview
-    @State private var playhead: Double = 0        // live playback position (seconds) → scrubber line
+    /// Live playback position (seconds) → scrubber line. Written at 20 Hz while playing, so it is a
+    /// class held in `@State` (NOT `@StateObject`, which would subscribe this whole screen): only
+    /// `ApprovalTrimHost` observes it, so the caption field and glass no longer redraw on every tick.
+    /// The story editor's `TrimPlayheadBox`, same reason.
+    @State private var playhead = TrimPlayheadBox()
     @State private var draggingPlayhead = false
     @State private var exporting = false
     @State private var sent = false   // see send()
@@ -255,7 +259,7 @@ struct VideoApprovalView: View {
             Group {
                 let base = TrimmingPlayerView(url: activeURL, playing: $playing, start: trimStart, end: max(trimStart + 0.1, trimEnd),
                                               scrubTime: scrubTime,
-                                              onTime: { t in if scrubTime == nil { playhead = t } })
+                                              onTime: { t in if scrubTime == nil { playhead.seconds = t } })
                     .id(activeClipId)   // switching clips rebuilds the player (the UIView holds its url)
                     // Opened out of a tile: the still that flew in waits UNDER the player, fitted the
                     // same way, so the hand-over never shows black while the first frame decodes.
@@ -535,7 +539,7 @@ struct VideoApprovalView: View {
             duration = 0; trimStart = 0; trimEnd = 0
             videoSize = .zero; thumbnails = []
         }
-        playhead = trimStart
+        playhead.seconds = trimStart
         // duration == 0 → the .task(id:) reload fetches this clip's metadata + filmstrip.
     }
 
@@ -617,11 +621,10 @@ struct VideoApprovalView: View {
     // THE shared trimmer (VideoTrimStrip) — one implementation for the single editor AND the multi
     // pager, so every trim fix lands everywhere at once.
     private var trimStrip: some View {
-        VideoTrimStrip(duration: duration, thumbnails: thumbnails,
-                       trimStart: $trimStart, trimEnd: $trimEnd,
-                       playhead: $playhead, scrubTime: $scrubTime,
-                       playing: $playing, draggingPlayhead: $draggingPlayhead,
-                       stripHeight: stripHeight, handleW: handleW, minDuration: minDuration)
+        ApprovalTrimHost(playhead: playhead, duration: duration, thumbnails: thumbnails,
+                         trimStart: $trimStart, trimEnd: $trimEnd, scrubTime: $scrubTime,
+                         playing: $playing, draggingPlayhead: $draggingPlayhead,
+                         stripHeight: stripHeight, handleW: handleW, minDuration: minDuration)
             .padding(.leading, Self.barLeading)   // the caption row's extent (photo editor sizes)
             .padding(.trailing, Self.barTrailing)
     }
@@ -743,6 +746,30 @@ struct VideoApprovalView: View {
                                         end: CMTime(seconds: end, preferredTimescale: 600))
         do { try await session.export(to: out, as: .mp4) } catch { return nil }
         return out
+    }
+}
+
+/// The only view on this screen that observes the 20 Hz playhead (see `VideoApprovalView.playhead`).
+/// The shared `VideoTrimStrip` takes a plain binding, so the box is unwrapped here, one level above.
+private struct ApprovalTrimHost: View {
+    @ObservedObject var playhead: TrimPlayheadBox
+    let duration: Double
+    let thumbnails: [UIImage]
+    @Binding var trimStart: Double
+    @Binding var trimEnd: Double
+    @Binding var scrubTime: Double?
+    @Binding var playing: Bool
+    @Binding var draggingPlayhead: Bool
+    let stripHeight: CGFloat
+    let handleW: CGFloat
+    let minDuration: Double
+
+    var body: some View {
+        VideoTrimStrip(duration: duration, thumbnails: thumbnails,
+                       trimStart: $trimStart, trimEnd: $trimEnd,
+                       playhead: $playhead.seconds, scrubTime: $scrubTime,
+                       playing: $playing, draggingPlayhead: $draggingPlayhead,
+                       stripHeight: stripHeight, handleW: handleW, minDuration: minDuration)
     }
 }
 
