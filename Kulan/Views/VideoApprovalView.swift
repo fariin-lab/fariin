@@ -342,11 +342,20 @@ struct VideoApprovalView: View {
                     .animation(.easeInOut(duration: 0.15)) { $0.opacity(chromeOpacity) }
             }
             // Play tapped before the file was playable: it starts the moment the player exists.
+            // Both spinners centred on the VIDEO, as the play button (it sits `topChromeH` down).
             if playing && !clipReady {
-                ProgressView().tint(.white).scaleEffect(1.3).allowsHitTesting(false)
+                ProgressView().tint(.white).scaleEffect(1.3)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, Self.topChromeH)
+                    .allowsHitTesting(false)
             }
             if exporting {
-                ZStack { Color.black.opacity(0.4).ignoresSafeArea(); ProgressView().tint(.white).scaleEffect(1.3) }
+                ZStack {
+                    Color.black.opacity(0.4).ignoresSafeArea()
+                    ProgressView().tint(.white).scaleEffect(1.3)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.top, Self.topChromeH)
+                }
             }
         }
         // Top bar FLOATS over the video (X · HD) instead of sitting on a black band above it — the
