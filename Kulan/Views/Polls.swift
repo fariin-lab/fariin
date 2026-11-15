@@ -400,6 +400,12 @@ struct PollComposerSheet: View {
     /// upload starts the moment its picture is attached, so by Send it is usually finished and Send
     /// only waits for whatever is still on the way. Replacing or removing a picture cancels its upload.
     @State private var preUploads: [UUID: Task<PollImage, Error>] = [:]
+    /// Dragging by the ≡ handle (2026-11-15): each row's frame on screen, the option being dragged,
+    /// and the row centres taken when the drag began (fixed slots, so a row that has just moved
+    /// cannot bounce straight back while the List is still re-measuring).
+    @State private var rowFrames: [UUID: CGRect] = [:]
+    @State private var draggingOpt: UUID?
+    @State private var dragSlots: [CGFloat] = []
 
     enum EndChoice: Hashable, CaseIterable {
         case never, hour, day, week
@@ -430,17 +436,22 @@ struct PollComposerSheet: View {
                     TextField("Ask a question", text: $question, axis: .vertical).lineLimit(1...3)
                 }
                 Section {
-                    // Always in edit mode (below): the system's red minus on the left deletes, the
-                    // three-line handle on the right drags. The text fields stay editable.
+                    // ⛔ NO EDIT MODE (owner 2026-11-15: on device the constant edit mode showed
+                    // neither the red minus nor the handle, so options could not be moved or
+                    // deleted). The reference app's way instead: every filled row ends in its own
+                    // ≡ handle that drags the row (our own gesture, below), a long press on the row
+                    // also drags it (the List's own onMove), and a swipe left deletes it while more
+                    // than two options are filled. The empty row that grows the list stays last.
                     ForEach(Array(options.enumerated()), id: \.element.id) { i, o in
                         optionRow(i, o.id)
-                            .deleteDisabled(options.count <= 2 || o.text.isEmpty)
                             .moveDisabled(o.text.isEmpty)
-                    }
-                    .onDelete { set in
-                        let ids = set.map { options[$0].id }
-                        options.removeAll { ids.contains($0.id) }
-                        tidyOptions()
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                if !o.text.isEmpty && filledCount > 2 {
+                                    Button(role: .destructive) { removeOption(o.id) } label: {
+                                        Label("Delete", systemImage: "trash")
+                                    }
+                                }
+                            }
                     }
                     .onMove { from, to in
                         options.move(fromOffsets: from, toOffset: to)
@@ -471,7 +482,6 @@ struct PollComposerSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .environment(\.editMode, .constant(.active))
             .photosPicker(isPresented: $showPicker, selection: $pickedItem, matching: .images)
             .onChange(of: pickedItem) { _, item in
                 guard let item, let id = pickingFor else { return }
@@ -569,7 +579,77 @@ struct PollComposerSheet: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Add a photo to this option")
             }
+            // The ≡ handle at the row's right end (2026-11-15). Filled rows only: the empty row
+            // that grows the list stays last.
+            if !(options.first { $0.id == id }?.text.isEmpty ?? true) {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(draggingOpt == id ? Color.accentColor : Color.secondary)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .onChanged { v in dragHandle(id, toY: v.location.y) }
+                            .onEnded { _ in endDrag() }
+                    )
+                    .accessibilityLabel("Reorder")
+            }
         }
+        .scaleEffect(draggingOpt == id ? 1.03 : 1)
+        .animation(.easeOut(duration: 0.15), value: draggingOpt == id)
+        .background(
+            GeometryReader { g in
+                Color.clear
+                    .onAppear { rowFrames[id] = g.frame(in: .global) }
+                    .onChange(of: g.frame(in: .global)) { _, f in rowFrames[id] = f }
+            }
+        )
+    }
+
+    /// How many options have words in them.
+    private var filledCount: Int { options.filter { !$0.text.isEmpty }.count }
+
+    /// Swipe-left Delete (2026-11-15). Only offered while more than two options are filled.
+    private func removeOption(_ id: UUID) {
+        if focusedOpt == id { focusedOpt = nil }
+        preUploads.removeValue(forKey: id)?.cancel()
+        rowFrames[id] = nil
+        withAnimation { options.removeAll { $0.id == id } }
+        tidyOptions()
+    }
+
+    /// The handle's drag: the finger's height on screen picks the nearest filled slot, and the
+    /// option moves there with the other rows sliding, one light tap of haptics per step.
+    private func dragHandle(_ id: UUID, toY y: CGFloat) {
+        if draggingOpt != id {
+            // A row cleared in the middle sinks below the filled ones first, as onMove does, so
+            // the filled rows are exactly the first `filledCount` slots.
+            let filled = options.filter { !$0.text.isEmpty }
+            let empty = options.filter { $0.text.isEmpty }
+            if filled.map(\.id) + empty.map(\.id) != options.map(\.id) { options = filled + empty }
+            dragSlots = options.prefix(filled.count).map { rowFrames[$0.id]?.midY ?? .nan }
+            // Without every slot measured there is nothing safe to aim at.
+            if dragSlots.contains(where: { $0.isNaN }) { dragSlots = [] }
+            draggingOpt = id
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        guard !dragSlots.isEmpty, let from = options.firstIndex(where: { $0.id == id }),
+              from < dragSlots.count else { return }
+        var target = from
+        var best = CGFloat.greatestFiniteMagnitude
+        for (k, c) in dragSlots.enumerated() where abs(c - y) < best {
+            best = abs(c - y); target = k
+        }
+        guard target != from else { return }
+        withAnimation(.snappy(duration: 0.22)) {
+            options.move(fromOffsets: IndexSet(integer: from), toOffset: target > from ? target + 1 : target)
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func endDrag() {
+        draggingOpt = nil
+        dragSlots = []
     }
 
     private func pick(for id: UUID) {
