@@ -287,6 +287,7 @@ struct VideoApprovalView: View {
                 if !clipReady {
                     posterStandIn   // the file cannot be played yet (see `pendingLoad`)
                 } else if isTallVideo {
+                    // TODO: videoSize arrives after the player is built, so a tall clip flips branch and the player (AVPlayer) is made twice on open; needs one identity for both layouts.
                     // LONG PORTRAIT (9:16+, user spec): the view takes the video's own fitted rect and the
                     // ROUNDED CORNERS hug the video itself — standard ratios keep the untouched chain.
                     base.aspectRatio(videoSize.width / videoSize.height, contentMode: .fit)
