@@ -3486,7 +3486,7 @@ enum ChatService {
     ///
     /// true = the message is written. false = nothing is left behind and the caller forwards the old
     /// way: a file that is gone from the server (swept, expired), a refusal from the callable, a key
-    /// that cannot be re-wrapped (a plain group's file into an encrypted chat), a sealed file into a
+    /// that cannot be re-wrapped, a plain group's file the server did not seal (`seal`), a sealed file into a
     /// plain group whose key this phone cannot open or that the server did not open, an R2 address, a message still being sent, or any error at all. When the copy
     /// succeeded but the message write failed, the copy is removed (`undo`) before falling back.
     private static func instantForward(_ m: Message, from sourceCid: String, to targetCid: String,
@@ -3550,11 +3550,23 @@ enum ChatService {
             // own uploads and every reader opens it unchanged.
             var newMeta: [String: EncMeta] = [:]
             var clearKeys: [String: [String: String]] = [:]
+            // A clear part (a plain group's file) going into a 1:1 or a sealed group: this phone makes
+            // a fresh key, wraps it for the target, and the server seals the copy with it (forwardMedia
+            // `seal`, owner 2026-11-15). Posters and preview tiles are parts like any other: same rule.
+            var sealKeys: [String: [String: String]] = [:]
             for p in parts {
                 if targetPlain, !p.meta.isPlain {
                     guard let fk = await Crypto.shared.fileKeyForClearCopy(p.meta, fromCid: sourceCid) else { return false }
                     clearKeys[p.path] = ["n": fk.n, "k": fk.k]
                     newMeta[p.path] = .plain
+                    continue
+                }
+                if !targetPlain, p.meta.isPlain {
+                    guard let sk = try await Crypto.shared.sealKeyForClearSource(p.meta, fromCid: sourceCid, toCid: targetCid,
+                                                                                 members: members, targetPlain: targetPlain)
+                    else { return false }
+                    sealKeys[p.path] = ["n": sk.n, "k": sk.k]
+                    newMeta[p.path] = sk.meta
                     continue
                 }
                 guard let nm = try await Crypto.shared.rewrapFileKey(p.meta, fromCid: sourceCid, toCid: targetCid,
@@ -3571,7 +3583,7 @@ enum ChatService {
             }
             let callable = Functions.functions(region: "me-central1").httpsCallable("forwardMedia")
             // An opened copy reads, opens and writes the bytes on the server (up to 100 MB): more time.
-            callable.timeoutInterval = clearKeys.isEmpty ? 20 : 180
+            callable.timeoutInterval = clearKeys.isEmpty && sealKeys.isEmpty ? 20 : 180
             // Marked before the call: an answer lost on the way back may still have copied.
             copied = true
             var payload: [String: Any] = [
@@ -3579,16 +3591,26 @@ enum ChatService {
                 "objects": parts.map(\.path),
             ]
             if !clearKeys.isEmpty { payload["keys"] = clearKeys }
+            if !sealKeys.isEmpty { payload["seal"] = sealKeys }
             let res = try await callable.call(payload)
             clearKeys.removeAll()
+            sealKeys.removeAll()
+            payload.removeAll()
             guard let d = res.data as? [String: Any], d["ok"] as? Bool == true,
                   let objs = d["objects"] as? [[String: Any]] else { throw ForwardError.sourceUnavailable }
             var newURL: [String: String] = [:]
             var opened: Set<String> = []
+            var sealedByServer: Set<String> = []
             for o in objs {
                 if let s = o["src"] as? String, let u = o["url"] as? String { newURL[s] = u }
                 if let s = o["src"] as? String, o["opened"] as? Bool == true { opened.insert(s) }
+                if let s = o["src"] as? String, o["sealed"] as? Bool == true { sealedByServer.insert(s) }
             }
+            // ⛔ A server that ignored `seal` (an older one) copied the CLEAR bytes. A message whose key
+            // says sealed over a clear object would be unreadable, and in a 1:1 a clear file is never
+            // shown: fall back, the copy is undone below.
+            guard parts.allSatisfy({ !$0.meta.isPlain || newMeta[$0.path]?.isPlain == true || sealedByServer.contains($0.path) })
+            else { throw ForwardError.sourceUnavailable }
             // A server that ignored the keys copied the sealed bytes: `.plain` over them would be
             // unreadable for everyone, so that is a fall back (the copy is undone below).
             guard parts.allSatisfy({ newMeta[$0.path]?.isPlain != true || $0.meta.isPlain || opened.contains($0.path) })

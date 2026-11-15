@@ -1119,11 +1119,20 @@ final class Crypto {
         let targetIsGroup = Self.isGroupCid(toCid)
         if meta.isPlain { return (targetIsGroup && targetPlain && Self.isGroupCid(fromCid)) ? .plain : nil }
         if targetIsGroup && targetPlain { return nil }
-        guard meta.v == 1, let fileKey = await openFileKey(meta, cid: fromCid), fileKey.count == 32 else { return nil }
+        guard meta.v == 1, var fileKey = await openFileKey(meta, cid: fromCid), fileKey.count == 32 else { return nil }
+        defer { sodium.utils.zero(&fileKey) }
+        return try await wrapFileKey(fileKey, nonce: meta.n, toCid: toCid, members: members)
+    }
+
+    /// `fileKey` wrapped for the people of `toCid` exactly the way the two send functions wrap it
+    /// (1:1: `k`/`kn` for the other person, as `encryptBytes`; group: `w` + `a`, as
+    /// `encryptBytesForGroup`), with data nonce `nonce`. nil = keys not ready or no members listed.
+    private func wrapFileKey(_ fileKey: Bytes, nonce: String, toCid: String,
+                             members: [String]?) async throws -> EncMeta? {
         try await ensureReady()
         guard let sk = mySecretKey, let me = currentUid() else { return nil }
 
-        if targetIsGroup {
+        if Self.isGroupCid(toCid) {
             guard let members, !members.isEmpty else { return nil }
             var wraps: [String: String] = [:]
             let keys = try await groupKeys(members)
@@ -1137,15 +1146,36 @@ final class Crypto {
             guard wraps.keys.contains(where: { $0 != me }) else {
                 throw MissingRecipientKeyError(uid: members.first { $0 != me } ?? "")
             }
-            return EncMeta(v: 1, n: meta.n, k: "", kn: "", w: wraps, a: me)
+            return EncMeta(v: 1, n: nonce, k: "", kn: "", w: wraps, a: me)
         }
         let other = otherUid(toCid)
         guard let otherPub = await keyForSending(other) else { throw MissingRecipientKeyError(uid: other) }
         guard let wrapped: (authenticatedCipherText: Bytes, nonce: Box.Nonce) =
                 sodium.box.seal(message: fileKey, recipientPublicKey: otherPub, senderSecretKey: sk) else { return nil }
-        return EncMeta(v: 1, n: meta.n,
+        return EncMeta(v: 1, n: nonce,
                        k: Data(wrapped.authenticatedCipherText).base64EncodedString(),
                        kn: Data(wrapped.nonce).base64EncodedString())
+    }
+
+    /// A CLEAR FILE FORWARDED INTO A SEALED CHAT, SEALED BY THE SERVER (owner 2026-11-15). A plain
+    /// group's file is stored as it is; a 1:1 or a sealed group must get it sealed. Instead of this
+    /// phone downloading, sealing and uploading the whole file, it makes the seal here: a fresh random
+    /// file key and data nonce (as `encryptBytes` does), the key wrapped for the target as the send
+    /// functions wrap it, and hands (n, k) to `forwardMedia` (`seal`), which seals that one object with
+    /// secretbox in the same format `encryptBytes` writes. The server already reads a plain group's
+    /// files; the key opens this one copy only.
+    ///
+    /// nil = not a clear source, or a target that takes clear files (the caller keeps the old rules),
+    /// or keys not ready. Throws `MissingRecipientKeyError` as the send functions do.
+    func sealKeyForClearSource(_ meta: EncMeta, fromCid: String, toCid: String, members: [String]?,
+                               targetPlain: Bool) async throws -> (meta: EncMeta, n: String, k: String)? {
+        guard meta.isPlain, Self.isGroupCid(fromCid), !(Self.isGroupCid(toCid) && targetPlain) else { return nil }
+        guard var fileKey = sodium.randomBytes.buf(length: 32), fileKey.count == 32 else { return nil }
+        defer { sodium.utils.zero(&fileKey) }
+        guard let nonce = sodium.randomBytes.buf(length: 24), nonce.count == 24 else { return nil }
+        let n = Data(nonce).base64EncodedString()
+        guard let wrapped = try await wrapFileKey(fileKey, nonce: n, toCid: toCid, members: members) else { return nil }
+        return (wrapped, n, Data(fileKey).base64EncodedString())
     }
 
     /// A sealed file forwarded into a PLAIN group (owner 2026-11-14): the data nonce and the opened
