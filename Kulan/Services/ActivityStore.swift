@@ -59,6 +59,14 @@ struct ActivityItem: Identifiable, Equatable {
     /// The comment the tap should land on: their reply, or mine for a reaction.
     var target: Ref { kind == .reply || kind == .comment || kind == .mention ? newRef : mine }
 
+    /// Owner 2026-11-15: a quoted poll showed "fariin-poll:eyJ..." in Activity. The server copies
+    /// the post's raw text (maybe cut short), so a feature marker becomes words here, once.
+    static func readable(_ s: String) -> String {
+        guard s.range(of: Message.featureMarkerPattern, options: .regularExpression) != nil else { return s }
+        if let poll = PollCard.parse(s) { return "Poll: \(poll.question)" }
+        return s.hasPrefix("fariin-poll:") ? "Poll" : "Post"
+    }
+
     init?(id: String, data d: [String: Any]) {
         guard let k = Kind(rawValue: d["kind"] as? String ?? "") else { return nil }
         self.id = id
@@ -69,10 +77,10 @@ struct ActivityItem: Identifiable, Equatable {
         chTitle = d["chTitle"] as? String ?? ""
         chPhoto = d["chPhoto"] as? String ?? ""
         mid = d["mid"] as? String ?? ""
-        post = d["post"] as? String ?? ""
+        post = Self.readable(d["post"] as? String ?? "")
         let m = d["mine"] as? [String: Any] ?? [:]
         mine = Ref(rid: m["rid"] as? String ?? "", aid: m["aid"] as? String ?? "")
-        mineText = m["t"] as? String ?? ""
+        mineText = Self.readable(m["t"] as? String ?? "")
         let f = d["from"] as? [String: Any] ?? [:]
         fromUid = f["u"] as? String ?? ""
         fromName = f["n"] as? String ?? ""
@@ -82,7 +90,7 @@ struct ActivityItem: Identifiable, Equatable {
             from2Name = f2["n"] as? String ?? ""
             from2Photo = f2["p"] as? String ?? ""
         }
-        text = d["text"] as? String ?? ""
+        text = Self.readable(d["text"] as? String ?? "")
         let n = d["new"] as? [String: Any] ?? [:]
         newRef = Ref(rid: n["rid"] as? String ?? "", aid: n["aid"] as? String ?? "")
         emoji = d["emoji"] as? String ?? ""
