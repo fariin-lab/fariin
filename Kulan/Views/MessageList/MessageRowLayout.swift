@@ -3672,8 +3672,15 @@ enum MessageRowLayout {
         let capsule = CGRect(x: rect.maxX - 7 - (ink + hPad * 2),
                              y: rect.maxY - 7 - (lineH + vPad * 2),
                              width: ink + hPad * 2, height: lineH + vPad * 2)
+        // Owner 2026-11-15 (zoomed pill): the time sat ~1pt low. Centring the LINE box puts the
+        // descender room under the digits; the footer has no descenders ("1:32 PM", the eye), so
+        // the digits' middle (cap height / 2 above the baseline) goes on the pill's middle.
+        let f = BubbleMetrics.metaFont
+        let scale = UIScreen.main.scale
+        let baseline = capsule.midY + f.capHeight / 2
+        let top = ((baseline - f.ascender) * scale).rounded() / scale
         let text = CGRect(x: capsule.minX + hPad - lead,
-                          y: capsule.midY - lineH / 2,
+                          y: top,
                           width: size.width, height: lineH)
         return (capsule, text)
     }
