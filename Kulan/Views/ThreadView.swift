@@ -3046,8 +3046,14 @@ struct ThreadView: View {
         let notes = text.isEmpty ? [] : Self.splitForBubbles(text)
         mentionMap = [:]
         input = ""
+        // The composer's link card and reply card go with the Send, as a normal send clears them
+        // (`send()`); before, they stayed up over an empty field after the forward went.
+        linkDetectTask?.cancel()
+        linkDraft = nil
+        linkLoadingUrl = nil
+        suppressedLinkUrl = nil
         typingSent = false
-        withAnimation(.easeInOut(duration: 0.2)) { stagedForward = nil }
+        withAnimation(.easeInOut(duration: 0.2)) { stagedForward = nil; replyingTo = nil }
         ForwardRun.start(messages: f.messages, sourceCid: f.sourceCid, targets: [cid], notes: notes,
                          isShare: f.isShare,
                          onFailed: { showJumpToast("Couldn't forward some messages. Check your connection and try again.") })
