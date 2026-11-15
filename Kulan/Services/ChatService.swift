@@ -2102,6 +2102,7 @@ enum ChatService {
 
     static func sendImage(cid: String, data rawData: Data, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, viewOnce: Bool = false, caption: String = "", forwarded: Bool = false,
                           quality: PhotoQuality = .default, prepared: Bool = false, quote: String? = nil) async throws {
+        let upTok = UploadActivity.begin(cid, .photo); defer { UploadActivity.end(cid, upTok) }   // "sending a photo…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload — order is when send was tapped
         let tap = Date(), trace = UploadTrace()             // PHOTO# timings, 2026-10-17
         let data = prepared ? rawData : sendJPEG(rawData, quality: quality)
@@ -2255,6 +2256,7 @@ enum ChatService {
     /// E2EE'd + uploaded separately; a single message doc carries the array of {imageUrl, enc, w, h}.
     static func sendAlbum(cid: String, images: [Data], caption: String, clientId: String? = nil, group: [String]? = nil,
                           quality: PhotoQuality = .default, quote: String? = nil) async throws {
+        let upTok = UploadActivity.begin(cid, .photo); defer { UploadActivity.end(cid, upTok) }   // "sending a photo…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the uploads
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
@@ -2442,6 +2444,8 @@ enum ChatService {
     static func sendMixedAlbum(cid: String, items: [AlbumSendItem], caption: String,
                                clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
                                quality: PhotoQuality = .default, quote: String? = nil) async throws {
+        let upKind: UploadActivity.Kind = items.contains { if case .video = $0 { return true }; return false } ? .video : .photo
+        let upTok = UploadActivity.begin(cid, upKind); defer { UploadActivity.end(cid, upTok) }   // "sending a video/photo…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the uploads
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
@@ -2903,6 +2907,7 @@ enum ChatService {
     static func sendVideo(cid: String, video: Data, thumbnail: Data, duration: Double,
                           width: Double, height: Double, caption: String = "", clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
                           quote: String? = nil) async throws {
+        let upTok = UploadActivity.begin(cid, .video); defer { UploadActivity.end(cid, upTok) }   // "sending a video…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
@@ -3033,6 +3038,7 @@ enum ChatService {
     /// Encrypt + send a document/file. Contents are E2EE (same pipeline as photos); the file
     /// NAME is metadata stored in the clear (like image dimensions) so the bubble can label it.
     static func sendFile(cid: String, data rawData: Data, fileName: String, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false) async throws {
+        let upTok = UploadActivity.begin(cid, .file); defer { UploadActivity.end(cid, upTok) }   // "sending a file…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
@@ -4733,6 +4739,28 @@ enum ChatService {
             .setData(["typing": [uid: v]], merge: true)
     }
 
+    /// The words after "sending": one kind = "a photo" / "a video" / "a file", mixed kinds = "files".
+    static func sendingWhat(_ kinds: Set<String>) -> String {
+        guard kinds.count == 1, let k = kinds.first else { return "files" }
+        return "a \(k)"
+    }
+
+    /// "sending a photo…" (owner 2026-11-14, shared contract with Android): the same typing field,
+    /// "photo-<s>" / "video-<s>" / "file-<s>" while an upload runs, false when the last one ends.
+    /// Only `UploadActivity` calls this, one write at a time. Never in a channel; an "off" always goes.
+    static func writeSending(_ cid: String, _ kind: UploadActivity.Kind?) async {
+        guard !uid.isEmpty, !cid.isEmpty, !cid.contains("/") else { return }   // see setTyping (crash 1114)
+        if let kind {
+            guard pref("typingIndicators"), followedChannelPosts(cid) == nil else { return }
+            if ConversationsRepository.shared.conversations.first(where: { $0.id == cid })?.isChannel == true { return }
+            try? await db.collection("conversations").document(cid)
+                .setData(["typing": [uid: "\(kind.word)-\(Int(Date().timeIntervalSince1970))"]], merge: true)
+        } else {
+            try? await db.collection("conversations").document(cid)
+                .setData(["typing": [uid: false]], merge: true)
+        }
+    }
+
     /// My unread count for this conversation — read once on open (before reset) to
     /// anchor the "Unread Messages" divider.
     static func myUnread(_ cid: String) async -> Int {
@@ -5437,5 +5465,66 @@ extension Storage {
         guard scheme == "https", u.host?.lowercased() == "firebasestorage.googleapis.com",
               u.path.hasPrefix("/v0/b/"), u.path.contains("/o/") else { return nil }
         return reference(forURL: url)
+    }
+}
+
+/// Which of my uploads are running in which chat, for "sending a photo…" (owner 2026-11-14).
+/// `begin` when an upload starts, `end` (in a defer) when it finishes, fails or is cancelled.
+/// The flag goes on at the first, is refreshed every 10 s (receivers drop it after 15 s), and goes
+/// off with the last. Video wins over photo, photo over file. The writes are CHAINED, each waits
+/// for the one before, so an "on" that was slow can never land after the "off" and stick.
+final class UploadActivity: @unchecked Sendable {
+    enum Kind: Int {
+        case file = 0, photo = 1, video = 2
+        var word: String { self == .video ? "video" : self == .photo ? "photo" : "file" }
+    }
+    private static let shared = UploadActivity()
+    private let lock = NSLock()
+    private var live: [String: [UUID: Kind]] = [:]
+    private var refresh: [String: Task<Void, Never>] = [:]
+    private var tail: Task<Void, Never>?
+
+    static func begin(_ cid: String, _ kind: Kind) -> UUID { shared.start(cid, kind) }
+    static func end(_ cid: String, _ token: UUID) { shared.stop(cid, token) }
+
+    private func top(_ cid: String) -> Kind? { live[cid]?.values.max { $0.rawValue < $1.rawValue } }
+
+    private func start(_ cid: String, _ kind: Kind) -> UUID {
+        let id = UUID()
+        lock.lock(); defer { lock.unlock() }
+        let before = top(cid)
+        live[cid, default: [:]][id] = kind
+        if let now = top(cid), now != before { write(cid, now) }
+        if refresh[cid] == nil {
+            refresh[cid] = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 10_000_000_000)
+                    guard !Task.isCancelled, let self else { return }
+                    self.lock.lock()
+                    if let k = self.top(cid) { self.write(cid, k) }
+                    self.lock.unlock()
+                }
+            }
+        }
+        return id
+    }
+
+    private func stop(_ cid: String, _ token: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        let before = top(cid)
+        guard live[cid]?.removeValue(forKey: token) != nil else { return }
+        if live[cid]?.isEmpty ?? true {
+            live[cid] = nil
+            refresh.removeValue(forKey: cid)?.cancel()
+            write(cid, nil)
+        } else if let now = top(cid), now != before {
+            write(cid, now)
+        }
+    }
+
+    /// Called with the lock held: queue one write behind the last.
+    private func write(_ cid: String, _ kind: Kind?) {
+        let prev = tail
+        tail = Task { await prev?.value; await ChatService.writeSending(cid, kind) }
     }
 }

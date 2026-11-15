@@ -427,6 +427,10 @@ final class ThreadRepository {
     var otherTyping = false
     var otherRecording = false       // someone is recording a voice note (string "audio…" in the typing map)
     var recordingNames: [String] = []   // group only: who is recording, for the header's "X is recording…"
+    /// "sending a photo…" (owner 2026-11-14): someone's upload is running; group: who; and what.
+    var otherSending = false
+    var sendingNames: [String] = []
+    var sendingWhat = "a photo"
     var typingNames: [String] = []   // group: who is currently typing
     private var typingExpiry: Timer? // incoming typing self-clears after 15s — a crashed sender's flag can't stick
     var otherOnline = false
@@ -1291,6 +1295,9 @@ final class ThreadRepository {
                     let tv = (d?["typing"] as? [String: Any])?[other]
                     self.otherTyping = tv as? Bool == true || (tv as? String)?.hasPrefix("text") == true
                     self.otherRecording = (tv as? String)?.hasPrefix("audio") == true
+                    let sk = (tv as? String).flatMap { s in ["photo", "video", "file"].first { s.hasPrefix($0 + "-") } }
+                    self.otherSending = sk != nil
+                    if let sk { self.sendingWhat = ChatService.sendingWhat([sk]) }
                     self.armTypingExpiry()
                     if let ts = (d?["lastRead"] as? [String: Any])?[other] as? Timestamp {
                         self.otherLastReadMillis = ts.dateValue().timeIntervalSince1970 * 1000
@@ -1319,6 +1326,13 @@ final class ThreadRepository {
                     }
                     self.otherRecording = !recorders.isEmpty
                     self.recordingNames = recorders.map { names[$0] ?? "Someone" }
+                    let sendKind: (String) -> String? = { u in
+                        (typingMap[u] as? String).flatMap { s in ["photo", "video", "file"].first { s.hasPrefix($0 + "-") } }
+                    }
+                    let senders = others.filter { !blocks.contains($0) && sendKind($0) != nil }
+                    self.otherSending = !senders.isEmpty
+                    self.sendingNames = senders.map { names[$0] ?? "Someone" }
+                    self.sendingWhat = ChatService.sendingWhat(Set(senders.compactMap(sendKind)))
                     self.typingNames = typers.map { names[$0] ?? "Someone" }
                     self.armTypingExpiry()
                     if !others.isEmpty {
@@ -2003,12 +2017,13 @@ final class ThreadRepository {
     // until some other doc change. Re-armed on every snapshot where typing is (still) true.
     private func armTypingExpiry() {
         typingExpiry?.invalidate(); typingExpiry = nil
-        guard otherTyping || otherRecording else { return }
+        guard otherTyping || otherRecording || otherSending else { return }
         // Recording outlives 15s routinely — the sender refreshes the flag every 10s (each refresh
         // changes the value, so a snapshot re-arms this). The expiry only catches crashed senders.
         typingExpiry = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { [weak self] _ in
             self?.otherTyping = false
             self?.otherRecording = false
+            self?.otherSending = false
             self?.typingNames = []
         }
     }

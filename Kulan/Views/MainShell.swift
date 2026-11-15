@@ -4937,6 +4937,20 @@ struct ChatRow: View, Equatable {
         let first = n.split(separator: " ").first.map(String.init) ?? n
         return "\(first) is recording…"
     }
+    // Live "sending a photo…" for the list (owner 2026-11-14), after typing and recording.
+    private var sendingLabel: String? {
+        guard !conv.isBlockedByMe(me) else { return nil }
+        let now = Date().timeIntervalSince1970 * 1000
+        let senders = conv.others(me).filter { conv.sending[$0] != nil && conv.activityFresh($0) && !lastEventHiddenByBlock(author: $0, atMillis: now) }
+        guard !senders.isEmpty else { return nil }
+        let what = ChatService.sendingWhat(Set(senders.compactMap { conv.sending[$0] }))
+        if !conv.isGroup { return "sending \(what)…" }
+        let names = senders.map { u in
+            let n = conv.names[u] ?? "Someone"
+            return n.split(separator: " ").first.map(String.init) ?? n
+        }
+        return names.count == 1 ? "\(names[0]) is sending \(what)…" : "\(names.joined(separator: ", ")) are sending \(what)…"
+    }
     // Live "typing…" for the list — the conv doc already syncs the typing map, so this is free.
     private var typingLabel: String? {
         guard !conv.isBlockedByMe(me) else { return nil }
@@ -5047,6 +5061,8 @@ struct ChatRow: View, Equatable {
             (Text(Image(systemName: "mic.fill")).font(.system(size: 12)) + Text(" \(r)"))
                 .font(.subheadline).foregroundStyle(Theme.accent(dark)).lineLimit(1)
         } else if let t = typingLabel, !activityExpired {
+            Text(t).font(.subheadline).foregroundStyle(Theme.accent(dark)).lineLimit(1)
+        } else if let t = sendingLabel, !activityExpired {
             Text(t).font(.subheadline).foregroundStyle(Theme.accent(dark)).lineLimit(1)
         } else if voiceDraftSecs > 0 {
             // A parked voice recording (his reference screenshots): the same red "Draft:" the text
@@ -5521,7 +5537,7 @@ struct ChatRow: View, Equatable {
         // Restarts on every raw typing-map change (see activityExpired above); no-op for quiet rows.
         .task(id: conv.typingRawKey) {
             activityExpired = false
-            guard conv.typing.values.contains(true) || conv.recording.values.contains(true) else { return }
+            guard conv.typing.values.contains(true) || conv.recording.values.contains(true) || !conv.sending.isEmpty else { return }
             try? await Task.sleep(nanoseconds: 15_000_000_000)
             if !Task.isCancelled { activityExpired = true }
         }

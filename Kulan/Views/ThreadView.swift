@@ -3680,8 +3680,8 @@ struct ThreadView: View {
     /// tint is allowed to mean. Deliberately the same set of tests `presenceSubtitle` uses to decide
     /// whether to say the words, so the colour can never disclose what the words withhold.
     private var showsLiveTyping: Bool {
-        guard typingPref, repo.otherTyping || repo.otherRecording else { return false }
-        if isGroup { return !repo.typingNames.isEmpty || !repo.recordingNames.isEmpty }
+        guard typingPref, repo.otherTyping || repo.otherRecording || repo.otherSending else { return false }
+        if isGroup { return !repo.typingNames.isEmpty || !repo.recordingNames.isEmpty || !repo.sendingNames.isEmpty }
         return !repo.iBlocked
     }
 
@@ -3707,11 +3707,18 @@ struct ThreadView: View {
                 let first = repo.recordingNames.first ?? "Someone"
                 return repo.recordingNames.count == 1 ? "\(first) is recording…" : "\(repo.recordingNames.count) people recording…"
             }
+            // owner 2026-11-14: "Ali is sending a photo…", after typing and recording.
+            if typingPref, repo.otherSending, !repo.sendingNames.isEmpty {
+                let firsts = repo.sendingNames.map { $0.split(separator: " ").first.map(String.init) ?? $0 }
+                return firsts.count == 1 ? "\(firsts[0]) is sending \(repo.sendingWhat)…"
+                    : "\(firsts.joined(separator: ", ")) are sending \(repo.sendingWhat)…"
+            }
             return conversation?.memberCountLabel
         }
         if repo.iBlocked { return nil }   // blocked: don't reveal their typing/online/last-seen
         if typingPref && repo.otherTyping { return "typing…" }   // reciprocal: only if I share typing
         if typingPref && repo.otherRecording { return "recording…" }
+        if typingPref && repo.otherSending { return "sending \(repo.sendingWhat)…" }
         // Reciprocal (my audience isn't "No One") AND their audience allows me (in a chat
         // together we're contacts, so only their "No One" hides it — defense in depth on
         // top of their client not publishing at all).

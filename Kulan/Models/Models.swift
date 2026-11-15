@@ -1455,6 +1455,9 @@ struct Conversation: Identifiable, Equatable, Hashable {
     // Voice-note recording rides the SAME "typing" field, as a string value ("audio-<seconds>")
     // instead of a Bool — old clients' boolMap reads it as not-typing and shows nothing.
     var recording: [String: Bool]
+    /// "sending a photo…" (owner 2026-11-14): who is uploading what, uid -> "photo" / "video" / "file",
+    /// from the same typing field ("photo-<s>" etc.). Fresh-checked with `activityFresh` like the others.
+    var sending: [String: String] = [:]
     // Stable digest of the RAW typing map. Recording's 10s refresh changes the value string without
     // changing the parsed Bools — the chat list's 15s self-clear restarts on THIS, so a live
     // recording never ages out while a crashed sender's stuck flag does.
@@ -1716,6 +1719,10 @@ struct Conversation: Identifiable, Equatable, Hashable {
             .compactMapValues { ($0 as? Bool) == true || ($0 as? String)?.hasPrefix("text") == true ? true : nil }
         self.recording = (data["typing"] as? [String: Any] ?? [:])
             .compactMapValues { ($0 as? String)?.hasPrefix("audio") == true ? true : nil }
+        self.sending = (data["typing"] as? [String: Any] ?? [:]).compactMapValues { v -> String? in
+            guard let s = v as? String else { return nil }
+            return ["photo", "video", "file"].first { s.hasPrefix($0 + "-") }
+        }
         // When each flag was last refreshed ("text-<seconds>" / "audio-<seconds>"); a Bool from an
         // older build has no time (0). See `activityFresh` (owner 2026-10-29, a flag left on by a
         // sign-out showed "typing…" for minutes).
