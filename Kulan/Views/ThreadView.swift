@@ -1105,7 +1105,8 @@ struct ThreadView: View {
                 if let e = editingMessage {
                     let live = repo.items.first(where: { $0.id == e.id })
                     let inWindow = repo.items.first.map { $0.createdAt <= e.createdAt } ?? false
-                    if live?.deleted == true || (live == nil && inWindow) { cancelEdit() }
+                    // Not asked for by the person typing, so the keyboard stays (owner 2026-11-15).
+                    if live?.deleted == true || (live == nil && inWindow) { cancelEdit(keepKeyboard: true) }
                 }
                 let newestBefore = arrivalState.newestCreatedAt
                 let seeded = arrivalState.seeded
@@ -11546,10 +11547,12 @@ struct ThreadView: View {
         }
     }
 
-    private func cancelEdit() {
+    /// `keepKeyboard`: the edit ended without the person asking (the message was deleted or burned
+    /// under it). Only the banner's X is a request to put the keys away; nothing else is.
+    private func cancelEdit(keepKeyboard: Bool = false) {
         withAnimation(.easeInOut(duration: 0.2)) { editingMessage = nil }
         setInputSilently(Drafts.shared.text(cid))   // bring back whatever was drafted before the edit began (no phantom typing)
-        inputFocused = false
+        if !keepKeyboard { inputFocused = false }
     }
 
     // Save the inline edit, then clear the edit state (replaces the old full-screen sheet).
@@ -11610,7 +11613,10 @@ struct ThreadView: View {
         }
         withAnimation(.easeInOut(duration: 0.2)) { editingMessage = nil }
         setInputSilently(Drafts.shared.text(cid))   // the pre-edit draft (if any) was never sent — restore it (no phantom typing)
-        inputFocused = false
+        // ⛔ SAVE LEAVES THE KEYBOARD AS SEND DOES (owner 2026-11-15: "the keyboard closes by
+        // itself" while editing a message or a photo/video caption). This line used to be
+        // `inputFocused = false`, so every Save put the keys away. `send()` never touches the focus:
+        // the keys stay up when they were up, and stay down when they were down.
     }
 
     /// What the reply card says under "Reply to …" — the branches the old SwiftUI row drew.
