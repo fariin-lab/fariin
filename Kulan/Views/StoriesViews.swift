@@ -1879,6 +1879,16 @@ struct StoryViewer: View {
                     onClose()
                     AppRouter.shared.pendingUserHandle = handle
                     return
+                // ⛔ A CHANNEL POST'S LINK OPENS THE POST (owner 2026-11-15, Repost to Story: the
+                // story's "View post" pill). The story closes, then the channel opens at the post,
+                // the same door a post link in a chat uses (`ChannelPostLink.open`).
+                case .post(let name, let cid, let mid) where Flags.postToStory:
+                    onClose()
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 350_000_000)   // the story's close first
+                        _ = await ChannelPostLink.open(ChannelPostLink.Target(name: name, cid: cid, mid: mid), push: true)
+                    }
+                    return
                 default: break
                 }
             }
