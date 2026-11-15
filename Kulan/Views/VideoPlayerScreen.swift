@@ -60,6 +60,8 @@ struct VideoPlayerScreen: View {
     /// phone has been upright once (see `holdPortraitUntilUpright`).
     @State private var portraitHold = false
     @State private var uprightObserver: NSObjectProtocol?
+    /// Close was pressed while sideways: the flight home waits for the screen to be upright.
+    @State private var closeAfterRotation = false
     /// This clip's file on this phone (see `localVideoURL`); nil while it is still arriving.
     @State private var localURL: URL?
     private var isMine: Bool { message.authorId == AuthService.shared.uid }
@@ -200,6 +202,11 @@ struct VideoPlayerScreen: View {
             // Not while an explicit exit holds portrait (`holdPortraitUntilUpright`).
             if !fullScreen, !wasWide, wide, !portraitHold { fullScreen = true; showChrome = false }
             if !wide { releasePortraitHoldIfUpright() }
+            // A close pressed while sideways flies home once the turn upright has finished (the
+            // size flips as the rotation starts; it runs about 0.3-0.4 s).
+            if !wide, closeAfterRotation {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { flyHomeAfterRotation() }
+            }
         }
         // ⛔ THE CONTROLS DO NOT WAIT FOR THE PLAYER (owner 2026-11-15: "the top bar and the bottom
         // controls appear late"). The panel was built only once `player` existed, which is after the
@@ -572,7 +579,20 @@ struct VideoPlayerScreen: View {
     // dismisses plainly, so closing is never blocked).
     private func closeViewer() {
         // Upright first: the flight home lands on a portrait chat.
-        if fullScreen { setFullScreen(false) }
+        if fullScreen { setFullScreen(false) } else if isLandscape { holdPortraitUntilUpright() }
+        guard isLandscape else { closeToken += 1; return }
+        // ⛔ TURN UPRIGHT, THEN FLY. Closed while sideways, the flight home used to start in the same
+        // turn as the rotation to portrait, so the poster flew through a screen that was still
+        // turning, toward a chat laid out for the other orientation. It now waits for the rotation
+        // (see the geometry handler); a rotation that never comes cannot keep the viewer open.
+        guard !closeAfterRotation else { return }
+        closeAfterRotation = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { flyHomeAfterRotation() }
+    }
+
+    private func flyHomeAfterRotation() {
+        guard closeAfterRotation, !lifetime.closed else { return }
+        closeAfterRotation = false
         closeToken += 1
     }
     /// The drag-close's exit: the flying poster IS the animation, so the presentation goes without one.
