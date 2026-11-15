@@ -1447,7 +1447,7 @@ private extension StoryDetailView {
             GeometryReader { geo in
                 ZStack {
                     ForEach(story.taps) { t in
-                        let r = tapRect(t, in: geo.size)
+                        let r = centreOnly(t, tapRect(t, in: geo.size), in: geo.size)
                         Color.clear
                             .frame(width: r.width, height: r.height)
                             .contentShape(Rectangle())
@@ -1488,6 +1488,18 @@ private extension StoryDetailView {
     ///
     /// No aspect (every story posted before the host started sending one) keeps the identity mapping
     /// it was placed with — changing those retroactively would move rectangles that currently work.
+    /// ⛔ A POST CARD ANSWERS ONLY IN THE MIDDLE (owner 2026-11-15, screenshot with both sides
+    /// circled): the card is 84% of the width, so it covered the left and right thirds where a tap
+    /// means "previous / next story". A titled area (the host gives only channel post cards a title,
+    /// "View post") keeps its height but is narrowed to the middle 40% of the screen; taps beside it
+    /// fall through to the story's own navigation. Untitled areas (links, mentions) are unchanged.
+    private func centreOnly(_ t: StoryTapArea, _ r: CGRect, in canvas: CGSize) -> CGRect {
+        guard t.title != nil, canvas.width > 1 else { return r }
+        let band = CGRect(x: canvas.width * 0.3, y: r.minY, width: canvas.width * 0.4, height: r.height)
+        let cut = r.intersection(band)
+        return cut.isNull || cut.width < 24 ? r : cut
+    }
+
     private func tapRect(_ t: StoryTapArea, in canvas: CGSize) -> CGRect {
         var origin = CGPoint.zero
         var media = canvas
