@@ -320,7 +320,11 @@ final class ThreadMessageCache {
         decoder.dateDecodingStrategy = .secondsSince1970
         // Any failure means "no cache", never a crash and never a half-built conversation: a format
         // this build no longer understands is simply a cold open, exactly as before this existed.
-        return try? decoder.decode([Message].self, from: data)
+        guard let msgs = try? decoder.decode([Message].self, from: data) else { return nil }
+        // A cold open paints from here before the live snapshot: the media slots must be known too,
+        // or a forward of a clip already on this phone would start downloading (`MediaOrigin`).
+        for m in msgs { MediaOrigin.note(m) }
+        return msgs
     }
 
     private func persist(_ cid: String, _ messages: [Message]) {

@@ -2217,6 +2217,7 @@ enum ChatService {
         if let replyEnc { imgMsg["replyTo"] = replyEnc }
         if let clientId { imgMsg["clientId"] = clientId }   // reconcile the optimistic bubble
         if viewOnce { imgMsg["viewOnce"] = true }           // view-once photo
+        if let o = forwardOriginNow { imgMsg["origin"] = o }   // owner 2026-11-15
         if forwarded {
             imgMsg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { imgMsg["fwd"] = fwd }
@@ -2715,6 +2716,7 @@ enum ChatService {
         ]
         if let clientId { msg["clientId"] = clientId }   // reconcile the optimistic bubble in place
         if let replyEnc { msg["replyTo"] = replyEnc }    // voice notes can be replies too (Bug 1)
+        if let o = forwardOriginNow { msg["origin"] = o }   // owner 2026-11-15
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
@@ -2818,6 +2820,7 @@ enum ChatService {
             if let sealed, !sealed.isEmpty { msg["thumb"] = sealed }
         }
         if let clientId { msg["clientId"] = clientId }
+        if let o = forwardOriginNow { msg["origin"] = o }   // owner 2026-11-15
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
@@ -3001,6 +3004,7 @@ enum ChatService {
             if let sealed, !sealed.isEmpty { msg["thumb"] = sealed }
         }
         if let clientId { msg["clientId"] = clientId }
+        if let o = forwardOriginNow { msg["origin"] = o }   // owner 2026-11-15
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
@@ -3109,6 +3113,7 @@ enum ChatService {
         if let sealedName { msg["fileNameEnc"] = sealedName }
         for (k, v) in thumbFields { msg[k] = v }
         if let clientId { msg["clientId"] = clientId }
+        if let o = forwardOriginNow { msg["origin"] = o }   // owner 2026-11-15
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
@@ -3240,6 +3245,11 @@ enum ChatService {
     /// each of them growing a parameter. nil outside a forward, and for a forward from a person.
     @TaskLocal static var forwardSourceNow: ForwardSource?
 
+    /// The `origin` of the file a forward in flight carries (owner 2026-11-15, `Message.origin`): set
+    /// for one `forwardMessage` like `forwardSourceNow`, so the single-file send paths write it
+    /// without a new parameter. A plain storage path, only a key for the receiver's media cache.
+    @TaskLocal static var forwardOriginNow: String?
+
     /// The `fwd` field for a forwarded message going into `cid`, nil when there is none. Sealed like
     /// the text: the conversation key in a 1:1, the group seal in an end-to-end group; a plain group
     /// or channel (whose seal hands the text back unchanged) stores the map itself. A seal that fails
@@ -3306,8 +3316,13 @@ enum ChatService {
     static func forwardMessage(_ m: Message, from sourceCid: String, to targetCid: String,
                                clientId: String? = nil, source: ForwardSource? = nil) async throws {
         let src = isForward(m, from: sourceCid, to: targetCid) ? source : nil
+        // The file's first home goes along (owner 2026-11-15, `Message.origin`): the old way below
+        // writes it from here; an album's items are not carried that way.
+        let origin = m.isAlbum ? nil : m.mediaOrigin
         try await $forwardSourceNow.withValue(src) {
-            try await forwardMessageBody(m, from: sourceCid, to: targetCid, clientId: clientId)
+            try await $forwardOriginNow.withValue(origin) {
+                try await forwardMessageBody(m, from: sourceCid, to: targetCid, clientId: clientId)
+            }
         }
     }
 
@@ -3649,6 +3664,7 @@ enum ChatService {
                         row["videoUrl"] = clip.url; row["videoEnc"] = clip.meta.asDict
                         row["duration"] = MediaDuration.clean(it.duration) ?? 0
                     }
+                    if let o = it.mediaOrigin { row["origin"] = o }   // the item's first home (owner 2026-11-15)
                     out.append(row)
                 }
                 msg["type"] = "album"; msg["album"] = out
@@ -3697,6 +3713,9 @@ enum ChatService {
                 convUpdate["lastMessage"] = "📄 File"
             }
             if let clientId { msg["clientId"] = clientId }
+            // The file's first home (owner 2026-11-15, `Message.origin`): a phone that already holds
+            // it under the source message shows this one from that copy, with no download.
+            if !m.isAlbum, let o = m.mediaOrigin { msg["origin"] = o }
             if forwarded {
                 msg["forwarded"] = true
                 if let fwd = await sealedForwardSource(cid: targetCid, members: sealMembers) { msg["fwd"] = fwd }

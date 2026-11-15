@@ -130,10 +130,34 @@ final class DiskImageCache {
     /// view body. A false positive is harmless: the view holds a blank frame instead of a shimmer and
     /// the normal async load fills it exactly as before.
     func isCached(_ url: String) -> Bool {
-        if mem.object(forKey: url as NSString) != nil { return true }
+        if mem.object(forKey: url as NSString) != nil { MediaOrigin.imageCached(url: url); return true }
         let k = key(url)
+        indexLock.lock()
+        let here = index.contains(k)
+        indexLock.unlock()
+        if here { MediaOrigin.imageCached(url: url); return true }
+        // The same picture cached under another message's url (a forward, `MediaOrigin`): the read
+        // paths below clone it into this url's slot, so this counts as cached and nothing downloads.
+        guard let other = MediaOrigin.imageSource(for: url) else { return false }
+        let ok = key(other)
         indexLock.lock(); defer { indexLock.unlock() }
-        return index.contains(k)
+        return index.contains(ok)
+    }
+
+    /// ⛔ CACHE BY FILE, NOT BY MESSAGE (owner 2026-11-15). This url has no file yet but `MediaOrigin`
+    /// knows the same picture under another url: clone that file into this url's slot (APFS clone,
+    /// same folder), as owned when the source is owned (it may be the only copy left, mailman model).
+    /// Runs on the read queue, before a read. Costs one dictionary lookup when there is no alias.
+    private func adoptAliasIfMissing(_ url: String) {
+        guard let other = MediaOrigin.imageSource(for: url) else { return }
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: fileURL(url, owned: true).path),
+              !fm.fileExists(atPath: fileURL(url).path) else { return }
+        let src = existingFileURL(other)
+        guard fm.fileExists(atPath: src.path) else { return }
+        let dest = fileURL(url, owned: Self.isOwned(src))
+        try? fm.copyItem(at: src, to: dest)
+        if fm.fileExists(atPath: dest.path) { indexInsert(key(url)) }
     }
 
     private func seedIndex() {
@@ -284,10 +308,12 @@ final class DiskImageCache {
         if let m = mem.object(forKey: url as NSString) { touchOnHit(url); return m }   // 2026-09-24 fix-all #209
         return await withCheckedContinuation { cont in
             read.async {
+                self.adoptAliasIfMissing(url)
                 let f = self.existingFileURL(url)
                 guard let data = try? Data(contentsOf: f), let raw = UIImage(data: data) else {
                     cont.resume(returning: nil); return
                 }
+                MediaOrigin.imageCached(url: url)
                 // Force the bitmap decode NOW (off-main) — UIImage(data:) is lazy and would
                 // otherwise decode on the main thread at draw time, causing scroll hitches.
                 // Bounded to display size so a huge original never becomes a huge bitmap in memory.
@@ -349,6 +375,7 @@ final class DiskImageCache {
                     cont.resume(returning: .some(full.preparingThumbnail(of: size)))
                     return
                 }
+                self.adoptAliasIfMissing(url)
                 let f = self.existingFileURL(url)
                 guard let src = CGImageSourceCreateWithURL(f as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
                       let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
@@ -393,6 +420,7 @@ final class DiskImageCache {
     func rawData(for url: String) async -> Data? {
         await withCheckedContinuation { cont in
             read.async {
+                self.adoptAliasIfMissing(url)
                 cont.resume(returning: try? Data(contentsOf: self.existingFileURL(url)))
             }
         }
@@ -403,6 +431,7 @@ final class DiskImageCache {
     /// `owned: true` marks this as a chat photo the phone must KEEP (see the .own note above).
     func store(_ image: UIImage, data: Data? = nil, for url: String, owned: Bool = false) {
         mem.setObject(image, forKey: url as NSString, cost: Self.cost(image))
+        MediaOrigin.imageCached(url: url)
         let bytes = data ?? image.jpegData(compressionQuality: 0.85)
         guard let bytes else { return }
         let f = fileURL(url, owned: owned)

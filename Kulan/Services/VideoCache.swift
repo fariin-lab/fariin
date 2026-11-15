@@ -22,7 +22,24 @@ enum VideoCache {
     }
 
     /// The locally-stored decrypted video for this message, if this device has it.
+    ///
+    /// A miss asks `MediaOrigin` whether the same file is here under another message (a forward of a
+    /// clip this phone already holds, owner 2026-11-15); if so it is cloned into this message's slot
+    /// and nothing is downloaded. A hit tells `MediaOrigin` where the file is.
     static func url(for messageId: String) -> URL? {
+        if let have = ownFile(messageId) {
+            MediaOrigin.videoCached(key: messageId, file: have.deletingPathExtension().lastPathComponent)
+            return have
+        }
+        guard let other = MediaOrigin.videoSource(for: messageId), let src = ownFile(other) else { return nil }
+        let dest = fileURL(messageId)
+        // A copy inside one folder: APFS clones it, so no bytes are written.
+        try? FileManager.default.copyItem(at: src, to: dest)
+        return ownFile(messageId)
+    }
+
+    /// The clip on disk under this key (or a one-item album's first tile), without `MediaOrigin`.
+    private static func ownFile(_ messageId: String) -> URL? {
         let u = fileURL(messageId)
         if FileManager.default.fileExists(atPath: u.path) { return u }
         // ⛔ A ONE-ITEM ALBUM'S CLIP — owner, 2026-09-27: a video he had already downloaded showed
@@ -46,7 +63,7 @@ enum VideoCache {
     static func store(_ data: Data, for messageId: String) -> Bool {
         let u = fileURL(messageId)
         try? data.write(to: u, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        return url(for: messageId) != nil
+        return url(for: messageId) != nil   // also records it for `MediaOrigin`
     }
 
     /// Take over a finished plain clip that was streamed into a partial file (`ChatVideoStream`), by
@@ -63,14 +80,16 @@ enum VideoCache {
         do { try fm.moveItem(at: file, to: dest) } catch { return nil }
         try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
                               ofItemAtPath: dest.path)
+        MediaOrigin.videoCached(key: messageId, file: messageId)
         return dest
     }
 
     /// The clip this phone holds for `from`, also kept for `to` (an instant forward, owner
     /// 2026-11-13). A copy inside one folder: APFS clones it, so no bytes are written. Best effort.
     static func copy(from: String, to: String) {
-        guard let have = url(for: from), url(for: to) == nil else { return }
+        guard let have = url(for: from), ownFile(to) == nil else { return }
         try? FileManager.default.copyItem(at: have, to: fileURL(to))
+        MediaOrigin.videoCached(key: to, file: to)
     }
 
     /// Thrown by a send whose own copy could not be kept on this phone.
@@ -100,6 +119,7 @@ enum VideoCache {
     /// Sign-out/delete: these files are DECRYPTED chat videos — wipe with the account.
     static func removeAll() {
         let fm = FileManager.default
+        MediaOrigin.removeAll()   // its index names these files
         guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
         for f in items { try? fm.removeItem(at: f) }
     }

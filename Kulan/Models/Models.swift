@@ -529,6 +529,11 @@ struct Message: Identifiable, Equatable, Codable {
     /// message, so its author is not told "You deleted this message". Nil = the author did it.
     var deletedBy: String? = nil
     var forwarded: Bool = false             // passed along from another chat (bubble shows the tag)
+    /// ⛔ THE FILE'S FIRST HOME (owner 2026-11-15): the storage path of the original upload of this
+    /// message's file ("chat/<cid>/<mid>.mp4"), plain, written by a forward. Only a key for this
+    /// phone's media cache (`MediaOrigin`), never an address to fetch. nil = this message is the
+    /// original; `mediaOrigin` then uses its own path. Albums carry one per item (`AlbumItem.origin`).
+    var origin: String? = nil
     /// The group or channel it was forwarded from (`fwd`, owner 2026-11-10). nil from a person.
     var forwardSource: ForwardSource? = nil
     /// A quoted channel post (owner 2026-11-06): only the id of the server's snapshot travels in the
@@ -595,6 +600,21 @@ struct Message: Identifiable, Equatable, Codable {
     var isFile: Bool { type == "file" && (fileUrl?.isEmpty == false || localFile) }
     var isGif: Bool { type == "gif" && (imageUrl?.isEmpty == false) }   // public Giphy url (not E2EE)
     var isAlbum: Bool { type == "album" && (!album.isEmpty || !localAlbum.isEmpty) }
+    /// What this message's file is called for the media cache (`MediaOrigin`): `origin`, else the
+    /// storage path of its own main file (the clip of a video). nil for an album (per item) and for
+    /// anything not in our bucket.
+    var mediaOrigin: String? {
+        if let o = MediaOrigin.valid(origin) { return o }
+        let own: String?
+        switch type {
+        case "video": own = videoUrl
+        case "image": own = imageUrl
+        case "audio": own = audioUrl
+        case "file": own = fileUrl
+        default: own = nil
+        }
+        return MediaOrigin.valid(ChatService.storagePath(ofDownloadURL: own))
+    }
     /// WHAT TO DRAW BEFORE THE REAL BYTES EXIST, and every media bubble asks this one question
     /// rather than each deciding for itself.
     ///
@@ -880,7 +900,13 @@ struct Message: Identifiable, Equatable, Codable {
         var videoUrl: String? = nil
         var videoEnc: EncMeta? = nil
         var duration: Double = 0
+        /// The storage path of the item's first upload (its clip for a video item), see `Message.origin`.
+        var origin: String? = nil
         var isVideo: Bool { kind == "video" }
+        /// What this item's file is called for the media cache: `origin`, else its own storage path.
+        var mediaOrigin: String? {
+            MediaOrigin.valid(origin) ?? MediaOrigin.valid(ChatService.storagePath(ofDownloadURL: isVideo ? videoUrl : imageUrl))
+        }
     }
 
     /// WHAT SURVIVES BEING WRITTEN DOWN, and what deliberately does not.
@@ -910,6 +936,7 @@ struct Message: Identifiable, Equatable, Codable {
         case createdAt, width, blurhash, thumb, height
         case callerUid, callOutcome, callVideo, callDuration, callJoinedUids, callRungUids
         case quoteId, bubbleStyle, bubbleDecor, boldSpans
+        case origin   // owner 2026-11-15: the media cache key by file (`MediaOrigin`)
         case countsStore   // a channel post's views, reactions and quotes (owner 2026-11-06)
         case postSeq   // a channel post's number, for its link (owner 2026-11-12)
         case sealUnreadable   // owner 2026-11-10: a cold open must hide old locks on its first frame too
@@ -1046,6 +1073,7 @@ struct Message: Identifiable, Equatable, Codable {
         self.albumSizes = (data["albumSizes"] as? [[Double]]) ?? []
         self.clientId = data["clientId"] as? String
         self.enc = (data["enc"] as? [String: Any]).flatMap(EncMeta.init(map:))
+        self.origin = MediaOrigin.valid(data["origin"] as? String)
         // Each reaction is sealed by ITS reactor (the map key), so decrypt with that uid as
         // the author — group reactions (encg1) need it; 1:1 ignores authorId. Skip sentinels
         // (…, 🔒) so a not-yet-decryptable or tampered reaction never renders as a garbage pill.
@@ -1067,7 +1095,8 @@ struct Message: Identifiable, Equatable, Codable {
                              kind: d["kind"] as? String ?? "image",
                              videoUrl: d["videoUrl"] as? String,
                              videoEnc: (d["videoEnc"] as? [String: Any]).flatMap(EncMeta.init(map:)),
-                             duration: MediaDuration.clean((d["duration"] as? NSNumber)?.doubleValue) ?? 0)
+                             duration: MediaDuration.clean((d["duration"] as? NSNumber)?.doubleValue) ?? 0,
+                             origin: MediaOrigin.valid(d["origin"] as? String))
         } ?? []
         // ⛔ A ONE-ITEM ALBUM IS THE PHOTO OR VIDEO IT HOLDS — owner, 2026-08-28 and again
         // 2026-09-26: send two, cancel one, and the survivor drew beside a BLANK tile, because the
@@ -1094,6 +1123,7 @@ struct Message: Identifiable, Equatable, Codable {
             }
             width = only.width
             height = only.height
+            origin = only.origin
         }
         if type == "sticker" {
             stickerPack = data["stickerPack"] as? String
@@ -1173,6 +1203,8 @@ struct Message: Identifiable, Equatable, Codable {
                 }
             }
         }
+        // Which file each media slot of this message is, for the cache by origin (owner 2026-11-15).
+        MediaOrigin.note(self)
     }
 }
 
