@@ -987,6 +987,22 @@ final class MessageRowView: UIView {
            !UIAccessibility.isReduceMotionEnabled, case .bubble(let ob)? = plan?.body {
             before = captureBefore(ob, oldKeys: oldKeys, newKeys: newKeys)
         }
+        // ⛔ AN EDIT MOVES LIKE A REACTION (owner 2026-11-15: a caption added or removed, or words
+        // changed, popped in and the bubble jumped to its new size). The same message with other
+        // words or caption takes the reaction path: the bubble eases to its new size on the 0.4 s
+        // list curve, the rows it pushed slide with it, and the words cross-fade (the reference app
+        // fades its text in and out over 0.2 to 0.25 s). Only on the row already showing this id,
+        // never a recycled cell, so a first load or a row scrolling in never animates.
+        if model?.id == m.id, !UIAccessibility.isReduceMotionEnabled,
+           case .bubble(let orow)? = model?.content, case .bubble(let nrow) = m.content,
+           case .bubble(let ob)? = plan?.body,
+           let ow = Self.editableWords(orow.body), let nw = Self.editableWords(nrow.body), ow != nw {
+            if before == nil {
+                let keys = Self.reactionKeys(m) ?? []
+                before = captureBefore(ob, oldKeys: keys, newKeys: keys)
+            }
+            before?.words = captureWords()
+        }
         // ⛔ THE CORNER EASES WHEN THE RUN CHANGES (owner 2026-10-26: "the corner comes like a pop").
         // A new message below mine turns this bubble's big bottom corner into the run's small one;
         // the same message at the same size with only its corners changed morphs over a quarter
@@ -2080,6 +2096,39 @@ final class MessageRowView: UIView {
         var arriving: Set<String>
         var mineBefore: Set<String>                 // the pills that were already mine
         var chipLooks: [String: (text: NSAttributedString?, color: UIColor?)] = [:]   // surviving pills, as drawn
+        var words: WordsBefore? = nil               // set when the words changed (an edit)
+    }
+
+    /// The words and footer as drawn before an edit, with pictures of them to fade out.
+    private struct WordsBefore {
+        var bodyText: NSAttributedString?
+        var bodyFrame: CGRect
+        var bodySnap: UIView?
+        var metaText: NSAttributedString?
+        var metaFrame: CGRect
+        var metaSnap: UIView?
+    }
+
+    /// What an edit can change on this body: the words, or the caption of a picture or album
+    /// ("" = none), with their bold. nil = a body an edit never reaches.
+    private static func editableWords(_ b: BubbleBody) -> String? {
+        switch b {
+        case .text(let t): return t.text + "|\(t.bold)"
+        case .jumbomoji(let e): return e
+        case .media(let mb): return (mb.caption?.text ?? "") + "|\(mb.caption?.bold ?? [])"
+        case .album(let ab): return (ab.caption?.text ?? "") + "|\(ab.caption?.bold ?? [])"
+        default: return nil
+        }
+    }
+
+    private func captureWords() -> WordsBefore {
+        func shot(_ v: UIView, _ f: CGRect) -> UIView? {
+            guard !v.isHidden, f.width > 0.5, f.height > 0.5 else { return nil }
+            return v.snapshotView(afterScreenUpdates: false)
+        }
+        let bf = Self.drawnFrame(bodyLabel), mf = Self.drawnFrame(metaLabel)
+        return WordsBefore(bodyText: bodyLabel.attributedText, bodyFrame: bf, bodySnap: shot(bodyLabel, bf),
+                           metaText: metaLabel.attributedText, metaFrame: mf, metaSnap: shot(metaLabel, mf))
     }
 
     private static func reactionKeys(_ m: MessageRowModel?) -> [String]? {
@@ -2210,8 +2259,18 @@ final class MessageRowView: UIView {
             if abs(dy) > 0.5 { add(v.layer, "transform.translation.y", dy) }
         }
         // Everything else in the bubble (text, time, ticks, media) glides from where it was.
+        // An edit's words and changed footer are not resized (a label's bounds easing stretches
+        // its text); they cross-fade below instead.
+        let words = old.words
+        let metaChanged = words.map { $0.metaText != metaLabel.attributedText } ?? false
         for v in bubbleBox.subviews where !v.isHidden {
+            if words != nil, v === bodyLabel { continue }
+            if metaChanged, v === metaLabel { continue }
             if let f = old.frames[ObjectIdentifier(v)], v !== fill, v !== rim, v !== highlight { move(v, from: f) }
+        }
+        if let words {
+            crossfadeWords(words, metaChanged: metaChanged, dh: nb.bubble.height - old.bubble.height,
+                           boxDX: oldRect.minX - nb.bubble.minX, boxDY: oldRect.minY - nb.bubble.minY)
         }
         // How far the bubble box starts from where it ends (its top-left, in row coordinates). A new
         // pill is a subview of the box, so it would ride that slide and start `grow` too low: owner,
@@ -2242,6 +2301,71 @@ final class MessageRowView: UIView {
         }
         playMyReactionFlair(old)
         pendingGrowth = grow
+    }
+
+    /// An edit's words: the old ones fade out where they were drawn, the new ones fade in. Words
+    /// that were there before start from the old top-left corner (they read from there), the footer
+    /// from the old bottom-right one; a caption that is new is held at its final place on screen
+    /// while the bubble grows round it, and a caption that went rides the bubble's bottom edge out.
+    private func crossfadeWords(_ w: WordsBefore, metaChanged: Bool, dh: CGFloat, boxDX: CGFloat, boxDY: CGFloat) {
+        let dur = Self.reactionDuration, curve = Self.reactionCurve
+        let fade = CAMediaTimingFunction(name: .easeInEaseOut)
+        let fadeTime: CFTimeInterval = 0.2
+        func add(_ layer: CALayer, _ key: String, _ from: Any, duration: CFTimeInterval = dur,
+                 timing: CAMediaTimingFunction = curve) {
+            let a = CABasicAnimation(keyPath: key)
+            a.fromValue = from
+            a.duration = duration
+            a.timingFunction = timing
+            layer.add(a, forKey: "reaction.\(key)")
+        }
+        func fadeOut(_ snap: UIView, at f: CGRect, slideY: CGFloat) {
+            snap.frame = f
+            bubbleBox.insertSubview(snap, belowSubview: rim)   // under the rim and the jump flash
+            leavingSnaps.append(snap)
+            if abs(slideY) > 0.5 {
+                let a = CABasicAnimation(keyPath: "position.y")
+                a.fromValue = f.midY
+                a.toValue = f.midY + slideY
+                a.duration = dur
+                a.timingFunction = curve
+                a.fillMode = .forwards
+                a.isRemovedOnCompletion = false
+                snap.layer.add(a, forKey: "reaction.leave.position")
+            }
+            UIView.animate(withDuration: fadeTime, delay: 0, options: [.curveEaseInOut]) {
+                snap.alpha = 0
+            } completion: { [weak self] _ in
+                snap.removeFromSuperview()
+                self?.leavingSnaps.removeAll { $0 === snap }
+            }
+        }
+        let had = w.bodyFrame.width > 0.5 && w.bodyFrame.height > 0.5
+        let nf = bodyLabel.frame
+        let has = !bodyLabel.isHidden && nf.width > 0.5 && nf.height > 0.5
+        if let snap = w.bodySnap { fadeOut(snap, at: w.bodyFrame, slideY: has ? 0 : dh) }
+        if has {
+            add(bodyLabel.layer, "opacity", Float(0), duration: fadeTime, timing: fade)
+            if had {
+                let from = CGPoint(x: w.bodyFrame.minX + nf.width / 2, y: w.bodyFrame.minY + nf.height / 2)
+                if abs(from.x - nf.midX) > 0.5 || abs(from.y - nf.midY) > 0.5 {
+                    add(bodyLabel.layer, "position", NSValue(cgPoint: from))
+                }
+            } else {
+                if abs(boxDY) > 0.5 { add(bodyLabel.layer, "transform.translation.y", -boxDY) }
+                if abs(boxDX) > 0.5 { add(bodyLabel.layer, "transform.translation.x", -boxDX) }
+            }
+        }
+        guard metaChanged, !metaLabel.isHidden else { return }
+        let mf = metaLabel.frame
+        if let snap = w.metaSnap {
+            fadeOut(snap, at: w.metaFrame, slideY: 0)
+            let from = CGPoint(x: w.metaFrame.maxX - mf.width / 2, y: w.metaFrame.maxY - mf.height / 2)
+            if abs(from.x - mf.midX) > 0.5 || abs(from.y - mf.midY) > 0.5 {
+                add(metaLabel.layer, "position", NSValue(cgPoint: from))
+            }
+        }
+        add(metaLabel.layer, "opacity", Float(0), duration: fadeTime, timing: fade)
     }
 
     // MARK: - My own reaction landing (owner 2026-10-29: "our own animation, not copied")
