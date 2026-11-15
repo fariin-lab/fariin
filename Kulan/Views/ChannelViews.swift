@@ -770,6 +770,16 @@ struct ChannelFollowersView: View {
             return (c.names[a] ?? "").lowercased() < (c.names[b] ?? "").lowercased()
         }
     }
+    /// Admins' @usernames: the on-disk profile first, the server when it has none.
+    @State private var adminHandles: [String: String] = [:]
+    private func loadAdminHandles() async {
+        var found: [String: String] = [:]
+        for uid in admins {
+            if let p = await ProfileStore.shared.cachedPeer(uid), !p.handle.isEmpty { found[uid] = p.handle; continue }
+            if let p = await ProfileStore.shared.fetch(uid), !p.handle.isEmpty { found[uid] = p.handle }
+        }
+        adminHandles = found
+    }
     /// The loaded followers who are not admins (the admins are listed above them).
     private var followerRows: [Follower] { rows.filter { !(conv?.users.contains($0.uid) ?? false) } }
     private var shownCount: Int { max(0, count - removed + added) + admins.count }
@@ -794,7 +804,13 @@ struct ChannelFollowersView: View {
                 ForEach(admins, id: \.self) { uid in
                     HStack(spacing: 12) {
                         AvatarView(name: conv?.names[uid] ?? "", photoUrl: conv?.photos[uid], size: 40)
-                        Text(uid == AuthService.shared.uid ? "You" : (conv?.names[uid] ?? "")).lineLimit(1)
+                        // The @username under the name, as on the follower rows (owner 2026-11-15).
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(uid == AuthService.shared.uid ? "You" : (conv?.names[uid] ?? "")).lineLimit(1)
+                            if let h = adminHandles[uid], !h.isEmpty {
+                                Text("@" + h).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
                         Spacer(minLength: 8)
                         Text(uid == conv?.createdBy ? "Owner" : "Admin")
                             .font(.subheadline).foregroundStyle(.secondary)
@@ -856,6 +872,7 @@ struct ChannelFollowersView: View {
                 Text("Only admins can see who follows this channel.")
             }
         }
+        .task(id: admins) { await loadAdminHandles() }
         .listStyle(.insetGrouped)
         .navigationTitle("Followers")
         .navigationBarTitleDisplayMode(.inline)
