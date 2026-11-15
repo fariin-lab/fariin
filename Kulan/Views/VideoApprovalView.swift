@@ -306,7 +306,13 @@ struct VideoApprovalView: View {
                     zoom > 1 ? DragGesture().updating($drag) { v, s, _ in s = v.translation }
                         .onEnded { v in pan.width += v.translation.width; pan.height += v.translation.height } : nil
                 )
-                .onTapGesture(count: 2) { withAnimation(.easeInOut(duration: 0.2)) { zoom = zoom > 1 ? 1 : 2; if zoom <= 1 { pan = .zero } } }
+                // ⛔ NO DOUBLE TAP WHILE TYPING (owner 2026-11-15: "tap empty area to close the
+                // keyboard is slow"). A single tap that shares a view with a double tap waits ~0.3 s
+                // to rule the second tap out. With the keyboard up the double tap is removed, so the
+                // tap that closes it fires at once.
+                .gesture(captionFocused ? nil : TapGesture(count: 2).onEnded {
+                    withAnimation(.easeInOut(duration: 0.2)) { zoom = zoom > 1 ? 1 : 2; if zoom <= 1 { pan = .zero } }
+                })
                 .onTapGesture { if captionFocused { captionFocused = false } else { playing.toggle() } }
                 // SWIPE between clips (user report: the mixed editor pages by swipe, this one only via
                 // rail taps). Horizontal-dominant swipe at rest switches clip; disabled while zoomed
