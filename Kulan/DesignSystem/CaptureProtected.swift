@@ -124,11 +124,19 @@ enum SecureCanvas {
 /// ⛔ RESTRICTED CHAT REACHES PAST THE CHAT (owner 2026-10-26): with No Screenshots on, the chat's
 /// profile or group page, its All Media and its video player are kept out of screenshots and screen
 /// recordings too, for a 1:1 chat and a group alike. Off: the content as it is.
+///
+/// ⛔ THE CONTENT KEEPS ITS STACKING (owner 2026-11-15, Restricted Chat: a video "jumps up, then to
+/// the bottom, then to the centre" as it opens). `content` can be several views (the video viewer's
+/// poster, player, spinner and play button). Off, they sit in the caller's ZStack, one over the other.
+/// The shield hosts them as the ROOT of a hosting controller of its own, and a root of several views
+/// is laid out top to bottom: the poster went to the top half when the player arrived, the first
+/// frame drew in the bottom half, and only when the poster left did the player fill the screen. The
+/// explicit ZStack puts them back over each other, exactly as with the shield off.
 struct RestrictedCapture: ViewModifier {
     let cid: String
     func body(content: Content) -> some View {
         if ChatRestrictions.isOn(.noScreenshots, cid: cid) {
-            CaptureProtected { content }.ignoresSafeArea()
+            CaptureProtected { ZStack { content } }.ignoresSafeArea()
         } else {
             content
         }
