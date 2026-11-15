@@ -325,3 +325,62 @@ enum GroupCallNoticeMotion {
         reduceMotion ? .opacity : AnyTransition.move(edge: .top).combined(with: .opacity)
     }
 }
+
+/// 2026-11-15: the others' cameras are paused (my network poor, or the phone hot). The same small
+/// dark pill as the other notes, with a white "Turn video back on" button inside it.
+struct GroupCallVideoPausedPill: View {
+    @ObservedObject var stage: GroupCallStage
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var shape: Capsule { Capsule(style: .continuous) }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if stage.videoPaused {
+                pill
+                    .padding(.top, 8)
+                    .transition(GroupCallNoticeMotion.entry(reduceMotion: reduceMotion))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
+        .animation(GroupCallNoticeMotion.slide(reduceMotion: reduceMotion), value: stage.videoPaused)
+    }
+
+    private var pill: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "video.slash.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.92))
+            Text("Video paused to keep the call smooth")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+                .multilineTextAlignment(.leading)
+            Button {
+                stage.resumeVideo()
+            } label: {
+                Text("Turn video back on")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule(style: .continuous).fill(.white))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 5)
+        .padding(.vertical, 5)
+        .frame(minHeight: 36)
+        .background(
+            ZStack {
+                shape.fill(.ultraThinMaterial).environment(\.colorScheme, .dark)
+                shape.fill(Color.black.opacity(0.4))
+            }
+        )
+        .padding(.horizontal, 16)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+}

@@ -22,6 +22,9 @@ final class GroupCallStage: ObservableObject {
         didSet { if pinnedId != oldValue { updateMode() } }
     }
     @Published private(set) var mode: CallStageMode = .grid
+    /// 2026-11-15: the others' cameras are not being received (my network poor for 10 s, or the
+    /// phone hot). Tiles show photos; the notice under the header offers "Turn video back on".
+    @Published private(set) var videoPaused = false
     /// Mirrors `room.connectionState` for the status banner (spec §14: reconnecting / lost).
     @Published private(set) var connectionState: ConnectionState
     /// Audit M-026, 2026-10-07: the SDK's quick reconnect, which keeps `connectionState` at
@@ -80,6 +83,13 @@ final class GroupCallStage: ObservableObject {
     // wait have an entry, so the map is empty on a healthy call. No timer of its own: the 0.25s
     // tick below already re-reads the room, so a window closes within a tick of its deadline.
     private var cameraWaitSince: [String: Date] = [:]
+    // The pause rule (`ReceiveVideoGate`), checked once a second from the tick.
+    private var videoGate = ReceiveVideoGate()
+    private var lastGateCheck = Date.distantPast
+    // Camera track sid -> the subscription I last asked for. Only my own asks are kept here.
+    private var cameraSubscribed: [String: Bool] = [:]
+    // The cameras I stopped, so a stage that goes away mid-pause (minimize) gives them back.
+    nonisolated(unsafe) private var heldCameras: [RemoteTrackPublication] = []
     // Raised hands and role changes arrive from outside the room's own events.
     private var subscriptions: Set<AnyCancellable> = []
     private var refreshScheduled = false
@@ -132,6 +142,61 @@ final class GroupCallStage: ObservableObject {
     deinit {
         timer?.invalidate()
         if let observer { room.delegates.remove(delegate: observer) }
+        let held = heldCameras
+        if !held.isEmpty { Task { for pub in held { try? await pub.set(subscribed: true) } } }
+    }
+
+    // MARK: - Pausing received video (2026-11-15, same rule as Android)
+
+    /// "Turn video back on": every camera comes back at once, and no new auto pause until the cause
+    /// has cleared once.
+    func resumeVideo() {
+        videoGate.resume()
+        videoPaused = false
+        cameraWaitSince.removeAll()   // the wait for each picture starts now, not from the pause
+        applyCameraSubscriptions()
+    }
+
+    /// A paused camera still counts as a picture for the pin: the person stays large as their photo.
+    private func cameraHeld(_ id: String) -> Bool {
+        guard videoPaused, let p = participants[id], !(p is LocalParticipant),
+              let pub = p.firstCameraPublication else { return false }
+        return !pub.isMuted
+    }
+
+    private func checkVideoGate(now: Date) {
+        guard now.timeIntervalSince(lastGateCheck) >= 1 else { return }
+        lastGateCheck = now
+        let q = room.localParticipant.connectionQuality
+        let poor = connectionState == .connected && (q == .poor || q == .lost)
+        let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        if videoGate.tick(now: now, poorNetwork: poor, hot: hot) {
+            videoPaused = videoGate.paused
+            if !videoPaused { cameraWaitSince.removeAll() }
+        }
+        applyCameraSubscriptions()   // also catches people who joined or turned a camera on
+    }
+
+    /// Cameras only: a shared screen is always received.
+    private func applyCameraSubscriptions() {
+        let want = !videoPaused
+        var held: [RemoteTrackPublication] = []
+        var seen: Set<String> = []
+        for p in room.remoteParticipants.values {
+            guard let pub = p.firstCameraPublication as? RemoteTrackPublication else { continue }
+            let sid = pub.sid.stringValue
+            seen.insert(sid)
+            if !want { held.append(pub) }
+            if cameraSubscribed[sid] == want { continue }
+            let firstSight = cameraSubscribed[sid] == nil
+            cameraSubscribed[sid] = want
+            // The room subscribes by itself; a first sight while not paused needs a call only when a
+            // stage that went away mid-pause left this camera stopped.
+            if firstSight, want, pub.track != nil { continue }
+            Task { try? await pub.set(subscribed: want) }
+        }
+        cameraSubscribed = cameraSubscribed.filter { seen.contains($0.key) }
+        heldCameras = held
     }
 
     // MARK: - Public API
@@ -247,7 +312,7 @@ final class GroupCallStage: ObservableObject {
         // ⛔ ONLY SOMEONE WITH A PICTURE (owner 2026-11-08): a tap makes a person large only while
         // their camera or a shared screen is on; a tap on a photo tile does nothing. Unpinning
         // (a second tap on the large one) always works. Mine alone: nobody else's stage changes.
-        if pinnedId != tileId, !Self.hasPicture(tiles.first { $0.id == tileId }) { return }
+        if pinnedId != tileId, !Self.hasPicture(tiles.first { $0.id == tileId }), !cameraHeld(tileId) { return }
         pinnedId = (pinnedId == tileId) ? nil : tileId
     }
 
@@ -428,7 +493,10 @@ final class GroupCallStage: ObservableObject {
             var connecting = false
             var unavailable = false
             if !isLocal {
-                if let pub = p.firstCameraPublication, !pub.isMuted, pub.track == nil {
+                if videoPaused, let pub = p.firstCameraPublication, !pub.isMuted {
+                    // Paused on purpose: the tile looks exactly like camera off, no spinner.
+                    cameraWaitSince[id] = nil
+                } else if let pub = p.firstCameraPublication, !pub.isMuted, pub.track == nil {
                     // Their camera is on (a remote publication with no track reads the server's
                     // mute flag) and no picture has arrived: a spinner, then "Can't show video".
                     let since = cameraWaitSince[id] ?? now
@@ -504,7 +572,7 @@ final class GroupCallStage: ObservableObject {
         if built != tiles { tiles = built }
         if let pin = pinnedId, !present.contains(pin) { pinnedId = nil }   // didSet updates mode
         // The large person turned their camera off (and shares nothing): back to the grid as before.
-        if let pin = pinnedId, !Self.hasPicture(built.first { $0.id == pin }) { pinnedId = nil }
+        if let pin = pinnedId, !Self.hasPicture(built.first { $0.id == pin }), !cameraHeld(pin) { pinnedId = nil }
         // A share that just started takes the stage over an older pin (the latest thing wins).
         if newShare, pinnedId != nil { pinnedId = nil }
         // The person behind an open "Remove?" question left by themselves: nothing left to confirm.
@@ -532,6 +600,7 @@ final class GroupCallStage: ObservableObject {
         if speaker != activeSpeakerId { activeSpeakerId = speaker }
 
         updateMode()
+        checkVideoGate(now: now)
     }
 
     /// The user's pin, then the presenter (a shared screen is what the room is looking at), else grid.

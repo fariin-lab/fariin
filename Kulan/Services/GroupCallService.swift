@@ -1308,7 +1308,13 @@ final class GroupCallService: ObservableObject {
                 // At once, with the lobby's preview still running: the newer capture session takes
                 // the camera and the lobby's picture holds its last frame until the swap, so there
                 // is no moment without a picture and no wait for the preview to stop first.
-                do { try await self.room.localParticipant.setCamera(enabled: want) }
+                // 2026-11-15: an iPhone 11 / SE 2 sends 540p at 24 fps and 900 kbps (CallDeviceClass).
+                let tuned = want ? CallDeviceClass.current.camera : nil
+                do {
+                    try await self.room.localParticipant.setCamera(enabled: want,
+                                                                   captureOptions: tuned?.capture,
+                                                                   publishOptions: tuned?.publish)
+                }
                 catch {
                     guard gen == self.joinGeneration, !self.leaving else { break }
                     GCLog.failure("camera_fail", room: self.logRoom, ["want": want ? "on" : "off", "code": Telemetry.code(error)])

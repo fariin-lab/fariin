@@ -593,6 +593,7 @@ struct GroupCallView: View {
             GroupCallStatusBanner(stage: stage).allowsHitTesting(false)
             GroupCallTopToast().allowsHitTesting(false)
             GroupCallRaisedHandsPill(onTap: { showParticipants = true })
+            GroupCallVideoPausedPill(stage: stage)
         }
     }
 
