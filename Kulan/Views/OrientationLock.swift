@@ -17,10 +17,46 @@ enum OrientationLock {
     private static weak var landscapeOwner: UIViewController?
     /// No owner could be found when landscape was turned on: fall back to the app-wide mask.
     private static var ownerUnknown = false
+    /// Landscape is allowed, but held back to portrait for a moment (`holdPortrait`): an explicit
+    /// "back upright" from the owner screen must win over the phone still being held sideways.
+    private(set) static var portraitHeld = false
+
+    /// Portrait now, and portrait only until released, WITHOUT giving up the landscape owner (so the
+    /// release needs no new owner lookup, which could pick a passing alert). The video viewer uses it
+    /// when Full Screen is turned off while the phone is sideways with rotation unlocked: a bare
+    /// portrait request rotated straight back, because the mask still allowed landscape.
+    static func holdPortrait(_ on: Bool) {
+        guard mask != .portrait else { portraitHeld = false; return }   // nothing to hold back
+        guard on != portraitHeld else { return }
+        portraitHeld = on
+        debugLog("[ScreenShare] orientation \(on ? "held portrait" : "portrait hold released")")
+        refreshScenes(requesting: on ? .portrait : mask)
+    }
+
+    /// Every controller that may be deciding the orientation re-reads the mask, then each scene is
+    /// asked for `wanted` (Apple's order: setNeedsUpdate first, then requestGeometryUpdate).
+    private static func refreshScenes(requesting wanted: UIInterfaceOrientationMask) {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            // The root and whatever is presented on top of it (the call screen is a full-screen cover).
+            for window in windowScene.windows {
+                var vc = window.rootViewController
+                while let current = vc {
+                    current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    vc = current.presentedViewController
+                }
+            }
+            // On: the system follows the way the phone is held, inside the new mask.
+            // Off: back to portrait now, even while the phone is still held sideways.
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { error in
+                debugLog("[ScreenShare] orientation update refused: \(error.localizedDescription)")
+            }
+        }
+    }
 
     /// What `application(_:supportedInterfaceOrientationsFor:)` returns for `window`.
     static func mask(for window: UIWindow?) -> UIInterfaceOrientationMask {
-        guard mask != .portrait else { return .portrait }
+        guard mask != .portrait, !portraitHeld else { return .portrait }
         if ownerUnknown { return mask }
         // 1:1 audit check, 2026-10-08: the owner may sit anywhere in the presented chain, so an
         // alert or sheet over the call screen keeps landscape.
@@ -87,24 +123,9 @@ enum OrientationLock {
             landscapeOwner = nil
             ownerUnknown = false
         }
+        portraitHeld = false   // a new on/off decision ends any hold
         mask = wanted
         debugLog("[ScreenShare] orientation \(on ? "landscape allowed" : "portrait only")")
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            // Every controller that may be deciding the orientation re-reads the mask: the root and
-            // whatever is presented on top of it (the call screen is a full-screen cover).
-            for window in windowScene.windows {
-                var vc = window.rootViewController
-                while let current = vc {
-                    current.setNeedsUpdateOfSupportedInterfaceOrientations()
-                    vc = current.presentedViewController
-                }
-            }
-            // On: the system follows the way the phone is held, inside the new mask.
-            // Off: back to portrait now, even while the phone is still held sideways.
-            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: wanted)) { error in
-                debugLog("[ScreenShare] orientation update refused: \(error.localizedDescription)")
-            }
-        }
+        refreshScenes(requesting: wanted)
     }
 }

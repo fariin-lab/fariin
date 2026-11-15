@@ -56,6 +56,10 @@ struct VideoPlayerScreen: View {
     @State private var fullScreen = false
     /// The screen really is wider than tall right now (rotation finished).
     @State private var isLandscape = false
+    /// Full Screen was turned off by hand while the screen was sideways: portrait is held until the
+    /// phone has been upright once (see `holdPortraitUntilUpright`).
+    @State private var portraitHold = false
+    @State private var uprightObserver: NSObjectProtocol?
     /// This clip's file on this phone (see `localVideoURL`); nil while it is still arriving.
     @State private var localURL: URL?
     private var isMine: Bool { message.authorId == AuthService.shared.uid }
@@ -193,7 +197,9 @@ struct VideoPlayerScreen: View {
             let wasWide = isLandscape
             isLandscape = wide
             if fullScreen, wasWide, !wide { setFullScreen(false) }
-            if !fullScreen, !wasWide, wide { fullScreen = true; showChrome = false }
+            // Not while an explicit exit holds portrait (`holdPortraitUntilUpright`).
+            if !fullScreen, !wasWide, wide, !portraitHold { fullScreen = true; showChrome = false }
+            if !wide { releasePortraitHoldIfUpright() }
         }
         // ⛔ THE CONTROLS DO NOT WAIT FOR THE PLAYER (owner 2026-11-15: "the top bar and the bottom
         // controls appear late"). The panel was built only once `player` existed, which is after the
@@ -290,7 +296,8 @@ struct VideoPlayerScreen: View {
         // conversation — see `sweepOrphanedFlights`.
         .onDisappear {
             fullScreen = false
-            OrientationLock.allowLandscape(false)   // the rest of the app stays portrait
+            endPortraitHold()
+            OrientationLock.allowLandscape(false)   // the rest of the app stays portrait (ends any hold)
             cleanup(); MediaPresentGate.noteClosed(); MediaDismissHost.scheduleOrphanSweep()
         }
         // 2026-09-24 decision D16: the photo viewer's alerts and sheets, video wording.
@@ -752,6 +759,8 @@ struct VideoPlayerScreen: View {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }
         if on {
+            // The button asks for landscape again: any portrait hold from an earlier exit ends.
+            if portraitHold { endPortraitHold(); OrientationLock.holdPortrait(false) }
             // Turn now, even while the phone is still held upright; the mask then follows the hand.
             scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
                 debugLog("[Video] full screen rotate refused: \(error.localizedDescription)")
@@ -759,12 +768,41 @@ struct VideoPlayerScreen: View {
             showChrome = false
         } else {
             showChrome = true
-            if isLandscape {   // the button pressed while sideways: back upright now
-                scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
-                    debugLog("[Video] full screen exit rotate refused: \(error.localizedDescription)")
-                }
-            }
+            if isLandscape { holdPortraitUntilUpright() }   // the button pressed while sideways
         }
+    }
+
+    /// ⛔ AN EXPLICIT EXIT WINS OVER THE HAND. With rotation unlocked and the phone sideways, a bare
+    /// portrait request turned the screen upright and the system turned it straight back (the mask
+    /// still allowed landscape), and the rotation handler then switched Full Screen on again. Now the
+    /// mask itself is held to portrait (`OrientationLock.holdPortrait`: every controller re-reads it,
+    /// then the scene is asked for portrait) and the auto Full Screen is off, until the phone has
+    /// been held upright once; then rotate-to-watch works again as before.
+    private func holdPortraitUntilUpright() {
+        portraitHold = true
+        OrientationLock.holdPortrait(true)
+        guard uprightObserver == nil else { return }
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        uprightObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { releasePortraitHoldIfUpright() }
+        }
+    }
+
+    /// The screen is upright and so is the phone (Full Screen may have been turned on with the phone
+    /// upright, so no orientation change may ever come): give landscape back.
+    private func releasePortraitHoldIfUpright() {
+        guard portraitHold, !isLandscape, UIDevice.current.orientation.isPortrait else { return }
+        endPortraitHold()
+        if !lifetime.closed { OrientationLock.holdPortrait(false) }
+    }
+
+    private func endPortraitHold() {
+        portraitHold = false
+        guard let o = uprightObserver else { return }
+        NotificationCenter.default.removeObserver(o)
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        uprightObserver = nil
     }
 
     private var playButton: some View {
