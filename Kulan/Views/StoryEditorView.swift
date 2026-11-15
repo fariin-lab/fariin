@@ -2712,6 +2712,7 @@ struct StoryEditorView: View {
                     // Repost to Story only: the post card's day / night switch (`togglePostCard`).
                     if postCard != nil, let id = postCardStickerID, stickers.contains(where: { $0.id == id }) {
                         capsuleTool(postCardLight ? "moon" : "sun.max", active: false) { togglePostCard() }
+                            .disabled(posting || postCardRendering)
                             .accessibilityLabel("Card colour")
                             .accessibilityValue(postCardLight ? "Light" : "Dark")
                     }
@@ -3885,7 +3886,9 @@ struct StoryEditorView: View {
     /// The other colour is drawn now, off the main thread, and replaces the picture; the old one is
     /// let go, so one card picture is held at a time.
     @MainActor private func togglePostCard() {
-        guard let seed = postCard, let id = postCardStickerID, !postCardRendering,
+        // Not while Next is rendering: `send()` flattens from `stickers`, and a picture swapped in
+        // between its awaits would post the other colour than the one on screen.
+        guard let seed = postCard, let id = postCardStickerID, !postCardRendering, !posting,
               stickers.contains(where: { $0.id == id }) else { return }
         let light = !postCardLight
         let content = seed.content
@@ -4381,6 +4384,8 @@ struct StoryEditorView: View {
         guard !posting else { return }
         posting = true
         defer { posting = false }
+        // A day/night swap already drawing lands first, so the card is not swapped mid-render.
+        while postCardRendering { try? await Task.sleep(nanoseconds: 30_000_000) }
         stashCurrent()
         let keep = index
         // ⛔ THE SCREEN STAYS PUT WHILE THE OTHERS RENDER (owner 2026-10-23: "4 pictures, I stay on the
