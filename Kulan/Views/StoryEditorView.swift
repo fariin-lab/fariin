@@ -684,6 +684,9 @@ struct StoryEditorView: View {
     @State private var postCardStickerID: UUID?
     @State private var postCardPlaced = false
     @State private var postCardLight = false
+    /// The card sticker exactly as `placePostCard` put it down, so an editor nobody has touched yet
+    /// closes without "Discard this story?" (`stickersAreWork`).
+    @State private var postCardSeeded: StickerOverlay?
 
     private static let ciContext = CIContext()
     private static let filters: [(name: String, ci: String?)] = [
@@ -3860,6 +3863,7 @@ struct StoryEditorView: View {
         let card = StickerOverlay(image: seed.dark, center: canvasCentre, baseWidth: width,
                                   action: .link(seed.link))
         postCardStickerID = card.id
+        postCardSeeded = card
         stickers.append(card)
     }
 
@@ -4235,7 +4239,7 @@ struct StoryEditorView: View {
         // one-item shortcut at the top of this method ever changes.
         if items.contains(where: { !$0.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { return true }
         if croppedSource != nil || cropRect != nil || filterIndex != 0 { return true }
-        if !drawing.bounds.isEmpty || !overlays.isEmpty || !stickers.isEmpty { return true }
+        if !drawing.bounds.isEmpty || !overlays.isEmpty || stickersAreWork { return true }
         if let it = items.first, it.isTrimmed || it.muted { return true }
         // ⚠️ MEASURED AGAINST THE ZOOM THIS SCREEN APPLIED ITSELF, NOT AGAINST 1 — his 2026-08-17
         // report: open a picture, touch nothing, tap X, and it asks whether to discard.
@@ -4255,6 +4259,16 @@ struct StoryEditorView: View {
         let base = items.first.map { $0.isVideo ? 1 : defaultZoom(for: $0.cropped ?? $0.image) } ?? 1
         return abs(photoZoom - base) > 0.001
             || abs(photoOffset.width) > 0.5 || abs(photoOffset.height) > 0.5
+    }
+
+    /// ⛔ THE PRE-PLACED POST CARD IS NOT AN EDIT. Repost to Story opens with the post's card already
+    /// on the canvas; X right away must close without a prompt. Any sticker is work, except that one
+    /// card alone, still at the place, size and turn it was put down with (`==` compares id, centre,
+    /// scale, rotation, width and chip style) and still on the night card. Moved, pinched, turned,
+    /// switched to day, removed, or joined by another sticker: work, as before.
+    private var stickersAreWork: Bool {
+        guard postCard != nil, postCardPlaced, let seeded = postCardSeeded else { return !stickers.isEmpty }
+        return !(stickers.count == 1 && stickers[0] == seeded && !postCardLight)
     }
 
     private func closeEditor() {
