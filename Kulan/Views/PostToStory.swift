@@ -125,7 +125,8 @@ struct PostStoryDraft: Identifiable {
 
     private static func build(_ m: Message, in conv: Conversation, kind postKind: Kind, link: URL,
                               toast: @escaping (String) -> Void) async -> PostStoryDraft? {
-        toast("Preparing your story…")
+        // No "Preparing your story…" toast (owner 2026-11-15): the editor opening is the feedback.
+        // Errors (photo could not load, not eligible, still busy) still say so.
         let me = AuthService.shared.uid ?? ""
         var content = PostStoryContent(channelName: conv.displayName(me), channelPhoto: nil, badge: nil,
                                        text: m.text, picture: nil, videoAspect: nil)
