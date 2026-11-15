@@ -6516,8 +6516,9 @@ struct ThreadView: View {
     // Begin a reply (from the context menu OR the swipe-to-reply pan). Cancels any in-progress edit — they
     // can't both be active, or send would commit the edit and silently drop the reply.
     private func beginReply(to m: Message) {
-        // The backstop for every door (swipe, menu, SwiftUI bubble): a story react-bar emoji takes no reply.
-        guard !m.isStoryReaction else { return }
+        // ⛔ A STORY REACTION TAKES A REPLY NOW (owner 2026-11-15: "I can swipe but reply is not
+        // working"). 2026-11-08 let the swipe through for story react-bar emoji, but this older
+        // backstop still refused it, so the bubble moved and nothing was staged.
         if editingMessage != nil { editingMessage = nil; setInputSilently(Drafts.shared.text(cid)) }
         withAnimation(.easeInOut(duration: 0.22)) { replyingTo = m }
         inputFocused = true   // replying = you're about to type → open the keyboard
