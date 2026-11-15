@@ -920,12 +920,29 @@ final class ThreadRepository {
         seenRowIds.reserveCapacity(merged.count)
         merged.removeAll { !seenRowIds.insert($0.rowId).inserted }
         items = merged
+        notePreviewNewest()
 
         indexById = Dictionary(items.enumerated().map { ($0.element.rowId, $0.offset) },
                                uniquingKeysWith: { a, _ in a })
         refreshQuotedDeleted()
         itemsVersion += 1
         checkQuotedOriginals()
+    }
+
+    /// The newest sent message on screen at the last publish (`notePreviewNewest`).
+    private var previewNewestId: String?
+
+    /// The chat list's remembered line (`LastGoodPreview`) belongs to the newest message. When that
+    /// message goes (a tombstone from the listener, a removal, a local delete, Delete for Me), the
+    /// line may be its words, so it is dropped; a new message arriving on top leaves it alone.
+    private func notePreviewNewest() {
+        let alive: (Message) -> Bool = { $0.sendState == nil && !$0.deleted && !HiddenMessages.isHidden($0.id) }
+        let newest = items.last(where: alive)?.id
+        if let prev = previewNewestId, prev != newest,
+           !items.contains(where: { $0.id == prev && alive($0) }) {
+            LastGoodPreview.forget(cid)
+        }
+        previewNewestId = newest
     }
 
     func addPending(_ m: Message) { pending.append(m); refreshItems() }
@@ -992,6 +1009,7 @@ final class ThreadRepository {
             let before = visible.dropLast().last
             HiddenLast.set(cid: cid, at: conv.updatedAtMillis, text: before?.text ?? "")
         }
+        if visible.last?.id == id { LastGoodPreview.forget(cid) }
         HiddenMessages.hide(id); refreshItems()
     }
 
