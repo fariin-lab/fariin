@@ -125,21 +125,25 @@ struct PostStoryDraft: Identifiable {
         case .text:
             break
         case .photo(let url, let enc):
-            var picture = await photo(url: url, enc: enc, cid: conv.id)
+            // ⛔ THE FULL PICTURE ONLY (owner 2026-11-15: the card's photo was blurry). Never the
+            // inline `thumb`: a card made from 40 pixels is worse than no card.
+            let expected = max(m.width ?? 0, m.height ?? 0)
+            let picture = await photo(url: url, enc: enc, cid: conv.id, expectedLongSide: expected)
             if Task.isCancelled { return nil }
-            if picture == nil, let t = m.thumb, let d = Data(base64Encoded: t) { picture = UIImage(data: d) }
             guard let pic = picture else { toast("Couldn't load this photo. Try again."); return nil }
             content.picture = pic
         case .video:
-            // A still card: the poster (cached or fetched, never the whole clip), else the first
-            // frame of a clip already on the phone, else the tiny inline thumbnail.
+            // A still card: the clip's own first frame at full size when the clip is on the phone,
+            // else the largest poster (cached or fetched, never the whole clip).
             var poster: UIImage?
-            if let t = m.thumbUrl, !t.isEmpty { poster = await photo(url: t, enc: m.thumbEnc, cid: conv.id) }
-            if Task.isCancelled { return nil }
-            if poster == nil, let local = VideoCache.url(for: m.id) {
+            if let local = VideoCache.url(for: m.id) {
                 poster = await PostStoryVideo.firstFrame(local).image
             }
-            if poster == nil, let t = m.thumb, let d = Data(base64Encoded: t) { poster = UIImage(data: d) }
+            if Task.isCancelled { return nil }
+            if poster == nil, let t = m.thumbUrl, !t.isEmpty {
+                poster = await photo(url: t, enc: m.thumbEnc, cid: conv.id, expectedLongSide: 0)
+            }
+            if Task.isCancelled { return nil }
             guard let still = poster else { toast("Couldn't load this video. Try again."); return nil }
             content.picture = still
             content.playMark = true
@@ -173,10 +177,29 @@ struct PostStoryDraft: Identifiable {
     // MARK: Media
 
     /// A post's picture: the cache, else the one shared download job.
-    private static func photo(url: String, enc: EncMeta?, cid: String) async -> UIImage? {
-        if let img = await DiskImageCache.shared.image(for: url) { return img }
-        let ok = await download(url, finish: MediaFetch.photoFinisher(url: url, enc: enc, cid: cid))
-        guard ok else { return nil }
+    /// The cache's copy is the decrypted original bounded to 2048 px (`DiskImageCache.image`), the
+    /// one the photo viewer shows. One that is clearly smaller than the post says it is
+    /// (`expectedLongSide`, the message's pixel size; 0 = unknown) is fetched again, and so is a
+    /// download job that says done while the cache has nothing: the bytes come straight from the
+    /// url through the same finisher.
+    private static func photo(url: String, enc: EncMeta?, cid: String, expectedLongSide: Double) async -> UIImage? {
+        func fullEnough(_ img: UIImage) -> Bool {
+            guard expectedLongSide > 0 else { return true }
+            let long = Double(max(img.size.width, img.size.height) * img.scale)
+            return long >= min(1200, expectedLongSide * 0.9)
+        }
+        if let img = await DiskImageCache.shared.image(for: url), fullEnough(img) { return img }
+        if await download(url, finish: MediaFetch.photoFinisher(url: url, enc: enc, cid: cid)),
+           let img = await DiskImageCache.shared.image(for: url), fullEnough(img) { return img }
+        if Task.isCancelled { return nil }
+        guard let u = URL(string: url), u.scheme?.lowercased() == "https",
+              let got = try? await URLSession.shared.download(from: u),
+              (got.1 as? HTTPURLResponse)?.statusCode == 200 else {
+            return await DiskImageCache.shared.image(for: url)
+        }
+        let finish = MediaFetch.photoFinisher(url: url, enc: enc, cid: cid)
+        _ = await finish(got.0)
+        try? FileManager.default.removeItem(at: got.0)
         return await DiskImageCache.shared.image(for: url)
     }
 

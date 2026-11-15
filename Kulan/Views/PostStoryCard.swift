@@ -314,7 +314,10 @@ enum PostStoryCard {
                           height: (bounds.height + 2 * margin).rounded(.up))
         let ink = light ? UIColor(red: 20 / 255.0, green: 20 / 255.0, blue: 24 / 255.0, alpha: 1) : UIColor.white
         let fmt = UIGraphicsImageRendererFormat()
-        fmt.scale = 1
+        // TWICE the story pixels: the editor bakes stickers into a frame up to 1320 wide
+        // (`StoryPhoto.wordsCanvasWidth`) and the card may be pinched bigger, so a 1x card would be
+        // stretched there. The media inside is drawn from the full-resolution picture.
+        fmt.scale = 2
         fmt.opaque = false
         let image = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
             let cg = ctx.cgContext
@@ -550,7 +553,7 @@ enum PostStoryVideo {
         }
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 1080, height: 1080)
+        gen.maximumSize = CGSize(width: 2048, height: 2048)   // the card's poster: full quality
         // 0.1 s skips a black first frame; a clip shorter than that has none there, so .zero next.
         var frame = (try? await gen.image(at: CMTime(seconds: 0.1, preferredTimescale: 600)))
             .map { UIImage(cgImage: $0.image) }
