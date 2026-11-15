@@ -185,11 +185,10 @@ enum BubbleText {
             let font = BubbleMetrics.metaFont
             let a = NSTextAttachment()
             a.image = eye.withTintColor(color, renderingMode: .alwaysOriginal)
-            let ins = eye.alignmentRectInsets
-            let inkH = eye.size.height - ins.top - ins.bottom
-            let scale = UIScreen.main.scale
-            let y = ((font.capHeight - inkH) / 2 - ins.bottom) * scale
-            a.bounds = CGRect(x: 0, y: y.rounded() / scale, width: eye.size.width, height: eye.size.height)
+            // Vertical placement back to the formula that shipped before 2026-11-15 (the inset-based
+            // one could grow the line and push the whole footer down on device).
+            a.bounds = CGRect(x: 0, y: (font.capHeight - eye.size.height) / 2,
+                              width: eye.size.width, height: eye.size.height)
             let eyeStr = NSMutableAttributedString(attachment: a)
             eyeStr.addAttribute(.kern, value: 3, range: NSRange(location: 0, length: eyeStr.length))
             s.append(eyeStr)

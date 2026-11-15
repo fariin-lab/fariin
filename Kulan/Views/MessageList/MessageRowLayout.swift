@@ -3681,16 +3681,17 @@ enum MessageRowLayout {
         // The ink box is measured by the same text system that draws the label, from the top of the
         // line, so its middle goes on the pill's middle, the way `lead` already does left to right.
         // An odd measurement (none, or taller than a line) falls back to the line box.
+        // ⛔ REVERTED, owner 2026-11-15 (third zoomed screenshot): both the cap-height formula and the
+        // ink-box centring moved the digits LOWER on device, the ink one by ~4pt. Back to the line
+        // box that shipped before today (his first zoom: ~2px low), lifted by exactly those 2 device
+        // pixels, a correction measured from his screenshot rather than derived from font numbers.
         let scale = UIScreen.main.scale
-        let inkOK = inkBox.height > 1 && inkBox.height <= lineH + 2 && inkBox.minY > -2
-        let rawTop = inkOK ? capsule.midY - (inkBox.minY + inkBox.height / 2)
-                           : capsule.midY - lineH / 2
-        let top = (rawTop * scale).rounded() / scale
+        let top = ((capsule.midY - lineH / 2) * scale).rounded() / scale - 2 / scale
         // The label's own height is the exact line height: a taller frame makes UILabel centre the
         // line inside it, which would move the ink off the point measured above.
         let text = CGRect(x: capsule.minX + hPad - lead,
                           y: top,
-                          width: size.width, height: BubbleMetrics.metaFont.lineHeight)
+                          width: size.width, height: lineH)   // the height that shipped before today
         return (capsule, text)
     }
 
