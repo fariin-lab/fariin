@@ -634,7 +634,8 @@ struct VideoPlayerScreen: View {
                         .liquidGlass(Circle(), interactive: true)
                 }
                 Spacer()
-                panelButton(fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                // Owner 2026-11-15: his own four-corner icon (asset ic_fullscreen) for Full Screen.
+                panelButton(fullScreen ? "arrow.down.right.and.arrow.up.left" : "ic_fullscreen",
                             label: fullScreen ? "Exit Full Screen" : "Full Screen", enabled: true) {
                     setFullScreen(!fullScreen)
                 }
