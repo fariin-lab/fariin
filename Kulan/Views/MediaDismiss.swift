@@ -1020,7 +1020,15 @@ enum MediaOpen {
         } ?? CAMediaTimingFunction(name: .easeOut)
         container.layer.add(radius, forKey: "cornerRadius")
 
+        // ⛔ IT LANDS EXACTLY ONCE, AND ALWAYS (2026-11-15, the viewer that stayed black). A screen
+        // opened at `onStart` hides its picture and its touches until `present` runs; a flight whose
+        // completion never came (cut short, the app sent away mid-flight) left it black and
+        // untouchable under a copy that never went. The completion and the safety timer below both
+        // call this; the second call does nothing.
+        let once = FlightLanded()
         let land: () -> Void = {
+            guard !once.done else { return }
+            once.done = true
             // Reveal the viewer while the copy still covers the same pixels, then drop the copy a tick
             // later. Presenting first would put the viewer OVER the copy mid-flight; removing the copy
             // first would show one frame of the chat underneath. Neither order flashes if they overlap.
@@ -1073,9 +1081,22 @@ enum MediaOpen {
         // The screen being opened may come up NOW, over the flying copy, if it keeps its own photo
         // and background hidden until `present` (the attach editor does: its tools fade in mid-flight).
         onStart?()
+        // The safety: well after the slowest flight would have landed (its open and settle, plus
+        // 0.6 s; 1.2 s at least), land it if nothing did.
+        let longest = flyDuration + (phases?.settle ?? 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(1.2, longest + 0.6)) {
+            MainActor.assumeIsolated {
+                if !once.done { OpenTrace.note("flight never landed: landing it (safety)") }
+                land()
+            }
+        }
         return handle
     }
 }
+
+/// Whether a flight has landed (`MediaOpen.fly`): a box, so its completion and its safety timer
+/// share one answer without a captured `var` in a sendable closure.
+private final class FlightLanded { var done = false }
 
 /// A flight in the air. `replace` swaps the picture on the flying copy with a 0.07s fade, for an
 /// open that started on a rough picture: the reference gallery starts its zoom on the grid's

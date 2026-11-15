@@ -10693,6 +10693,7 @@ struct ThreadView: View {
                     // UIKit's switch too, as the attach editor: the cover must not slide up.
                     InstantCover.run { viewerVideoArrival = arrival; viewerVideo = m }
                 }
+                Self.landLate(arrival)
             }
         }
         MediaOpen.flyOrPresent(
@@ -10755,6 +10756,7 @@ struct ThreadView: View {
                 MediaPresentGate.present {
                     InstantCover.run { viewerPhotoArrival = arrival; show() }
                 }
+                Self.landLate(arrival)
             }
         }
         MediaOpen.flyOrPresent(
@@ -10765,6 +10767,16 @@ struct ThreadView: View {
                 guard !presented else { return }
                 MediaPresentGate.present { viewerPhotoArrival = arrival; show() }
             })
+    }
+
+    /// The viewer opened at the flight's start shows its black and picture, and takes touches, only
+    /// once `arrival` has landed. `MediaOpen.fly` always lands (it has its own safety); this is the
+    /// belt for any other way the landing could be lost: 1.2 s after the start it lands regardless,
+    /// so a viewer can never stay black and untouchable.
+    private static func landLate(_ arrival: EditorArrival) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            if !arrival.landed { arrival.landed = true }
+        }
     }
 
     /// Every delivered photo in the loaded chat, oldest first. An album's photos become the same
