@@ -34,6 +34,13 @@ struct VideoPlayerScreen: View {
     @ObservedObject var arrival = EditorArrival(landed: true)
     @State private var shareItems: [Any]?
     @State private var saveError = false
+    /// Save was pressed before the clip was on this phone: the alert says so, not "permission".
+    @State private var saveStillArriving = false
+    private var saveAlertTitle: String { saveStillArriving ? "Video not saved" : "Couldn't save video" }
+    private var saveAlertMessage: String {
+        saveStillArriving ? "The video is still downloading. Save it once it has finished."
+                          : "Check Photos permission and try again."
+    }
     @State private var confirmDelete = false
     @State private var deleteFailed = false
     @State private var forwarding: Message?
@@ -54,6 +61,14 @@ struct VideoPlayerScreen: View {
     @State private var fullScreen = false
     /// The screen really is wider than tall right now (rotation finished).
     @State private var isLandscape = false
+    /// Full Screen was turned off by hand while the screen was sideways: portrait is held until the
+    /// phone has been upright once (see `holdPortraitUntilUpright`).
+    @State private var portraitHold = false
+    @State private var uprightObserver: NSObjectProtocol?
+    /// Close was pressed while sideways: the flight home waits for the screen to be upright.
+    @State private var closeAfterRotation = false
+    /// This clip's file on this phone (see `localVideoURL`); nil while it is still arriving.
+    @State private var localURL: URL?
     private var isMine: Bool { message.authorId == AuthService.shared.uid }
     // (A second, SwiftUI open/close animation used to live here alongside the UIKit one. It is gone —
     // see the note in ImageViewerView. One pipeline owns both directions for photo and video alike.)
@@ -189,7 +204,14 @@ struct VideoPlayerScreen: View {
             let wasWide = isLandscape
             isLandscape = wide
             if fullScreen, wasWide, !wide { setFullScreen(false) }
-            if !fullScreen, !wasWide, wide { fullScreen = true; showChrome = false }
+            // Not while an explicit exit holds portrait (`holdPortraitUntilUpright`).
+            if !fullScreen, !wasWide, wide, !portraitHold { fullScreen = true; showChrome = false }
+            if !wide { releasePortraitHoldIfUpright() }
+            // A close pressed while sideways flies home once the turn upright has finished (the
+            // size flips as the rotation starts; it runs about 0.3-0.4 s).
+            if !wide, closeAfterRotation {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { flyHomeAfterRotation() }
+            }
         }
         // ⛔ THE CONTROLS DO NOT WAIT FOR THE PLAYER (owner 2026-11-15: "the top bar and the bottom
         // controls appear late"). The panel was built only once `player` existed, which is after the
@@ -278,6 +300,7 @@ struct VideoPlayerScreen: View {
         .environment(\.colorScheme, .dark)
         .statusBarHidden(true)
         .task(id: loadAttempt) { await load() }   // Try Again bumps the id; closing still cancels it
+        .task { refreshLocalURL(); await watchForLocalFile() }
         // noteClosed: the cover is gone for real, so a tap that arrived while it was leaving can run
         // now instead of waiting out a fixed guess. See MediaPresentGate.
         // A flying copy outlives this cover on purpose (it lands on the thumbnail after the viewer
@@ -285,17 +308,22 @@ struct VideoPlayerScreen: View {
         // conversation — see `sweepOrphanedFlights`.
         .onDisappear {
             fullScreen = false
-            OrientationLock.allowLandscape(false)   // the rest of the app stays portrait
+            endPortraitHold()
+            OrientationLock.allowLandscape(false)   // the rest of the app stays portrait (ends any hold)
             cleanup(); MediaPresentGate.noteClosed(); MediaDismissHost.scheduleOrphanSweep()
         }
         // 2026-09-24 decision D16: the photo viewer's alerts and sheets, video wording.
-        .alert("Couldn't save video", isPresented: $saveError) {
+        .alert(saveAlertTitle, isPresented: $saveError) {
             // The usual cause is Photos access being off: one tap to the switch.
-            Button("Open Settings") {
-                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            if !saveStillArriving {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
             }
             Button("OK", role: .cancel) {}
-        } message: { Text("Check Photos permission and try again.") }
+        } message: {
+            Text(saveAlertMessage)
+        }
         .alert("Couldn't delete for everyone", isPresented: $deleteFailed) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -349,8 +377,27 @@ struct VideoPlayerScreen: View {
     // 2026-09-24 decision D16: the decrypted clip on this device (VideoCache, or the sender's own
     // not-yet-uploaded file). Nil while it is still downloading; Share then does nothing and Save
     // says it could not, the same as the photo viewer on a photo that has not loaded.
-    private var localVideoURL: URL? {
-        VideoCache.url(for: message.id) ?? message.localMediaURL.map { URL(fileURLWithPath: $0) }
+    //
+    // ⛔ READ FROM STATE, NOT THE DISK ON EVERY REDRAW. This was a computed property calling
+    // `VideoCache.url` (file checks, and the forward-origin lookup) from the Share button, the
+    // forward rule and the share sheet, so about 20 times a second while the clock ticked. It is
+    // looked up at open, when a player starts, at the first frame and at the end, and once a second
+    // while the clip is not here yet (`watchForLocalFile`).
+    private var localVideoURL: URL? { localURL }
+
+    private func refreshLocalURL() {
+        let u = VideoCache.url(for: message.id) ?? message.localMediaURL.map { URL(fileURLWithPath: $0) }
+        if u != localURL { localURL = u }
+    }
+
+    /// A clip still arriving (a download or a stream) reaches the disk later: look once a second
+    /// until it is there, instead of on every redraw.
+    private func watchForLocalFile() async {
+        while localURL == nil, !unavailable, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            refreshLocalURL()
+        }
     }
 
     /// Disable Sharing (owner, 2026-10-03): No Saving takes Save and Share, No Forwarding takes Forward.
@@ -364,8 +411,12 @@ struct VideoPlayerScreen: View {
 
     private func save() {
         guard !savingLocked else { return }
+        // Not downloaded yet: the old alert blamed Photos permission. Looked up fresh, so a clip that
+        // landed a moment ago saves at once.
+        refreshLocalURL()
+        guard let url = localVideoURL else { saveStillArriving = true; saveError = true; return }
+        saveStillArriving = false
         Task {
-            guard let url = localVideoURL else { await MainActor.run { saveError = true }; return }
             let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
             guard status == .authorized || status == .limited else { await MainActor.run { saveError = true }; return }
             do {
@@ -532,7 +583,20 @@ struct VideoPlayerScreen: View {
     // dismisses plainly, so closing is never blocked).
     private func closeViewer() {
         // Upright first: the flight home lands on a portrait chat.
-        if fullScreen { setFullScreen(false) }
+        if fullScreen { setFullScreen(false) } else if isLandscape { holdPortraitUntilUpright() }
+        guard isLandscape else { closeToken += 1; return }
+        // ⛔ TURN UPRIGHT, THEN FLY. Closed while sideways, the flight home used to start in the same
+        // turn as the rotation to portrait, so the poster flew through a screen that was still
+        // turning, toward a chat laid out for the other orientation. It now waits for the rotation
+        // (see the geometry handler); a rotation that never comes cannot keep the viewer open.
+        guard !closeAfterRotation else { return }
+        closeAfterRotation = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { flyHomeAfterRotation() }
+    }
+
+    private func flyHomeAfterRotation() {
+        guard closeAfterRotation, !lifetime.closed else { return }
+        closeAfterRotation = false
         closeToken += 1
     }
     /// The drag-close's exit: the flying poster IS the animation, so the presentation goes without one.
@@ -719,6 +783,8 @@ struct VideoPlayerScreen: View {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }
         if on {
+            // The button asks for landscape again: any portrait hold from an earlier exit ends.
+            if portraitHold { endPortraitHold(); OrientationLock.holdPortrait(false) }
             // Turn now, even while the phone is still held upright; the mask then follows the hand.
             scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
                 debugLog("[Video] full screen rotate refused: \(error.localizedDescription)")
@@ -726,12 +792,41 @@ struct VideoPlayerScreen: View {
             showChrome = false
         } else {
             showChrome = true
-            if isLandscape {   // the button pressed while sideways: back upright now
-                scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
-                    debugLog("[Video] full screen exit rotate refused: \(error.localizedDescription)")
-                }
-            }
+            if isLandscape { holdPortraitUntilUpright() }   // the button pressed while sideways
         }
+    }
+
+    /// ⛔ AN EXPLICIT EXIT WINS OVER THE HAND. With rotation unlocked and the phone sideways, a bare
+    /// portrait request turned the screen upright and the system turned it straight back (the mask
+    /// still allowed landscape), and the rotation handler then switched Full Screen on again. Now the
+    /// mask itself is held to portrait (`OrientationLock.holdPortrait`: every controller re-reads it,
+    /// then the scene is asked for portrait) and the auto Full Screen is off, until the phone has
+    /// been held upright once; then rotate-to-watch works again as before.
+    private func holdPortraitUntilUpright() {
+        portraitHold = true
+        OrientationLock.holdPortrait(true)
+        guard uprightObserver == nil else { return }
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        uprightObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { releasePortraitHoldIfUpright() }
+        }
+    }
+
+    /// The screen is upright and so is the phone (Full Screen may have been turned on with the phone
+    /// upright, so no orientation change may ever come): give landscape back.
+    private func releasePortraitHoldIfUpright() {
+        guard portraitHold, !isLandscape, UIDevice.current.orientation.isPortrait else { return }
+        endPortraitHold()
+        if !lifetime.closed { OrientationLock.holdPortrait(false) }
+    }
+
+    private func endPortraitHold() {
+        portraitHold = false
+        guard let o = uprightObserver else { return }
+        NotificationCenter.default.removeObserver(o)
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        uprightObserver = nil
     }
 
     private var playButton: some View {
@@ -858,7 +953,10 @@ struct VideoPlayerScreen: View {
     }
 
     private func togglePlay() {
-        guard let player else { return }
+        // ⛔ A TAP BEFORE THE PLAYER EXISTS IS AN INTENT (the clip is still downloading): the
+        // button showed pause and did nothing. `isPlaying` is that intent until there is a player,
+        // so the icon flips with the tap, and `startPlayer` / the audio task honour it.
+        guard let player else { isPlaying.toggle(); return }
         if isPlaying { player.pause(); isPlaying = false }
         else {
             if current >= duration - 0.05 { player.seek(to: .zero); current = 0; progress = 0 }   // replay from end
@@ -999,6 +1097,7 @@ struct VideoPlayerScreen: View {
         guard !life.firstFrameLogged else { return }
         life.firstFrameLogged = true
         streaming = false
+        refreshLocalURL()
         let ms = Int(Date().timeIntervalSince(life.openedAt) * 1000)
         ChatVideoStream.diag("firstframe id=\(message.id) mode=\(life.mode) ms=\(ms) preloaded=\(life.streamHeld)")
     }
@@ -1026,6 +1125,7 @@ struct VideoPlayerScreen: View {
         let p = AVPlayer(playerItem: item)
         p.defaultRate = speed   // a reload keeps the chosen speed
         player = p
+        refreshLocalURL()   // a downloaded clip is on disk by now
         let life = lifetime
         Task.detached(priority: .userInitiated) {
             let session = AVAudioSession.sharedInstance()
@@ -1057,6 +1157,7 @@ struct VideoPlayerScreen: View {
                                                              object: p.currentItem, queue: .main) { _ in
             // Theirs: the clip stops at its end, on its last frame; nothing loops.
             isPlaying = false
+            refreshLocalURL()   // a streamed clip is whole on disk once it has played through
             // The hidden-controls ticks may be up to a second behind: the end is the end, so the
             // play button's replay-from-start check sees it.
             if duration > 0 { current = duration; progress = 1 }
@@ -1088,8 +1189,9 @@ struct VideoPlayerScreen: View {
                 player?.pause(); isPlaying = false; showChrome = true
             },
         ]
-        // The state flips now so the button is right at once; `play()` itself is in the task above.
-        isPlaying = true
+        // `isPlaying` is NOT forced on here any more: it opens true (autoplay), and a tap on the
+        // play button while the clip was still arriving set it to what he wants. The audio task
+        // above plays only when it is still true.
     }
 
     private func cleanup() {

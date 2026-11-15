@@ -249,6 +249,8 @@ struct ThreadView: View {
     @HeapState private var viewerVideo: Message? = nil   // tapped video bubble → full-screen player
     /// Whether the poster flying into `viewerVideo` has landed (see `openVideo`).
     @HeapState private var viewerVideoArrival = EditorArrival(landed: true)
+    /// The same for the photo flying into `viewerImage` / `albumViewer` (see `openPhoto`).
+    @HeapState private var viewerPhotoArrival = EditorArrival(landed: true)
     @State private var stickerSheet: StickerSheetItem?  // tapped sticker → its sheet (2026-10-17; custom ones too 2026-10-19)
     @State private var statusUnavailable = false     // tapped a status reply whose story expired
     @State private var sendError: String?
@@ -1927,7 +1929,8 @@ struct ThreadView: View {
                                     },
                                     onDeleteForMe: { m in deleteForMe(m) },
                                     onDeleteForEveryone: { m in deleteForEveryoneFromViewer(m) },
-                                    clipProvider: { MediaOpenRects.clipRect })
+                                    clipProvider: { MediaOpenRects.clipRect },
+                                    arrival: viewerPhotoArrival)
                 }
             }
             // The keyboard never lays this page out: if the keys are still leaving as it lands, the
@@ -1967,7 +1970,8 @@ struct ThreadView: View {
                                 Task { await sendPhoto(data, viewOnce: viewOnce, caption: caption) }
                             },
                             onDeleteForMe: { m in deleteForMe(m) },
-                            clipProvider: { MediaOpenRects.clipRect })
+                            clipProvider: { MediaOpenRects.clipRect },
+                            arrival: viewerPhotoArrival)
             .ignoresSafeArea(.keyboard)   // as the single-photo cover: the keys never lay it out
             // NO `.navigationTransition(.zoom)` here any more. The album viewer was the last place the
             // SYSTEM zoom transition still ran for chat media, and it is a third pipeline: it scales the
@@ -3971,9 +3975,7 @@ struct ThreadView: View {
                     // Scoped key (.chat): All Media and the profile strip register the SAME ids.
                     // Through the gate so a fast re-open right after a close is never swallowed.
                     let key = MediaOpenRects.key(.chat, m.id)
-                    MediaOpen.flyOrPresent(
-                        imageUrl: m.imageUrl, rectKey: key, clip: MediaOpenRects.clipRect,
-                        present: { openChatPhoto(m) })
+                    openPhoto(imageUrl: m.imageUrl, rectKey: key, early: !m.viewOnce) { showChatPhoto(m) }
                     lowerKeysForMedia()
                 },
                 // ALBUM IMAGES FLY TOO — this was the last media kind opening with no transition at all
@@ -3984,12 +3986,9 @@ struct ThreadView: View {
                 // `"<messageId>-<index>"`, which is exactly the `startId` handed to us here.
                 onTapAlbum: { gallery, startId in
                     let key = MediaOpenRects.key(.chat, startId)
-                    MediaOpen.flyOrPresent(
-                        imageUrl: gallery.first(where: { $0.id == startId })?.imageUrl,
-                        rectKey: key, clip: MediaOpenRects.clipRect,
-                        present: {
-                            MediaPresentGate.present { albumViewer = AlbumViewerWrap(gallery: gallery, startId: startId) }
-                        })
+                    openPhoto(imageUrl: gallery.first(where: { $0.id == startId })?.imageUrl, rectKey: key) {
+                        albumViewer = AlbumViewerWrap(gallery: gallery, startId: startId)
+                    }
                     lowerKeysForMedia()
                 },
                 onOpenAlbum: { m in albumScreen = m },
@@ -5776,9 +5775,7 @@ struct ThreadView: View {
                     openVideo(m, rectKey: key)
                 } else {
                     // Scoped key (.chat): All Media and the profile strip register the SAME ids.
-                    MediaOpen.flyOrPresent(
-                        imageUrl: m.imageUrl, rectKey: key, clip: MediaOpenRects.clipRect,
-                        present: { openChatPhoto(m) })
+                    openPhoto(imageUrl: m.imageUrl, rectKey: key, early: !m.viewOnce) { showChatPhoto(m) }
                 }
                 lowerKeysForMedia()
             },
@@ -5848,14 +5845,9 @@ struct ThreadView: View {
                                                    "width": im.width, "height": im.height]
                         return Message(id: "\(m.id)-\(idx)", data: data, cid: cid, crypto: Crypto.shared)
                     }
-                MediaOpen.flyOrPresent(
-                    imageUrl: it.imageUrl,
-                    rectKey: MediaOpenRects.key(.chat, startId), clip: MediaOpenRects.clipRect,
-                    present: {
-                        MediaPresentGate.present {
-                            albumViewer = AlbumViewerWrap(gallery: gallery, startId: startId)
-                        }
-                    })
+                openPhoto(imageUrl: it.imageUrl, rectKey: MediaOpenRects.key(.chat, startId)) {
+                    albumViewer = AlbumViewerWrap(gallery: gallery, startId: startId)
+                }
                 lowerKeysForMedia()
             },
             onTapFile: { id in
@@ -10725,15 +10717,46 @@ struct ThreadView: View {
     /// photo there opens in a pager over every photo the chat has loaded, oldest to newest, album
     /// photos in their place. A 1:1 chat keeps the single photo. View-once, GIFs, unsent and
     /// deleted messages are never in the pager.
-    private func openChatPhoto(_ m: Message) {
+    /// Sets the cover's state only; `openPhoto` runs it inside `MediaPresentGate.present`.
+    private func showChatPhoto(_ m: Message) {
         if !m.viewOnce, let conv = conversation, conv.isGroup || conv.isChannel {
             let gallery = chatPhotoGallery()
             if gallery.count > 1, gallery.contains(where: { $0.id == m.id }) {
-                MediaPresentGate.present { albumViewer = AlbumViewerWrap(gallery: gallery, startId: m.id) }
+                albumViewer = AlbumViewerWrap(gallery: gallery, startId: m.id)
                 return
             }
         }
-        MediaPresentGate.present { viewerImage = m }
+        viewerImage = m
+    }
+
+    /// ⛔ THE PHOTO VIEWER IS UP AT THE START OF THE FLIGHT, as the video viewer is since 2026-11-15
+    /// (`openVideo`): its bars fade in over the flying photo instead of after it lands. The viewer is
+    /// presented (no slide, `InstantCover`) as the flight starts, with its black and its photo hidden
+    /// and its touches off until `arrival` says the copy has landed. With the keyboard up (the gate
+    /// waits for it to go), for a one-time photo (its own page has no arrival) and for a plain open
+    /// with no flight, it stays on the old path: presented at the landing.
+    /// - Parameter show: sets the cover's state; run inside `MediaPresentGate.present`.
+    private func openPhoto(imageUrl: String?, rectKey key: String, early: Bool = true,
+                           show: @escaping () -> Void) {
+        let arrival = EditorArrival(landed: false)
+        var presented = false
+        var start: (() -> Void)?
+        if early, !inputFocused {
+            start = {
+                presented = true
+                MediaPresentGate.present {
+                    InstantCover.run { viewerPhotoArrival = arrival; show() }
+                }
+            }
+        }
+        MediaOpen.flyOrPresent(
+            imageUrl: imageUrl, rectKey: key, clip: MediaOpenRects.clipRect,
+            onStart: start,
+            present: {
+                arrival.landed = true
+                guard !presented else { return }
+                MediaPresentGate.present { viewerPhotoArrival = arrival; show() }
+            })
     }
 
     /// Every delivered photo in the loaded chat, oldest first. An album's photos become the same
