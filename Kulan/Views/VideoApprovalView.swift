@@ -324,6 +324,10 @@ struct VideoApprovalView: View {
             if !playing && scrubTime == nil {
                 Image(systemName: "play.circle.fill")
                     .font(.system(size: 66)).foregroundStyle(.white.opacity(0.85))
+                    // Owner 2026-11-15: centred on the VIDEO, not the screen. The video sits below
+                    // the top row (`topChromeH`), so the button takes the same top padding.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, Self.topChromeH)
                     .allowsHitTesting(false)
                     .opacity(dismissing ? 0 : 1)   // a close hides it at once, as before
                     .animation(.easeInOut(duration: 0.15)) { $0.opacity(chromeOpacity) }
@@ -555,10 +559,13 @@ struct VideoApprovalView: View {
     }
 
     @ViewBuilder private var bottomControls: some View {
-        VStack(spacing: Self.stripCaptionGap) {
+        VStack(spacing: 0) {
             // Trim bar HIDES while the caption keyboard is up (user request; matches the multi pager) —
             // typing needs the space, and trimming while typing isn't a real flow.
-            if !captionFocused {
+            // Owner 2026-11-15: closing the caption keyboard was slow. The strip was REMOVED while
+            // typing and rebuilt (every filmstrip thumb, the handles) in the same frame the keyboard
+            // started down. It now stays mounted and only folds to zero height and fades.
+            Group {
                 if !thumbnails.isEmpty && duration > 0 {
                     // Owner 2026-10-14: the trim bar arrives the way the caption bar does, a 0.15s
                     // fade in place. It popped in when its filmstrip finished loading.
@@ -571,6 +578,11 @@ struct VideoApprovalView: View {
                     Color.clear.frame(height: stripHeight)
                 }
             }
+            .frame(height: captionFocused ? 0 : nil, alignment: .top)
+            .opacity(captionFocused ? 0 : 1)
+            .allowsHitTesting(!captionFocused)
+            .clipped()
+            .padding(.bottom, captionFocused ? 0 : Self.stripCaptionGap)   // was the VStack's spacing
             captionBar
         }
         .padding(.top, captionFocused ? 0 : Self.videoStripGap)
