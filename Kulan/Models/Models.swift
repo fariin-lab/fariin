@@ -529,10 +529,11 @@ struct Message: Identifiable, Equatable, Codable {
     /// message, so its author is not told "You deleted this message". Nil = the author did it.
     var deletedBy: String? = nil
     var forwarded: Bool = false             // passed along from another chat (bubble shows the tag)
-    /// ⛔ THE FILE'S FIRST HOME (owner 2026-11-15): the storage path of the original upload of this
-    /// message's file ("chat/<cid>/<mid>.mp4"), plain, written by a forward. Only a key for this
-    /// phone's media cache (`MediaOrigin`), never an address to fetch. nil = this message is the
-    /// original; `mediaOrigin` then uses its own path. Albums carry one per item (`AlbumItem.origin`).
+    /// ⛔ THE FILE'S FIRST HOME (owner 2026-11-15): a one-way key of the storage path of the original
+    /// upload of this message's file (`MediaOrigin.key(forPath:)`), written by a forward. Never the
+    /// path itself (it names the source chat), never an address to fetch: only a key for this
+    /// phone's media cache. nil = this message is the original; `mediaOrigin` then uses the key of
+    /// its own path. Albums carry one per item (`AlbumItem.origin`).
     var origin: String? = nil
     /// The group or channel it was forwarded from (`fwd`, owner 2026-11-10). nil from a person.
     var forwardSource: ForwardSource? = nil
@@ -613,7 +614,7 @@ struct Message: Identifiable, Equatable, Codable {
         case "file": own = fileUrl
         default: own = nil
         }
-        return MediaOrigin.valid(ChatService.storagePath(ofDownloadURL: own))
+        return ChatService.storagePath(ofDownloadURL: own).map(MediaOrigin.key(forPath:))
     }
     /// WHAT TO DRAW BEFORE THE REAL BYTES EXIST, and every media bubble asks this one question
     /// rather than each deciding for itself.
@@ -900,12 +901,13 @@ struct Message: Identifiable, Equatable, Codable {
         var videoUrl: String? = nil
         var videoEnc: EncMeta? = nil
         var duration: Double = 0
-        /// The storage path of the item's first upload (its clip for a video item), see `Message.origin`.
+        /// The key of the item's first upload (its clip for a video item), see `Message.origin`.
         var origin: String? = nil
         var isVideo: Bool { kind == "video" }
         /// What this item's file is called for the media cache: `origin`, else its own storage path.
         var mediaOrigin: String? {
-            MediaOrigin.valid(origin) ?? MediaOrigin.valid(ChatService.storagePath(ofDownloadURL: isVideo ? videoUrl : imageUrl))
+            MediaOrigin.valid(origin)
+                ?? ChatService.storagePath(ofDownloadURL: isVideo ? videoUrl : imageUrl).map(MediaOrigin.key(forPath:))
         }
     }
 
@@ -2570,6 +2572,7 @@ extension Message.AlbumItem {
         videoUrl = try c.decodeIfPresent(String.self, forKey: .videoUrl)
         videoEnc = try c.decodeIfPresent(EncMeta.self, forKey: .videoEnc)
         duration = MediaDuration.clean(try c.decodeIfPresent(Double.self, forKey: .duration)) ?? 0
+        origin = MediaOrigin.valid(try c.decodeIfPresent(String.self, forKey: .origin))
     }
 }
 

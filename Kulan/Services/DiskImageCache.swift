@@ -130,12 +130,12 @@ final class DiskImageCache {
     /// view body. A false positive is harmless: the view holds a blank frame instead of a shimmer and
     /// the normal async load fills it exactly as before.
     func isCached(_ url: String) -> Bool {
-        if mem.object(forKey: url as NSString) != nil { MediaOrigin.imageCached(url: url); return true }
+        if mem.object(forKey: url as NSString) != nil { return true }
         let k = key(url)
         indexLock.lock()
         let here = index.contains(k)
         indexLock.unlock()
-        if here { MediaOrigin.imageCached(url: url); return true }
+        if here { return true }
         // The same picture cached under another message's url (a forward, `MediaOrigin`): the read
         // paths below clone it into this url's slot, so this counts as cached and nothing downloads.
         guard let other = MediaOrigin.imageSource(for: url) else { return false }
@@ -145,17 +145,19 @@ final class DiskImageCache {
     }
 
     /// ⛔ CACHE BY FILE, NOT BY MESSAGE (owner 2026-11-15). This url has no file yet but `MediaOrigin`
-    /// knows the same picture under another url: clone that file into this url's slot (APFS clone,
-    /// same folder), as owned when the source is owned (it may be the only copy left, mailman model).
-    /// Runs on the read queue, before a read. Costs one dictionary lookup when there is no alias.
+    /// knows the same picture under another url (forwards only): clone that message's OWN file into
+    /// this url's ALIAS file (`.ali`, APFS clone, same folder). An alias file is for showing only:
+    /// `ownRawData`, the forward input, never reads it. Runs on the read queue, before a read. Costs
+    /// one dictionary lookup when there is no alias.
     private func adoptAliasIfMissing(_ url: String) {
         guard let other = MediaOrigin.imageSource(for: url) else { return }
         let fm = FileManager.default
         guard !fm.fileExists(atPath: fileURL(url, owned: true).path),
-              !fm.fileExists(atPath: fileURL(url).path) else { return }
-        let src = existingFileURL(other)
+              !fm.fileExists(atPath: fileURL(url).path),
+              !fm.fileExists(atPath: aliasFileURL(url).path) else { return }
+        let src = ownFileURL(other)
         guard fm.fileExists(atPath: src.path) else { return }
-        let dest = fileURL(url, owned: Self.isOwned(src))
+        let dest = aliasFileURL(url)
         try? fm.copyItem(at: src, to: dest)
         if fm.fileExists(atPath: dest.path) { indexInsert(key(url)) }
     }
@@ -165,7 +167,8 @@ final class DiskImageCache {
             guard let self else { return }
             let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
             // BOTH kinds seed the index — an owned photo is still "cached" for isCached's purposes.
-            let keys = names.filter { $0.hasSuffix(".\(Self.cacheExt)") || $0.hasSuffix(".\(Self.ownedExt)") }
+            let keys = names.filter { $0.hasSuffix(".\(Self.cacheExt)") || $0.hasSuffix(".\(Self.ownedExt)")
+                                      || $0.hasSuffix(".\(Self.aliasExt)") }
                 .map { String($0.dropLast(4)) }
             indexLock.lock(); index.formUnion(keys); indexLock.unlock()
         }
@@ -208,16 +211,32 @@ final class DiskImageCache {
     // wiping voice notes.
     private static let cacheExt = "img"
     private static let ownedExt = "own"
+    /// An alias copy of another message's picture (`MediaOrigin`, owner 2026-11-15). Cache tier: the
+    /// trim, sweep and clear may take it, and it is cloned again from the source on the next read.
+    private static let aliasExt = "ali"
+
+    private func aliasFileURL(_ url: String) -> URL {
+        dir.appendingPathComponent(key(url)).appendingPathExtension(Self.aliasExt)
+    }
+
+    /// This url's own bytes (owned, else cache copy), never an alias copy.
+    private func ownFileURL(_ url: String) -> URL {
+        let owned = fileURL(url, owned: true)
+        return FileManager.default.fileExists(atPath: owned.path) ? owned : fileURL(url)
+    }
 
     private func fileURL(_ url: String, owned: Bool = false) -> URL {
         dir.appendingPathComponent(key(url))
             .appendingPathExtension(owned ? Self.ownedExt : Self.cacheExt)
     }
 
-    /// Where this url's bytes actually are: the owned copy wins, else the cache copy.
+    /// Where this url's bytes actually are: the owned copy wins, else the cache copy, else an alias
+    /// copy (`MediaOrigin`). For showing; forward input uses `ownFileURL`.
     private func existingFileURL(_ url: String) -> URL {
-        let owned = fileURL(url, owned: true)
-        return FileManager.default.fileExists(atPath: owned.path) ? owned : fileURL(url)
+        let own = ownFileURL(url)
+        if FileManager.default.fileExists(atPath: own.path) { return own }
+        let alias = aliasFileURL(url)
+        return FileManager.default.fileExists(atPath: alias.path) ? alias : own
     }
 
     private static func isOwned(_ u: URL) -> Bool { u.pathExtension == ownedExt }
@@ -313,7 +332,8 @@ final class DiskImageCache {
                 guard let data = try? Data(contentsOf: f), let raw = UIImage(data: data) else {
                     cont.resume(returning: nil); return
                 }
-                MediaOrigin.imageCached(url: url)
+                // Only this url's own file names it for other messages, never an alias copy.
+                if f.pathExtension != Self.aliasExt { MediaOrigin.imageCached(url: url) }
                 // Force the bitmap decode NOW (off-main) — UIImage(data:) is lazy and would
                 // otherwise decode on the main thread at draw time, causing scroll hitches.
                 // Bounded to display size so a huge original never becomes a huge bitmap in memory.
@@ -426,6 +446,16 @@ final class DiskImageCache {
         }
     }
 
+    /// `rawData`, but only this url's OWN bytes, never an alias copy of another message's picture.
+    /// FORWARD INPUT reads this (owner 2026-11-15): what goes out is what this message carried.
+    func ownRawData(for url: String) async -> Data? {
+        await withCheckedContinuation { cont in
+            read.async {
+                cont.resume(returning: try? Data(contentsOf: self.ownFileURL(url)))
+            }
+        }
+    }
+
     /// Store a decoded image in memory + persist its bytes to disk. Pass the original
     /// `data` when available to avoid a re-encode; otherwise it is JPEG-encoded.
     /// `owned: true` marks this as a chat photo the phone must KEEP (see the .own note above).
@@ -471,6 +501,8 @@ final class DiskImageCache {
             guard let self else { return }
             let owned = FileManager.default.fileExists(atPath: self.fileURL(url, owned: true).path)
             try? FileManager.default.removeItem(at: self.fileURL(url))
+            try? FileManager.default.removeItem(at: self.aliasFileURL(url))
+            MediaOrigin.forget(imageURL: url)   // a clear sticks
             // The owned copy still answers isCached and the memory image is still that picture.
             guard !owned else { return }
             self.mem.removeObject(forKey: url as NSString)
@@ -516,7 +548,8 @@ final class DiskImageCache {
         io.async { [weak self] in
             guard let self else { return }
             let fm = FileManager.default
-            for u in [self.fileURL(url, owned: true), self.fileURL(url)] {
+            MediaOrigin.forget(imageURL: url)
+            for u in [self.fileURL(url, owned: true), self.fileURL(url), self.aliasFileURL(url)] {
                 try? fm.removeItem(at: u)
                 self.indexRemove(u.deletingPathExtension().lastPathComponent)
             }

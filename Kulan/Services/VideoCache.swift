@@ -23,19 +23,34 @@ enum VideoCache {
 
     /// The locally-stored decrypted video for this message, if this device has it.
     ///
-    /// A miss asks `MediaOrigin` whether the same file is here under another message (a forward of a
-    /// clip this phone already holds, owner 2026-11-15); if so it is cloned into this message's slot
-    /// and nothing is downloaded. A hit tells `MediaOrigin` where the file is.
+    /// A miss asks `MediaOrigin` whether the same file is here under another message (a FORWARD of a
+    /// clip this phone already holds, owner 2026-11-15); if so it is cloned into this message's ALIAS
+    /// file and nothing is downloaded. A hit on the message's own file tells `MediaOrigin` where the
+    /// file is. For playing and showing only: forward input reads `ownURL` (never an alias copy).
     static func url(for messageId: String) -> URL? {
         if let have = ownFile(messageId) {
             MediaOrigin.videoCached(key: messageId, file: have.deletingPathExtension().lastPathComponent)
             return have
         }
+        let alias = aliasURL(messageId)
+        if FileManager.default.fileExists(atPath: alias.path) { return alias }
         guard let other = MediaOrigin.videoSource(for: messageId), let src = ownFile(other) else { return nil }
-        let dest = fileURL(messageId)
         // A copy inside one folder: APFS clones it, so no bytes are written.
-        try? FileManager.default.copyItem(at: src, to: dest)
-        return ownFile(messageId)
+        try? FileManager.default.copyItem(at: src, to: alias)
+        return FileManager.default.fileExists(atPath: alias.path) ? alias : nil
+    }
+
+    /// The clip this message's own download, send or stream put here, never an alias copy of another
+    /// message's file. Forward input and storage counts read this.
+    static func ownURL(for messageId: String) -> URL? { ownFile(messageId) }
+
+    static func ownData(for messageId: String) -> Data? {
+        ownFile(messageId).flatMap { try? Data(contentsOf: $0) }
+    }
+
+    /// Where an alias copy of another message's clip is kept for this message (`MediaOrigin`).
+    private static func aliasURL(_ messageId: String) -> URL {
+        dir.appendingPathComponent("\(messageId).alias.mp4")
     }
 
     /// The clip on disk under this key (or a one-item album's first tile), without `MediaOrigin`.
@@ -87,7 +102,7 @@ enum VideoCache {
     /// The clip this phone holds for `from`, also kept for `to` (an instant forward, owner
     /// 2026-11-13). A copy inside one folder: APFS clones it, so no bytes are written. Best effort.
     static func copy(from: String, to: String) {
-        guard let have = url(for: from), ownFile(to) == nil else { return }
+        guard let have = ownFile(from), ownFile(to) == nil else { return }   // never an alias copy
         try? FileManager.default.copyItem(at: have, to: fileURL(to))
         MediaOrigin.videoCached(key: to, file: to)
     }
@@ -101,11 +116,13 @@ enum VideoCache {
 
     static func remove(_ messageId: String) {
         try? FileManager.default.removeItem(at: fileURL(messageId))
+        try? FileManager.default.removeItem(at: aliasURL(messageId))
+        MediaOrigin.forget(videoKey: messageId)   // a clear sticks: not filled again from another message
     }
 
     /// One clip's bytes on this phone, 0 when it is not here (a chat's "Storage used" row).
     static func diskBytes(for messageId: String) -> Int {
-        guard let u = url(for: messageId) else { return 0 }
+        guard let u = ownFile(messageId) else { return 0 }   // counting never clones
         return (try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
     }
 

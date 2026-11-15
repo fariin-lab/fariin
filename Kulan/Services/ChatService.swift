@@ -3390,7 +3390,8 @@ enum ChatService {
                     let it = album[idx]
                     group.addTask {
                         let poster: Data
-                        if let local = await DiskImageCache.shared.rawData(for: it.imageUrl), !local.isEmpty {
+                        // Own bytes only: an alias copy of another message is never forward input.
+                        if let local = await DiskImageCache.shared.ownRawData(for: it.imageUrl), !local.isEmpty {
                             poster = local
                         } else {
                             guard let purl = URL(string: it.imageUrl),
@@ -3401,7 +3402,7 @@ enum ChatService {
                         }
                         guard it.isVideo else { return (idx, .image(poster)) }
                         let clipFile: URL
-                        if let cached = VideoCache.url(for: "\(sourceId)-\(idx)") {
+                        if let cached = VideoCache.ownURL(for: "\(sourceId)-\(idx)") {   // never an alias copy
                             clipFile = cached
                         } else {
                             guard let vs = it.videoUrl, let vurl = URL(string: vs), let venc = it.videoEnc,
@@ -3444,7 +3445,7 @@ enum ChatService {
             // may already be delivered-and-deleted by the mailman sweep, and a cache hit costs nothing
             // to try first.
             async let clipBytes: Data? = {
-                if let cached = VideoCache.data(for: m.id) { return cached }
+                if let cached = VideoCache.ownData(for: m.id) { return cached }   // never an alias copy
                 guard let s = m.videoUrl, let url = URL(string: s), let meta = m.enc,
                       let (cipher, _) = try? await MediaSession.shared.data(from: url)
                 else { return nil }
@@ -3569,6 +3570,8 @@ enum ChatService {
             // a fresh key, wraps it for the target, and the server seals the copy with it (forwardMedia
             // `seal`, owner 2026-11-15). Posters and preview tiles are parts like any other: same rule.
             var sealKeys: [String: [String: String]] = [:]
+            // The opened and fresh file keys leave memory on every way out, a throw included.
+            defer { clearKeys.removeAll(); sealKeys.removeAll() }
             for p in parts {
                 if targetPlain, !p.meta.isPlain {
                     guard let fk = await Crypto.shared.fileKeyForClearCopy(p.meta, fromCid: sourceCid) else { return false }
@@ -3597,8 +3600,9 @@ enum ChatService {
                 ensureConv = Task { try await convRef.setData(["users": [uid, other]], merge: true) }
             }
             let callable = Functions.functions(region: "me-central1").httpsCallable("forwardMedia")
-            // An opened copy reads, opens and writes the bytes on the server (up to 100 MB): more time.
-            callable.timeoutInterval = clearKeys.isEmpty && sealKeys.isEmpty ? 20 : 180
+            // Never shorter than the server's own 300 s: a client that gives up first would undo a copy
+            // the server is still writing.
+            callable.timeoutInterval = 310
             // Marked before the call: an answer lost on the way back may still have copied.
             copied = true
             var payload: [String: Any] = [
@@ -3607,10 +3611,10 @@ enum ChatService {
             ]
             if !clearKeys.isEmpty { payload["keys"] = clearKeys }
             if !sealKeys.isEmpty { payload["seal"] = sealKeys }
+            defer { payload.removeAll() }   // it holds the keys too
             let res = try await callable.call(payload)
             clearKeys.removeAll()
             sealKeys.removeAll()
-            payload.removeAll()
             guard let d = res.data as? [String: Any], d["ok"] as? Bool == true,
                   let objs = d["objects"] as? [[String: Any]] else { throw ForwardError.sourceUnavailable }
             var newURL: [String: String] = [:]
@@ -3739,7 +3743,7 @@ enum ChatService {
                 if let clientId { AudioCache.store(bytes, for: clientId) }
             }
             if m.isImage, let old = m.imageUrl, let img = moved(old),
-               let raw = await DiskImageCache.shared.rawData(for: old), let ui = UIImage(data: raw) {
+               let raw = await DiskImageCache.shared.ownRawData(for: old), let ui = UIImage(data: raw) {
                 DiskImageCache.shared.store(ui, data: raw, for: img.url, owned: true)
             }
 
@@ -4630,7 +4634,8 @@ enum ChatService {
             // after the removed one has just moved up a place: their copies move with them, or the
             // viewer and a forward would take the wrong clip.
             for j in (index + 1)..<(album.count + 1) {
-                guard let src = VideoCache.url(for: "\(parentId)-\(j)") else { continue }
+                // Own copies only: moving an alias copy into a slot would make it look like this clip's own.
+                guard let src = VideoCache.ownURL(for: "\(parentId)-\(j)") else { continue }
                 let dst = src.deletingLastPathComponent().appendingPathComponent("\(parentId)-\(j - 1).mp4")
                 try? FileManager.default.removeItem(at: dst)
                 try? FileManager.default.moveItem(at: src, to: dst)
