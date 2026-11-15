@@ -721,23 +721,61 @@ final class ThreadRepository {
 
     /// authorId → how far that person's clock is from the server's, in seconds.
     ///
-    /// Rebuilt from the window on every snapshot. Median rather than average, so one message sent
-    /// across a clock correction cannot drag the whole conversation sideways.
+    /// Rebuilt from the window on every snapshot, and only used for rows with no server stamp.
+    /// 2026-11-15 (Android found it in a busy-group test): this was the MEDIAN, and with one or two
+    /// samples one send that took 20 s to reach the server WAS the median, so the next message was
+    /// placed "tap + 20 s". Now: my sends whose own trip took over 2 s are left out, fewer than 3
+    /// samples = 0, the LOW QUARTER is taken (network delay only ever adds), clamped to plus or
+    /// minus 5 s. Same rule as Android's ThreadOrder.
     private var clockOffset: [String: TimeInterval] = [:]
+    /// My rows this repo saw in flight: rowId -> tap time (this phone's clock, so now - tap is the trip).
+    private var inFlightTap: [String: Date] = [:]
+    /// My rows whose trip from tap to server stamp took over `slowTrip` seconds: not an offset sample.
+    private var slowTripRows: Set<String> = []
+    static let slowTrip: TimeInterval = 2
+    static let offsetCap: TimeInterval = 5
+
+    /// The offset from one author's samples (seconds). See `clockOffset`.
+    static func robustOffset(_ samples: [TimeInterval]) -> TimeInterval {
+        guard samples.count >= 3 else { return 0 }
+        let s = samples.sorted()
+        return min(max(s[s.count / 4], -offsetCap), offsetCap)
+    }
+
+    /// A send of mine not on the server yet: an optimistic row, or the SDK's local echo of my write.
+    private func isMyInFlight(_ m: Message, me: String?) -> Bool {
+        guard !m.hasServerTime else { return false }
+        return m.sendState != nil || (me != nil && m.authorId == me)
+    }
 
     private func recomputeClockOffsets<C: Collection>(_ msgs: C) where C.Element == Message {
+        let me = Auth.auth().currentUser?.uid
+        let now = Date()
+        // Trips first, so a slow send is left out of the very pass that sees it land.
+        for m in pending where isMyInFlight(m, me: me) {
+            if inFlightTap[m.rowId] == nil { inFlightTap[m.rowId] = m.clientTs ?? m.createdAt }
+        }
+        for m in msgs {
+            if isMyInFlight(m, me: me) {
+                if inFlightTap[m.rowId] == nil { inFlightTap[m.rowId] = m.clientTs ?? m.createdAt }
+            } else if m.hasServerTime, let tap = inFlightTap.removeValue(forKey: m.rowId),
+                      now.timeIntervalSince(tap) > Self.slowTrip {
+                slowTripRows.insert(m.rowId)
+            }
+        }
         var samples: [String: [TimeInterval]] = [:]
         for m in msgs {
             // Both halves have to be real. `hasServerTime` is what stops a still-in-flight row, whose
             // "server time" is actually this phone's clock, from measuring an offset of roughly zero
             // and flattening the correction it exists to make.
-            guard m.hasServerTime, let tap = m.clientTs else { continue }
+            guard m.hasServerTime, let tap = m.clientTs, !slowTripRows.contains(m.rowId) else { continue }
             samples[m.authorId, default: []].append(m.createdAt.timeIntervalSince(tap))
         }
         clockOffset = samples.compactMapValues { list in
-            let s = list.sorted()
-            return s.isEmpty ? nil : s[s.count / 2]
+            list.isEmpty ? nil : Self.robustOffset(list)
         }
+        if inFlightTap.count > 256 { inFlightTap = inFlightTap.filter { now.timeIntervalSince($0.value) < 600 } }
+        if slowTripRows.count > 512 { slowTripRows.removeAll() }
     }
 
     /// WHERE A MESSAGE SITS — one key per message, assigned ONCE and kept for the repo's lifetime.
@@ -755,44 +793,107 @@ final class ThreadRepository {
     /// 2. Within one author the keys are forced monotonic in TAP order (the `runningMax` clamp): a
     ///    photo that uploads slowly keeps its place above a text typed after it, even though the
     ///    text's stamp is earlier. ⚠️ Do not "simplify" the clamp away — it IS the photo rule.
-    /// 3. A message still in flight gets its tap time projected by its author's measured offset —
-    ///    the only place the estimate survives, because an unstamped row has nothing better.
-    /// 4. A key is STICKY: once a rowId has one it never changes while this repo lives, so a bubble
+    /// 3. 2026-11-15: MY SEND STILL IN FLIGHT has NO fixed place. It floats at the END, below
+    ///    everything stamped, in tap order (`floatingKey`, recomputed every pass). It used to take
+    ///    `tap + offset` as a sticky key, and one slow send made that offset 20 s, so the next message
+    ///    sat below every message of those 20 s for good. When its ack lands it is placed by rule 1,
+    ///    so it may move up above messages that came in while it was in flight: the true server order.
+    ///    It never floats past a later-tapped row of mine that already has a place (the photo rule),
+    ///    and keeps its floating place on ack if its stamp would put it past one.
+    /// 4. Any other row with no stamp (rare: an old doc without createdAt) still projects its tap time
+    ///    by its author's measured offset, sticky.
+    /// 5. A key is STICKY: once a rowId has one it never changes while this repo lives, so a bubble
     ///    never moves on screen when its ack lands (`rowId` is `clientId ?? id`, so the server echo
     ///    inherits the pending row's key). A fresh open recomputes from stamps — true server order.
     private var stickyOrderKey: [String: Date] = [:]
+    /// Rule 3's keys for my sends in flight, rebuilt on every pass.
+    private var floatingKey: [String: Date] = [:]
 
     private func assignOrderKeys<C: Collection>(_ msgs: C) where C.Element == Message {
+        let me = Auth.auth().currentUser?.uid
+        let lastFloating = floatingKey
+        var floating: [Message] = []
+        var mineTapOrdered: [Message] = []
         for (author, list) in Dictionary(grouping: msgs, by: { $0.authorId }) {
             let offset = clockOffset[author] ?? 0
             let tapOrdered = list.sorted { a, b in
                 let ta = a.clientTs ?? a.createdAt, tb = b.clientTs ?? b.createdAt
                 return ta == tb ? a.rowId < b.rowId : ta < tb
             }
+            if author == me { mineTapOrdered = tapOrdered }
+            // The lowest place a LATER-tapped row of this author already holds (rule 3's photo cap).
+            var laterMin = [Date?](repeating: nil, count: tapOrdered.count)
+            var lowest: Date? = nil
+            for i in stride(from: tapOrdered.count - 1, through: 0, by: -1) {
+                laterMin[i] = lowest
+                if let k = stickyOrderKey[tapOrdered[i].rowId] { lowest = min(lowest ?? k, k) }
+            }
             var runningMax = Date.distantPast
             // Same account, two phones, two clocks (audit C15): `clientTs` is the tap time each
             // device stamped locally, so `tapOrdered` above can disagree with the server's real
-            // order between them. The clamp below exists for a message with NO server stamp yet
-            // (rule 3); once both this message and the one before it in tap order have a real
-            // server stamp, that stamp alone is the truth and must not be pushed later just to
-            // stay monotonic with a skewed clock's tap order.
+            // order between them. The clamp below exists for a message with NO server stamp yet;
+            // once both this message and the one before it in tap order have a real server stamp,
+            // that stamp alone is the truth and must not be pushed later just to stay monotonic
+            // with a skewed clock's tap order.
             var runningMaxHasServerTime = false
-            for m in tapOrdered {
+            for (i, m) in tapOrdered.enumerated() {
                 if let k = stickyOrderKey[m.rowId] {
                     runningMax = max(runningMax, k)
                     runningMaxHasServerTime = m.hasServerTime
                     continue
                 }
+                if isMyInFlight(m, me: me) {
+                    // Placed in the second pass below; its last place still holds back later rows.
+                    floating.append(m)
+                    if let f = lastFloating[m.rowId] { runningMax = max(runningMax, f) }
+                    runningMaxHasServerTime = false
+                    continue
+                }
                 let raw = m.hasServerTime
                     ? m.createdAt
                     : (m.clientTs ?? m.createdAt).addingTimeInterval(offset)
-                let k = (m.hasServerTime && runningMaxHasServerTime)
+                var k = (m.hasServerTime && runningMaxHasServerTime)
                     ? raw
                     : max(raw, runningMax.addingTimeInterval(0.001))
+                // Just acked, and its stamp would pass a later-tapped row of mine: keep the place it had.
+                if let f = lastFloating[m.rowId], let cap = laterMin[i], k >= cap { k = f }
                 stickyOrderKey[m.rowId] = k
                 runningMax = k
                 runningMaxHasServerTime = m.hasServerTime
             }
+        }
+        // Rule 3: my sends in flight, at the end in tap order.
+        floatingKey.removeAll(keepingCapacity: true)
+        guard !floating.isEmpty else { return }
+        let inFlight = Set(floating.map { $0.rowId })
+        var newest = Date.distantPast
+        for m in msgs where !inFlight.contains(m.rowId) {
+            if let k = stickyOrderKey[m.rowId] { newest = max(newest, k) }
+        }
+        let offset = me.flatMap { clockOffset[$0] } ?? 0
+        // Later-tapped placed rows of mine, for the photo cap.
+        var laterMin: [String: Date] = [:]
+        var lowest: Date? = nil
+        for m in mineTapOrdered.reversed() {
+            if let l = lowest { laterMin[m.rowId] = l }
+            if !inFlight.contains(m.rowId), let k = stickyOrderKey[m.rowId] { lowest = min(lowest ?? k, k) }
+        }
+        var earlier = Date.distantPast   // the places of my rows tapped before this one
+        var prev = Date.distantPast
+        for m in mineTapOrdered {
+            guard inFlight.contains(m.rowId) else {
+                if let k = stickyOrderKey[m.rowId] { earlier = max(earlier, k) }
+                continue
+            }
+            let tap = (m.clientTs ?? m.createdAt).addingTimeInterval(offset)
+            var f = max(tap, newest.addingTimeInterval(0.001), prev.addingTimeInterval(0.001),
+                        earlier.addingTimeInterval(0.001))
+            if let cap = laterMin[m.rowId], f >= cap {
+                f = max(earlier.addingTimeInterval(0.001), cap.addingTimeInterval(-0.001))
+            }
+            floatingKey[m.rowId] = f
+            prev = f
+            earlier = max(earlier, f)
         }
     }
 
@@ -803,8 +904,8 @@ final class ThreadRepository {
     private func sortedOneTimeline(_ msgs: [Message]) -> [Message] {
         assignOrderKeys(msgs)
         return msgs.sorted { a, b in
-            let ka = stickyOrderKey[a.rowId] ?? a.createdAt
-            let kb = stickyOrderKey[b.rowId] ?? b.createdAt
+            let ka = stickyOrderKey[a.rowId] ?? floatingKey[a.rowId] ?? a.createdAt
+            let kb = stickyOrderKey[b.rowId] ?? floatingKey[b.rowId] ?? b.createdAt
             return ka == kb ? a.rowId < b.rowId : ka < kb
         }
     }
@@ -1337,11 +1438,22 @@ final class ThreadRepository {
                     // foreground re-attaches it, and let SessionRecovery know the server refused.
                     debugLog("[Recovery] chat conv listener ended: \(error!.localizedDescription)")
                     self.convListener = nil
+                    ChatService.forgetLiveMembers(self.cid)
                     Task { @MainActor in SessionRecovery.noteRefusal(error, "chat-conv") }
                     return
                 }
                 self.convLoaded = true
                 let d = snap?.data()
+                // 2026-11-15 (same as Android): a group send takes the members from this live copy
+                // when it came from the server, instead of a server read that waits behind the
+                // SDK's queue under load (0.9 to 4.5 s measured).
+                if !isOneToOne, let snap {
+                    if snap.metadata.isFromCache {
+                        ChatService.forgetLiveMembers(cid)
+                    } else if !snap.metadata.hasPendingWrites, let users = d?["users"] as? [String] {
+                        ChatService.noteLiveMembers(cid, users, plain: (d?["e2ee"] as? Bool) == false)
+                    }
+                }
                 // The conversation's birth, for `historyStartReached` (read once; it never changes).
                 if self.convBornFromDoc == nil, let born = (d?["createdAt"] as? Timestamp)?.dateValue() {
                     self.convBornFromDoc = born
@@ -2959,6 +3071,7 @@ final class ThreadRepository {
         // #72: a backoff retry still waiting must not re-attach a chat that has been stopped.
         retryWork?.cancel(); retryWork = nil
         convListener?.remove(); convListener = nil
+        ChatService.forgetLiveMembers(cid)
         userListener?.remove(); userListener = nil
         presenceListener?.remove(); presenceListener = nil
         keyPreloadTask?.cancel(); keyPreloadTask = nil

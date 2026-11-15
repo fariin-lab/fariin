@@ -1610,6 +1610,8 @@ enum ChatService {
 
     static func freshGroupMembers(_ cid: String, _ cached: [String]?) async -> [String]? {
         guard !cid.contains("_") else { return cached }
+        // The open chat's live listener has the server's copy: no read needed (2026-11-15).
+        if let live = sealMembersLock.withLock({ liveMembers[cid] }) { return live }
         if let hit = sealMembersLock.withLock({ sealMembersConfirmed[cid] }),
            Date().timeIntervalSince(hit.at) < 10 {
             return hit.users
@@ -1644,7 +1646,23 @@ enum ChatService {
 
     /// Drop the reused list when this device changes membership itself.
     static func forgetSealMembers(_ cid: String) {
-        _ = sealMembersLock.withLock { sealMembersConfirmed.removeValue(forKey: cid) }
+        _ = sealMembersLock.withLock {
+            _ = sealMembersConfirmed.removeValue(forKey: cid)
+            _ = liveMembers.removeValue(forKey: cid)
+        }
+    }
+
+    /// Members from an open group chat's live listener, while its copy is the server's (see
+    /// `ThreadRepository`'s conversation listener). Cleared when the listener stops or goes to cache.
+    private static var liveMembers: [String: [String]] = [:]
+    static func noteLiveMembers(_ cid: String, _ users: [String], plain: Bool) {
+        sealMembersLock.withLock {
+            liveMembers[cid] = users
+            if plain { _ = plainGroups.insert(cid) }
+        }
+    }
+    static func forgetLiveMembers(_ cid: String) {
+        _ = sealMembersLock.withLock { liveMembers.removeValue(forKey: cid) }
     }
 
     /// Bold spans for `fmt` (TextFormat), sealed the way the text is; nil when nothing is bold.

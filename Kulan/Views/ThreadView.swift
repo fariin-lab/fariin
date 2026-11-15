@@ -3440,16 +3440,16 @@ struct ThreadView: View {
         // flicker on the 5 minute cluster gap). The ordering already projects an unstamped row by
         // its author's measured clock offset (`ThreadRepository.assignOrderKeys`, rule 3); the date
         // and cluster tests now use the same projection, measured the same way (median of
-        // server stamp minus tap time per author). Stamped rows use the server time, unchanged.
+        // server stamp minus tap time per author, `robustOffset`). Stamped rows use the server time, unchanged.
         var offsets: [String: TimeInterval] = [:]
         if items.contains(where: { !$0.hasServerTime }) {
             var samples: [String: [TimeInterval]] = [:]
             for m in items where m.hasServerTime {
                 if let tap = m.clientTs { samples[m.authorId, default: []].append(m.createdAt.timeIntervalSince(tap)) }
             }
+            // 2026-11-15: the same low-quarter rule as the order (one slow send must not shift it).
             offsets = samples.compactMapValues { list in
-                let s = list.sorted()
-                return s.isEmpty ? nil : s[s.count / 2]
+                list.isEmpty ? nil : ThreadRepository.robustOffset(list)
             }
         }
         let when: [Date] = items.map { m in
