@@ -1070,8 +1070,15 @@ enum ChannelAdminInvites {
         if isNumber(t.mid) { t.mid = await Self.mid(for: t, cid: cid) ?? "" }
         let me = AuthService.shared.uid ?? ""
         let r = AppRouter.shared
-        // The channel already on screen took the tap itself (ThreadView.openPostLink).
-        if r.activeChatId == cid { return true }
+        // The channel already on screen (a story's "View post" over it, or a link opened from
+        // outside): it scrolls to the post and flashes it, the jump a gallery "Show in Chat" uses
+        // (`.goToMessage`, ThreadView). A tap inside that channel never gets here (openPostLink).
+        if r.activeChatId == cid {
+            if !t.mid.isEmpty {
+                NotificationCenter.default.post(name: .goToMessage, object: GoToMessage(cid: cid, messageId: t.mid))
+            }
+            return true
+        }
         r.pendingMessageId = t.mid.isEmpty ? nil : t.mid
         // Spent by the channel's ThreadView as it opens; one that never opens (refused, private)
         // must not wait for the next chat.
