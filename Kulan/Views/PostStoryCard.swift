@@ -16,6 +16,14 @@ struct PostStoryContent {
     var videoAspect: CGFloat?
     /// A video post shown as a still: its poster with a play mark in the media (v2, the editor card).
     var playMark: Bool = false
+    /// An album post's pictures (owner 2026-11-15: an album showed only its first photo), at most
+    /// four, in order, each already downscaled to about its drawn size. Two or more draw a mosaic;
+    /// `picture` is then the first, for the background.
+    var album: [UIImage] = []
+    /// Per album picture: a video's poster, which gets a small play mark.
+    var albumVideo: [Bool] = []
+    /// Album items beyond the four drawn: "+N" on the last tile. 0 = none.
+    var albumExtra: Int = 0
 }
 
 /// ⛔ "REPOST TO STORY" DRAWN AS A STORY — owner 2026-11-15, his approved mockups. RENDERED MEDIA,
@@ -57,6 +65,8 @@ enum PostStoryCard {
         let gap = 12 * k
         let innerW = cardW - 2 * pad
         var aspect: CGFloat? = c.videoAspect
+        // An album draws its mosaic: the media rectangle takes the mosaic's own shape.
+        if let mo = mosaic(c) { aspect = mo.size.width / mo.size.height }
         if aspect == nil, let p = c.picture, p.size.width > 0, p.size.height > 0 {
             aspect = p.size.width / p.size.height
         }
@@ -334,9 +344,11 @@ enum PostStoryCard {
             if let m = l.media {
                 cg.saveGState()
                 UIBezierPath(roundedRect: m, cornerRadius: mediaCorner).addClip()
-                if let p = c.picture { drawFill(p, in: m) } else { UIColor.black.setFill(); cg.fill(m) }
+                if mosaic(c) == nil {
+                    if let p = c.picture { drawFill(p, in: m) } else { UIColor.black.setFill(); cg.fill(m) }
+                }
                 cg.restoreGState()
-                if c.playMark { drawPlayMark(in: m) }
+                if let mo = mosaic(c) { drawMosaic(c, mo, in: m, cg: cg) } else if c.playMark { drawPlayMark(in: m) }
             }
 
             if let t = l.text {
@@ -355,9 +367,72 @@ enum PostStoryCard {
         return CardSticker(image: image, cardShare: bounds.width / size.width)
     }
 
+    // MARK: Album mosaic
+
+    /// An album's arrangement: the chat album bubble's own solver (`MediaGroupLayout`, the same
+    /// shape rules: two side by side, three as one large and two stacked or as strips, four as a
+    /// grid, by the pictures' shapes), on the up-to-four pictures drawn. Nil under two.
+    static func mosaic(_ c: PostStoryContent) -> MediaGroupLayout.Result? {
+        guard c.album.count >= 2 else { return nil }
+        let sizes = c.album.map { CGSize(width: max(1, $0.size.width), height: max(1, $0.size.height)) }
+        let r = MediaGroupLayout.solve(itemSizes: sizes, maxSize: CGSize(width: 300, height: 300))
+        return r.size.width > 1 && r.size.height > 1 && !r.tiles.isEmpty ? r : nil
+    }
+
+    /// The mosaic in `m`: small gaps (the solver's, scaled), only the outer corners rounded, a small
+    /// play mark on a video's poster, "+N" over the last tile when the album has more.
+    private static func drawMosaic(_ c: PostStoryContent, _ mo: MediaGroupLayout.Result, in m: CGRect, cg: CGContext) {
+        let sx = m.width / mo.size.width, sy = m.height / mo.size.height
+        for t in mo.tiles where t.index < c.album.count {
+            let r = CGRect(x: m.minX + t.rect.minX * sx, y: m.minY + t.rect.minY * sy,
+                           width: t.rect.width * sx, height: t.rect.height * sy)
+            var corners: UIRectCorner = []
+            if t.edges.contains(.top) && t.edges.contains(.left) { corners.insert(.topLeft) }
+            if t.edges.contains(.top) && t.edges.contains(.right) { corners.insert(.topRight) }
+            if t.edges.contains(.bottom) && t.edges.contains(.left) { corners.insert(.bottomLeft) }
+            if t.edges.contains(.bottom) && t.edges.contains(.right) { corners.insert(.bottomRight) }
+            let path = UIBezierPath(roundedRect: r, byRoundingCorners: corners,
+                                    cornerRadii: CGSize(width: mediaCorner, height: mediaCorner))
+            cg.saveGState()
+            path.addClip()
+            drawFill(c.album[t.index], in: r)
+            let last = t.index == c.album.count - 1
+            if last && c.albumExtra > 0 {
+                UIColor.black.withAlphaComponent(0.45).setFill()
+                cg.fill(r)
+            }
+            cg.restoreGState()
+            if last && c.albumExtra > 0 {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 28 * k, weight: .semibold), .foregroundColor: UIColor.white]
+                let s = "+\(c.albumExtra)" as NSString
+                let size = s.size(withAttributes: attrs)
+                s.draw(at: CGPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2), withAttributes: attrs)
+            } else if t.index < c.albumVideo.count, c.albumVideo[t.index] {
+                drawPlayMark(in: r, largest: 30 * k)
+            }
+        }
+    }
+
+    /// A picture at most `maxPixels` on its long side, drawn once at that size, so a mosaic of
+    /// camera photos does not hold four full-size bitmaps. Smaller pictures come back as they are.
+    static func downscaled(_ image: UIImage, maxPixels: CGFloat) -> UIImage {
+        let px = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        let long = max(px.width, px.height)
+        guard long > maxPixels, long > 0 else { return image }
+        let s = maxPixels / long
+        let size = CGSize(width: (px.width * s).rounded(), height: (px.height * s).rounded())
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
     /// A round play mark in the middle of a video post's poster.
-    private static func drawPlayMark(in m: CGRect) {
-        let d = min(48 * k, min(m.width, m.height) * 0.4)
+    private static func drawPlayMark(in m: CGRect, largest: CGFloat = 48 * 3) {
+        let d = min(largest, min(m.width, m.height) * 0.4)
         let circle = CGRect(x: m.midX - d / 2, y: m.midY - d / 2, width: d, height: d)
         UIColor.black.withAlphaComponent(0.45).setFill()
         UIBezierPath(ovalIn: circle).fill()

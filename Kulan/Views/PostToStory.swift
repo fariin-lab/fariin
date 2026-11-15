@@ -38,6 +38,11 @@ struct PostStoryDraft: Identifiable {
         /// A still card: `clipKey` names the clip in `VideoCache` (the message id for a video post,
         /// "<id>-<index>" for an album item), the poster is the fallback when the clip is not here.
         case video(clipKey: String, posterUrl: String?, posterEnc: EncMeta?)
+        /// An album of two or more (owner 2026-11-15: it showed one picture): its first four items
+        /// as `.photo` / `.video`, and how many more there are ("+N").
+        indirect case album([Kind], extra: Int)
+
+        var isVideo: Bool { if case .video = self { return true }; return false }
     }
 
     /// Only a PUBLIC channel's delivered photo, video, album (photos and/or videos; the card shows its
@@ -64,6 +69,16 @@ struct PostStoryDraft: Identifiable {
         }
         // An album is its FIRST item, as the album's own bubble leads with it. For a video item
         // `imageUrl`/`enc` are its poster (`Message.AlbumItem`) and the clip is cached as "<id>-0".
+        if m.isAlbum, m.album.count >= 2 {
+            let pieces: [Kind] = m.album.prefix(4).enumerated().compactMap { (i, item) -> Kind? in
+                if item.isVideo {
+                    return .video(clipKey: "\(m.id)-\(i)", posterUrl: item.imageUrl, posterEnc: item.enc)
+                }
+                guard !item.imageUrl.isEmpty else { return nil }
+                return .photo(url: item.imageUrl, enc: item.enc, expected: max(item.width, item.height))
+            }
+            if pieces.count >= 2 { return .album(pieces, extra: max(0, m.album.count - 4)) }
+        }
         if m.isAlbum, let first = m.album.first {
             if first.isVideo {
                 return .video(clipKey: "\(m.id)-0", posterUrl: first.imageUrl, posterEnc: first.enc)
@@ -151,24 +166,39 @@ struct PostStoryDraft: Identifiable {
             guard let pic = picture else { toast("Couldn't load this photo. Try again."); return nil }
             content.picture = pic
         case .video(let clipKey, let posterUrl, let posterEnc):
-            // A still card: the clip's own first frame at full size when the clip is on the phone,
-            // else the largest poster (cached or fetched, never the whole clip).
-            var poster: UIImage?
-            if let local = VideoCache.url(for: clipKey) {
-                poster = await PostStoryVideo.firstFrame(local).image
-            }
-            if Task.isCancelled { return nil }
-            // No clip here: the post's own poster file is the largest still it has (the inline
-            // `thumb` is never used). Its size is whatever the sender's phone made, so a small
-            // poster makes a softer card than a photo post; asking for the frame from the clip
-            // would mean downloading the whole video.
-            if poster == nil, let t = posterUrl, !t.isEmpty {
-                poster = await photo(url: t, enc: posterEnc, cid: conv.id, expectedLongSide: 0)
-            }
+            let poster = await videoStill(clipKey: clipKey, posterUrl: posterUrl, posterEnc: posterEnc, cid: conv.id)
             if Task.isCancelled { return nil }
             guard let still = poster else { toast("Couldn't load this video. Try again."); return nil }
             content.picture = still
             content.playMark = true
+        case .album(let pieces, let extra):
+            // Every item at full resolution, in parallel, each with the single photo's rules (one
+            // refetch at most, the download job's timeout), then shrunk to about its drawn size.
+            let cid = conv.id
+            let got: [(Int, UIImage)] = await withTaskGroup(of: (Int, UIImage?).self) { group in
+                for (i, p) in pieces.enumerated() {
+                    group.addTask {
+                        let img = await PostToStory.still(p, cid: cid)
+                        return (i, img.map { PostStoryCard.downscaled($0, maxPixels: 1400) })
+                    }
+                }
+                var out: [(Int, UIImage)] = []
+                for await (i, img) in group {
+                    if let img { out.append((i, img)) }
+                }
+                return out.sorted { $0.0 < $1.0 }
+            }
+            if Task.isCancelled { return nil }
+            guard let first = got.first else { toast("Couldn't load this album. Try again."); return nil }
+            content.picture = first.1
+            if got.count >= 2 {
+                content.album = got.map { $0.1 }
+                content.albumVideo = got.map { pieces[$0.0].isVideo }
+                // Items that did not load count as "more" rather than leaving a gap.
+                content.albumExtra = extra + (pieces.count - got.count)
+            } else {
+                content.playMark = pieces[first.0].isVideo
+            }
         }
         if Task.isCancelled { return nil }
 
@@ -183,6 +213,33 @@ struct PostStoryDraft: Identifiable {
         let seed = StoryEditorView.PostCardSeed(dark: drawn.1.image, content: frozen,
                                                 cardShare: drawn.1.cardShare, link: link)
         return PostStoryDraft(background: drawn.0, card: seed)
+    }
+
+    /// One album item's picture: a photo at full resolution, or a video's still.
+    private static func still(_ k: Kind, cid: String) async -> UIImage? {
+        switch k {
+        case .photo(let url, let enc, let expected):
+            return await photo(url: url, enc: enc, cid: cid, expectedLongSide: expected)
+        case .video(let clipKey, let posterUrl, let posterEnc):
+            return await videoStill(clipKey: clipKey, posterUrl: posterUrl, posterEnc: posterEnc, cid: cid)
+        default:
+            return nil
+        }
+    }
+
+    /// A video's still: the clip's own first frame at full size when the clip is on the phone,
+    /// else the largest poster (cached or fetched, never the whole clip). No clip here: the post's
+    /// own poster file is the largest still it has (the inline `thumb` is never used). Its size is
+    /// whatever the sender's phone made, so a small poster makes a softer card than a photo post;
+    /// the frame from the clip would mean downloading the whole video.
+    private static func videoStill(clipKey: String, posterUrl: String?, posterEnc: EncMeta?,
+                                   cid: String) async -> UIImage? {
+        if let local = VideoCache.url(for: clipKey), let frame = await PostStoryVideo.firstFrame(local).image {
+            return frame
+        }
+        if Task.isCancelled { return nil }
+        guard let t = posterUrl, !t.isEmpty else { return nil }
+        return await photo(url: t, enc: posterEnc, cid: cid, expectedLongSide: 0)
     }
 
     /// A draft that will not be opened (the chat closed first). It holds only pictures in memory
