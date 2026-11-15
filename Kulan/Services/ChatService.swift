@@ -4533,6 +4533,12 @@ enum ChatService {
            (d["viewOnce"] as? Bool) != true {
             update["lastImageUrl"] = u; update["lastImageEnc"] = e
             update["lastImages"] = FieldValue.delete()
+        } else if !deletedNewest, (d["type"] as? String) == "video", (d["viewOnce"] as? Bool) != true,
+                  let u = d["thumbUrl"] as? String, !u.isEmpty, let e = d["thumbEnc"] as? [String: Any] {
+            // A video's poster, the same fields its send writes (owner 2026-11-15: a channel's video
+            // row showed a camera icon after an edit, where the send had shown the picture).
+            update["lastImageUrl"] = u; update["lastImageEnc"] = e
+            update["lastImages"] = FieldValue.delete()
         } else if !deletedNewest, let first = tiles.first(where: { ($0["kind"] as? String) == "image" }) ?? tiles.first {
             update["lastImageUrl"] = first["imageUrl"]; update["lastImageEnc"] = first["enc"]
             let rest = tiles.filter { ($0["imageUrl"] as? String) != (first["imageUrl"] as? String) }
@@ -4573,7 +4579,11 @@ enum ChatService {
             if videos > 0 && photos > 0 { return "🎬 \(items.count) Media" }
             if videos > 0 { return "🎥 \(videos) Video\(videos > 1 ? "s" : "")" }
             return photos > 1 ? "📷 \(photos) Photos" : "📷 Photo"
-        case "video": return "🎥 Video"
+        case "video":
+            // The same words the video send writes ("🎥 Video · 0:35"), so a rebuilt line (an edit,
+            // a delete) keeps the length (owner 2026-11-15: a channel's video row lost it).
+            let secs = (d["duration"] as? NSNumber)?.doubleValue ?? 0
+            return secs > 0 ? "🎥 Video · " + voiceDurationLabel(secs) : "🎥 Video"
         case "audio": return viewOnce ? "🎤 One-time voice message" : "🎤 Voice message"
         case "file": return "📄 File"
         case "gif": return "GIF"
