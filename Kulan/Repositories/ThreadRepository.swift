@@ -385,6 +385,14 @@ final class ThreadRepository {
     // an overlay in rebuild() so the bubble reads as deleted immediately; cleared the moment the real
     // tombstone (or the message's removal) arrives. See markDeletedLocally.
     private var locallyDeleted: Set<String> = []
+    /// ⛔ AN EDIT SHOWS THE MOMENT SAVE IS TAPPED (owner 2026-11-15: a caption added or removed, or a
+    /// text changed, appeared only once the server answered, then popped in). The reference app
+    /// draws a pending edit from its own pending-edit store over the stored message until the server
+    /// confirms; this is ours. An OVERLAY like `locallyDeleted`: `byId` keeps the real message, so a
+    /// snapshot landing in the gap cannot flash the old words back. Id -> the new words, their bold
+    /// spans, when it was made, and whether the server has said yes (then it stays only until the
+    /// stored copy carries the same words, or 30 s). See `showEditLocally`.
+    private var localEdits: [String: (text: String, bold: [[Int]]?, at: Date, confirmed: Bool)] = [:]
     // clientId -> my link card while its attach write is on the way (see showLocalCard).
     private var localCards: [String: Message.LinkPreviewData] = [:]
     private var droppedCards: Set<String> = []   // attach settled without a card: never shown again
@@ -1070,6 +1078,30 @@ final class ThreadRepository {
     /// The server refused the delete: drop the overlay and the real message is back, untouched.
     func restoreAfterFailedDelete(_ id: String) {
         guard locallyDeleted.remove(id) != nil else { return }
+        rebuild()
+    }
+
+    /// Optimistic edit: the bubble takes the new words (or loses its caption) at once and reads as
+    /// edited. Returns false when the message is not here (nothing to undo then).
+    @discardableResult
+    func showEditLocally(_ id: String, text: String, bold: [NSRange]) -> Bool {
+        guard let m = byId[id], !m.deleted else { return false }
+        localEdits[id] = (text, TextFormat.spans(bold), Date(), false)
+        rebuild()
+        return true
+    }
+
+    /// The edit's write came back. `saved`: the server took it, so the overlay stays until the stored
+    /// copy shows the same words (no second change on screen, no flash of the old ones). Refused:
+    /// the overlay goes and the real message, never touched, is drawn again.
+    func endLocalEdit(_ id: String, saved: Bool) {
+        guard var e = localEdits[id] else { return }
+        if saved, let m = byId[id], m.text != e.text {
+            e.confirmed = true
+            localEdits[id] = e
+            return
+        }
+        localEdits.removeValue(forKey: id)
         rebuild()
     }
     // Un-guarded from `#if DEBUG`: ThreadView's demo send calls this, and that path is live in
@@ -2328,6 +2360,23 @@ final class ThreadRepository {
         if !locallyDeleted.isEmpty {
             msgs = msgs.map { locallyDeleted.contains($0.id) && !$0.deleted ? $0.tombstoned() : $0 }
         }
+        // Edits the user has saved and the server has not confirmed yet (see `showEditLocally`). A
+        // confirmed one goes once the stored copy carries the same words (or after 30 s).
+        if !localEdits.isEmpty {
+            localEdits = localEdits.filter { id, e in
+                guard let m = byId[id], !m.deleted else { return false }
+                guard e.confirmed else { return true }
+                return m.text != e.text && Date().timeIntervalSince(e.at) < 30
+            }
+            msgs = msgs.map { m in
+                guard let e = localEdits[m.id], !m.deleted else { return m }
+                var c = m
+                c.text = e.text
+                c.boldSpans = e.bold
+                c.edited = true
+                return c
+            }
+        }
         // My own link card while its attach write is on the way (see `showLocalCard`). Dropped the
         // moment the server copy carries one.
         if !localCards.isEmpty {
@@ -2778,6 +2827,7 @@ final class ThreadRepository {
         filedToDB.removeAll()
         rawReactions.removeAll()
         locallyDeleted.removeAll()
+        localEdits.removeAll()
         lastDocs = []   // or a key arriving later re-decrypts the old window back onto the screen
         committedWindow = []; committedWindowFromServer = false
         chDocs = [:]
