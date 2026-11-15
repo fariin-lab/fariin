@@ -25,6 +25,13 @@ struct VideoTrimStrip: View {
     var handleW: CGFloat = 12
     var minDuration: Double = 0.5
 
+    /// The finger's distance from the handle's value position at touch-down, per handle. The drag
+    /// keeps it, so a touch off the handle's centre no longer jumps the handle under the finger.
+    /// Keyed by the drag's start point: a new drag (or one after a cancelled drag, which never
+    /// reaches onEnded) measures afresh.
+    @State private var startGrab: (from: CGPoint, grab: CGFloat)?
+    @State private var endGrab: (from: CGPoint, grab: CGFloat)?
+
     // Photos-app logic (user spec): the frame + handles are GREY while the video is untouched, and turn
     // YELLOW only once the user has actually cut something (moved a handle off the ends).
     private var isTrimmed: Bool { trimStart > 0.05 || trimEnd < duration - 0.05 }
@@ -107,7 +114,15 @@ struct VideoTrimStrip: View {
             .onChanged { g in
                 playing = false
                 let dur = max(0.01, duration)
-                let t = Double(min(max(0, g.location.x), W) / W) * dur
+                let valueX = CGFloat((isStart ? trimStart : trimEnd) / dur) * W
+                let grab: CGFloat
+                if let held = isStart ? startGrab : endGrab, held.from == g.startLocation {
+                    grab = held.grab
+                } else {
+                    grab = g.startLocation.x - valueX
+                    if isStart { startGrab = (g.startLocation, grab) } else { endGrab = (g.startLocation, grab) }
+                }
+                let t = Double(min(max(0, g.location.x - grab), W) / W) * dur
                 // A clip SHORTER than the minimum pushed the start below 0 or the end past the video
                 // (trimEnd - 0.5 on a 0.3s clip), and that range went to the export. The gap can never
                 // be wider than the clip, and neither end can leave it.
@@ -120,6 +135,9 @@ struct VideoTrimStrip: View {
                     if playhead > trimEnd { playhead = trimEnd }       // ...or exceed the end
                 }
             }
-            .onEnded { _ in scrubTime = nil }   // stays paused — no auto-play
+            .onEnded { _ in
+                scrubTime = nil   // stays paused — no auto-play
+                if isStart { startGrab = nil } else { endGrab = nil }
+            }
     }
 }
