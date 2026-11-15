@@ -259,6 +259,7 @@ struct VideoApprovalView: View {
             Group {
                 let base = TrimmingPlayerView(url: activeURL, playing: $playing, start: trimStart, end: max(trimStart + 0.1, trimEnd),
                                               scrubTime: scrubTime,
+                                              restAt: { min(max(playhead.seconds, trimStart), trimEnd) },
                                               onTime: { t in if scrubTime == nil { playhead.seconds = t } })
                     .id(activeClipId)   // switching clips rebuilds the player (the UIView holds its url)
                     // Opened out of a tile: the still that flew in waits UNDER the player, fitted the
@@ -780,6 +781,10 @@ private struct TrimmingPlayerView: UIViewRepresentable {
     var start: Double
     var end: Double
     var scrubTime: Double?
+    /// Where the line is (clamped into the trim). A drag ends with the player parked here, so the
+    /// picture and the line agree and Play starts at the line: a handle drag left the player on the
+    /// handle's frame (the end handle's, say) while the line stayed put, and Play jumped to the start.
+    var restAt: () -> Double = { 0 }
     var onTime: ((Double) -> Void)? = nil   // live playhead position (seconds)
 
     func makeUIView(context: Context) -> TrimPlayerUIView {
@@ -788,7 +793,11 @@ private struct TrimmingPlayerView: UIViewRepresentable {
     func updateUIView(_ v: TrimPlayerUIView, context: Context) {
         v.onTime = onTime
         v.setRange(start: start, end: end)
-        if let s = scrubTime { v.seek(to: s) }
+        if let s = scrubTime {
+            v.seek(to: s); v.scrubbing = true
+        } else if v.scrubbing {
+            v.scrubbing = false; v.seek(to: restAt())
+        }
         playing ? v.play() : v.pause()
     }
     static func dismantleUIView(_ v: TrimPlayerUIView, coordinator: ()) { v.teardown() }
@@ -799,6 +808,7 @@ final class TrimPlayerUIView: UIView {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var wantsPlay = false   // what the `playing` binding last asked for
+    var scrubbing = false           // a drag was seeking it on the last update (see `restAt`)
     private var start: Double = 0
     private var end: Double = .greatestFiniteMagnitude
     var onTime: ((Double) -> Void)?
