@@ -747,6 +747,8 @@ private struct TrimmingPlayerView: UIViewRepresentable {
 final class TrimPlayerUIView: UIView {
     private let player: AVPlayer
     private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var wantsPlay = false   // what the `playing` binding last asked for
     private var start: Double = 0
     private var end: Double = .greatestFiniteMagnitude
     var onTime: ((Double) -> Void)?
@@ -770,6 +772,16 @@ final class TrimPlayerUIView: UIView {
                                  toleranceBefore: .zero, toleranceAfter: .zero)
             }
         }
+        // The 0.05 s ticks can miss the last 0.03 s before the item's own end (an untrimmed clip,
+        // or the end handle left at the end): the player then stopped on the last frame with
+        // `playing` still true, so no play button and no loop. Loop from the item end as well.
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
+                                                             object: player.currentItem, queue: .main) { [weak self] _ in
+            guard let self, self.wantsPlay else { return }
+            self.player.seek(to: CMTime(seconds: self.start, preferredTimescale: 600),
+                             toleranceBefore: .zero, toleranceAfter: .zero)
+            self.player.play()
+        }
         // Do NOT auto-play — the owner's `playing` binding drives play/pause (paused by default).
     }
     required init?(coder: NSCoder) { fatalError("not implemented") }
@@ -779,15 +791,18 @@ final class TrimPlayerUIView: UIView {
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
     func play() {
+        wantsPlay = true
         if player.currentTime().seconds >= end - 0.03 || player.currentTime().seconds < start - 0.1 {
             player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
         player.play()
     }
-    func pause() { player.pause() }
+    func pause() { wantsPlay = false; player.pause() }
     func teardown() {
+        wantsPlay = false
         player.pause()
-        if let o = timeObserver { player.removeTimeObserver(o) }
+        if let o = timeObserver { player.removeTimeObserver(o); timeObserver = nil }
+        if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
     }
 }
 
