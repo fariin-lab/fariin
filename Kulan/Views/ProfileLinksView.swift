@@ -331,15 +331,22 @@ struct ProfileLinkChips: View {
                         // ⛔ SMALLER — owner, 2026-09-16: "make small badge". One step down on both
                         // the glyph and the label, and the gutters tightened to match, so the pill
                         // shrinks around its text instead of just losing its type size.
-                        HStack(spacing: 5) {
+                        // ⛔ OWNER 2026-11-15, reference screenshot (two pills above the action
+                        // circles): equal-width pills, a glyph, the TITLE bold, then " - site" in a
+                        // lighter weight and colour, one line, cut with "…". Two links share the row
+                        // half and half; one link sits centred at its own width.
+                        HStack(spacing: 7) {
                             Image(systemName: "link")
-                                .font(.caption.weight(.semibold))
-                            Text(link.title)
-                                .font(.footnote.weight(.semibold))
+                                .font(.system(size: 13, weight: .semibold))
+                            (Text(link.title).font(.system(size: 15, weight: .semibold))
+                             + Text(Self.siteSuffix(link)).font(.system(size: 15, weight: .regular))
+                                .foregroundColor((tint == nil ? Color.primary : Color.white).opacity(0.6)))
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 14)
+                        .frame(height: 34)
+                        .frame(maxWidth: links.count > 1 ? .infinity : nil)
                         // ⛔ THE PALETTE TINT IS OFF — owner, 2026-09-16, TWO reports in one sitting
                         // that are the same fill seen against two backgrounds. Over his snow photo
                         // the extracted card colour came out pale grey and he read it as a drop
@@ -386,5 +393,13 @@ struct ProfileLinkChips: View {
             .padding(.top, 6)
             .padding(.horizontal, 20)
         }
+    }
+
+    /// " - abdi.com": the link's site, without the path, after the bold title. Empty when the title
+    /// already is the site, so it never reads "abdi.com - abdi.com".
+    static func siteSuffix(_ link: ProfileLink) -> String {
+        let site = link.displayUrl.split(separator: "/").first.map(String.init) ?? link.displayUrl
+        guard !site.isEmpty, site.lowercased() != link.title.lowercased() else { return "" }
+        return " - " + site
     }
 }
