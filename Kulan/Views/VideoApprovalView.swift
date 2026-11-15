@@ -581,7 +581,9 @@ struct VideoApprovalView: View {
             .frame(height: captionFocused ? 0 : nil, alignment: .top)
             .opacity(captionFocused ? 0 : 1)
             .allowsHitTesting(!captionFocused)
-            .clipped()
+            // ⛔ NO .clipped() (owner 2026-11-15, build with 29992d6c6: "trim bar I see only half").
+            // The strip's frame and handles draw past its own box; clipping cut them off. Folded
+            // and at opacity 0 while typing, it shows nothing and takes no touches without a clip.
             .padding(.bottom, captionFocused ? 0 : Self.stripCaptionGap)   // was the VStack's spacing
             captionBar
         }
