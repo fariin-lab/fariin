@@ -3599,7 +3599,12 @@ enum ChatService {
                 let other = targetCid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
                 ensureConv = Task { try await convRef.setData(["users": [uid, other]], merge: true) }
             }
-            let callable = Functions.functions(region: "me-central1").httpsCallable("forwardMedia")
+            // A seal or an open moves the whole file through the function: that one runs in us-east1,
+            // beside the bucket (owner 2026-11-15, 9 s across continents). A plain copy moves no bytes.
+            let movesBytes = !clearKeys.isEmpty || !sealKeys.isEmpty
+            let callable = movesBytes
+                ? Functions.functions(region: "us-east1").httpsCallable("forwardMediaUs")
+                : Functions.functions(region: "me-central1").httpsCallable("forwardMedia")
             // Never shorter than the server's own 300 s: a client that gives up first would undo a copy
             // the server is still writing.
             callable.timeoutInterval = 310
