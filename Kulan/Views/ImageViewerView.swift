@@ -111,6 +111,11 @@ struct ImageViewerView: View {
     // Which screen's tile registry this viewer lands on (chat bubble vs All Media tile vs profile
     // thumb). They share message ids, so the scope is what keeps them apart.
     var rectScope: MediaOpenRects.Scope = .chat
+    /// The chat opens this viewer as the photo starts flying (`ThreadView.openPhoto`), the way the
+    /// video viewer opens: until the copy lands only the controls show, fading in over it; the black
+    /// and the photo wait for the landing, and nothing takes a touch or a swipe before it. Everywhere
+    /// else it opens landed.
+    @ObservedObject private var arrival: EditorArrival
     private struct PenEditWrap: Identifiable { let id = UUID(); let image: UIImage }
     @State private var penEdit: PenEditWrap?
 
@@ -120,8 +125,10 @@ struct ImageViewerView: View {
          onDeleteForMe: ((Message) -> Void)? = nil,
          onDeleteForEveryone: ((Message) -> Void)? = nil,
          clipProvider: @escaping () -> CGRect? = { nil },
-         rectScope: MediaOpenRects.Scope = .chat) {
+         rectScope: MediaOpenRects.Scope = .chat,
+         arrival: EditorArrival = EditorArrival(landed: true)) {
         self.gallery = [message]; self.cid = cid
+        _arrival = ObservedObject(wrappedValue: arrival)
         self.onSendEdited = onSendEdited
         self.onDeleteForMe = onDeleteForMe
         self.onDeleteForEveryone = onDeleteForEveryone
@@ -135,7 +142,9 @@ struct ImageViewerView: View {
          onDeleteForMe: ((Message) -> Void)? = nil,
          onDeleteForEveryone: ((Message) -> Void)? = nil,
          clipProvider: @escaping () -> CGRect? = { nil },
-         rectScope: MediaOpenRects.Scope = .chat) {
+         rectScope: MediaOpenRects.Scope = .chat,
+         arrival: EditorArrival = EditorArrival(landed: true)) {
+        _arrival = ObservedObject(wrappedValue: arrival)
         let list = gallery.isEmpty ? [message] : gallery
         self.gallery = list
         self.cid = cid
@@ -243,19 +252,21 @@ struct ImageViewerView: View {
         // Split into pagerLayer/chromeLayer — the inline body blew the type-checker budget.
         ZStack {
             Color.black.ignoresSafeArea()
+                .opacity(arrival.landed ? 1 : 0)   // the flight's own black is under the copy until then
             // ONLY the media hides when a drag-close begins — the flying copy replaces it 1:1. The
             // black background and the chrome stay LIVE: the coordinator fades the whole presented
             // root with the finger (the reference app's fromView.alpha scrub), so chrome melts into the chat
             // with the drag instead of vanishing on its first frame, and fades back if you cancel.
             pagerLayer
-                .opacity(dismissing ? 0 : 1)
+                .opacity(dismissing || !arrival.landed ? 0 : 1)
+                .allowsHitTesting(arrival.landed)   // no pinch or swipe under the flying copy
             chromeLayer
         }
         .overlay {
             // The interactive drag-down close. Unconditional: the system .zoom transition this used to
             // be suppressed for is gone from every chat-media entry point.
             MediaDismissHost(
-                canBegin: { pageZoom <= zoomFitTolerance },
+                canBegin: { arrival.landed && pageZoom <= zoomFitTolerance },
                 media: {
                     // The SAME warm-cache chain the page itself renders from. `loaded` only fills from
                     // the async load, so a page drawn straight from the memory cache could report nil
@@ -605,7 +616,7 @@ struct ImageViewerView: View {
             bottomBar
         }
         .opacity(chromeVisible && chromeEntered ? 1 : 0)
-        .allowsHitTesting(chromeVisible)
+        .allowsHitTesting(chromeVisible && arrival.landed)   // touches from the landing on
         .animation(.easeInOut(duration: 0.25), value: chromeVisible)
         // ⛔ THE BUTTONS FADE IN, THEY DO NOT POP — owner, 2026-10-08: "the reference app's buttons
         // appear smooth, mine pop". Read from its gallery (`GalleryControllerNode.animateIn`): header
