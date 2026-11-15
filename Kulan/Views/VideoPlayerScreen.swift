@@ -858,7 +858,10 @@ struct VideoPlayerScreen: View {
     }
 
     private func togglePlay() {
-        guard let player else { return }
+        // ⛔ A TAP BEFORE THE PLAYER EXISTS IS AN INTENT (the clip is still downloading): the
+        // button showed pause and did nothing. `isPlaying` is that intent until there is a player,
+        // so the icon flips with the tap, and `startPlayer` / the audio task honour it.
+        guard let player else { isPlaying.toggle(); return }
         if isPlaying { player.pause(); isPlaying = false }
         else {
             if current >= duration - 0.05 { player.seek(to: .zero); current = 0; progress = 0 }   // replay from end
@@ -1088,8 +1091,9 @@ struct VideoPlayerScreen: View {
                 player?.pause(); isPlaying = false; showChrome = true
             },
         ]
-        // The state flips now so the button is right at once; `play()` itself is in the task above.
-        isPlaying = true
+        // `isPlaying` is NOT forced on here any more: it opens true (autoplay), and a tap on the
+        // play button while the clip was still arriving set it to what he wants. The audio task
+        // above plays only when it is still true.
     }
 
     private func cleanup() {
