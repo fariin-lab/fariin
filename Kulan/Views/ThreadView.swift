@@ -1152,10 +1152,10 @@ struct ThreadView: View {
                     if chatCovered {
                         armCoveredRead()
                     } else {
-                        ChatService.markReadThrottled(cid)
                         // Keep the stored unread counter at 0 for live-read arrivals too — otherwise the
-                        // badge goes stale if the app is killed while this chat is still open.
-                        Task { await ChatService.resetUnread(cid) }
+                        // badge goes stale if the app is killed while this chat is still open. Both
+                        // ride the 2.5 s read-mark throttle (2026-11-15), never one write per message.
+                        ChatService.markSeenThrottled(cid)
                     }
                 }
             }
@@ -2867,7 +2867,9 @@ struct ThreadView: View {
             // history (or still above the first unread the open landed on), the arrivals were never
             // seen and no receipt was sent, so zeroing here made the list say "read" while the
             // sender still saw one grey tick. Same for arrivals held under a sheet (chat #13).
-            if isAtBottom, !coveredReadPending { Task { await ChatService.resetUnread(cid) } }
+            // 2026-11-15: the live reads now ride the read-mark throttle, which zeroes the count too,
+            // so leaving writes only what that still owes (nothing owed, nothing written).
+            ChatService.flushSeen(cid)
             // Leaving with a recording: a HELD (unlocked) one dies with the finger — the gesture
             // is gone. A LOCKED session (recording or reviewing) PARKS instead — his order, the
             // reference's model: the note stops, its stretches move to a per-chat draft on disk,
@@ -2890,6 +2892,7 @@ struct ThreadView: View {
         // no goodbye at all; parking on the way to background is the last reliable moment.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
             if recordLocked { parkRecordingDraft() }
+            if !quiet { ChatService.flushSeen(cid) }   // 2026-11-15: an owed read mark lands now
             // Stop "typing…" on the way out (2026-09-24 audit). The 3s idle stop is a main-queue
             // asyncAfter that a suspended app never runs, and the 10s keep-alive kept re-sending
             // "typing" for as long as iOS let the app run in the background.
@@ -2911,8 +2914,7 @@ struct ThreadView: View {
             }
             guard !quiet, isAtBottom, !repo.iBlocked, AppRouter.shared.activeChatId == cid else { return }
             if chatCovered { armCoveredRead(); return }   // owner audit 2026-10-06 chat #13
-            ChatService.markReadThrottled(cid)
-            Task { await ChatService.resetUnread(cid) }
+            ChatService.markSeenThrottled(cid)
         }
         // A hide from anywhere (the image viewer, the gallery, the row itself) reaches the signature
         // through this tick. See `hiddenTick`.
@@ -3304,8 +3306,9 @@ struct ThreadView: View {
         try? await Task.sleep(nanoseconds: 300_000_000)
         guard isAtBottom else { return }
         if chatCovered { armCoveredRead(); return }   // chat #13
-        await ChatService.resetUnread(cid)
-        if !repo.iBlocked { await ChatService.markRead(cid) }
+        // The first mark of a visit is written at once and opens the 2.5 s read-mark window
+        // (2026-11-15), so the live arrivals right after it fold into one trailing write.
+        ChatService.markSeenThrottled(cid, reset: true, receipt: !repo.iBlocked)
     }
 
     /// The `.goToMessage` jump, moved out of `body` unchanged (chat #75, #10).
@@ -4176,16 +4179,14 @@ struct ThreadView: View {
                     let hadNew = newWhileAway > 0
                     newWhileAway = 0
                     if !repo.iBlocked, !quiet {
-                        ChatService.markReadThrottled(cid)
                         // Mirror the arrival path: zero the stored counter the moment these are seen,
                         // so the badge is right even if the app dies before onDisappear.
                         // owner audit 2026-10-06 chat #74: but not as a billed write on every flip
                         // when there is nothing to clear. Skipped only when nothing arrived while away
                         // AND the list's own copy of the counter is already 0 with no unread mark;
                         // a chat missing from the list still writes, as before.
-                        if hadNew || cachedConv?.hasUnreadMark(me) != false {
-                            Task { await ChatService.resetUnread(cid) }
-                        }
+                        ChatService.markSeenThrottled(cid,
+                            reset: hadNew || cachedConv?.hasUnreadMark(me) != false)
                     }
                 }
             }
@@ -10218,8 +10219,7 @@ struct ThreadView: View {
                 coveredReadPending = false
                 guard isAtBottom, !repo.iBlocked,
                       UIApplication.shared.applicationState == .active else { return }
-                ChatService.markReadThrottled(cid)
-                Task { await ChatService.resetUnread(cid) }
+                ChatService.markSeenThrottled(cid)
                 return
             }
         }

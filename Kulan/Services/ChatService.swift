@@ -4946,39 +4946,80 @@ enum ChatService {
             .setData(["lastRead": [uid: FieldValue.serverTimestamp()]], merge: true)
     }
 
-    // Read receipts on the reference model, read from its source 2026-08-12 (owner's "our ticks
-    // feel slow" report — the old shape here was a 2s cooldown TIMER, and fast two-phone chatting
-    // lives entirely inside a 2s window, so the sender's ✓✓ ran seconds behind):
+    // READ MARK THROTTLE (2026-11-15, same rule on both apps). An open chat used to write
+    // `unreadCount.<me> = 0` and `lastRead.<me>` for every new newest message. In a busy group every
+    // member did that on the one shared conversation doc, which takes about one write a second, so
+    // the doc was flooded and every member's listener fired on every write.
     //
-    // NO TIMER. The first receipt is written IMMEDIATELY; while one write is IN FLIGHT, newer
-    // reads collapse into a single trailing write sent the moment it completes. Read state is
-    // monotonic — the newest write covers every earlier message — so a 20-message burst is still
-    // only a couple of writes, but the FIRST tick-flip has zero added latency and a burst's last
-    // is at most one round trip behind. Coalesce on flight, never on a clock.
-    private static var readInFlight: Set<String> = []
-    private static var readTrailing: Set<String> = []
+    // Now: the first mark is written at once. After that at most ONE write per 2.5 s per chat; any
+    // marks asked for inside the window fold into one trailing write at its end. Leaving the chat or
+    // going to the background writes what is still owed at once (`flushSeen`); nothing owed, nothing
+    // written. Fields, values and order are unchanged: the count first, then the receipt. The
+    // notification's "Mark as read" does not come through here and stays immediate.
+    private struct SeenOwed { var reset = false; var receipt = false }
+    private static var seenOwed: [String: SeenOwed] = [:]
+    private static var seenWindowEnd: [String: Date] = [:]
+    private static var seenTimer: [String: Task<Void, Never>] = [:]
+    /// Written but not yet answered. A swap of a stuck client re-sends these (see `releaseAfterSwap`).
+    private static var seenInFlight: [String: SeenOwed] = [:]
+    static let seenWindow: TimeInterval = 2.5
 
-    /// 2026-10-20 (owner): called by `SendQueue` on `FirestoreHub.swapped`. A read receipt or a send
-    /// turn waiting on the stuck client never finishes, and `readInFlight` would hold that chat's
-    /// receipts back for the rest of the process. Both start over on the fresh client.
+    /// 2026-10-20 (owner): called by `SendQueue` on `FirestoreHub.swapped`. A read mark or a send
+    /// turn waiting on the stuck client never finishes. Both start over on the fresh client.
     @MainActor
     static func releaseAfterSwap() {
-        let owed = readInFlight.union(readTrailing)
-        readInFlight.removeAll()
-        readTrailing.removeAll()
+        let stuck = seenInFlight
+        seenInFlight.removeAll()
         SendTurn.releaseAll()
-        owed.forEach { markReadThrottled($0) }
+        for (cid, o) in stuck {
+            seenWindowEnd[cid] = nil
+            markSeenThrottled(cid, reset: o.reset, receipt: o.receipt)
+        }
     }
+
+    /// The read receipt alone, on the shared throttle.
     @MainActor
-    static func markReadThrottled(_ cid: String) {
-        if readInFlight.contains(cid) { readTrailing.insert(cid); return }
-        readInFlight.insert(cid)
-        Task {
-            await markRead(cid)
-            await MainActor.run {
-                readInFlight.remove(cid)
-                if readTrailing.remove(cid) != nil { markReadThrottled(cid) }
+    static func markReadThrottled(_ cid: String) { markSeenThrottled(cid, reset: false, receipt: true) }
+
+    /// The open chat saw the newest messages: zero my count (`reset`) and/or send my read receipt
+    /// (`receipt`), at most once per `seenWindow`.
+    @MainActor
+    static func markSeenThrottled(_ cid: String, reset: Bool = true, receipt: Bool = true) {
+        guard reset || receipt else { return }
+        var o = seenOwed[cid] ?? SeenOwed()
+        o.reset = o.reset || reset
+        o.receipt = o.receipt || receipt
+        seenOwed[cid] = o
+        let now = Date()
+        if let end = seenWindowEnd[cid], end > now {
+            if seenTimer[cid] == nil {
+                let wait = UInt64(end.timeIntervalSince(now) * 1_000_000_000)
+                seenTimer[cid] = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: wait)
+                    guard !Task.isCancelled else { return }
+                    seenTimer[cid] = nil
+                    flushSeen(cid)
+                }
             }
+            return
+        }
+        flushSeen(cid)
+    }
+
+    /// Write what this chat still owes, now. Called by the trailing timer, on leaving the chat and on
+    /// going to the background. Nothing owed, nothing written.
+    @MainActor
+    static func flushSeen(_ cid: String) {
+        seenTimer[cid]?.cancel(); seenTimer[cid] = nil
+        guard let o = seenOwed.removeValue(forKey: cid) else { return }
+        seenWindowEnd[cid] = Date().addingTimeInterval(seenWindow)
+        var f = seenInFlight[cid] ?? SeenOwed()
+        f.reset = f.reset || o.reset; f.receipt = f.receipt || o.receipt
+        seenInFlight[cid] = f
+        Task {
+            if o.reset { await resetUnread(cid) }
+            if o.receipt { await markRead(cid) }
+            await MainActor.run { seenInFlight[cid] = nil }
         }
     }
 
@@ -4995,7 +5036,7 @@ enum ChatService {
     /// A WATERMARK, not a per-message flag: one small field on the conversation document the chat is
     /// already listening to, instead of a write against every note. Same shape as `lastRead`.
     ///
-    /// Throttled on the same 2s shape as `markReadThrottled` and for the same reason — a run of four
+    /// Throttled on its own 2s shape (the read mark has `markSeenThrottled`) for the same reason — a run of four
     /// notes played back to back would otherwise be four billed writes, and the value is monotonic so
     /// the newest one covers them all.
     private static var playedCooldownUntil: [String: Date] = [:]
