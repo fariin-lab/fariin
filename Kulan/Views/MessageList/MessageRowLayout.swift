@@ -2073,7 +2073,10 @@ enum MessageRowLayout {
             }
         }
         // 2026-10-17 (owner): a sticker shows no upload ring; it is small and goes up in a moment.
-        if m.uploading && m.kind != .sticker {
+        // Owner 2026-11-15: a FORWARD shows no ring either. Its file is copied (or sealed) on the
+        // server, nothing goes up from the phone, so it reads as sent with only the clock in the
+        // time pill until it lands, the way the reference apps show a forward.
+        if m.uploading && m.kind != .sticker && !b.forwarded {
             // 52, his number off the side-by-side (2026-08-27): 44 with an 8pt inset drew a 28pt
             // thread in the middle of a 250pt photo and he could barely see it. The disc is the
             // tap target as well as the indicator — see UploadRingView.
