@@ -3675,16 +3675,22 @@ enum MessageRowLayout {
         let capsule = CGRect(x: rect.maxX - 7 - (ink + hPad * 2),
                              y: rect.maxY - 7 - (lineH + vPad * 2),
                              width: ink + hPad * 2, height: lineH + vPad * 2)
-        // Owner 2026-11-15 (zoomed pill): the time sat ~1pt low. Centring the LINE box puts the
-        // descender room under the digits; the footer has no descenders ("1:32 PM", the eye), so
-        // the digits' middle (cap height / 2 above the baseline) goes on the pill's middle.
-        let f = BubbleMetrics.metaFont
+        // ⛔ UP AND DOWN FROM THE INK TOO — owner 2026-11-15, two zoomed screenshots. Centring the
+        // line box left the digits low, and a cap-height formula from the font's ascender (build
+        // c0ee63879) was still ~2pt low on device: the font's numbers are not where the label draws.
+        // The ink box is measured by the same text system that draws the label, from the top of the
+        // line, so its middle goes on the pill's middle, the way `lead` already does left to right.
+        // An odd measurement (none, or taller than a line) falls back to the line box.
         let scale = UIScreen.main.scale
-        let baseline = capsule.midY + f.capHeight / 2
-        let top = ((baseline - f.ascender) * scale).rounded() / scale
+        let inkOK = inkBox.height > 1 && inkBox.height <= lineH + 2 && inkBox.minY > -2
+        let rawTop = inkOK ? capsule.midY - (inkBox.minY + inkBox.height / 2)
+                           : capsule.midY - lineH / 2
+        let top = (rawTop * scale).rounded() / scale
+        // The label's own height is the exact line height: a taller frame makes UILabel centre the
+        // line inside it, which would move the ink off the point measured above.
         let text = CGRect(x: capsule.minX + hPad - lead,
                           y: top,
-                          width: size.width, height: lineH)
+                          width: size.width, height: BubbleMetrics.metaFont.lineHeight)
         return (capsule, text)
     }
 
