@@ -806,6 +806,7 @@ enum StoryReceiptPrefs {
         guard authHandle == nil else { return }
         authHandle = Auth.auth().addStateDidChangeListener { _, user in
             StoryReceiptPrefs.watch(uid: user?.uid ?? "")
+            MediaOrigin.warm()   // the media alias index, read off the main thread before chats open
         }
         // 2026-10-20 (owner): after `FirestoreHub.swap` the watch belongs to the stuck client. Let
         // go of it off-main and watch the same account again on the fresh one.
