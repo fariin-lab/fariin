@@ -241,6 +241,9 @@ struct VideoApprovalView: View {
     @State private var draggingPlayhead = false
     @State private var exporting = false
     @State private var sent = false   // see send()
+    /// A trimmed export failed: asks before sending the untrimmed original (it was sent silently).
+    @State private var exportFailed = false
+    @State private var sendFull: (() -> Void)?
 
     private let stripHeight: CGFloat = 40   // 40px trim strip (user request)
     private let handleW: CGFloat = 12
@@ -443,6 +446,12 @@ struct VideoApprovalView: View {
             }
         }
         .onDisappear { if sourceKey != nil { MediaPresentGate.noteClosed() } }
+        .darkAlert("Couldn't prepare the trimmed video. Send the full video?",
+                   isPresented: $exportFailed,
+                   actions: [
+                    .cancel { sendFull = nil; sent = false },   // the screen stays open, Send works again
+                    .confirm("Send Full Video") { let run = sendFull; sendFull = nil; run?() },
+                   ])
         // Nothing is tappable until the still has landed.
         .allowsHitTesting(arrived)
         .task(id: activeClipId) { if clipReady { await loadVideoIfNeeded() } }
@@ -730,23 +739,40 @@ struct VideoApprovalView: View {
             let cuts = stash
             Task {
                 var outs: [URL] = []
+                var failed = false
                 for clip in clips {
                     if let cut = cuts[clip.id], cut.duration > 0,
                        cut.trimStart > 0.05 || cut.trimEnd < cut.duration - 0.05 {
-                        outs.append(await exportTrimmed(url: clip.url, start: cut.trimStart, end: cut.trimEnd) ?? clip.url)
+                        let out = await exportTrimmed(url: clip.url, start: cut.trimStart, end: cut.trimEnd)
+                        if out == nil { failed = true }
+                        outs.append(out ?? clip.url)
                     } else {
                         outs.append(clip.url)
                     }
                 }
-                await MainActor.run { exporting = false; onSendMulti(outs, cap, hd); if selfDismissOnSend { dismiss() } }
+                let result = outs, anyFailed = failed
+                await MainActor.run {
+                    exporting = false
+                    let deliver: () -> Void = { onSendMulti(result, cap, hd); if selfDismissOnSend { dismiss() } }
+                    if anyFailed { sendFull = deliver; exportFailed = true } else { deliver() }
+                }
             }
             return
         }
         guard trimmed else { onSend(sendURL, cap, hd); if selfDismissOnSend { dismiss() }; return }
         exporting = true
+        let src = sendURL
         Task {
-            let out = await exportTrimmed(url: sendURL, start: trimStart, end: trimEnd)
-            await MainActor.run { exporting = false; onSend(out ?? sendURL, cap, hd); if selfDismissOnSend { dismiss() } }
+            let out = await exportTrimmed(url: src, start: trimStart, end: trimEnd)
+            await MainActor.run {
+                exporting = false
+                guard let out else {
+                    sendFull = { onSend(src, cap, hd); if selfDismissOnSend { dismiss() } }
+                    exportFailed = true
+                    return
+                }
+                onSend(out, cap, hd); if selfDismissOnSend { dismiss() }
+            }
         }
     }
 
