@@ -1592,6 +1592,13 @@ private extension StoryDetailView {
             VisitLinkBubble(tailDown: true, person: person) { openPerson(person) }
                 .position(x: badge.midX, y: badge.midY)
                 .transition(.scale(scale: 0.94, anchor: .bottom).combined(with: .opacity))
+        } else if t.title != nil {
+            // ⛔ A CHANNEL POST CARD'S BUBBLE STANDS IN ITS MIDDLE too (owner 2026-11-15: on a long
+            // post there was no room under the card, so it flipped above it and landed in the story
+            // header). Same rule as the repost card above: the card is tall, the finger is inside it.
+            VisitLinkBubble(tailDown: true, title: t.title) { open(t.url) }
+                .position(x: canvas.width / 2, y: badge.midY)
+                .transition(.scale(scale: 0.94, anchor: .bottom).combined(with: .opacity))
         } else {
             linkBubble(for: t, badge: badge, in: canvas)
         }
