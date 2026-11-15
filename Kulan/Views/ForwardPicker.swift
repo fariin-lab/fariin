@@ -55,9 +55,11 @@ struct ForwardPicker: View {
     @State private var repo = ConversationsRepository.shared
     @State private var query = ""
     @State private var selected = Set<String>()
-    /// ONE TAP SENDS, SELECT FOR MANY (owner 2026-11-14): the list opens without circles and a tap
-    /// on a chat forwards there and opens it. "Select" (top right) brings the circles back for
-    /// sending to several chats with the comment box.
+    /// ONE TAP OPENS, SELECT FOR MANY: the list opens without circles. ⛔ A tap on a chat does NOT
+    /// send (owner 2026-11-15, reversing his 2026-11-14 "one tap sends"): it opens that chat with
+    /// the messages staged above the composer, and they go when Send is pressed there (`stage`).
+    /// "Select" (top right) brings the circles back for sending to several chats with the comment
+    /// box, which still sends from here.
     @State private var selectMode = false
     @State private var comment = ""
     @State private var refusedNote: String?
@@ -325,10 +327,10 @@ struct ForwardPicker: View {
             onPick(c)
             return
         }
-        // Not selecting: this one chat, sent now; sendAll lands in it (one target = open the chat).
+        // Not selecting: this one chat opens with the messages staged over its composer; nothing
+        // goes out until Send there (owner 2026-11-15).
         if !selectMode {
-            selected = [id]
-            sendAll()
+            stage(in: id)
             return
         }
         // Remote limit (flags 2026-11-13, forwardChatsAtOnce): how many chats one forward may go to.
@@ -385,6 +387,52 @@ struct ForwardPicker: View {
         Task { _ = await LinkPreviewService.shared.draft(for: url) }
     }
 
+    /// ⛔ ONE TAP STAGES, IT DOES NOT SEND (owner 2026-11-15, reversing his 2026-11-14 "one tap
+    /// sends"). The sheet closes, the chat opens, and the messages wait above its composer like a
+    /// reply card ("Forward message", the first one's sender and a line of it, an X). The chat's
+    /// Send forwards them through `ForwardRun`, the same path as below, and whatever was typed goes
+    /// right after as its own message. The hand-off is `AppRouter.pendingForward`, spent by that
+    /// chat's ThreadView (or at once, via `.forwardStaged`, when that chat is already on screen).
+    private func stage(in id: String) {
+        // Same last door as sendAll: the No Forwarding switch may have come on while this was open.
+        guard isShare || !ChatRestrictions.isOn(.noForwarding, cid: sourceCid) else { return }
+        guard let c = repo.conversations.first(where: { $0.id == id }) else { return }
+        let src = sourceCid
+        let srcConv = repo.conversations.first { $0.id == src }
+            ?? ChannelFollows.shared.conversations.first { $0.id == src }
+        let first = messages.min { $0.createdAt < $1.createdAt }
+        let from = first.map { Self.senderName(of: $0, in: srcConv, me: me) } ?? ""
+        let router = AppRouter.shared
+        router.pendingForward = StagedForward(cid: id, messages: messages, sourceCid: src,
+                                              isShare: isShare, senderName: from, at: Date())
+        onSent()
+        if router.activeChatId == id {
+            // That chat is already on screen (the source chat itself, most often): no navigation,
+            // the sheet slides away and the card appears on the composer behind it.
+            dismiss()
+            NotificationCenter.default.post(name: .forwardStaged, object: nil)
+        } else {
+            // Taken down without animation, as a one-chat send did (owner 2026-11-14 recording):
+            // MainShell waits for a sheet still sliding away before it pushes the chat.
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { dismiss() }
+            router.pendingChatName = c.displayName(me)
+            router.pendingChatPhoto = c.displayPhoto(me)
+            router.pendingChatId = id
+        }
+    }
+
+    /// Who the staged card names: "You" for my own message, the channel for a channel post, the
+    /// member in a group, the other person in a 1:1. Empty when the source chat is not at hand.
+    private static func senderName(of m: Message, in src: Conversation?, me: String) -> String {
+        if m.authorId == me { return "You" }
+        guard let src else { return "" }
+        if src.isChannel { return src.displayName(me) }
+        if src.isGroup { return src.names[m.authorId] ?? "" }
+        return src.displayName(me)
+    }
+
     private func sendAll() {
         // Disable Sharing › No Forwarding (owner, 2026-10-03): every Forward button hides already;
         // this is the last door, for a sheet opened just before the switch was turned on.
@@ -405,18 +453,8 @@ struct ForwardPicker: View {
             refusedNote = "You can forward to up to \(most) chats at once."
             return
         }
-        // Oldest first so forwarded messages land in the same order they were sent.
-        let ordered = messages.sorted { $0.createdAt < $1.createdAt }
         let src = sourceCid
-        // The group or channel each message comes from (owner 2026-11-10, "Forwarded from"): read
-        // here, where the chat lists are, and handed to the bubble and the send alike.
-        let srcConv = repo.conversations.first { $0.id == src }
-            ?? ChannelFollows.shared.conversations.first { $0.id == src }
-        let meNow = me
-        let sources: [String: ForwardSource] = isShare ? [:] : ordered.reduce(into: [:]) {
-            $0[$1.id] = ForwardSource.of($1, in: srcConv, me: meNow)
-        }
-        let queued = onQueued, failed = onFailed
+        let queued = onQueued
         onSent()
         // ⛔ ONE OTHER CHAT: THE SHEET GOES AT ONCE, NOT SLIDING (owner 2026-11-14, screen recording:
         // the sheet slid away, he sat on the source chat ~0.75 s, THEN the target opened with the
@@ -434,18 +472,74 @@ struct ForwardPicker: View {
         } else {
             dismiss()
         }
+        // OPTIMISTIC BUBBLES FIRST (inside ForwardRun.start, before it returns), before the
+        // navigation below, so the target chat's repository finds them the moment it starts.
+        ForwardRun.start(messages: messages, sourceCid: src, targets: targets,
+                         notes: note.isEmpty ? [] : [note], isShare: isShare, onFailed: onFailed)
         // the reference app model (owner's 416 report: "i still land on where i sent from"): forwarding to
         // ONE chat lands you IN that chat — watching your forward arrive IS the confirmation, so no
         // toast there. Several chats can't all be landed in → stay put, the toast confirms instead.
         // Same route a banner tap uses; MainShell foregrounds Chats and pushes.
-        // OPTIMISTIC BUBBLES FIRST, before the navigation below, so the target chat's repository
-        // finds them the moment it starts and the forward is on screen in the first frame.
-        //
-        // Why a forward needed this at all: a normal send shows its bubble instantly from the bytes
-        // already on the phone, but a forward went straight to ChatService and showed NOTHING until a
-        // download, a decrypt, a re-encrypt and an upload had all finished. You landed in the chat and
-        // watched an empty space (owner report). The bubble now appears immediately and the real
-        // message replaces it in place, matched on this clientId.
+        if targets.count == 1, let cid = targets.first {
+            // Forwarding back into the chat you're standing in needs no navigation and no toast —
+            // the sheet closes and the forward lands in front of you.
+            if cid != src, let c = repo.conversations.first(where: { $0.id == cid }) {
+                AppRouter.shared.pendingChatName = c.displayName(me)
+                AppRouter.shared.pendingChatPhoto = c.displayPhoto(me)
+                AppRouter.shared.pendingChatId = cid
+            }
+        } else {
+            queued("Sent to \(targets.count) chats")
+        }
+    }
+}
+
+/// Messages waiting above one chat's composer to be forwarded there (owner 2026-11-15): set by a
+/// one-chat tap in `ForwardPicker`, carried by `AppRouter.pendingForward`, then held by that chat's
+/// ThreadView until Send, its X, or leaving the chat. In memory only.
+struct StagedForward {
+    let cid: String
+    let messages: [Message]
+    let sourceCid: String
+    /// Sharing a line of text (a group's invite link): it goes as my own message, no "Forwarded".
+    let isShare: Bool
+    /// The first message's sender, for the card ("You", a person, a channel). May be empty.
+    let senderName: String
+    /// When it was staged: a hand-off that never reached its chat goes stale (see ThreadView).
+    let at: Date
+}
+
+extension Notification.Name {
+    /// A forward was staged for the chat already on screen: its ThreadView takes
+    /// `AppRouter.pendingForward` now, since it will not appear again to do it on its own.
+    static let forwardStaged = Notification.Name("AppRouter.forwardStaged")
+}
+
+/// The forward itself, shared by the picker's Send (several chats, or one with a comment) and a
+/// chat's Send for a staged forward. Each message is re-sent through ChatService.forwardMessage
+/// (which keeps the instant and server-sealed paths); `notes` follow in each chat as their own
+/// messages, after the forwards. The optimistic bubbles are parked in PendingOutbox before this
+/// returns, so a caller that navigates afterwards lands on a chat that already shows them.
+@MainActor enum ForwardRun {
+    static func start(messages: [Message], sourceCid: String, targets: Set<String>, notes: [String],
+                      isShare: Bool, onFailed: @escaping () -> Void) {
+        let me = AuthService.shared.uid ?? ""
+        // Oldest first so forwarded messages land in the same order they were sent.
+        let ordered = messages.sorted { $0.createdAt < $1.createdAt }
+        let src = sourceCid
+        // The group or channel each message comes from (owner 2026-11-10, "Forwarded from"): read
+        // here, where the chat lists are, and handed to the bubble and the send alike.
+        let srcConv = ConversationsRepository.shared.conversations.first { $0.id == src }
+            ?? ChannelFollows.shared.conversations.first { $0.id == src }
+        let sources: [String: ForwardSource] = isShare ? [:] : ordered.reduce(into: [:]) {
+            $0[$1.id] = ForwardSource.of($1, in: srcConv, me: me)
+        }
+        let failed = onFailed
+        // Why a forward needed optimistic bubbles at all: a normal send shows its bubble instantly
+        // from the bytes already on the phone, but a forward went straight to ChatService and showed
+        // NOTHING until a download, a decrypt, a re-encrypt and an upload had all finished. You
+        // landed in the chat and watched an empty space (owner report). The bubble now appears
+        // immediately and the real message replaces it in place, matched on this clientId.
         // THE POSTER, RESOLVED ONCE, BEFORE THE BUBBLES ARE BUILT.
         //
         // A forwarded copy carries the ORIGINAL message's `thumbUrl` and `thumbEnc`, and those were
@@ -518,17 +612,6 @@ struct ForwardPicker: View {
             }
         }
 
-        if targets.count == 1, let cid = targets.first {
-            // Forwarding back into the chat you're standing in needs no navigation and no toast —
-            // the sheet closes and the forward lands in front of you.
-            if cid != src, let c = repo.conversations.first(where: { $0.id == cid }) {
-                AppRouter.shared.pendingChatName = c.displayName(me)
-                AppRouter.shared.pendingChatPhoto = c.displayPhoto(me)
-                AppRouter.shared.pendingChatId = cid
-            }
-        } else {
-            queued("Sent to \(targets.count) chats")
-        }
         Task {
             var anyFailed = false
             // A shared link carries its card, as a pasted one does (owner 2026-10-19: Share Group
@@ -597,7 +680,8 @@ struct ForwardPicker: View {
                         if let clientId { PendingOutbox.markFailed(clientId: clientId) }
                     }
                 }
-                if !note.isEmpty {
+                // Added text: its OWN message(s), right after the forwards, never glued to a caption.
+                for note in notes where !note.isEmpty {
                     do { try await ChatService.sendText(cid: cid, text: note) }
                     catch { anyFailed = true }
                 }

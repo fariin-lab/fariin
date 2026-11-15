@@ -273,6 +273,7 @@ enum SessionWipe {
         AppRouter.shared.pendingOpenMid = nil
         AppRouter.shared.pendingMessageId = nil
         AppRouter.shared.pendingQuote = nil
+        AppRouter.shared.pendingForward = nil   // a staged forward is the old account's messages
         Task { @MainActor in LiveGroupCalls.shared.stopAll() }   // 2026-10-20 live calls on the Calls tab
         ThreadRepository.clearCuts()   // 2026-10-20 chat history cut-offs, per account
         // 2026-09-24 audit: the signed-out account's notifications and badge. Left behind, the icon

@@ -170,6 +170,9 @@ struct ThreadView: View {
         static func == (a: Self, b: Self) -> Bool { true }
     }
     @HeapState private var quoting: QuoteDraft? = nil
+    /// Messages from the Forward sheet waiting above the composer for Send (owner 2026-11-15). Lives
+    /// and dies with this screen: leaving the chat drops it.
+    @HeapState private var stagedForward: StagedForward? = nil
     /// One send of a channel post's link as a plain link: its post could not be quoted (2026-11-08).
     @State private var postLinkPlainOnce = false
     /// The quote being made for the post link in the composer (`prefetchPostLink`).
@@ -2275,6 +2278,9 @@ struct ThreadView: View {
         .fullScreenCover(item: $pdfDoc) { PDFViewerSheet(url: $0.url, title: $0.title) }
         // Customize screenshot (owner 2026-11-13): a sheet over the chat; a send reports back here.
         .sheet(item: $screenshotEditor) { ScreenshotEditorView(snapshot: $0, onSent: { showJumpToast($0) }) }
+        // A forward staged onto this chat while it is on screen (owner 2026-11-15). Here, in this
+        // short chain, not on body's or threadContent's, which are at the type-checker's limit.
+        .onReceive(NotificationCenter.default.publisher(for: .forwardStaged)) { _ in takePendingForward() }
     }
 
     private var threadContent: some View {
@@ -2933,6 +2939,7 @@ struct ThreadView: View {
     @State private var ownGroupDoc = ListenerBox()
     /// A channel post quoted into this chat (owner 2026-11-06): above the composer, keyboard up.
     private func takePendingQuote() {
+        takePendingForward()   // the same moment: this chat was just opened for it
         guard let q = AppRouter.shared.pendingQuote, q.cid == cid else { return }
         AppRouter.shared.pendingQuote = nil
         replyingTo = nil
@@ -2952,6 +2959,73 @@ struct ThreadView: View {
             }
             inputFocused = true
         }
+    }
+
+    /// Messages tapped onto this chat in the Forward sheet (owner 2026-11-15): staged above the
+    /// composer, keyboard left as it is, nothing sent until Send. From `.task` when the sheet opened
+    /// this chat, and from `.forwardStaged` when this chat was already on screen. A hand-off older
+    /// than a minute never reached its chat (a failed open) and is dropped, not shown later.
+    private func takePendingForward() {
+        guard !quiet, let f = AppRouter.shared.pendingForward, f.cid == cid else { return }
+        AppRouter.shared.pendingForward = nil
+        guard Date().timeIntervalSince(f.at) < 60, !f.messages.isEmpty else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            replyingTo = nil   // one card above the field, as a quote does
+            quoting = nil
+            stagedForward = f
+        }
+    }
+
+    /// The staged forward's card: "Forward message" / "Forward N messages", then the first one's
+    /// sender and a line of it (or its picture), in the reply card's look.
+    private func forwardBanner(_ f: StagedForward) -> ChatComposerBanner {
+        let first = f.messages.min { $0.createdAt < $1.createdAt }
+        let n = f.messages.count
+        let title = f.isShare ? "Share" : (n == 1 ? "Forward message" : "Forward \(n) messages")
+        let who = f.isShare || f.senderName.isEmpty ? "" : "\(f.senderName): "
+        var detail = ChatComposerBanner.Detail.text("")
+        var thumb: ChatComposerBanner.Thumb? = nil
+        if let m = first {
+            thumb = replyThumb(m)
+            switch replyDetail(m) {
+            case .text(let t): detail = .text(who + t)
+            case .labelled(let symbol, let t): detail = .labelled(symbol: symbol, text: who + t)
+            case .voice: detail = .labelled(symbol: "mic.fill", text: who + "Voice message")
+            }
+        }
+        return ChatComposerBanner(id: "forward:\(f.at.timeIntervalSince1970)", style: .forward, title: title,
+                                  detail: detail, thumb: thumb, footnote: nil)
+    }
+
+    /// Send with a staged forward: the forwards go first, exactly as from the sheet (`ForwardRun`),
+    /// then what was typed as its own message(s), the picker comment's rule.
+    private func sendStagedForward(_ f: StagedForward, text: String) {
+        if !text.isEmpty {
+            if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil,
+               sendHeldBack(.sendLinks, .links) { return }
+            // Words after a forward are a second message: a slowed group would remove one of them.
+            if isGroup, conversation?.slowsMember(me) == true {
+                showSlowNotice("Slow mode is on. Send the forward without a message, or send the message later.")
+                return
+            }
+        }
+        if slowModeHeldBack() { return }
+        // The No Forwarding switch may have come on in the source chat since the tap.
+        if !f.isShare && ChatRestrictions.isOn(.noForwarding, cid: f.sourceCid) {
+            withAnimation(.easeInOut(duration: 0.2)) { stagedForward = nil }
+            showJumpToast("Forwarding is off for these messages.")
+            return
+        }
+        sendTick &+= 1   // as a text send: the list holds still while the bar shrinks
+        lastSendAt = Date()
+        let notes = text.isEmpty ? [] : Self.splitForBubbles(text)
+        mentionMap = [:]
+        input = ""
+        typingSent = false
+        withAnimation(.easeInOut(duration: 0.2)) { stagedForward = nil }
+        ForwardRun.start(messages: f.messages, sourceCid: f.sourceCid, targets: [cid], notes: notes,
+                         isShare: f.isShare,
+                         onFailed: { showJumpToast("Couldn't forward some messages. Check your connection and try again.") })
     }
 
     /// What a member's open does beyond a visitor's: the call listener, banners, notifications and
@@ -8286,6 +8360,11 @@ struct ThreadView: View {
 
     private func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A staged forward goes first, words (if any) after it as their own message (owner 2026-11-15).
+        if let f = stagedForward, f.cid == cid, editingMessage == nil {
+            sendStagedForward(f, text: text)
+            return
+        }
         // A quoted channel post may go with no words (owner 2026-11-06); its own short path, which
         // also takes the slow-mode gate. A quote's words stay one bubble (up to the field's limit).
         if let q = quoting, editingMessage == nil, !DemoMode.isDemoConversation(cid), text.count <= 2500 {
@@ -11596,7 +11675,8 @@ struct ThreadView: View {
         // in a channel I only follow, where there is no composer to write in.
         s.canFormat = conversation?.isChannel != true || conversation?.users.contains(me) == true
         s.banners = composerBanners
-        s.sendsWithoutText = quoting != nil && editingMessage == nil   // a quote may go with no words
+        // A quote, or a staged forward, may go with no words.
+        s.sendsWithoutText = (quoting != nil || stagedForward?.cid == cid) && editingMessage == nil
         // The bar is shown the REVEALED hold, not the raw touch-down — see `holdRevealed`.
         s.holdStarted = holdStarted && holdRevealed
         s.recordLocked = recordLocked
@@ -11641,6 +11721,10 @@ struct ThreadView: View {
                                           detail: .text(q.card.body),
                                           thumb: q.picture.map { .image($0) } ?? (q.card.image.isEmpty ? nil : .cached(url: q.card.image)),
                                           footnote: nil))
+        }
+        // Messages from the Forward sheet, waiting for Send (owner 2026-11-15).
+        if let f = stagedForward, f.cid == cid, editingMessage == nil {
+            out.append(forwardBanner(f))
         }
         if let e = editingMessage {
             out.append(ChatComposerBanner(id: "edit:\(e.id)", style: .edit, title: "Edit Message",
@@ -11790,6 +11874,7 @@ struct ThreadView: View {
             switch style {
             case .reply: withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
             case .quote: withAnimation(.easeInOut(duration: 0.2)) { quoting = nil }
+            case .forward: withAnimation(.easeInOut(duration: 0.2)) { stagedForward = nil }
             case .edit: cancelEdit()
             case .link:
                 withAnimation(.easeInOut(duration: 0.2)) {

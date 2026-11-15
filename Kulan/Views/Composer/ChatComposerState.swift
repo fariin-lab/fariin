@@ -165,7 +165,9 @@ final class TouchClock {
 /// One card above the field: what you are replying to, what you are editing, or the link preview.
 struct ChatComposerBanner: Equatable {
     /// `.quote`: a channel post being quoted into this chat (owner 2026-11-06); drawn like a reply.
-    enum Style: Equatable { case reply, edit, link, quote }
+    /// `.forward`: messages staged from the Forward sheet, waiting for Send (owner 2026-11-15);
+    /// drawn like a reply too.
+    enum Style: Equatable { case reply, edit, link, quote, forward }
     enum Thumb: Equatable {
         /// A chat photo or video poster the bubble already put in `DiskImageCache`.
         case cached(url: String)

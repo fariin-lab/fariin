@@ -589,6 +589,9 @@ extension Notification.Name {
     /// A quote on its way into a chat (owner 2026-11-06): the token `QuoteStore.made` resolves, the
     /// card as the post looked on screen, and its picture if one was at hand.
     var pendingQuote: (cid: String, token: String, card: QuoteCard, picture: UIImage?)?
+    /// Messages tapped onto one chat in the Forward sheet (owner 2026-11-15): spent by that chat's
+    /// `ThreadView`, which stages them above the composer until Send.
+    var pendingForward: StagedForward?
     var pendingInviteCode: String? // a kulan://g/<code> invite link to resolve into a Join sheet
     /// A channel admin invite link, fariin.com/a/<code> (2026-10-29): its Accept / Decline sheet.
     var pendingAdminInvite: String?
