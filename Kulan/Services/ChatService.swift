@@ -1419,7 +1419,9 @@ enum ChatService {
         // Bold spans (owner 2026-11-11), sealed for the pair exactly like the text, never in the clear.
         let fmt = try await sealedPairFormat(bold, text: t, cid: cid)
         // A quote with no words of mine: the chat list says "Quoted post" (owner 2026-11-06).
-        let summary = t.isEmpty && quote != nil ? try await Crypto.shared.encryptForConversation(cid, "Quoted post") : cipher
+        // A forward's line carries the mark INSIDE the seal (owner 2026-11-14, Conversation.forwardMark).
+        let summary = t.isEmpty && quote != nil ? try await Crypto.shared.encryptForConversation(cid, "Quoted post")
+            : forwarded ? try await Crypto.shared.encryptForConversation(cid, Conversation.forwardMark + t) : cipher
         var replyEnc: [String: Any]?
         if let r = replyTo {
             let rc = try await Crypto.shared.encryptForConversation(cid, r.text)
@@ -1668,7 +1670,8 @@ enum ChatService {
                                       style: BubbleStyles.Snapshot, bold: [NSRange] = []) async throws {
         let cipher = try await Crypto.shared.sealForGroup(t, members: members, cid: cid)
         let fmt = try await sealedFormat(bold, text: t, members: members, cid: cid)
-        let summary = t.isEmpty && quote != nil ? try await Crypto.shared.sealForGroup("Quoted post", members: members, cid: cid) : cipher
+        let summary = t.isEmpty && quote != nil ? try await Crypto.shared.sealForGroup("Quoted post", members: members, cid: cid)
+            : forwarded ? try await Crypto.shared.sealForGroup(Conversation.forwardMark + t, members: members, cid: cid) : cipher
         var replyEnc: [String: Any]?
         if let r = replyTo {
             let rc = try await Crypto.shared.sealForGroup(r.text, members: members, cid: cid)
@@ -2228,7 +2231,7 @@ enum ChatService {
         // A VIEW-ONCE photo publishes NO thumbnail to the conversation doc (audit): lastImageUrl +
         // lastImageEnc are a decryptable copy both sides keep forever.
         var convUpdate: [String: Any] = [
-            "lastMessage": viewOnce ? "View-once photo" : "📷 Photo",
+            "lastMessage": (forwarded ? Conversation.forwardMark : "") + (viewOnce ? "View-once photo" : "📷 Photo"),
             "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
@@ -2623,7 +2626,7 @@ enum ChatService {
             return "📷 \(photoCount) Photos"
         }()
         var convUpdate: [String: Any] = [
-            "lastMessage": preview, "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
+            "lastMessage": (forwarded ? Conversation.forwardMark : "") + preview, "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
         ]
         // Refresh the chat-list thumbnail (photo parity with sendImage): first image in the mix,
         // else the first video's poster — both carry {imageUrl, enc}, which is all the list needs.
@@ -2721,8 +2724,8 @@ enum ChatService {
         var convUpdate: [String: Any] = [
             // Length rides inside the marker ("🎤 Voice message · 0:53") so the chat list
             // can show it without a schema change; old plain markers still parse (prefix match).
-            "lastMessage": viewOnce ? "🎤 One-time voice message"
-                                    : "🎤 Voice message · " + voiceDurationLabel(duration),
+            "lastMessage": (forwarded ? Conversation.forwardMark : "") + (viewOnce ? "🎤 One-time voice message"
+                                    : "🎤 Voice message · " + voiceDurationLabel(duration)),
             "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
@@ -2824,7 +2827,7 @@ enum ChatService {
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = ["qid": quote] }   // a quoted channel post (owner 2026-11-07)
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
-            "lastMessage": "🎥 Video · " + voiceDurationLabel(duration),
+            "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
             "lastImageUrl": thumbUrl,
             "lastImageEnc": thMeta.asDict,
             "lastSender": uid,
@@ -3005,7 +3008,7 @@ enum ChatService {
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = ["qid": quote] }   // a quoted channel post (owner 2026-11-07)
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
-            "lastMessage": "🎥 Video · " + voiceDurationLabel(duration),
+            "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
             "lastImageUrl": thumbUrl,       // chat list shows the real thumbnail (photo parity)
             "lastImageEnc": thMeta.asDict,
             "lastSender": uid,
@@ -3112,7 +3115,7 @@ enum ChatService {
         }
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
-            "lastMessage": "📄 File", "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
+            "lastMessage": (forwarded ? Conversation.forwardMark : "") + "📄 File", "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
             for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
@@ -3197,7 +3200,7 @@ enum ChatService {
         if let replyEnc { msg["replyTo"] = replyEnc }
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
-            "lastMessage": "GIF", "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
+            "lastMessage": (forwarded ? Conversation.forwardMark : "") + "GIF", "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
             for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
@@ -3675,6 +3678,8 @@ enum ChatService {
             if forwarded {
                 msg["forwarded"] = true
                 if let fwd = await sealedForwardSource(cid: targetCid, members: sealMembers) { msg["fwd"] = fwd }
+                // The media label is in the clear: the forward mark goes in front (owner 2026-11-14).
+                if let line = convUpdate["lastMessage"] as? String { convUpdate["lastMessage"] = Conversation.forwardMark + line }
             }
             if let sealMembers {
                 for u in sealMembers where u != uid { convUpdate["unreadCount.\(u)"] = FieldValue.increment(Int64(1)) }
@@ -4393,6 +4398,11 @@ enum ChatService {
             "lastMessage": deletedNewest ? "This message was deleted" : summaryText(d),
             "lastSender": d["authorId"] as? String ?? "",
         ]
+        // A forward's clear line gets its mark back (owner 2026-11-14); sealed words cannot be re-marked.
+        if !deletedNewest, d["forwarded"] as? Bool == true, let l = update["lastMessage"] as? String,
+           !l.isEmpty, !l.hasPrefix("enc") {
+            update["lastMessage"] = Conversation.forwardMark + l
+        }
         // 2026-10-19 groups v2: a member's words in the clear keep their name in the list
         // (Conversation.lastPlainTag); a notice or a call row does not get one.
         let line = update["lastMessage"] as? String ?? ""

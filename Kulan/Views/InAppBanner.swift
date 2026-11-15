@@ -132,16 +132,18 @@ final class InAppBannerCenter {
     static func previewBody(cid: String) async -> String? {
         guard let snap = try? await FirestoreHub.db.collection("conversations").document(cid)
                 .getDocument(source: .server),
-              let d = snap.data(), let raw = d["lastMessage"] as? String, !raw.isEmpty else { return nil }
+              let d = snap.data(), let marked = d["lastMessage"] as? String, !marked.isEmpty else { return nil }
+        let raw = Conversation.stripForwardMark(marked) ?? marked   // a forward's clear mark (2026-11-14)
         if raw.hasPrefix("📷") { return "Photo" }
         if raw.hasPrefix("🎥") || raw.hasPrefix("🎬") { return "Video" }
         if raw.hasPrefix("🎤") { return "Voice message" }
         if raw.hasPrefix("📄") { return "File" }
         let sender = d["lastSender"] as? String ?? ""
         // A 1:1 id is the two uids joined by "_"; a group id is not (the rule `setReaction` uses).
-        let text = cid.contains("_")
+        let opened = cid.contains("_")
             ? Crypto.shared.decryptCached(raw, cid: cid)
             : Crypto.shared.decryptGroupCached(raw, cid: cid, authorId: sender)
+        let text = Conversation.stripForwardMark(opened) ?? opened   // a sealed forward's mark
         guard !text.isEmpty, text != "…", text != "🔒" else { return nil }
         // A card's marker is never shown as words (2026-11-13, the live location banner).
         if text.hasPrefix(Message.liveMarker) { return "📍 Live location" }

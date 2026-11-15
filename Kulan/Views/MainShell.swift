@@ -4670,7 +4670,17 @@ struct ChatRow: View, Equatable {
         return String(format: "%d:%02d", s / 60, s % 60)
     }
 
+    /// The opened line without the forward mark (owner 2026-11-14): a sealed line carries the mark
+    /// inside, so it is only seen here, after opening. Every marker test below reads this.
     private var decodedLast: String {
+        let raw = decodedLastRaw
+        return Conversation.stripForwardMark(raw) ?? raw
+    }
+    /// The newest message is a forward: a clear line's mark (read by the model) or a sealed one's.
+    private var lastForwarded: Bool {
+        conv.lastForwarded || Conversation.stripForwardMark(decodedLastRaw) != nil
+    }
+    private var decodedLastRaw: String {
         // Demo previews are stored plaintext, so they must skip the decryptor or the row comes back
         // blank. THE TEST IS THIS CONVERSATION, not a global flag: demo chats now sit in the real
         // list beside real ones, and a global test would send every real preview down this branch
@@ -5119,7 +5129,23 @@ struct ChatRow: View, Equatable {
             // Clear Chat in a group I am still in (audit H3): the row stays, its last message does
             // not, the same as inside the chat. A message after the clear shows again.
             EmptyView()
-        } else if isPhotoPreview {
+        } else if lastForwarded && !lastEventHiddenByBlock(author: conv.lastSender, atMillis: conv.updatedAtMillis) {
+            // A FORWARDED NEWEST MESSAGE (owner 2026-11-14, reference photo): the forward arrow
+            // first, before the thumbnail, icon, "Name: " and words. The long-press Forward's arrow.
+            HStack(spacing: 4) {
+                Image(systemName: "arrowshape.turn.up.right")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                    .accessibilityLabel("Forwarded")
+                messagePreview
+            }
+        } else {
+            messagePreview
+        }
+    }
+
+    /// The newest message itself: thumbnail, media/call badge, say-hello, or the opened words.
+    @ViewBuilder private var messagePreview: some View {
+        if isPhotoPreview {
             HStack(spacing: 5) {
                 // ⛔ AN ALBUM IS A STACK — owner, 2026-10-04: "send 2, show 2 overlapping; send 10,
                 // show 3, the limit is 3". Only while the stack's first picture IS the current

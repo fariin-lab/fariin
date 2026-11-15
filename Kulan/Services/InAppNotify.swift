@@ -88,7 +88,8 @@ import FirebaseAuth
         let t = c.isGroup
             ? Crypto.shared.decryptGroupCached(cipher, cid: c.id, authorId: c.lastSender)
             : Crypto.shared.decryptCached(cipher, cid: c.id)
-        return t.isEmpty ? "New message" : t
+        let w = Conversation.stripForwardMark(t) ?? t   // a sealed forward's mark (2026-11-14)
+        return w.isEmpty ? "New message" : w
     }
 
     /// Play the user's chosen notification tone (Settings > Notifications > Sound).

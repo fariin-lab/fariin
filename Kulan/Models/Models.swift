@@ -1439,6 +1439,17 @@ struct Conversation: Identifiable, Equatable, Hashable {
     var lastImages: [ListThumb] = []
     struct ListThumb: Hashable { let url: String; let enc: EncMeta }
     var lastSender: String            // uid of who sent the last message ("" if unknown)
+    /// The newest message is a forward (owner 2026-11-14, shared with Android and the server): a clear
+    /// line's mark is read in `init`; a sealed line's mark is read off the opened words by the row.
+    var lastForwarded = false
+    /// "↪ " starts the chat-list line of a forwarded message.
+    static let forwardMark = "\u{21AA} "
+    /// The line without the mark, or nil when it has none. The mark alone = a forward with no words.
+    static func stripForwardMark(_ line: String) -> String? {
+        if line.hasPrefix(forwardMark) { return String(line.dropFirst(forwardMark.count)) }
+        if line == "\u{21AA}" { return "" }
+        return nil
+    }
     var unreadCount: [String: Int]
     /// Replies to each member's messages since they last read the group, server-written
     /// (onNewMessage, owner 2026-10-30): the chat row's reply sign. See `hasUnreadReply`.
@@ -1685,6 +1696,11 @@ struct Conversation: Identifiable, Equatable, Hashable {
         self.photos = data["photos"] as? [String: String] ?? [:]
         self.posters = data["posters"] as? [String: String] ?? [:]
         self.lastMessageCipher = data["lastMessage"] as? String ?? ""
+        // Stripped here, so every marker test (📷 thumbnail, voice, badges) sees the line as before.
+        if let rest = Conversation.stripForwardMark(self.lastMessageCipher) {
+            self.lastMessageCipher = rest
+            self.lastForwarded = true
+        }
         // A channel I only follow or visit (not in `users`, which is its owner and admins): the chat
         // list shows its last POST, never a notice (2026-11-06, server `postPreview`). Its notices are
         // not shown inside the channel to followers either.
@@ -1703,6 +1719,7 @@ struct Conversation: Identifiable, Equatable, Hashable {
                 }
             }()
             self.lastMessageCipher = !text.isEmpty ? text : label
+            self.lastForwarded = false   // a follower's line is the post preview, never marked
         }
         self.lastImageUrl = data["lastImageUrl"] as? String
         self.lastImageEnc = (data["lastImageEnc"] as? [String: Any]).flatMap(EncMeta.init(map:))
