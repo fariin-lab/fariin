@@ -1882,11 +1882,15 @@ struct StoryViewer: View {
                 // ⛔ A CHANNEL POST'S LINK OPENS THE POST (owner 2026-11-15, Repost to Story: the
                 // story's "View post" pill). The story closes, then the channel opens at the post,
                 // the same door a post link in a chat uses (`ChannelPostLink.open`).
+                // Checked before anything moves (`ChannelPostLink.storyTarget`): plain ids, and only
+                // a channel; any other post link does nothing.
                 case .post(let name, let cid, let mid) where Flags.postToStory:
-                    onClose()
                     Task { @MainActor in
+                        guard let target = await ChannelPostLink.storyTarget(
+                            ChannelPostLink.Target(name: name, cid: cid, mid: mid)) else { return }
+                        onClose()
                         try? await Task.sleep(nanoseconds: 350_000_000)   // the story's close first
-                        _ = await ChannelPostLink.open(ChannelPostLink.Target(name: name, cid: cid, mid: mid), push: true)
+                        _ = await ChannelPostLink.open(target, push: true)
                     }
                     return
                 default: break

@@ -34,7 +34,8 @@ enum StoryPostLink {
     /// main-actor `KulanApp`). Must match it.
     private static let host = "fariin.com"
 
-    private static func segmentOK(_ s: String) -> Bool {
+    /// One path piece that may be a channel or post id here: 1-64 of A-Z, a-z, 0-9, "_" and "-".
+    static func segmentOK(_ s: String) -> Bool {
         s.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil
     }
 

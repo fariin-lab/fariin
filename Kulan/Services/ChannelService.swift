@@ -1030,6 +1030,24 @@ enum ChannelAdminInvites {
         return d.documentID
     }
 
+    /// ⛔ A POST LINK TAPPED IN A STORY (Repost to Story's "View post", owner 2026-11-15). The url
+    /// was written by somebody else's phone, so it is checked before anything opens: the ids are
+    /// plain path pieces (`StoryPostLink.segmentOK`), and the target must be a CHANNEL, known on this
+    /// phone or read from its own document (a visitor may read a public channel's). Anything else
+    /// does nothing. Returns the target with its channel id, or nil.
+    static func storyTarget(_ t: Target) async -> Target? {
+        guard StoryPostLink.segmentOK(t.mid) else { return nil }
+        if let c = t.cid, !StoryPostLink.segmentOK(c) { return nil }
+        guard let cid = await Self.cid(for: t), StoryPostLink.segmentOK(cid) else { return nil }
+        var channel = Conversation.Right.isChannel(cid) || ChannelFollows.shared.follows(cid)
+        if !channel,
+           let snap = try? await Firestore.firestore().collection("conversations").document(cid).getDocument() {
+            channel = snap.data()?["channel"] as? Bool == true
+        }
+        guard channel else { return nil }
+        return Target(name: t.name, cid: cid, mid: t.mid)
+    }
+
     /// Opens the channel at the post. False when the link names no channel this phone can find.
     static func open(_ t: Target, push: Bool) async -> Bool {
         guard let cid = await Self.cid(for: t) else { return false }
