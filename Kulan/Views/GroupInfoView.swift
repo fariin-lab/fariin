@@ -104,6 +104,8 @@ struct GroupInfoView: View {
     @State private var showGroupPhoto = false    // tap the photo → the same morph a person's photo uses
     /// Add Story tapped below the story minimum: the explaining alert (owner 2026-11-08).
     @State private var storyTooSmall = false
+    /// Statistics tapped below the minimum (owner 2026-11-15).
+    @State private var statsTooSmall = false
     @State private var photoCloseTick = 0        // toolbar X → viewer close (see ProfilePhotoViewer.closeSignal)
     /// Where the header's photo is drawn, for the viewer's flight. A plain box, not observed: the
     /// header reports it while scrolling and a re-render per frame is the scroll lag of 2026-10-18.
@@ -360,6 +362,12 @@ struct GroupInfoView: View {
                 Text(isChannel
                      ? "Stories open when this channel reaches \(need) followers. It has \(have) now."
                      : "Stories open when this group reaches \(need) members. It has \(have) now.")
+            }
+            // Statistics below the minimum (owner 2026-11-15): the row is shown, the tap explains.
+            .alert("Statistics", isPresented: $statsTooSmall) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(statsTooSmallText)
             }
             .alert("Clear all messages?", isPresented: $confirmClearAll) {
                 Button("Cancel", role: .cancel) {}
@@ -1423,7 +1431,9 @@ struct GroupInfoView: View {
             // Statistics (owner 2026-10-26): owner/admins of a big enough group, last row.
             if showStatsRow {
                 rowDivider
-                ProfileInfoRow(title: "Statistics", icon: "ic_statistics", badge: "groupInfo.statistics") { showStats = true }   // his drawing
+                ProfileInfoRow(title: "Statistics", icon: "ic_statistics", badge: "groupInfo.statistics") {   // his drawing
+                    if statsReachable { showStats = true } else { statsTooSmall = true }
+                }
             }
         }
         .profileSurface(plain: cardColor)
@@ -1432,15 +1442,27 @@ struct GroupInfoView: View {
         .onChange(of: can(.inviteUsers)) { _, _ in followJoinRequests() }
     }
 
-    /// Same gate as the server's `groupStats` (owner 2026-10-26). A Fariin admin sees it at any size.
+    /// ⛔ THE ROW IS FOR EVERY OWNER AND ADMIN (owner 2026-11-15), at any size. Below the minimum a
+    /// tap explains the number instead of opening the page (`statsReachable`).
     private var showStatsRow: Bool {
         guard Flags.groupStatsEnabled, let c = conv, !c.fariinLocked else { return false }
-        guard c.createdBy == me || c.isAdmin(me) else { return false }
-        // A channel counts followers against its own minimum (owner 2026-10-29); users[] is its admins.
-        if c.isChannel {
-            return c.followerCount >= AppLimits.shared.channelStatsMinFollowers || AdminStore.shared.isAdmin
-        }
-        return c.users.count >= AppLimits.shared.groupStatsMinMembers || AdminStore.shared.isAdmin
+        return c.createdBy == me || c.isAdmin(me)
+    }
+
+    /// Same gate as the server's `groupStats` (owner 2026-10-26). A Fariin admin sees it at any size.
+    /// A channel counts followers against its own minimum (owner 2026-10-29); users[] is its admins.
+    private var statsReachable: Bool {
+        guard let c = conv else { return false }
+        if AdminStore.shared.isAdmin { return true }
+        return c.isChannel ? c.followerCount >= AppLimits.shared.channelStatsMinFollowers
+                           : c.users.count >= AppLimits.shared.groupStatsMinMembers
+    }
+
+    /// "Statistics are available after reaching 100 followers." with the live minimum.
+    private var statsTooSmallText: String {
+        let channel = conv?.isChannel ?? false
+        let n = channel ? AppLimits.shared.channelStatsMinFollowers : AppLimits.shared.groupStatsMinMembers
+        return "Statistics are available after reaching \(n) \(channel ? "followers" : "members")."
     }
 
     /// Invite links are an admin right (fix-all #226): that admin manages them; a member who may
