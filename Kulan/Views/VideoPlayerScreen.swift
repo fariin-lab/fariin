@@ -28,6 +28,10 @@ struct VideoPlayerScreen: View {
     // is wired by the conversation (same meaning as ImageViewerView.onDeleteForMe); nil elsewhere,
     // where a received video falls back to the plain local hide, exactly as the photo viewer does.
     var onDeleteForMe: ((Message) -> Void)? = nil
+    /// The chat opens this viewer as its poster starts flying (`ThreadView.openVideo`): until the
+    /// poster lands only the controls show (fading in over it, as the reference gallery's bars do);
+    /// the black, the picture and the sound wait for the landing. Everywhere else it opens landed.
+    @ObservedObject var arrival = EditorArrival(landed: true)
     @State private var shareItems: [Any]?
     @State private var saveError = false
     @State private var confirmDelete = false
@@ -94,6 +98,8 @@ struct VideoPlayerScreen: View {
         /// The stream failed or stalled: this viewer downloads the whole clip instead.
         var noStream = false
         var itemStatus: NSKeyValueObservation?
+        /// The audio session is up, so `play()` may run (see `startPlayer`).
+        var audioReady = false
     }
     /// A plain clip is playing through `ChatVideoStream` and has not drawn its first frame yet.
     @State private var streaming = false
@@ -151,12 +157,13 @@ struct VideoPlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+                .opacity(arrival.landed ? 1 : 0)   // the flight's own black is under the copy until then
             // ONLY the player content hides when a drag-close begins — the flying poster copy replaces
             // it. Background and chrome stay live so the coordinator's root-alpha scrub (the reference app's
             // fromView.alpha) can melt them into the chat with the finger, and back on cancel.
             playerContent
                 .modifier(RestrictedCapture(cid: cid))
-                .opacity(dismissing ? 0 : 1)
+                .opacity(dismissing || !arrival.landed ? 0 : 1)
         }
         // The bottom panel measures from the screen's bottom EDGE, as theirs does on every phone;
         // the top bar keeps the top safe area.
@@ -165,7 +172,9 @@ struct VideoPlayerScreen: View {
         // bars start at alpha 0 and fade to 1 over 0.15 s, linear, as the media opens. Ours drew the
         // top bar at full opacity on the first frame and dropped the bottom panel in, unanimated,
         // the moment the player was ready.
-        .overlay(alignment: .top) { if showChrome { topBar.opacity(chromeEntered ? 1 : 0) } }
+        .overlay(alignment: .top) {
+            if showChrome { topBar.opacity(chromeEntered ? 1 : 0).allowsHitTesting(arrival.landed) }
+        }
         .overlay(alignment: .top) {
             if boosting { boostPill.padding(.top, 64).transition(.opacity.combined(with: .scale(scale: 0.9))) }
         }
@@ -186,9 +195,17 @@ struct VideoPlayerScreen: View {
         // bar, or not at all while the clip arrived. It is up with the top bar now, on the same open
         // fade; the times read 00:00 and the message's own length until the player reports.
         .overlay(alignment: .bottom) {
-            if showChrome, !unavailable, !loadFailed { bottomPanel.opacity(chromeEntered ? 1 : 0).transition(.opacity) }
+            if showChrome, !unavailable, !loadFailed {
+                bottomPanel.opacity(chromeEntered ? 1 : 0).allowsHitTesting(arrival.landed).transition(.opacity)
+            }
         }
         .animation(.linear(duration: 0.15), value: player != nil)
+        // Landed: the sound starts with the picture (held while the poster was in the air).
+        .onChange(of: arrival.landed) { _, landed in
+            guard landed, lifetime.audioReady, !lifetime.closed, isPlaying, !scrubbing, !dismissing,
+                  let player else { return }
+            player.play()
+        }
         .onAppear {
             OrientationLock.allowLandscape(true)   // rotate to watch (owner 2026-11-14)
             guard !chromeEntered else { return }
@@ -216,7 +233,7 @@ struct VideoPlayerScreen: View {
         .overlay {
             // Unconditional: the system .zoom this used to be suppressed for is gone from chat media.
             MediaDismissHost(
-                canBegin: { !zoomed && !scrubbing && !boosting && !fullScreen },
+                canBegin: { arrival.landed && !zoomed && !scrubbing && !boosting && !fullScreen },
                 media: {
                     // The video's fitted rect from its stored dimensions (fallback: full screen).
                     let bounds = UIScreen.main.bounds
@@ -1012,9 +1029,11 @@ struct VideoPlayerScreen: View {
             if session.category != .playback { try? session.setCategory(.playback) }
             try? session.setActive(true)
             await MainActor.run {
+                life.audioReady = true
                 // Still open, still this viewer's clip, and nobody paused, started a scrub or began
-                // dragging it closed (which pauses it) meanwhile.
-                guard !life.closed, player === p, isPlaying, !scrubbing, !dismissing else { return }
+                // dragging it closed (which pauses it) meanwhile. A poster still flying in waits:
+                // the landing plays it (`arrival`).
+                guard !life.closed, player === p, isPlaying, !scrubbing, !dismissing, arrival.landed else { return }
                 p.play()
             }
         }
