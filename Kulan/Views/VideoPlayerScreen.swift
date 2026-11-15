@@ -34,6 +34,8 @@ struct VideoPlayerScreen: View {
     @ObservedObject var arrival = EditorArrival(landed: true)
     @State private var shareItems: [Any]?
     @State private var saveError = false
+    /// Save was pressed before the clip was on this phone: the alert says so, not "permission".
+    @State private var saveStillArriving = false
     @State private var confirmDelete = false
     @State private var deleteFailed = false
     @State private var forwarding: Message?
@@ -292,13 +294,18 @@ struct VideoPlayerScreen: View {
             cleanup(); MediaPresentGate.noteClosed(); MediaDismissHost.scheduleOrphanSweep()
         }
         // 2026-09-24 decision D16: the photo viewer's alerts and sheets, video wording.
-        .alert("Couldn't save video", isPresented: $saveError) {
+        .alert(saveStillArriving ? "Video not saved" : "Couldn't save video", isPresented: $saveError) {
             // The usual cause is Photos access being off: one tap to the switch.
-            Button("Open Settings") {
-                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            if !saveStillArriving {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
             }
             Button("OK", role: .cancel) {}
-        } message: { Text("Check Photos permission and try again.") }
+        } message: {
+            Text(saveStillArriving ? "The video is still downloading. Save it once it has finished."
+                                   : "Check Photos permission and try again.")
+        }
         .alert("Couldn't delete for everyone", isPresented: $deleteFailed) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -386,8 +393,12 @@ struct VideoPlayerScreen: View {
 
     private func save() {
         guard !savingLocked else { return }
+        // Not downloaded yet: the old alert blamed Photos permission. Looked up fresh, so a clip that
+        // landed a moment ago saves at once.
+        refreshLocalURL()
+        guard let url = localVideoURL else { saveStillArriving = true; saveError = true; return }
+        saveStillArriving = false
         Task {
-            guard let url = localVideoURL else { await MainActor.run { saveError = true }; return }
             let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
             guard status == .authorized || status == .limited else { await MainActor.run { saveError = true }; return }
             do {
