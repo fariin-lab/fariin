@@ -269,6 +269,7 @@ enum PostStoryCard {
     static func background(_ c: PostStoryContent) -> UIImage {
         let full = CGRect(origin: .zero, size: canvas)
         let blurred = c.picture.flatMap { backdrop($0) }
+        let dim = blurred.map { backdropDim($0) } ?? 0.3
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = 1
         fmt.opaque = true
@@ -279,7 +280,7 @@ enum PostStoryCard {
                 cg.clip(to: full)
                 drawFill(blurred, in: full)
                 cg.restoreGState()
-                UIColor.black.withAlphaComponent(0.3).setFill()
+                UIColor.black.withAlphaComponent(dim).setFill()
                 cg.fill(full)
             } else {
                 let colours = [UIColor(red: 0x2b / 255.0, green: 0x58 / 255.0, blue: 0x76 / 255.0, alpha: 1).cgColor,
@@ -419,6 +420,35 @@ enum PostStoryCard {
         let s = max(r.width / max(1, image.size.width), r.height / max(1, image.size.height))
         let w = image.size.width * s, h = image.size.height * s
         image.draw(in: CGRect(x: r.midX - w / 2, y: r.midY - h / 2, width: w, height: h))
+    }
+
+    /// ⛔ HOW DARK THE BLURRED BACKGROUND IS MADE, so the words drawn straight on it stay readable.
+    /// "Shared from <channel>" (white at 0.9, under the pill, in BOTH cards) sits on this background,
+    /// not on the card. At the old fixed 0.3, a bright post (a white document, snow) left the ground
+    /// at about #B3B3B3 and that line at about 2:1. So the dim follows the backdrop's mean luma `Y`
+    /// (0...255): enough to bring it down to about 130, which keeps the line above 3:1 (about 3.4:1
+    /// at 130), never less than the old 0.3, never more than 0.5. An ordinary or dark photo keeps 0.3.
+    private static func backdropDim(_ image: UIImage) -> CGFloat {
+        guard let cg = image.cgImage, cg.width > 0, cg.height > 0 else { return 0.3 }
+        let w = cg.width, h = cg.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn: Bool = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return 0.3 }
+        var sum: Double = 0
+        var i = 0
+        while i < px.count {
+            sum += 0.2126 * Double(px[i]) + 0.7152 * Double(px[i + 1]) + 0.0722 * Double(px[i + 2])
+            i += 4
+        }
+        let y = sum / Double(w * h)
+        guard y > 1 else { return 0.3 }
+        return min(0.5, max(0.3, CGFloat(1 - 130 / y)))
     }
 
     /// The picture, small and heavily blurred: drawn at an eighth of the canvas and blurred there,
