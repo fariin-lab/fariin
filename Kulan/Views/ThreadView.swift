@@ -11559,15 +11559,25 @@ struct ThreadView: View {
             // 2026-09-24 feature-audit: pending state. `updateData` returns only when the server
             // answers (offline, on reconnect), so the footer's sending clock shows for exactly that long.
             editPendingIds.insert(mid)
+            // ⛔ THE BUBBLE TAKES THE EDIT NOW (owner 2026-11-15: the new words or caption came only
+            // when the server answered, then popped in). Drawn from an overlay the repository holds
+            // until the write returns; refused, the overlay goes and the old words are back.
+            repo.showEditLocally(mid, text: newText, bold: newBold)
             Task {
+                var saved = true
                 do { try await ChatService.editMessage(cid: cid, messageId: mid, newText: newText, group: members, bold: newBold,
                                                        allowEmpty: Self.captionOptional(e)) }
                 catch {
+                    saved = false
                     await MainActor.run {
                         sendError = "Couldn't save your edit. The message still has its original text for both of you."
                     }
                 }
-                await MainActor.run { _ = editPendingIds.remove(mid) }
+                let ok = saved   // a constant into the main-actor hop (a captured var is refused there)
+                await MainActor.run {
+                    _ = editPendingIds.remove(mid)
+                    repo.endLocalEdit(mid, saved: ok)
+                }
             }
         }
         withAnimation(.easeInOut(duration: 0.2)) { editingMessage = nil }
