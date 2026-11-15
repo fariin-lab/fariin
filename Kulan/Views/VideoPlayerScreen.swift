@@ -109,6 +109,9 @@ struct VideoPlayerScreen: View {
 
     private var zoomed: Bool { max(1, zoom * pinch) > 1.01 }
 
+    /// The clip's length for the controls: the player's once it reports, the message's own before.
+    private var knownDuration: Double { duration > 0 ? duration : max(0, message.duration ?? 0) }
+
     /// ⛔ A ZOOMED VIDEO PANS INSIDE ITS OWN EDGES (owner 2026-11-08: zoomed in, a drag down took the
     /// video off the bottom of the screen). The pan had no limit. Now, like a scroll view and the
     /// reference app's gallery: the clip's edge stops at the screen's edge, a drag past it stretches
@@ -177,8 +180,13 @@ struct VideoPlayerScreen: View {
             if fullScreen, wasWide, !wide { setFullScreen(false) }
             if !fullScreen, !wasWide, wide { fullScreen = true; showChrome = false }
         }
+        // ⛔ THE CONTROLS DO NOT WAIT FOR THE PLAYER (owner 2026-11-15: "the top bar and the bottom
+        // controls appear late"). The panel was built only once `player` existed, which is after the
+        // load task (a whole download for a clip not on this phone yet), so it came in after the top
+        // bar, or not at all while the clip arrived. It is up with the top bar now, on the same open
+        // fade; the times read 00:00 and the message's own length until the player reports.
         .overlay(alignment: .bottom) {
-            if showChrome, player != nil { bottomPanel.opacity(chromeEntered ? 1 : 0).transition(.opacity) }
+            if showChrome, !unavailable, !loadFailed { bottomPanel.opacity(chromeEntered ? 1 : 0).transition(.opacity) }
         }
         .animation(.linear(duration: 0.15), value: player != nil)
         .onAppear {
@@ -620,7 +628,7 @@ struct VideoPlayerScreen: View {
                 // 10s back / forward beside play in ONE capsule (owner 2026-10-21, with the
                 // reference's picture), only on a clip of 20s or more: on a short one a 10s jump
                 // is half the video.
-                if duration >= 20 {
+                if knownDuration >= 20 {
                     HStack(spacing: 18) {
                         skipButton(-10)
                         playButton
@@ -733,7 +741,7 @@ struct VideoPlayerScreen: View {
     }
 
     private func skip(by seconds: Double) {
-        guard duration > 0 else { return }
+        guard player != nil, duration > 0 else { return }
         let t = min(max(current + seconds, 0), duration)
         current = t
         progress = t / duration
@@ -778,7 +786,7 @@ struct VideoPlayerScreen: View {
                         .onEnded { _ in scrubEnded() }
                 )
             }
-            Text("-" + clock(max(0, duration - current)))
+            Text("-" + clock(max(0, knownDuration - current)))
         }
         .font(.system(size: 13).monospacedDigit())
         .foregroundStyle(.primary)
@@ -790,6 +798,8 @@ struct VideoPlayerScreen: View {
     /// Theirs: the finger's position IS the time (a slider), the seek lands on every move, and the
     /// clip is paused for the drag and put back on release if it was playing.
     private func scrubChanged(_ v: DragGesture.Value, width: CGFloat) {
+        // Nothing to seek yet (the clip is still arriving): the bar stays at the start.
+        guard player != nil else { return }
         if !scrubbing {
             scrubbing = true
             wasPlayingBeforeScrub = isPlaying
@@ -802,6 +812,7 @@ struct VideoPlayerScreen: View {
     }
 
     private func scrubEnded() {
+        guard scrubbing else { return }
         seek(to: progress)
         scrubbing = false
         if wasPlayingBeforeScrub { player?.play(); isPlaying = true }
