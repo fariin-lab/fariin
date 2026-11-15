@@ -234,6 +234,20 @@ struct StoryEditorView: View {
     /// Nil (camera, repost, the editors' +) is this screen exactly as it was.
     var flySourceKey: String? = nil
     @ObservedObject var arrival = EditorArrival(landed: true)
+    /// ⛔ REPOST TO STORY, V2 (owner 2026-11-15): a channel post opens here as ONE card sticker on
+    /// `source` (the post's blurred background), centred at 84% of the width, with a link to the post
+    /// (`.link`, so the posted story carries its tap target and `post {cid, mid}`). The tool capsule
+    /// gains a day/night switch that swaps the card's picture and keeps where it was put. Nil for
+    /// every other way in. NOT a repost of a story: no `repostOf`, no credit line, no server copy.
+    var postCard: PostCardSeed? = nil
+
+    struct PostCardSeed {
+        let dark: UIImage
+        let light: UIImage
+        /// The card's width over its picture's width (the picture carries a shadow margin).
+        let cardShare: CGFloat
+        let link: URL
+    }
 
     /// The clip a video-first post opens on. A struct rather than a tuple so it can be `Equatable`
     /// and carried in a `@State`-driven presentation without the compiler having to infer it.
@@ -666,6 +680,10 @@ struct StoryEditorView: View {
     // different tools and only ever meet at the bake — see `StickerOverlay`.
     @State private var stickers: [StickerOverlay] = []
     @State private var showStickers = false
+    /// The post card's sticker (`postCard`), placed once, and whether it wears the day card.
+    @State private var postCardStickerID: UUID?
+    @State private var postCardPlaced = false
+    @State private var postCardLight = false
 
     private static let ciContext = CIContext()
     private static let filters: [(name: String, ci: String?)] = [
@@ -1656,6 +1674,7 @@ struct StoryEditorView: View {
                     }
                 }
                 recomputeEdited()
+                placePostCard()
             }
             .onChange(of: geo.size) { _, s in
                 let c = Self.cardSize(in: s, top: cardTop)
@@ -2682,6 +2701,11 @@ struct StoryEditorView: View {
                 // `videoBurnIn`). Removing them would take away something that works.
                 HStack(spacing: barToolSpacing) {
                     capsuleTool("textformat", active: false) { addTextOverlay() }.newBadgeCorner("storyEditor.text")   // Aa — add text on either
+                    // Repost to Story only: the post card's day / night switch (`togglePostCard`).
+                    if postCard != nil, let id = postCardStickerID, stickers.contains(where: { $0.id == id }) {
+                        capsuleTool(postCardLight ? "moon" : "sun.max", active: false) { togglePostCard() }
+                            .accessibilityLabel(postCardLight ? "Dark card" : "Light card")
+                    }
                     if currentIsVideo {
                         // (Sound is NOT here any more — it is beside the ✕ at the top, on his
                         // instruction. Everything left in this capsule opens something; sound was
@@ -3824,6 +3848,31 @@ struct StoryEditorView: View {
         let width = min(180, max(90, (canvasSize == .zero ? 390 : canvasSize.width) * 0.42))
         drawingOnTop = false
         stickers.append(StickerOverlay(image: image, center: canvasCentre, baseWidth: width))
+    }
+
+    /// Repost to Story: the post's card as one sticker, centred, its CARD 84% of the canvas width,
+    /// linking to the post. Once, after the first item is on the tools (`restoreCurrent`).
+    @MainActor private func placePostCard() {
+        guard let seed = postCard, !postCardPlaced, canvasSize.width > 1 else { return }
+        postCardPlaced = true
+        let width = canvasSize.width * 0.84 / max(0.1, seed.cardShare)
+        drawingOnTop = false
+        let card = StickerOverlay(image: seed.dark, center: canvasCentre, baseWidth: width,
+                                  action: .link(seed.link))
+        postCardStickerID = card.id
+        stickers.append(card)
+    }
+
+    /// The day/night switch: the other card's picture on the same sticker, so its place, size and
+    /// turn stay. `chipStyle` changes too only because the sticker's equality ignores the picture
+    /// (see `StickerOverlay ==`); a sticker with no `chip` recipe never draws that style.
+    @MainActor private func togglePostCard() {
+        guard let seed = postCard, let id = postCardStickerID,
+              let i = stickers.firstIndex(where: { $0.id == id }) else { return }
+        postCardLight.toggle()
+        stickers[i].image = postCardLight ? seed.light : seed.dark
+        stickers[i].chipStyle = postCardLight ? .black : .white
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     /// The first frame of a sticker, from disk if it has ever been drawn before.

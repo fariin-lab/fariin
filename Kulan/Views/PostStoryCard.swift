@@ -14,6 +14,8 @@ struct PostStoryContent {
     var picture: UIImage?
     /// A video post's clip shape, width over height. Nil for a photo or a text post.
     var videoAspect: CGFloat?
+    /// A video post shown as a still: its poster with a play mark in the media (v2, the editor card).
+    var playMark: Bool = false
 }
 
 /// ⛔ "REPOST TO STORY" DRAWN AS A STORY — owner 2026-11-15, his approved mockups. RENDERED MEDIA,
@@ -194,7 +196,7 @@ enum PostStoryCard {
         }
     }
 
-    private static func drawHeader(_ c: PostStoryContent, _ l: Layout, cg: CGContext) {
+    private static func drawHeader(_ c: PostStoryContent, _ l: Layout, cg: CGContext, ink: UIColor = .white) {
         let a = l.avatar
         let square = UIBezierPath(roundedRect: a, cornerRadius: a.width * 0.3)
         cg.saveGState()
@@ -220,7 +222,7 @@ enum PostStoryCard {
         let maxW = l.card.maxX - 16 * k - x - (c.badge != nil ? badgeSide + gap : 0)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
-        let attrs: [NSAttributedString.Key: Any] = [.font: nameFont, .foregroundColor: UIColor.white,
+        let attrs: [NSAttributedString.Key: Any] = [.font: nameFont, .foregroundColor: ink,
                                                     .paragraphStyle: style]
         let name = c.channelName.isEmpty ? "Channel" : c.channelName
         let nameW = min(maxW, ceil((name as NSString).size(withAttributes: attrs).width))
@@ -233,11 +235,12 @@ enum PostStoryCard {
         }
     }
 
-    private static func drawPill(_ p: CGRect, cg: CGContext) {
-        UIColor.white.withAlphaComponent(0.16).setFill()
+    private static func drawPill(_ p: CGRect, cg: CGContext, fill: UIColor = UIColor.white.withAlphaComponent(0.16),
+                                 ink: UIColor = .white) {
+        fill.setFill()
         UIBezierPath(roundedRect: p, cornerRadius: p.height / 2).fill()
         let font = UIFont.systemFont(ofSize: 16 * k, weight: .semibold)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ink]
         let label = "View post" as NSString
         let size = label.size(withAttributes: attrs)
         let x = p.minX + 20 * k
@@ -253,8 +256,132 @@ enum PostStoryCard {
         chevron.lineWidth = 2.2 * k
         chevron.lineCapStyle = .round
         chevron.lineJoinStyle = .round
-        UIColor.white.setStroke()
+        ink.setStroke()
         chevron.stroke()
+    }
+
+    // MARK: v2: the editor's background and the card as a sticker
+
+    /// ⛔ V2 (owner 2026-11-15, after testing v1): the post opens in the story EDITOR, as the
+    /// reference app does. The photo is this background (the blurred, darkened post media filling
+    /// 9:16, or the text post's gradient); the card is one sticker on it (`cardSticker`) the person
+    /// can move, pinch and turn, then add their own text, drawing and stickers.
+    static func background(_ c: PostStoryContent) -> UIImage {
+        let full = CGRect(origin: .zero, size: canvas)
+        let blurred = c.picture.flatMap { backdrop($0) }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(size: canvas, format: fmt).image { ctx in
+            let cg = ctx.cgContext
+            if let blurred {
+                cg.saveGState()
+                cg.clip(to: full)
+                drawFill(blurred, in: full)
+                cg.restoreGState()
+                UIColor.black.withAlphaComponent(0.3).setFill()
+                cg.fill(full)
+            } else {
+                let colours = [UIColor(red: 0x2b / 255.0, green: 0x58 / 255.0, blue: 0x76 / 255.0, alpha: 1).cgColor,
+                               UIColor(red: 0x4e / 255.0, green: 0x43 / 255.0, blue: 0x76 / 255.0, alpha: 1).cgColor]
+                if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colours as CFArray,
+                                      locations: [0, 1]) {
+                    cg.drawLinearGradient(g, start: .zero, end: CGPoint(x: canvas.width, y: canvas.height), options: [])
+                }
+            }
+        }
+    }
+
+    struct CardSticker {
+        let image: UIImage
+        /// The card's width over the picture's width (the picture has a margin for the shadow), so
+        /// the editor can size the sticker by the card itself.
+        let cardShare: CGFloat
+    }
+
+    /// The card on transparency: header, media (a video's poster with a play mark), up to six lines,
+    /// the "View post" pill under it and "Shared from <channel>" under that. `light` is the day card
+    /// (white, dark words); otherwise the night card of v1. Pixels at the 1080-wide story scale.
+    static func cardSticker(_ c: PostStoryContent, light: Bool) -> CardSticker {
+        let l = layout(c)
+        let sharedFont = UIFont.systemFont(ofSize: 13 * k, weight: .medium)
+        let sharedH = ceil(sharedFont.lineHeight)
+        let sharedY = l.pill.maxY + 12 * k
+        let bounds = CGRect(x: l.card.minX, y: l.card.minY, width: l.card.width,
+                            height: sharedY + sharedH - l.card.minY)
+        let margin = 24 * k
+        let size = CGSize(width: (bounds.width + 2 * margin).rounded(.up),
+                          height: (bounds.height + 2 * margin).rounded(.up))
+        let ink = light ? UIColor(red: 20 / 255.0, green: 20 / 255.0, blue: 24 / 255.0, alpha: 1) : UIColor.white
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = false
+        let image = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            let cg = ctx.cgContext
+            cg.translateBy(x: margin - bounds.minX, y: margin - bounds.minY)
+
+            let cardPath = UIBezierPath(roundedRect: l.card, cornerRadius: cardCorner)
+            cg.saveGState()
+            cg.setShadow(offset: CGSize(width: 0, height: 6 * k), blur: 16 * k,
+                         color: UIColor.black.withAlphaComponent(light ? 0.22 : 0.35).cgColor)
+            (light ? UIColor(white: 1, alpha: 0.98)
+                   : UIColor(red: 24 / 255.0, green: 24 / 255.0, blue: 28 / 255.0, alpha: 0.96)).setFill()
+            cardPath.fill()
+            cg.restoreGState()
+
+            drawHeader(c, l, cg: cg, ink: ink)
+
+            if let m = l.media {
+                cg.saveGState()
+                UIBezierPath(roundedRect: m, cornerRadius: mediaCorner).addClip()
+                if let p = c.picture { drawFill(p, in: m) } else { UIColor.black.setFill(); cg.fill(m) }
+                cg.restoreGState()
+                if c.playMark { drawPlayMark(in: m) }
+            }
+
+            if let t = l.text {
+                let words = c.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                var attrs = textAttributes(l.textFont)
+                attrs[.foregroundColor] = light ? ink.withAlphaComponent(0.9) : UIColor.white.withAlphaComponent(0.94)
+                (words as NSString).draw(with: t.insetBy(dx: 0, dy: -1),
+                                         options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                         attributes: attrs, context: nil)
+            }
+
+            drawPill(l.pill, cg: cg,
+                     fill: light ? UIColor(white: 1, alpha: 0.94) : UIColor.white.withAlphaComponent(0.18),
+                     ink: light ? ink : .white)
+
+            // Under the pill, over whatever the story is: white with a soft shadow in both cards.
+            let shadow = NSShadow()
+            shadow.shadowColor = UIColor.black.withAlphaComponent(0.5)
+            shadow.shadowBlurRadius = 3 * k
+            shadow.shadowOffset = CGSize(width: 0, height: 1)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: sharedFont, .foregroundColor: UIColor.white.withAlphaComponent(0.9),
+                .paragraphStyle: centred(), .shadow: shadow]
+            let shared = "Shared from \(c.channelName.isEmpty ? "a channel" : c.channelName)"
+            (shared as NSString).draw(with: CGRect(x: bounds.minX, y: sharedY, width: bounds.width, height: sharedH + 2),
+                                      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                      attributes: attrs, context: nil)
+        }
+        return CardSticker(image: image, cardShare: bounds.width / size.width)
+    }
+
+    /// A round play mark in the middle of a video post's poster.
+    private static func drawPlayMark(in m: CGRect) {
+        let d = min(48 * k, min(m.width, m.height) * 0.4)
+        let circle = CGRect(x: m.midX - d / 2, y: m.midY - d / 2, width: d, height: d)
+        UIColor.black.withAlphaComponent(0.45).setFill()
+        UIBezierPath(ovalIn: circle).fill()
+        let t = d * 0.36
+        let tri = UIBezierPath()
+        tri.move(to: CGPoint(x: circle.midX - t * 0.4, y: circle.midY - t / 2))
+        tri.addLine(to: CGPoint(x: circle.midX + t * 0.6, y: circle.midY))
+        tri.addLine(to: CGPoint(x: circle.midX - t * 0.4, y: circle.midY + t / 2))
+        tri.close()
+        UIColor.white.setFill()
+        tri.fill()
     }
 
     // MARK: Helpers

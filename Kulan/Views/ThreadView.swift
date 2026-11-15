@@ -634,9 +634,7 @@ struct ThreadView: View {
     @State private var forwardIsQuote = false
     /// A channel post's share arrow: the Share with sheet (owner 2026-10-31).
     @HeapState private var sharePost: Message? = nil
-    /// A channel post drawn as a story, waiting on the audience sheet (`PostToStory`).
-    @HeapState private var postStoryDraft: PostStoryDraft? = nil
-    /// A draft made while the Share with sheet was still up; shown from that sheet's onDismiss.
+    /// Repost to Story (`PostToStory`): a draft made while the Share with sheet was still up; shown from that sheet's onDismiss.
     @HeapState private var pendingStoryDraft: PostStoryDraft? = nil
     /// The Share with sheet is on screen (from its appearing to its onDismiss, the whole animation).
     @HeapState private var shareSheetUp = false
@@ -2371,20 +2369,10 @@ struct ThreadView: View {
             shareSheetUp = false
             if let d = pendingStoryDraft { pendingStoryDraft = nil; presentStoryDraft(d) }
         }) { m in postShareSheet(m).onAppear { shareSheetUp = true } }
-        // Repost to Story: the post's story card on the normal audience sheet (`PostToStory`).
-        .sheet(item: $postStoryDraft, onDismiss: { PostToStory.sheetClosed() }) { d in
-            ShareStorySheet(image: d.image, video: d.video, stickers: d.stickers,
-                            onPosted: {
-                                PostToStory.markPosted()
-                                postStoryDraft = nil
-                                showJumpToast("Posting to your story")
-                            })
-            .onAppear { PostToStory.appeared(d.id) }
-        }
         // Leaving the chat stops a story still being made, and drops one made but not yet shown.
         .onDisappear {
             PostToStory.cancel()
-            if let d = pendingStoryDraft { pendingStoryDraft = nil; PostToStory.discard(d) }
+            pendingStoryDraft = nil
         }
         .sheet(isPresented: $showPinnedSheet) {
             PinnedMessagesSheet(
@@ -5381,8 +5369,8 @@ struct ThreadView: View {
     }
 
     /// The Share with sheet's "Repost to Story" circle for this post, or nil when it may not become
-    /// a story (`PostToStory.eligible`). The sheet closes itself; the story card is built here and
-    /// opens on the audience sheet (`postStoryDraft`).
+    /// a story (`PostToStory.eligible`). The sheet closes itself; the card is built here and the
+    /// story editor opens on it (`presentStoryDraft`).
     private func repostToStoryAction(_ m: Message) -> (() -> Void)? {
         guard let conv = conversation, PostToStory.eligible(m, in: conv) else { return nil }
         return {
@@ -5390,20 +5378,12 @@ struct ThreadView: View {
         }
     }
 
-    /// Opens the audience sheet on a made draft. While the Share with sheet is still up (or still
-    /// leaving) it waits for that sheet's onDismiss, since SwiftUI drops a sheet presented during
-    /// another's exit. If the sheet still does not appear, the draft is dropped with a word.
+    /// Opens the story editor on a made draft. While the Share with sheet is still up (or still
+    /// leaving) it waits for that sheet's onDismiss, since a screen presented during another's exit
+    /// is dropped.
     private func presentStoryDraft(_ d: PostStoryDraft) {
         if shareSheetUp || sharePost != nil { pendingStoryDraft = d; return }
-        PostToStory.presented(d)
-        postStoryDraft = d
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard !PostToStory.didAppear(d.id) else { return }
-            if postStoryDraft?.id == d.id { postStoryDraft = nil }
-            PostToStory.failedToPresent(d)
-            showJumpToast("Couldn't open Share Story. Try again.")
-        }
+        PostToStory.openEditor(d, toast: { showJumpToast($0) })
     }
 
     /// Starts the quote of a post in this channel and returns its token (`QuoteStore.start`), with
