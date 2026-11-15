@@ -63,6 +63,7 @@ struct MediaTabBar: View {
     /// True only between a segment tap and the auto-scroll that answers it — see the note on
     /// `onChange(of: selection)`. A swipe never sets it, which is what keeps the commit frame cheap.
     @State private var tapDriven = false
+    @Environment(\.colorScheme) private var colorScheme
 
     /// The pill's rect for a given travel. Between two segments it is a straight blend of both their
     /// positions AND both their widths, which is what makes a short label growing into a long one
@@ -80,6 +81,31 @@ struct MediaTabBar: View {
     }
 
     var body: some View {
+        if LiquidLens.isAvailable {
+            lensBar
+        } else {
+            publicBar
+        }
+    }
+
+    /// ⛔ THE SYSTEM'S LIQUID GLASS LENS (owner, 2026-11-15). The strip is UIKit so its labels can sit
+    /// inside the lens's own views and be warped by it; see `LiquidLensTabStrip`. Same slot, same
+    /// track, same inset pill, same content-width scrolling segments as the public bar below.
+    private var lensBar: some View {
+        LiquidLensTabStrip(titles: titles,
+                           selection: selection,
+                           progress: progress,
+                           isDark: colorScheme == .dark) { i in
+            // The pager's animation, as in `segment(_:index:)`: the pill follows the pages it moves.
+            withAnimation(.snappy(duration: 0.3)) { selection = i }
+        }
+        .frame(height: Self.barHeight)
+        .liquidGlass(Capsule())
+        .padding(.horizontal, Self.pageInset)
+    }
+
+    /// The public bar, drawn whenever the private lens is off or missing.
+    private var publicBar: some View {
         // ⚠️ A ScrollView, AND IT IS THE POINT RATHER THAN A PRECAUTION. Content-sized segments only
         // work if the bar is allowed to be wider than the screen; the moment it has to fit, every
         // label has to shrink and it becomes the equal-width control again. Theirs cuts "Link" off
@@ -105,15 +131,42 @@ struct MediaTabBar: View {
                 // already arrives once per frame is a second clock running beside the finger, which
                 // is the lag it was added to cure. A TAP still needs one, and gets it below, where
                 // there is no drag to fight.
+                // ⛔ THE LABELS UNDER THE PILL ARE CUT OUT OF THIS ROW, and a bright copy is drawn only
+                // inside the pill (the overlay below). That is how the reference app's strip reads:
+                // the words inside the lens are the selected style, the words outside it are not, and a
+                // word half inside the lens is half each while the pill travels.
+                .mask(alignment: .topLeading) {
+                    ZStack(alignment: .topLeading) {
+                        Rectangle()
+                        if let r = pillRect(progress) {
+                            Capsule()
+                                .frame(width: r.width, height: r.height)
+                                .offset(x: r.minX, y: r.minY)
+                                .blendMode(.destinationOut)
+                        }
+                    }
+                    .compositingGroup()
+                }
+                // The public interactive glass pill, placed by `progress` every frame.
                 .background(alignment: .topLeading) {
                     if let r = pillRect(progress) {
                         Capsule()
-                            // The system's own selected-segment fill rather than a hand-mixed
-                            // opacity: it is already defined against both appearances and against
-                            // glass, which a `primary.opacity` is not.
-                            .fill(Color(uiColor: .tertiarySystemFill))
+                            .fill(Color.clear)
+                            .glassEffect(.regular.interactive(), in: Capsule())
                             .frame(width: r.width, height: r.height)
                             .offset(x: r.minX, y: r.minY)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if let r = pillRect(progress) {
+                        selectedCopy
+                            .mask(alignment: .topLeading) {
+                                Capsule()
+                                    .frame(width: r.width, height: r.height)
+                                    .offset(x: r.minX, y: r.minY)
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
                 }
                 .coordinateSpace(.named("mediaTabRow"))
@@ -129,9 +182,8 @@ struct MediaTabBar: View {
             // This bar draws its own, so glass REPLACES the flat fill rather than wrapping a second
             // shape around a first, and there is nothing left to nest.
             //
-            // The selected pill below stays a solid rather than becoming glass too: glass on glass
-            // is what has no edge, and the pill is the one thing on this bar that must read at a
-            // glance.
+            // On this public path the pill is interactive glass inside the glass track; the bright
+            // label copy masked to it is what reads at a glance. (The lens path is `lensBar`.)
             .liquidGlass(Capsule())
             .padding(.horizontal, Self.pageInset)
             // ⛔ THE AUTO-SCROLL ANIMATES FOR A TAP AND NEVER FOR A SWIPE, AND THAT SPLIT IS A BUG FIX.
@@ -163,9 +215,30 @@ struct MediaTabBar: View {
         }
     }
 
+    /// Every label in its selected style, each at its own segment's measured frame. Only the part
+    /// inside the pill is ever shown (the caller masks it), so this is the bright text under the lens.
+    private var selectedCopy: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(titles.enumerated()), id: \.offset) { i, title in
+                if let f = frames[i] {
+                    Text(title)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color(uiColor: .label))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .frame(width: f.width, height: f.height)
+                        .offset(x: f.minX, y: f.minY)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
     /// ⚠️ THE BOLD FOLLOWS `progress`, NOT `selection`. They agree at rest and disagree for the whole
     /// length of a drag: `selection` flips at the midpoint, so the words used to change weight a beat
     /// after the pill had already arrived under them. Rounding the travel puts both on one clock.
+    /// (The bold itself is now the masked copy in `selectedCopy`; `on` only tells VoiceOver which
+    /// segment is selected.)
     private func segment(_ title: String, index: Int) -> some View {
         let on = Int(progress.rounded()) == index
         return Button {
@@ -179,7 +252,8 @@ struct MediaTabBar: View {
             withAnimation(.snappy(duration: 0.3)) { selection = index }
         } label: {
             Text(title)
-                .font(.system(size: 16, weight: on ? .semibold : .regular))
+                // Regular everywhere: the selected style is the copy drawn inside the pill.
+                .font(.system(size: 16, weight: .regular))
                 // ⛔ THE SYSTEM LABEL COLOURS, AND HARDCODED WHITE WAS THE BUG HE PHOTOGRAPHED.
                 //
                 // These were `Color.white` and `Color.white.opacity(0.55)`, which is fine on a dark
@@ -194,7 +268,7 @@ struct MediaTabBar: View {
                 // into. `UIColor.label` and `.secondaryLabel` are concrete adaptive colours, not
                 // hierarchy, so they follow light and dark WITHOUT following the tint. Both problems,
                 // one substitution.
-                .foregroundStyle(on ? Color(uiColor: .label) : Color(uiColor: .secondaryLabel))
+                .foregroundStyle(Color(uiColor: .secondaryLabel))
                 .lineLimit(1)
                 .fixedSize()                       // each segment is as wide as its own words
                 .padding(.horizontal, Self.segmentHPad)
@@ -210,6 +284,7 @@ struct MediaTabBar: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
