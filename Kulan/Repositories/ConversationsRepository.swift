@@ -775,6 +775,15 @@ final class ConversationsRepository {
         // lands, the same hide-first rule the open thread follows for its bubbles.
         let convs = DemoMode.withDemoChats(raw).map(Self.burnedIfDue)
         if !convs.isEmpty { rememberHadChats() }
+        // owner 2026-11-15: each chat's last good line is kept for a cold start (see `shown`), and a
+        // chat whose server line went blank is repaired even when its row is drawn from the phone.
+        if let me = Auth.auth().currentUser?.uid, !me.isEmpty {
+            LastGoodPreview.note(raw, uid: me)
+            let blanks = raw.filter(Self.blankLine).map(\.id)
+            if !blanks.isEmpty {
+                Task { @MainActor in for cid in blanks { ChatService.repairBlankSummary(cid) } }
+            }
+        }
         prefetchArrivedVoice(convs)
         // Warm the chats that just changed, so opening one lands on a full screen instead of drawing
         // a beat after the push settles. Cheap when nothing went stale — see ChatHistoryPreloader.
@@ -1178,14 +1187,47 @@ extension ConversationsRepository {
     /// over it when they may be. Every filter the row already runs (blocked, cleared, hidden history,
     /// a message that ran out) still decides: the overlay steps aside for each of them, so the
     /// server's row and its existing filters handle that chat exactly as before.
+    ///
+    /// ⛔ A BLANK SERVER LINE IS FILLED FROM THE PHONE FIRST (owner 2026-11-15: a chat whose newest
+    /// message is a call showed an empty line for seconds on every launch, then "Missed voice call").
+    /// The server's expiry sweep rewrites the summary with its own label list, which has no call
+    /// label, so it writes `lastMessage` "" and keeps `lastSender`; the row then waited on the
+    /// network repair (`ChatService.repairBlankSummary`). Such a line ("" with a sender, and not a
+    /// timer that ran out) now takes the last line this phone saw for the same event
+    /// (`LastGoodPreview`), and failing that the phone database's newest message even when it is
+    /// older than the server's time (a call row is stamped when it rang, the chat when it ended).
+    /// The repair still runs from `publish`, so the server copy heals for the other phone too.
     func shown(_ c: Conversation, me: String) -> Conversation {
+        let blank = Self.blankLine(c)
+        // The remembered line first: it is the server's own words for this same event, where the
+        // phone's copy of a call row can still say how it stood when it rang.
+        if blank, let g = LastGoodPreview.line(for: c, uid: me) {
+            var o = c
+            o.lastMessageCipher = g.text
+            o.lastForwarded = g.forwarded
+            return o
+        }
+        return localOverlay(c, me: me, blank: blank) ?? c
+    }
+
+    /// "" with a sender: a chat that has messages and lost its line. A summary blanked here because
+    /// its timer ran out (`burnedIfDue`) is not one: that line is meant to be empty.
+    static func blankLine(_ c: Conversation) -> Bool {
+        c.lastMessageCipher.isEmpty && !c.lastSender.isEmpty && !(c.lastExpiresAt.map { $0 <= Date() } ?? false)
+    }
+
+    /// The D5 overlay itself; nil = the server's row stands. `blank` lifts the "phone has the newest
+    /// message" test only (see `shown`); every other filter still applies, and the unread count is
+    /// left to the server then, since the phone's newest may not be the chat's newest.
+    private func localOverlay(_ c: Conversation, me: String, blank: Bool) -> Conversation? {
         guard LocalSummaries.enabled, !me.isEmpty, let s = localSummaries[c.id], s.usable,
-              Self.takesLocalSummary(c, me: me), !c.isBlockedByMe(me) else { return c }
+              Self.takesLocalSummary(c, me: me), !c.isBlockedByMe(me) else { return nil }
         // 1 ms of slack: the server's time keeps microseconds, the phone's row whole milliseconds.
-        guard s.lastAt + 1 >= c.updatedAtMillis else { return c }   // the server has a newer message
-        guard s.lastAt > (c.clearedAt[me] ?? 0) else { return c }   // cleared for me
-        if let start = c.historyStart(for: me), s.lastAt < start.timeIntervalSince1970 * 1000 { return c }
-        if let e = s.expiresAt, e <= Date().timeIntervalSince1970 * 1000 { return c }   // ran out
+        let phoneHasNewest = s.lastAt + 1 >= c.updatedAtMillis
+        guard phoneHasNewest || blank else { return nil }   // the server has a newer message
+        guard s.lastAt > (c.clearedAt[me] ?? 0) else { return nil }   // cleared for me
+        if let start = c.historyStart(for: me), s.lastAt < start.timeIntervalSince1970 * 1000 { return nil }
+        if let e = s.expiresAt, e <= Date().timeIntervalSince1970 * 1000 { return nil }   // ran out
         var o = c
         o.lastMessageCipher = s.text   // plain words: the row's decrypt passes them through untouched
         o.lastSender = s.authorId
@@ -1202,7 +1244,7 @@ extension ConversationsRepository {
             o.lastImageEnc = nil
             o.lastImages = []
         }
-        if let n = s.unread, !Self.readOnServer(c, s, me: me), (c.unreadCount[me] ?? 0) >= 0 {
+        if phoneHasNewest, let n = s.unread, !Self.readOnServer(c, s, me: me), (c.unreadCount[me] ?? 0) >= 0 {
             o.unreadCount[me] = n   // an old -1 "marked unread" stays as it was
         }
         return o
@@ -1226,5 +1268,62 @@ extension ConversationsRepository {
             mirroredReads[c.id] = c.updatedAtMillis
             LocalMessageDB.shared.markRead(cid: c.id, uid: me, upTo: c.updatedAtMillis)
         }
+    }
+}
+
+/// ⛔ EACH CHAT'S LAST GOOD LINE, ON THIS PHONE (owner 2026-11-15: a call chat's row was empty for
+/// seconds on every launch). The line exactly as the server's conversation gave it (a plain marker
+/// such as "📞 Missed call", or ciphertext the row decrypts as always, so nothing decrypted is kept),
+/// with the sender, the chat's time and its expiry when it was seen. `shown` uses it only for a chat
+/// whose server line is "" with a sender, and only while the sender and the time are still the ones
+/// that line came with: a summary rewrite (a delete, the expiry sweep) leaves `updatedAt` alone, a new
+/// message moves it. A line whose own timer has run out is never put back.
+enum LastGoodPreview {
+    private static let key = "lastGoodPreview"
+    /// A group line carries a key wrap per member; those are not worth a defaults write.
+    private static let maxBytes = 2048
+    private static let lock = NSLock()
+    private static var cache: [String: [String: Any]] =
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: [String: Any]]) ?? [:]
+
+    /// Remember every chat's line from a server list. One defaults write, only when one changed.
+    static func note(_ convs: [Conversation], uid: String) {
+        lock.withLock {
+            var changed = false
+            for c in convs where !c.lastMessageCipher.isEmpty {
+                guard c.lastMessageCipher.utf8.count <= maxBytes else {
+                    if cache.removeValue(forKey: c.id) != nil { changed = true }
+                    continue
+                }
+                let entry: [String: Any] = [
+                    "u": uid, "t": c.lastMessageCipher, "f": c.lastForwarded, "s": c.lastSender,
+                    "at": c.updatedAtMillis,
+                    "x": (c.lastExpiresAt?.timeIntervalSince1970 ?? 0) * 1000,
+                ]
+                if let old = cache[c.id], NSDictionary(dictionary: old).isEqual(to: entry) { continue }
+                cache[c.id] = entry
+                changed = true
+            }
+            if changed { UserDefaults.standard.set(cache, forKey: key) }
+        }
+    }
+
+    /// The remembered line for `c`, when it still describes the same newest event.
+    static func line(for c: Conversation, uid: String) -> (text: String, forwarded: Bool)? {
+        lock.withLock {
+            guard !uid.isEmpty, let e = cache[c.id], e["u"] as? String == uid,
+                  let text = e["t"] as? String, !text.isEmpty,
+                  e["s"] as? String == c.lastSender,
+                  (e["at"] as? NSNumber)?.doubleValue == c.updatedAtMillis else { return nil }
+            let expires = (e["x"] as? NSNumber)?.doubleValue ?? 0
+            if expires > 0, expires <= Date().timeIntervalSince1970 * 1000 { return nil }   // ran out
+            return (text, e["f"] as? Bool ?? false)
+        }
+    }
+
+    /// Sign-out: the stored key and its in-memory copy.
+    static func clear() {
+        lock.withLock { cache.removeAll() }
+        UserDefaults.standard.removeObject(forKey: key)
     }
 }
