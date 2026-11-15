@@ -57,8 +57,13 @@ struct ScreenshotEditorView: View {
         content(look)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
             .frame(maxHeight: .infinity, alignment: .top)
+            // Owner 2026-11-15: Share Picture sits at the sheet's bottom edge like a system bottom
+            // bar, not floating over the whole home-indicator height. The sheet is the content plus
+            // 8pt (with the button's own 12pt that is 20pt to the edge), and the content may run into
+            // the bottom safe area to get there.
+            .ignoresSafeArea(.container, edges: .bottom)
             .overlay(alignment: .bottom) { undoBar }
-            .presentationDetents([.height(contentHeight + Self.bottomInset)])
+            .presentationDetents([.height(contentHeight + 8)])
             .presentationDragIndicator(.visible)
             .task(id: planKey) { plan = ScreenshotExporter.plan(rows: rows, look: look, cid: snapshot.cid) }
             .sheet(item: $outgoing) { out in
