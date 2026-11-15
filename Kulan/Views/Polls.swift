@@ -457,7 +457,9 @@ struct PollComposerSheet: View {
                     // A quiz takes one answer (audit 2026-10-20: quiz + multiple locked voters after
                     // their first pick).
                     setting("checklist", "Multiple answers", $multiple).disabled(quiz)
-                    setting("eye.slash", "Hide who voted", $hideVoters)
+                    // Not in a channel (owner 2026-11-15): a channel's poll is always anonymous
+                    // (2026-10-29 S4), so the switch there did nothing.
+                    if !isChannel { setting("eye.slash", "Hide who voted", $hideVoters) }
                     setting("graduationcap", "Quiz", $quiz)
                     Picker(selection: $ends) {
                         ForEach(EndChoice.allCases, id: \.self) { Text($0.label).tag($0) }
@@ -501,9 +503,12 @@ struct PollComposerSheet: View {
         }
     }
 
+    private var isChannel: Bool { !cid.isEmpty && Conversation.Right.isChannel(cid) }
+
     private var footer: String {
         var parts: [String] = []
-        if hideVoters { parts.append("Results show only the numbers, not names.") }
+        if isChannel { parts.append("Votes are anonymous in channels. Only the numbers show.") }
+        else if hideVoters { parts.append("Results show only the numbers, not names.") }
         if quiz { parts.append("Voters see if they were right after they answer, and cannot change it.") }
         if ends != .never { parts.append("Voting stops automatically.") }
         return parts.isEmpty ? "Anyone in the chat can vote and see who voted." : parts.joined(separator: " ")
