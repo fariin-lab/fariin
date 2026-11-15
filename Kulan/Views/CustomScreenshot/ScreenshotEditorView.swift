@@ -192,7 +192,10 @@ private struct ShotCard: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
-        let height = min(maxHeight, max(160, messagesHeight))
+        // Owner 2026-11-15 (two screenshots): the card shrank after its rows settled while the sheet
+        // kept its height, leaving a gap under Share. One fixed height: the card fills the sheet and
+        // nothing moves when rows load or are removed. Few rows = more wallpaper, as in his pick.
+        let height = maxHeight
         messages
             .frame(width: width, height: height)
             .overlay(alignment: .bottom) {
