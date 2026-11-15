@@ -50,7 +50,6 @@ public struct StoryAudienceBadge: Hashable {
         self.assetImage = assetImage
         self.text = text
         self.person = person
-        self.title = title
         self.tapNotification = tapNotification
         self.tapObject = tapObject
     }
