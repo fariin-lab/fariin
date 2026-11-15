@@ -54,6 +54,8 @@ struct VideoPlayerScreen: View {
     @State private var fullScreen = false
     /// The screen really is wider than tall right now (rotation finished).
     @State private var isLandscape = false
+    /// This clip's file on this phone (see `localVideoURL`); nil while it is still arriving.
+    @State private var localURL: URL?
     private var isMine: Bool { message.authorId == AuthService.shared.uid }
     // (A second, SwiftUI open/close animation used to live here alongside the UIKit one. It is gone —
     // see the note in ImageViewerView. One pipeline owns both directions for photo and video alike.)
@@ -278,6 +280,7 @@ struct VideoPlayerScreen: View {
         .environment(\.colorScheme, .dark)
         .statusBarHidden(true)
         .task(id: loadAttempt) { await load() }   // Try Again bumps the id; closing still cancels it
+        .task { refreshLocalURL(); await watchForLocalFile() }
         // noteClosed: the cover is gone for real, so a tap that arrived while it was leaving can run
         // now instead of waiting out a fixed guess. See MediaPresentGate.
         // A flying copy outlives this cover on purpose (it lands on the thumbnail after the viewer
@@ -349,8 +352,27 @@ struct VideoPlayerScreen: View {
     // 2026-09-24 decision D16: the decrypted clip on this device (VideoCache, or the sender's own
     // not-yet-uploaded file). Nil while it is still downloading; Share then does nothing and Save
     // says it could not, the same as the photo viewer on a photo that has not loaded.
-    private var localVideoURL: URL? {
-        VideoCache.url(for: message.id) ?? message.localMediaURL.map { URL(fileURLWithPath: $0) }
+    //
+    // ⛔ READ FROM STATE, NOT THE DISK ON EVERY REDRAW. This was a computed property calling
+    // `VideoCache.url` (file checks, and the forward-origin lookup) from the Share button, the
+    // forward rule and the share sheet, so about 20 times a second while the clock ticked. It is
+    // looked up at open, when a player starts, at the first frame and at the end, and once a second
+    // while the clip is not here yet (`watchForLocalFile`).
+    private var localVideoURL: URL? { localURL }
+
+    private func refreshLocalURL() {
+        let u = VideoCache.url(for: message.id) ?? message.localMediaURL.map { URL(fileURLWithPath: $0) }
+        if u != localURL { localURL = u }
+    }
+
+    /// A clip still arriving (a download or a stream) reaches the disk later: look once a second
+    /// until it is there, instead of on every redraw.
+    private func watchForLocalFile() async {
+        while localURL == nil, !unavailable, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            refreshLocalURL()
+        }
     }
 
     /// Disable Sharing (owner, 2026-10-03): No Saving takes Save and Share, No Forwarding takes Forward.
@@ -1002,6 +1024,7 @@ struct VideoPlayerScreen: View {
         guard !life.firstFrameLogged else { return }
         life.firstFrameLogged = true
         streaming = false
+        refreshLocalURL()
         let ms = Int(Date().timeIntervalSince(life.openedAt) * 1000)
         ChatVideoStream.diag("firstframe id=\(message.id) mode=\(life.mode) ms=\(ms) preloaded=\(life.streamHeld)")
     }
@@ -1029,6 +1052,7 @@ struct VideoPlayerScreen: View {
         let p = AVPlayer(playerItem: item)
         p.defaultRate = speed   // a reload keeps the chosen speed
         player = p
+        refreshLocalURL()   // a downloaded clip is on disk by now
         let life = lifetime
         Task.detached(priority: .userInitiated) {
             let session = AVAudioSession.sharedInstance()
@@ -1060,6 +1084,7 @@ struct VideoPlayerScreen: View {
                                                              object: p.currentItem, queue: .main) { _ in
             // Theirs: the clip stops at its end, on its last frame; nothing loops.
             isPlaying = false
+            refreshLocalURL()   // a streamed clip is whole on disk once it has played through
             // The hidden-controls ticks may be up to a second behind: the end is the end, so the
             // play button's replay-from-start check sees it.
             if duration > 0 { current = duration; progress = 1 }
