@@ -201,6 +201,17 @@ struct VideoApprovalView: View {
         return CGRect(x: rest.midX - w / 2 + pan.width, y: rest.midY - h / 2 + pan.height, width: w, height: h)
     }
 
+    /// The pan, kept so the zoomed video's edge cannot leave its rest rect (it could be dragged
+    /// clean off screen): at most (zoom - 1) * size / 2 each way. Zero at fit.
+    private func clampedPan(_ p: CGSize, zoom z: CGFloat) -> CGSize {
+        guard z > 1 else { return .zero }
+        let size = videoSize.width > 0 ? videoSize : (poster?.size ?? .zero)
+        guard size.width > 0, size.height > 0,
+              let r = Self.restRect(size, controlsH: controlsH) else { return p }
+        let mx = (z - 1) * r.width / 2, my = (z - 1) * r.height / 2
+        return CGSize(width: min(mx, max(-mx, p.width)), height: min(my, max(-my, p.height)))
+    }
+
     private var activeURL: URL { clipList[current].url }
     private var activeClipId: UUID { clipList[current].id }
 
@@ -309,11 +320,14 @@ struct VideoApprovalView: View {
                 .gesture(
                     MagnificationGesture()
                         .updating($pinch) { v, s, _ in s = v }
-                        .onEnded { v in zoom = min(4, max(1, zoom * v)); if zoom <= 1 { pan = .zero } }
+                        .onEnded { v in zoom = min(4, max(1, zoom * v)); pan = clampedPan(pan, zoom: zoom) }
                 )
                 .simultaneousGesture(
                     zoom > 1 ? DragGesture().updating($drag) { v, s, _ in s = v.translation }
-                        .onEnded { v in pan.width += v.translation.width; pan.height += v.translation.height } : nil
+                        .onEnded { v in
+                            pan = clampedPan(CGSize(width: pan.width + v.translation.width,
+                                                    height: pan.height + v.translation.height), zoom: zoom)
+                        } : nil
                 )
                 // ⛔ NO DOUBLE TAP WHILE TYPING (owner 2026-11-15: "tap empty area to close the
                 // keyboard is slow"). A single tap that shares a view with a double tap waits ~0.3 s
