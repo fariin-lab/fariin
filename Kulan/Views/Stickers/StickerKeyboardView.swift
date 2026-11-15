@@ -258,8 +258,21 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         sc.contentInsets = .zero
         sc.image = UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
         sc.baseForegroundColor = .label
+        // GIPHY's attribution (owner 2026-11-15): no footer line under the GIFs; at rest the panel
+        // shows no search field, so a tiny low-contrast "GIPHY" sits under the magnifier inside this
+        // round search button. The search field itself reads "Search GIPHY".
+        sc.title = "GIPHY"
+        sc.imagePlacement = .top
+        sc.imagePadding = 1
+        sc.titleLineBreakMode = .byClipping
+        sc.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
+            var a = a
+            a.font = .systemFont(ofSize: 7, weight: .semibold)
+            a.foregroundColor = .tertiaryLabel
+            return a
+        }
         searchButton.configuration = sc
-        searchButton.accessibilityLabel = "Search GIFs"
+        searchButton.accessibilityLabel = "Search GIPHY"
         searchButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             if let open = self.onOpenGifSearch { open() } else { self.expandForGifSearch() }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 // Custom GIF picker (our own design) — searches Giphy via GiphyService and shows an animated
-// grid. The small "Powered by GIPHY" attribution is required by Giphy's free terms.
+// grid. GIPHY's required attribution is the search prompt, "Search GIPHY" (owner 2026-11-15).
 // The GIFs this account actually sends, newest first — the "Recently used" row (user reference:
 // every big sticker/GIF panel has one). Local to the device, capped, deduped by url.
 // Owner 2026-10-18 (panel Recent / Favorites tabs): kept 40 now, and per account, so a second
@@ -241,7 +241,7 @@ struct GifPickerView: View {
             // gap between "Choose GIF" and the mood pills. Inline is the layout this header was drawn
             // for anyway — one bar, title centred in it.
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: "Search GIFs")
+            .searchable(text: $query, prompt: "Search GIPHY")
             .onChange(of: query) { _, _ in
                 searchTask?.cancel()
                 searchTask = Task {
@@ -281,14 +281,7 @@ struct GifPickerView: View {
                     ToolbarItem(placement: .topBarLeading) { CloseXButton(diameter: 44) { dismiss() } }
                 }
             }
-            .safeAreaInset(edge: .bottom) {
-                // Subtle inline attribution (required by Giphy's terms) — no `.bar` material band, which
-                // drew a hard border line above the search bar.
-                Text("Powered by GIPHY")
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity)
-            }
+            // No "Powered by GIPHY" line at the foot (owner 2026-11-15): the search prompt carries it.
             .task { await loadFirst() }
         }
     }
@@ -350,7 +343,7 @@ struct GifPickerView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if searching {
                     HStack(spacing: 10) {
-                        NativeSearchField(text: $query, placeholder: "Search GIFs", focused: $searchFocused)
+                        NativeSearchField(text: $query, placeholder: "Search GIPHY", focused: $searchFocused)
                             .frame(height: 48)
                         CloseXButton(diameter: 48) {
                             searchFocused = false
