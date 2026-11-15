@@ -28,6 +28,10 @@ struct VideoPlayerScreen: View {
     // is wired by the conversation (same meaning as ImageViewerView.onDeleteForMe); nil elsewhere,
     // where a received video falls back to the plain local hide, exactly as the photo viewer does.
     var onDeleteForMe: ((Message) -> Void)? = nil
+    /// The chat opens this viewer as its poster starts flying (`ThreadView.openVideo`): until the
+    /// poster lands only the controls show (fading in over it, as the reference gallery's bars do);
+    /// the black, the picture and the sound wait for the landing. Everywhere else it opens landed.
+    @ObservedObject var arrival = EditorArrival(landed: true)
     @State private var shareItems: [Any]?
     @State private var saveError = false
     @State private var confirmDelete = false
@@ -73,6 +77,8 @@ struct VideoPlayerScreen: View {
     @State private var timeObserver: Any?
     @State private var endObserver: NSObjectProtocol?
     @State private var interruptObserver: NSObjectProtocol?
+    /// Headphones out and leaving the app (see `startPlayer`).
+    @State private var pauseObservers: [NSObjectProtocol] = []
     /// The player layer has drawn its first picture. Until then the poster is what is on screen.
     @State private var firstFrameShown = false
     /// The spinner waits a beat: a clip on this phone has its player well inside it, and a spinner
@@ -94,6 +100,8 @@ struct VideoPlayerScreen: View {
         /// The stream failed or stalled: this viewer downloads the whole clip instead.
         var noStream = false
         var itemStatus: NSKeyValueObservation?
+        /// The audio session is up, so `play()` may run (see `startPlayer`).
+        var audioReady = false
     }
     /// A plain clip is playing through `ChatVideoStream` and has not drawn its first frame yet.
     @State private var streaming = false
@@ -108,6 +116,9 @@ struct VideoPlayerScreen: View {
     @State private var wasPlayingBeforeScrub = false
 
     private var zoomed: Bool { max(1, zoom * pinch) > 1.01 }
+
+    /// The clip's length for the controls: the player's once it reports, the message's own before.
+    private var knownDuration: Double { duration > 0 ? duration : max(0, message.duration ?? 0) }
 
     /// ⛔ A ZOOMED VIDEO PANS INSIDE ITS OWN EDGES (owner 2026-11-08: zoomed in, a drag down took the
     /// video off the bottom of the screen). The pan had no limit. Now, like a scroll view and the
@@ -148,12 +159,13 @@ struct VideoPlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+                .opacity(arrival.landed ? 1 : 0)   // the flight's own black is under the copy until then
             // ONLY the player content hides when a drag-close begins — the flying poster copy replaces
             // it. Background and chrome stay live so the coordinator's root-alpha scrub (the reference app's
             // fromView.alpha) can melt them into the chat with the finger, and back on cancel.
             playerContent
                 .modifier(RestrictedCapture(cid: cid))
-                .opacity(dismissing ? 0 : 1)
+                .opacity(dismissing || !arrival.landed ? 0 : 1)
         }
         // The bottom panel measures from the screen's bottom EDGE, as theirs does on every phone;
         // the top bar keeps the top safe area.
@@ -162,7 +174,9 @@ struct VideoPlayerScreen: View {
         // bars start at alpha 0 and fade to 1 over 0.15 s, linear, as the media opens. Ours drew the
         // top bar at full opacity on the first frame and dropped the bottom panel in, unanimated,
         // the moment the player was ready.
-        .overlay(alignment: .top) { if showChrome { topBar.opacity(chromeEntered ? 1 : 0) } }
+        .overlay(alignment: .top) {
+            if showChrome { topBar.opacity(chromeEntered ? 1 : 0).allowsHitTesting(arrival.landed) }
+        }
         .overlay(alignment: .top) {
             if boosting { boostPill.padding(.top, 64).transition(.opacity.combined(with: .scale(scale: 0.9))) }
         }
@@ -177,10 +191,23 @@ struct VideoPlayerScreen: View {
             if fullScreen, wasWide, !wide { setFullScreen(false) }
             if !fullScreen, !wasWide, wide { fullScreen = true; showChrome = false }
         }
+        // ⛔ THE CONTROLS DO NOT WAIT FOR THE PLAYER (owner 2026-11-15: "the top bar and the bottom
+        // controls appear late"). The panel was built only once `player` existed, which is after the
+        // load task (a whole download for a clip not on this phone yet), so it came in after the top
+        // bar, or not at all while the clip arrived. It is up with the top bar now, on the same open
+        // fade; the times read 00:00 and the message's own length until the player reports.
         .overlay(alignment: .bottom) {
-            if showChrome, player != nil { bottomPanel.opacity(chromeEntered ? 1 : 0).transition(.opacity) }
+            if showChrome, !unavailable, !loadFailed {
+                bottomPanel.opacity(chromeEntered ? 1 : 0).allowsHitTesting(arrival.landed).transition(.opacity)
+            }
         }
         .animation(.linear(duration: 0.15), value: player != nil)
+        // Landed: the sound starts with the picture (held while the poster was in the air).
+        .onChange(of: arrival.landed) { _, landed in
+            guard landed, lifetime.audioReady, !lifetime.closed, isPlaying, !scrubbing, !dismissing,
+                  let player else { return }
+            player.play()
+        }
         .onAppear {
             OrientationLock.allowLandscape(true)   // rotate to watch (owner 2026-11-14)
             guard !chromeEntered else { return }
@@ -208,7 +235,7 @@ struct VideoPlayerScreen: View {
         .overlay {
             // Unconditional: the system .zoom this used to be suppressed for is gone from chat media.
             MediaDismissHost(
-                canBegin: { !zoomed && !scrubbing && !boosting && !fullScreen },
+                canBegin: { arrival.landed && !zoomed && !scrubbing && !boosting && !fullScreen },
                 media: {
                     // The video's fitted rect from its stored dimensions (fallback: full screen).
                     let bounds = UIScreen.main.bounds
@@ -620,7 +647,7 @@ struct VideoPlayerScreen: View {
                 // 10s back / forward beside play in ONE capsule (owner 2026-10-21, with the
                 // reference's picture), only on a clip of 20s or more: on a short one a 10s jump
                 // is half the video.
-                if duration >= 20 {
+                if knownDuration >= 20 {
                     HStack(spacing: 18) {
                         skipButton(-10)
                         playButton
@@ -663,7 +690,7 @@ struct VideoPlayerScreen: View {
     }
 
     private func beginBoost(atX x: CGFloat) {
-        guard let player, !zoomed, pinch == 1, !scrubbing, !dismissing, surfaceWidth > 0 else { return }
+        guard let player, !lifetime.closed, !zoomed, pinch == 1, !scrubbing, !dismissing, surfaceWidth > 0 else { return }
         // The left or right part of the picture; the middle stays a plain tap.
         let f = x / surfaceWidth
         guard f < 0.4 || f > 0.6 else { return }
@@ -733,7 +760,7 @@ struct VideoPlayerScreen: View {
     }
 
     private func skip(by seconds: Double) {
-        guard duration > 0 else { return }
+        guard player != nil, duration > 0 else { return }
         let t = min(max(current + seconds, 0), duration)
         current = t
         progress = t / duration
@@ -778,7 +805,7 @@ struct VideoPlayerScreen: View {
                         .onEnded { _ in scrubEnded() }
                 )
             }
-            Text("-" + clock(max(0, duration - current)))
+            Text("-" + clock(max(0, knownDuration - current)))
         }
         .font(.system(size: 13).monospacedDigit())
         .foregroundStyle(.primary)
@@ -790,6 +817,8 @@ struct VideoPlayerScreen: View {
     /// Theirs: the finger's position IS the time (a slider), the seek lands on every move, and the
     /// clip is paused for the drag and put back on release if it was playing.
     private func scrubChanged(_ v: DragGesture.Value, width: CGFloat) {
+        // Nothing to seek yet (the clip is still arriving): the bar stays at the start.
+        guard player != nil else { return }
         if !scrubbing {
             scrubbing = true
             wasPlayingBeforeScrub = isPlaying
@@ -802,6 +831,7 @@ struct VideoPlayerScreen: View {
     }
 
     private func scrubEnded() {
+        guard scrubbing else { return }
         seek(to: progress)
         scrubbing = false
         if wasPlayingBeforeScrub { player?.play(); isPlaying = true }
@@ -954,7 +984,8 @@ struct VideoPlayerScreen: View {
         if let o = timeObserver { player?.removeTimeObserver(o) }
         if let e = endObserver { NotificationCenter.default.removeObserver(e) }
         if let i = interruptObserver { NotificationCenter.default.removeObserver(i) }
-        timeObserver = nil; endObserver = nil; interruptObserver = nil
+        pauseObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        timeObserver = nil; endObserver = nil; interruptObserver = nil; pauseObservers = []
         player?.pause()
         player = nil
         firstFrameShown = false
@@ -1001,9 +1032,11 @@ struct VideoPlayerScreen: View {
             if session.category != .playback { try? session.setCategory(.playback) }
             try? session.setActive(true)
             await MainActor.run {
+                life.audioReady = true
                 // Still open, still this viewer's clip, and nobody paused, started a scrub or began
-                // dragging it closed (which pauses it) meanwhile.
-                guard !life.closed, player === p, isPlaying, !scrubbing, !dismissing else { return }
+                // dragging it closed (which pauses it) meanwhile. A poster still flying in waits:
+                // the landing plays it (`arrival`).
+                guard !life.closed, player === p, isPlaying, !scrubbing, !dismissing, arrival.landed else { return }
                 p.play()
             }
         }
@@ -1036,12 +1069,32 @@ struct VideoPlayerScreen: View {
                   AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
             isPlaying = false; showChrome = true
         }
+        // The same for the other two ways the clip stops by itself: headphones taken out (AVPlayer
+        // pauses when the route it played on goes away) and leaving the app (the system pauses a
+        // video in a player layer). The screen kept the pause button up and the controls hidden,
+        // with no play button, so the first tap on it only "paused" a clip already stopped.
+        pauseObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        pauseObservers = [
+            NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification,
+                                                   object: nil, queue: .main) { note in
+                guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable,
+                      isPlaying else { return }
+                player?.pause(); isPlaying = false; showChrome = true
+            },
+            NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                                   object: nil, queue: .main) { _ in
+                guard isPlaying else { return }
+                player?.pause(); isPlaying = false; showChrome = true
+            },
+        ]
         // The state flips now so the button is right at once; `play()` itself is in the task above.
         isPlaying = true
     }
 
     private func cleanup() {
         lifetime.closed = true
+        holdTask?.cancel(); holdTask = nil
         lifetime.itemStatus = nil
         if let a = lifetime.stream {
             if !lifetime.firstFrameLogged {
@@ -1054,6 +1107,7 @@ struct VideoPlayerScreen: View {
         if let o = timeObserver { player?.removeTimeObserver(o) }
         if let e = endObserver { NotificationCenter.default.removeObserver(e) }
         if let i = interruptObserver { NotificationCenter.default.removeObserver(i) }
+        pauseObservers.forEach { NotificationCenter.default.removeObserver($0) }
         player?.pause()
     }
 }

@@ -863,13 +863,16 @@ enum MediaOpen {
     /// So resolve it properly. A memory hit still flies on the same frame as the tap. A miss costs one
     /// off-main disk read plus decode, which also promotes it back into memory, so only the first tap
     /// after a return pays it — and it pays a frame or two, not a different animation.
+    /// - Parameter onStart: when it flies, run as the flight starts (see `fly`); a plain open never
+    ///   calls it, so `present` must open the screen by itself whenever `onStart` has not run.
     static func flyOrPresent(imageUrl: String?,
                              rectKey: String,
                              clip: CGRect? = nil,
+                             onStart: (() -> Void)? = nil,
                              present: @escaping () -> Void) {
         guard let imageUrl, MediaOpenRects.rect(rectKey) != nil else { present(); return }
         if let img = DiskImageCache.shared.memoryImage(imageUrl) {
-            flyFromRegistry(img, rectKey: rectKey, clip: clip, present: present)
+            flyFromRegistry(img, rectKey: rectKey, clip: clip, onStart: onStart, present: present)
             return
         }
         // Not in memory. Ask the zero-IO disk index BEFORE going async: media that genuinely is not
@@ -881,16 +884,17 @@ enum MediaOpen {
             // Re-read the rect rather than closing over the old one: a few tens of milliseconds is
             // enough for the list to have moved, and flying from a stale rect is the "wrong area"
             // class of bug this registry exists to prevent.
-            flyFromRegistry(img, rectKey: rectKey, clip: clip, present: present)
+            flyFromRegistry(img, rectKey: rectKey, clip: clip, onStart: onStart, present: present)
         }
     }
 
     private static func flyFromRegistry(_ image: UIImage, rectKey: String,
-                                        clip: CGRect?, present: @escaping () -> Void) {
+                                        clip: CGRect?, onStart: (() -> Void)? = nil,
+                                        present: @escaping () -> Void) {
         guard let rect = MediaOpenRects.rect(rectKey) else { present(); return }
         fly(image: image, from: rect,
             sourceCornerRadius: MediaOpenRects.cornerRadius(rectKey),
-            clip: clip, present: present)
+            clip: clip, onStart: onStart, present: present)
     }
 
     /// - Parameters:

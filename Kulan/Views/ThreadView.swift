@@ -247,6 +247,8 @@ struct ThreadView: View {
     @State private var albumViewer: AlbumViewerWrap?   // tapped album photo → swipeable album gallery
     @HeapState private var albumScreen: Message? = nil           // tapped a photo GROUP → the album list screen
     @HeapState private var viewerVideo: Message? = nil   // tapped video bubble → full-screen player
+    /// Whether the poster flying into `viewerVideo` has landed (see `openVideo`).
+    @HeapState private var viewerVideoArrival = EditorArrival(landed: true)
     @State private var stickerSheet: StickerSheetItem?  // tapped sticker → its sheet (2026-10-17; custom ones too 2026-10-19)
     @State private var statusUnavailable = false     // tapped a status reply whose story expired
     @State private var sendError: String?
@@ -1981,7 +1983,8 @@ struct ThreadView: View {
         .fullScreenCover(item: $viewerVideo) { msg in
             VideoPlayerScreen(message: msg, cid: cid,
                               clipProvider: { MediaOpenRects.clipRect },
-                              onDeleteForMe: { m in deleteForMe(m) })   // 2026-09-24 decision D16
+                              onDeleteForMe: { m in deleteForMe(m) },   // 2026-09-24 decision D16
+                              arrival: viewerVideoArrival)
                 .ignoresSafeArea(.keyboard)   // as the photo covers: the keys never lay it out
                 // No transition modifier: the poster flies via MediaOpen before this presents,
                 // exactly like photos. One pipeline, both directions.
@@ -3991,10 +3994,7 @@ struct ThreadView: View {
                 // Video takes the SAME path with its poster - one pipeline for all media, which is also
                 // how the reference app does it (they fly a still frame for video, never a layer).
                 onTapVideo: { m in
-                    let key = MediaOpenRects.key(.chat, m.id)
-                    MediaOpen.flyOrPresent(
-                        imageUrl: m.thumbUrl, rectKey: key, clip: MediaOpenRects.clipRect,
-                        present: { MediaPresentGate.present { viewerVideo = m } })
+                    openVideo(m, rectKey: MediaOpenRects.key(.chat, m.id))
                     lowerKeysForMedia()
                 },
                 // 2026-09-24 feature-audit: the bubble's double-tap asks the same `canReact` as the bar.
@@ -5771,9 +5771,7 @@ struct ThreadView: View {
                 guard m.type != "video" || m.isVideo else { return }
                 let key = MediaOpenRects.key(.chat, m.id)
                 if m.isVideo {
-                    MediaOpen.flyOrPresent(
-                        imageUrl: m.thumbUrl, rectKey: key, clip: MediaOpenRects.clipRect,
-                        present: { MediaPresentGate.present { viewerVideo = m } })
+                    openVideo(m, rectKey: key)
                 } else {
                     // Scoped key (.chat): All Media and the profile strip register the SAME ids.
                     MediaOpen.flyOrPresent(
@@ -5837,10 +5835,7 @@ struct ThreadView: View {
                                             "authorId": m.authorId, "width": it.width,
                                             "height": it.height, "duration": it.duration]
                     let vmsg = Message(id: startId, data: d, cid: cid, crypto: Crypto.shared)
-                    MediaOpen.flyOrPresent(
-                        imageUrl: vmsg.thumbUrl, rectKey: MediaOpenRects.key(.chat, startId),
-                        clip: MediaOpenRects.clipRect,
-                        present: { MediaPresentGate.present { viewerVideo = vmsg } })
+                    openVideo(vmsg, rectKey: MediaOpenRects.key(.chat, startId))
                     lowerKeysForMedia()
                     return
                 }
@@ -10665,6 +10660,37 @@ struct ThreadView: View {
         .modifier(KeyboardUpChrome(keyboard: keyboard))   // perf audit T8
     }
 
+    /// ⛔ THE VIDEO VIEWER IS UP AT THE START OF THE FLIGHT — owner 2026-11-15: "the top bar and the
+    /// bottom controls appear late; the video shows first". The viewer used to be presented only when
+    /// the poster LANDED (about half a second of spring), and its controls began their 0.15 s fade
+    /// after that. The reference gallery is presented at the tap: its bars fade in over the media
+    /// while it zooms. So, as the attach editor already opens (`onStart`): the viewer comes up as the
+    /// flight starts showing only its controls, and its black and its picture appear once
+    /// `arrival` says the poster has landed. With the keyboard up the gate waits for it to go, so
+    /// that open stays on the old path (presented at the landing), as does a plain open with no flight.
+    private func openVideo(_ m: Message, rectKey key: String) {
+        let arrival = EditorArrival(landed: false)
+        var presented = false
+        var start: (() -> Void)?
+        if !inputFocused {
+            start = {
+                presented = true
+                MediaPresentGate.present {
+                    // UIKit's switch too, as the attach editor: the cover must not slide up.
+                    InstantCover.run { viewerVideoArrival = arrival; viewerVideo = m }
+                }
+            }
+        }
+        MediaOpen.flyOrPresent(
+            imageUrl: m.thumbUrl, rectKey: key, clip: MediaOpenRects.clipRect,
+            onStart: start,
+            present: {
+                arrival.landed = true
+                guard !presented else { return }
+                MediaPresentGate.present { viewerVideoArrival = arrival; viewerVideo = m }
+            })
+    }
+
     /// ⛔ THE KEYS GO DOWN WHEN MEDIA OPENS — owner, build 1150: keyboard up, tap a photo, and the
     /// viewer opened UNDER the keyboard (the keyboard has its own window above the app's, so it is
     /// drawn over the flight copy and the cover alike). Nothing resigned the field, so the keys only
@@ -11775,7 +11801,9 @@ struct ThreadView: View {
         }
         if let e = editingMessage {
             out.append(ChatComposerBanner(id: "edit:\(e.id)", style: .edit, title: "Edit Message",
-                                          detail: .text(e.text), thumb: nil, footnote: nil))
+                                          // Owner 2026-11-15: editing a photo/video shows its picture,
+                                          // the way the reply bar does (same thumbnail source).
+                                          detail: .text(e.text), thumb: replyThumb(e), footnote: nil))
         }
         // Link-preview draft rides the same slot as the reply preview (reference behaviour).
         if let d = linkDraft, editingMessage == nil {
