@@ -690,7 +690,7 @@ struct VideoPlayerScreen: View {
     }
 
     private func beginBoost(atX x: CGFloat) {
-        guard let player, !zoomed, pinch == 1, !scrubbing, !dismissing, surfaceWidth > 0 else { return }
+        guard let player, !lifetime.closed, !zoomed, pinch == 1, !scrubbing, !dismissing, surfaceWidth > 0 else { return }
         // The left or right part of the picture; the middle stays a plain tap.
         let f = x / surfaceWidth
         guard f < 0.4 || f > 0.6 else { return }
@@ -1094,6 +1094,7 @@ struct VideoPlayerScreen: View {
 
     private func cleanup() {
         lifetime.closed = true
+        holdTask?.cancel(); holdTask = nil
         lifetime.itemStatus = nil
         if let a = lifetime.stream {
             if !lifetime.firstFrameLogged {
