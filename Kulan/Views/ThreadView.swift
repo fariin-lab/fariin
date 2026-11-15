@@ -6881,7 +6881,11 @@ struct ThreadView: View {
         // send or delete, not to rewrite. (A forward back into its own chat is a plain message,
         // `ChatService.isForward`, and stays editable like any other of mine.)
         m.authorId == me && !m.forwarded && !iAmMuted && !m.deleted && !m.isAudio && !m.isCall && !m.isSystem
-            && !m.isFeatureMarker && !m.viewOnce && !m.text.isEmpty && m.sendState == nil
+            && !m.isFeatureMarker && !m.viewOnce && m.sendState == nil
+            // A photo, video, album or file with NO caption is editable too (owner 2026-11-15: a
+            // channel video sent without words had no Edit, so adding text meant uploading again).
+            // Edit then adds the caption. Other bodiless messages (stickers, GIFs) stay out.
+            && (!m.text.isEmpty || m.isImage || m.isVideo || m.isAlbum || m.isFile)
             // ⛔ A CHANNEL POST HAS NO WINDOW (owner 2026-11-05): the owner and admins who post may
             // correct a post at any age, as in the reference app. Only admins post, so only they get
             // here. The rules' `editAllowedNow` drops the window for channels too.
