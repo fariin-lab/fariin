@@ -63,6 +63,29 @@ struct QuotesPage: View {
     @State private var failed = false
     @State private var thumb: UIImage?
 
+    init(cid: String, mid: String, post: Message?, sourceTitle: String, sourcePhoto: String?, sourceVerified: Bool,
+         picture: @escaping () async -> UIImage?, onOpen: @escaping (QuotedInItem) -> Void, embedded: Bool = false) {
+        self.cid = cid
+        self.mid = mid
+        self.post = post
+        self.sourceTitle = sourceTitle
+        self.sourcePhoto = sourcePhoto
+        self.sourceVerified = sourceVerified
+        self.picture = picture
+        self.onOpen = onOpen
+        self.embedded = embedded
+        // The last answer for this post draws in the first frame (2026-11-15: 2-3 s of skeleton on
+        // every cold `getPostQuotes`); `load()` then refreshes it quietly.
+        if let p = QuotesCache.shared.cached(cid: cid, mid: mid) {
+            _items = State(initialValue: p.items)
+            _total = State(initialValue: p.total)
+            _hidden = State(initialValue: p.hidden)
+            _publicTotal = State(initialValue: p.publicTotal)
+            _next = State(initialValue: p.next)
+            _loaded = State(initialValue: true)
+        }
+    }
+
     var body: some View {
         if embedded {
             page
@@ -257,16 +280,19 @@ struct QuotesPage: View {
         }
     }
 
+    /// The first page. A kept answer is already on screen (see `init`); this refreshes it without a
+    /// skeleton, and a failed refresh keeps what is shown. Joins a prefetch already running.
     private func load() async {
         do {
-            let r = try await Functions.functions(region: "me-central1").httpsCallable("getPostQuotes")
-                .call(["cid": cid, "mid": mid])
-            let d = r.data as? [String: Any] ?? [:]
-            items = ((d["items"] as? [[String: Any]]) ?? []).compactMap(QuotedInItem.init)
-            apply(d)
+            let p = try await QuotesCache.shared.fetch(cid: cid, mid: mid)
+            items = p.items
+            total = p.total
+            hidden = p.hidden
+            publicTotal = p.publicTotal
+            next = p.next
             loaded = true
         } catch {
-            failed = true
+            if !loaded { failed = true }
         }
     }
 

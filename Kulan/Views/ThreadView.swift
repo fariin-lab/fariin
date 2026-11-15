@@ -4074,7 +4074,14 @@ struct ThreadView: View {
             // screen, and the persisted "where I left off" became a row nobody was looking at. See
             // `RowVisibilityReporter`.
             .modifier(RowVisibilityReporter(
-                onVisible: { visibleRows.ids.insert(msg.id); schedulePersistScrollPosition() },
+                onVisible: {
+                    visibleRows.ids.insert(msg.id); schedulePersistScrollPosition()
+                    // A quoted post on screen: its Quotes sheet's first page is fetched now, so the
+                    // sheet opens on rows, not a skeleton (2026-11-15; deduped, 60 s fresh).
+                    if msg.quoteCount > 0, conversation?.isChannel == true, conversation?.quotesOff != true {
+                        QuotesCache.shared.prefetch(cid: cid, mid: msg.id)
+                    }
+                },
                 onHidden: { visibleRows.ids.remove(msg.id) }))
             .transition(.identity)
             .modifier(SelectableRow(selecting: selecting, wasSelecting: wasSelecting,
@@ -5920,6 +5927,7 @@ struct ThreadView: View {
             },
             onTapQuotes: { id in
                 guard let m = repo.items.first(where: { $0.rowId == id }) else { return }
+                QuotesCache.shared.prefetch(cid: cid, mid: m.id)   // starts before the sheet's slide-up
                 // A bar showing only quotes (replies off, none written) opens on Quotes (2026-11-06 audit).
                 let repliesOff = m.repliesOff(channelDefault: conversation?.repliesOff == true)
                 quotesStartOnQuotes = repliesOff   // off: only Quotes (owner 2026-11-07)
