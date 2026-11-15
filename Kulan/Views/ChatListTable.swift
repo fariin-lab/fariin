@@ -810,8 +810,10 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// `syncVoiceBarInset`). `additionalSafeAreaInsets` reaches the table's automatic
     /// `adjustedContentInset`, so the first row sits under the bar, not beneath it.
     func setVoiceBarInset(_ h: CGFloat) {
-        guard abs(additionalSafeAreaInsets.top - h) > 0.5 else { return }
-        additionalSafeAreaInsets.top = h
+        // BOTTOM since 2026-11-15: the bar sits above the tab bar now (`voiceNoteBarSlot`), so the
+        // last rows scroll clear of it.
+        guard abs(additionalSafeAreaInsets.bottom - h) > 0.5 else { return }
+        additionalSafeAreaInsets.bottom = h
     }
 
     /// M3: the bar's slot from the player's current answer. Cheap (a few comparisons), and a no-op

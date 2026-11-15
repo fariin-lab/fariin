@@ -97,8 +97,8 @@ struct VoiceNoteBar: View {
             // buttons do (owner, 2026-09-30).
             .liquidGlass(Capsule(), interactive: true)
             .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 4)
+            .padding(.top, 4)
+            .padding(.bottom, 6)   // a little air over the tab bar (bar moved down, 2026-11-15)
             // TAP THE BODY TO GO BACK TO IT. Through `AppRouter.pendingChatId`, which is the route
             // every other "open this chat" already uses (push taps, the in-app banner, forwarding), so
             // the tab foregrounding and the push are somebody else's solved problem.
@@ -130,7 +130,7 @@ struct VoiceNoteBar: View {
                 AppRouter.shared.pendingMessageId = engine.messageId
                 AppRouter.shared.pendingChatId = engine.cid
             }
-            .transition(.move(edge: .top).combined(with: .opacity))
+            .transition(.move(edge: .bottom).combined(with: .opacity))
             .animation(.spring(response: 0.34, dampingFraction: 0.86), value: engine.barVisible)
         }
     }
@@ -186,8 +186,11 @@ extension View {
     /// so the list underneath makes room instead of being covered.
     /// `showing: false` keeps the slot empty (Settings while its full-screen photo is open, where
     /// nothing may float over the picture).
+    /// ⛔ MOVED TO THE BOTTOM — owner 2026-11-15 (screenshot, "that bar put bottom"): it now sits
+    /// just above the tab bar, where a now-playing strip lives on iOS. Still an inset, so the list
+    /// ends above it instead of under it.
     func voiceNoteBarSlot(showing: Bool = true) -> some View {
-        safeAreaInset(edge: .top, spacing: 0) {
+        safeAreaInset(edge: .bottom, spacing: 0) {
             if showing { VoiceNoteBar() }
         }
     }
