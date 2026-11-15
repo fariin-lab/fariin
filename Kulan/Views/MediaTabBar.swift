@@ -63,9 +63,6 @@ struct MediaTabBar: View {
     /// True only between a segment tap and the auto-scroll that answers it — see the note on
     /// `onChange(of: selection)`. A swipe never sets it, which is what keeps the commit frame cheap.
     @State private var tapDriven = false
-    /// True for a moment after a segment tap: the lens lifts while it travels, as the system's does.
-    @State private var lensLifted = false
-    @State private var liftToken = 0
     @Environment(\.colorScheme) private var colorScheme
 
     /// The pill's rect for a given travel. Between two segments it is a straight blend of both their
@@ -84,6 +81,31 @@ struct MediaTabBar: View {
     }
 
     var body: some View {
+        if LiquidLens.isAvailable {
+            lensBar
+        } else {
+            publicBar
+        }
+    }
+
+    /// ⛔ THE SYSTEM'S LIQUID GLASS LENS (owner, 2026-11-15). The strip is UIKit so its labels can sit
+    /// inside the lens's own views and be warped by it; see `LiquidLensTabStrip`. Same slot, same
+    /// track, same inset pill, same content-width scrolling segments as the public bar below.
+    private var lensBar: some View {
+        LiquidLensTabStrip(titles: titles,
+                           selection: selection,
+                           progress: progress,
+                           isDark: colorScheme == .dark) { i in
+            // The pager's animation, as in `segment(_:index:)`: the pill follows the pages it moves.
+            withAnimation(.snappy(duration: 0.3)) { selection = i }
+        }
+        .frame(height: Self.barHeight)
+        .liquidGlass(Capsule())
+        .padding(.horizontal, Self.pageInset)
+    }
+
+    /// The public bar, drawn whenever the private lens is off or missing.
+    private var publicBar: some View {
         // ⚠️ A ScrollView, AND IT IS THE POINT RATHER THAN A PRECAUTION. Content-sized segments only
         // work if the bar is allowed to be wider than the screen; the moment it has to fit, every
         // label has to shrink and it becomes the equal-width control again. Theirs cuts "Link" off
@@ -125,20 +147,14 @@ struct MediaTabBar: View {
                     }
                     .compositingGroup()
                 }
-                // ⛔ THE SYSTEM'S OWN LIQUID GLASS LENS (owner, 2026-11-15), placed by `progress` every
-                // frame with no animation of its own, so it is still the drag. The only spring is the
-                // lift on a tap, which is a size change, not a position. Where the private lens cannot
-                // be made, the public interactive glass pill stands in (`LiquidLens`).
+                // The public interactive glass pill, placed by `progress` every frame.
                 .background(alignment: .topLeading) {
-                    if LiquidLens.isAvailable {
-                        // Mounted for the life of the bar, so the lens is made once, not per swipe.
-                        LiquidLensPill(pill: pillRect(progress) ?? .zero,
-                                       cornerRadius: (pillRect(progress)?.height ?? 0) / 2,
-                                       isDark: colorScheme == .dark,
-                                       lifted: lensLifted,
-                                       liftedInset: Self.pillInset)
-                    } else if let r = pillRect(progress) {
-                        LiquidLensPill.fallback(r)
+                    if let r = pillRect(progress) {
+                        Capsule()
+                            .fill(Color.clear)
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                            .frame(width: r.width, height: r.height)
+                            .offset(x: r.minX, y: r.minY)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -166,9 +182,8 @@ struct MediaTabBar: View {
             // This bar draws its own, so glass REPLACES the flat fill rather than wrapping a second
             // shape around a first, and there is nothing left to nest.
             //
-            // The selected pill inside it is the system's liquid glass lens (owner, 2026-11-15), which
-            // is built to sit inside a glass bar: at rest it shows a soft selection fill so it keeps
-            // an edge, and the bright label copy above it is what reads at a glance.
+            // On this public path the pill is interactive glass inside the glass track; the bright
+            // label copy masked to it is what reads at a glance. (The lens path is `lensBar`.)
             .liquidGlass(Capsule())
             .padding(.horizontal, Self.pageInset)
             // ⛔ THE AUTO-SCROLL ANIMATES FOR A TAP AND NEVER FOR A SWIPE, AND THAT SPLIT IS A BUG FIX.
@@ -219,17 +234,6 @@ struct MediaTabBar: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    /// Lifts the lens for `LiquidLens.tapLiftDuration`. A second tap inside that time restarts it.
-    private func liftLens() {
-        liftToken &+= 1
-        let token = liftToken
-        lensLifted = true
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(LiquidLens.tapLiftDuration))
-            if liftToken == token { lensLifted = false }
-        }
-    }
-
     /// ⚠️ THE BOLD FOLLOWS `progress`, NOT `selection`. They agree at rest and disagree for the whole
     /// length of a drag: `selection` flips at the midpoint, so the words used to change weight a beat
     /// after the pill had already arrived under them. Rounding the travel puts both on one clock.
@@ -240,7 +244,6 @@ struct MediaTabBar: View {
         return Button {
             // Set BEFORE the write, because the write is what fires the `onChange` that reads it.
             tapDriven = true
-            liftLens()
             // ⛔ ANIMATED, AND THIS IS NOW THE PAGER'S ANIMATION RATHER THAN THE PILL'S. The gallery
             // scrolls to the tapped page off this value, and a scroll made inside an animation
             // travels instead of jumping — so it reports itself frame by frame on the way, and the
