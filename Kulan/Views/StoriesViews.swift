@@ -2026,7 +2026,11 @@ struct StoryViewer: View {
                                                         // against, so the viewer can undo the crop
                                                         // it shows the picture with. See
                                                         // `StoryTapTarget.aspect`.
-                                                        aspect: t.aspect)
+                                                        aspect: t.aspect,
+                                                        // A channel post's card (Repost to Story) says
+                                                        // "View post"; every other link "Visit link".
+                                                        title: Flags.postToStory && StoryPostLink.ref(fromURL: t.url) != nil
+                                                            ? "View post" : nil)
                         },
                         date: s.isWelcome ? "" : timeAgo(s.createdAt),
                         isLiked: StoryPrefs.isStoryLiked(s.id),   // heart stays red on reopen

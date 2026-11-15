@@ -1548,7 +1548,7 @@ private extension StoryDetailView {
         //
         // Only flips up when there is genuinely no room underneath.
         let above = badgeBottom + Self.visitBubbleHeight + Self.visitBubbleGap + Self.visitBubbleMargin > canvas.height
-        VisitLinkBubble(tailDown: above) { open(t.url) }
+        VisitLinkBubble(tailDown: above, title: t.title) { open(t.url) }
             .position(x: min(max(badge.midX, Self.visitBubbleMargin),
                              canvas.width - Self.visitBubbleMargin),
                       y: above
@@ -2799,6 +2799,8 @@ struct VisitLinkBubble: View {
     var tailDown: Bool
     /// Set for a person area: the face and the name stand where "Visit link" does.
     var person: StoryTapPerson? = nil
+    /// The words for a link (`StoryTapArea.title`); nil is "Visit link".
+    var title: String? = nil
     var onTap: () -> Void
 
     private static let radius: CGFloat = 10
@@ -2822,8 +2824,8 @@ struct VisitLinkBubble: View {
                         .font(.system(size: 17, weight: .semibold))
                         .lineLimit(1)
                 } else {
-                    Text("Visit link")
-                        .font(.system(size: 17))
+                    Text(title ?? "Visit link")
+                        .font(.system(size: 17, weight: title == nil ? .regular : .semibold))
                 }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))

@@ -50,6 +50,7 @@ public struct StoryAudienceBadge: Hashable {
         self.assetImage = assetImage
         self.text = text
         self.person = person
+        self.title = title
         self.tapNotification = tapNotification
         self.tapObject = tapObject
     }
@@ -221,15 +222,20 @@ public struct StoryTapArea: Identifiable, Hashable {
     /// shows a bubble with this person's face and name; tapping the bubble asks the host to open
     /// their profile (`.storyTapPersonOpen`, object = `id`) instead of opening `url`.
     public var person: StoryTapPerson?
+    /// The bubble's words in place of "Visit link" (the host's own links, e.g. "View post" for a
+    /// channel post's story card). Nil keeps "Visit link".
+    public var title: String?
 
     public init(id: String = UUID().uuidString, x: Double, y: Double, w: Double, h: Double,
-                rotation: Double, url: URL, aspect: Double? = nil, person: StoryTapPerson? = nil) {
+                rotation: Double, url: URL, aspect: Double? = nil, person: StoryTapPerson? = nil,
+                title: String? = nil) {
         self.id = id
         self.x = x; self.y = y; self.w = w; self.h = h
         self.rotation = rotation
         self.url = url
         self.aspect = aspect
         self.person = person
+        self.title = title
     }
 }
 
