@@ -134,6 +134,21 @@ enum StoryZoomPresenter {
         }
     }
 
+    /// Push a chat over the story on screen (see `StoryZoomContainerVC.showChat`), landing on
+    /// `messageId` when given. False when no viewer is up or one chat is already over it.
+    static func pushChat(_ chat: ChatTarget, messageId: String) -> Bool {
+        guard let vc = container, vc.isViewLoaded, !vc.hasChat else { return false }
+        if !messageId.isEmpty {
+            // Spent by the chat's ThreadView as it opens, as a post link's jump is.
+            AppRouter.shared.pendingMessageId = messageId
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+                if AppRouter.shared.pendingMessageId == messageId { AppRouter.shared.pendingMessageId = nil }
+            }
+        }
+        vc.showChat(chat)
+        return true
+    }
+
     /// Delete-refeed: swap the viewer for one fed the remaining stories, in place, no re-present.
     /// `.id(UUID())` forces a fresh identity so the new viewer starts with fresh @State instead of
     /// inheriting the deleted story's — the same reason the old cover did its nil→fresh dance.
@@ -269,7 +284,41 @@ final class StoryZoomContainerVC: UIViewController {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    override var preferredStatusBarStyle: UIStatusBarStyle { chatHost == nil ? .lightContent : .default }
+
+    /// A chat pushed OVER the story (Repost to Story's "View post", owner 2026-11-15): a clear
+    /// SwiftUI NavigationStack laid over the whole stage whose root is empty, so the chat slides in
+    /// from the right with the system push, the edge swipe / Back pops it with the system pop, and
+    /// the story shows through the empty root the whole time. Gone once popped.
+    private var chatHost: UIHostingController<StoryChatStack>?
+    var hasChat: Bool { chatHost != nil }
+
+    func showChat(_ chat: ChatTarget) {
+        guard chatHost == nil, isViewLoaded else { return }
+        // The story holds still under the chat; its own reason, so a sheet's resume cannot start it.
+        NotificationCenter.default.post(name: .init("pauseStory"), object: "chat")
+        let hc = UIHostingController(rootView: StoryChatStack(chat: chat, onPopped: { [weak self] in
+            self?.hideChat()
+        }))
+        hc.view.backgroundColor = .clear
+        addChild(hc)
+        hc.view.frame = view.bounds
+        hc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(hc.view)
+        hc.didMove(toParent: self)
+        chatHost = hc
+        setNeedsStatusBarAppearanceUpdate()
+    }
+
+    private func hideChat() {
+        guard let hc = chatHost else { return }
+        chatHost = nil
+        hc.willMove(toParent: nil)
+        hc.view.removeFromSuperview()
+        hc.removeFromParent()
+        setNeedsStatusBarAppearanceUpdate()
+        NotificationCenter.default.post(name: .init("resumeStory"), object: "chat")
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -474,6 +523,45 @@ final class StoryComposerHostVC: UIHostingController<AnyView> {
         if isBeingDismissed || presentingViewController == nil {
             onDismissed?()
             onDismissed = nil
+        }
+    }
+}
+
+/// The chat pushed over a story (`StoryZoomContainerVC.showChat`). Its root is EMPTY and clear, so
+/// the story is what shows under the chat as it slides in and as it is swiped back; the chat is the
+/// stack's first page, which gives it the system Back, the edge swipe and every page it pushes
+/// itself (member profiles, info), exactly as in the chat list's stack.
+struct StoryChatStack: View {
+    let chat: ChatTarget
+    let onPopped: () -> Void
+    @State private var path = NavigationPath()
+    @State private var pushed = false
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            Color.clear
+                .toolbar(.hidden, for: .navigationBar)
+                .containerBackground(.clear, for: .navigation)
+                .navigationDestination(for: ChatTarget.self) { t in
+                    if OfficialChannel.isOfficial(t.id) {
+                        OfficialChatView().id(t.id)
+                    } else {
+                        ThreadView(cid: t.id, title: t.name, photoUrl: t.photo)
+                            .id(t.id)
+                    }
+                }
+        }
+        .onAppear {
+            guard !pushed else { return }
+            pushed = true
+            // A turn after the stack is on screen, so this is a real push with its slide.
+            DispatchQueue.main.async { path.append(chat) }
+        }
+        .onChange(of: path.count) { _, n in
+            guard n == 0, pushed else { return }
+            // Back to the empty root: once the pop's slide has finished, the layer goes and the
+            // story runs again.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { onPopped() }
         }
     }
 }

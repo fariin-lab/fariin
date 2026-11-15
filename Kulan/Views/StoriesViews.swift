@@ -1888,14 +1888,14 @@ struct StoryViewer: View {
                     Task { @MainActor in
                         guard let target = await ChannelPostLink.storyTarget(
                             ChannelPostLink.Target(name: name, cid: cid, mid: mid)) else { return }
-                        // ⛔ THE CHANNEL OPENS UNDER THE STORY FIRST (owner 2026-11-15, the reference
-                        // app's order): pushed with no animation on the stack of the tab on screen,
-                        // then this viewer drifts away over it. Its avatar landing would aim at a
-                        // card the channel now covers, so the drift close (`onClose`) is the right
-                        // one. Anything that cannot take it falls through to close-then-open.
+                        // ⛔ THE CHANNEL IS PUSHED OVER THE STORY (owner 2026-11-15, second word on
+                        // it): the story stays and pauses, the channel slides in from the right at
+                        // the post, and Back / the edge swipe pops it back to the story, which runs
+                        // on (`StoryZoomPresenter.pushChat`). A channel I am not in or do not follow
+                        // falls through to close-then-open. (`StoryUnderPush`, the earlier "open
+                        // under the story, then the story drifts away", is kept but not used here.)
                         if let under = await ChannelPostLink.chatUnderStory(target),
-                           await StoryUnderPush.run(under.chat, messageId: under.mid) {
-                            onClose()
+                           StoryZoomPresenter.pushChat(under.chat, messageId: under.mid) {
                             return
                         }
                         onClose()
