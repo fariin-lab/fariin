@@ -260,7 +260,8 @@ struct VideoApprovalView: View {
                 let base = TrimmingPlayerView(url: activeURL, playing: $playing, start: trimStart, end: max(trimStart + 0.1, trimEnd),
                                               scrubTime: scrubTime,
                                               restAt: { min(max(playhead.seconds, trimStart), trimEnd) },
-                                              onTime: { t in if scrubTime == nil { playhead.seconds = t } })
+                                              onTime: { t in if scrubTime == nil { playhead.seconds = t } },
+                                              onExternalPause: { playing = false })
                     .id(activeClipId)   // switching clips rebuilds the player (the UIView holds its url)
                     // Opened out of a tile: the still that flew in waits UNDER the player, fitted the
                     // same way, so the hand-over never shows black while the first frame decodes.
@@ -786,12 +787,14 @@ private struct TrimmingPlayerView: UIViewRepresentable {
     /// handle's frame (the end handle's, say) while the line stayed put, and Play jumped to the start.
     var restAt: () -> Double = { 0 }
     var onTime: ((Double) -> Void)? = nil   // live playhead position (seconds)
+    var onExternalPause: (() -> Void)? = nil   // the system paused it (call, background, headphones out)
 
     func makeUIView(context: Context) -> TrimPlayerUIView {
-        let v = TrimPlayerUIView(url: url); v.onTime = onTime; return v
+        let v = TrimPlayerUIView(url: url); v.onTime = onTime; v.onExternalPause = onExternalPause; return v
     }
     func updateUIView(_ v: TrimPlayerUIView, context: Context) {
         v.onTime = onTime
+        v.onExternalPause = onExternalPause
         v.setRange(start: start, end: end)
         if let s = scrubTime {
             v.seek(to: s); v.scrubbing = true
@@ -807,6 +810,8 @@ final class TrimPlayerUIView: UIView {
     private let player: AVPlayer
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var pauseObservers: [NSObjectProtocol] = []
+    var onExternalPause: (() -> Void)?
     private var wantsPlay = false   // what the `playing` binding last asked for
     var scrubbing = false           // a drag was seeking it on the last update (see `restAt`)
     private var start: Double = 0
@@ -842,7 +847,34 @@ final class TrimPlayerUIView: UIView {
                              toleranceBefore: .zero, toleranceAfter: .zero)
             self.player.play()
         }
+        // A call, the app going to the background or headphones coming out pause AVPlayer by
+        // itself, while `playing` stayed true: no play button, and the first tap only "paused".
+        // Show it paused, as the full-screen viewer does, so one tap resumes.
+        let nc = NotificationCenter.default
+        pauseObservers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification,
+                                             object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            self?.externallyPaused()
+        })
+        pauseObservers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification,
+                                             object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+            self?.externallyPaused()
+        })
+        pauseObservers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                             object: nil, queue: .main) { [weak self] _ in
+            self?.externallyPaused()
+        })
         // Do NOT auto-play — the owner's `playing` binding drives play/pause (paused by default).
+    }
+
+    private func externallyPaused() {
+        guard wantsPlay else { return }
+        wantsPlay = false
+        player.pause()
+        onExternalPause?()
     }
     required init?(coder: NSCoder) { fatalError("not implemented") }
 
@@ -863,6 +895,8 @@ final class TrimPlayerUIView: UIView {
         player.pause()
         if let o = timeObserver { player.removeTimeObserver(o); timeObserver = nil }
         if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
+        pauseObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        pauseObservers = []
     }
 }
 
