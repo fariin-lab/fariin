@@ -242,14 +242,25 @@ struct StoryEditorView: View {
     var postCard: PostCardSeed? = nil
 
     struct PostCardSeed {
-        /// The night card, placed first.
-        let dark: UIImage
+        /// The night card, placed first. Held in a box so the editor can let it go after the first
+        /// day/night swap (`releaseDark`); the swap back draws it again from `content`.
+        final class Held { var image: UIImage?; init(_ i: UIImage) { image = i } }
+        private let held: Held
+        var dark: UIImage? { held.image }
+        func releaseDark() { held.image = nil }
         /// What the card is drawn from, so the other colour is drawn only when the switch is used
         /// (`togglePostCard`) and only one card picture is held at a time (each is ~20 MB at 2x).
         let content: PostStoryContent
         /// The card's width over its picture's width (the picture carries a shadow margin).
         let cardShare: CGFloat
         let link: URL
+
+        init(dark: UIImage, content: PostStoryContent, cardShare: CGFloat, link: URL) {
+            self.held = Held(dark)
+            self.content = content
+            self.cardShare = cardShare
+            self.link = link
+        }
     }
 
     /// The clip a video-first post opens on. A struct rather than a tuple so it can be `Equatable`
@@ -3863,16 +3874,16 @@ struct StoryEditorView: View {
     /// Repost to Story: the post's card as one sticker, centred, its CARD 84% of the canvas width,
     /// linking to the post. Once, after the first item is on the tools (`restoreCurrent`).
     @MainActor private func placePostCard() {
-        guard let seed = postCard, !postCardPlaced, canvasSize.width > 1 else { return }
+        guard let seed = postCard, !postCardPlaced, canvasSize.width > 1, let dark = seed.dark else { return }
         postCardPlaced = true
         // The card at 84% of the width, unless that makes it taller than 80% of the canvas (a
         // squat canvas, e.g. a small phone): then the height decides.
         let byWidth = canvasSize.width * 0.84 / max(0.1, seed.cardShare)
-        let img = seed.dark.size
+        let img = dark.size
         let byHeight = img.height > 1 ? canvasSize.height * 0.80 * img.width / img.height : byWidth
         let width = min(byWidth, byHeight)
         drawingOnTop = false
-        var card = StickerOverlay(image: seed.dark, center: canvasCentre, baseWidth: width,
+        var card = StickerOverlay(image: dark, center: canvasCentre, baseWidth: width,
                                   action: .link(seed.link))
         card.lockX = true   // up and down only (owner 2026-11-15)
         postCardStickerID = card.id
@@ -3902,6 +3913,10 @@ struct StoryEditorView: View {
             postCardLight = light
             stickers[i].image = card
             stickers[i].chipStyle = light ? .black : .white
+            // The first night picture is no longer on screen: let it go (~20 MB). The seed's copy
+            // and the "untouched" snapshot were the last holders; equality ignores the picture.
+            seed.releaseDark()
+            postCardSeeded?.image = UIImage()
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
     }
