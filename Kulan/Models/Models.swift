@@ -538,7 +538,11 @@ struct Message: Identifiable, Equatable, Codable {
     /// path itself (it names the source chat), never an address to fetch: only a key for this
     /// phone's media cache. nil = this message is the original; `mediaOrigin` then uses the key of
     /// its own path. Albums carry one per item (`AlbumItem.origin`).
+    /// Stored sealed in a 1:1 and an end-to-end group (bug 3), as "<key>.<size>" (`MediaOrigin.open`).
     var origin: String? = nil
+    /// The plaintext byte count of the file `origin` names, as the forwarder measured it (bug 4).
+    /// nil = not known: this message is then never shown from another message's file.
+    var originSize: Int? = nil
     /// The group or channel it was forwarded from (`fwd`, owner 2026-11-10). nil from a person.
     var forwardSource: ForwardSource? = nil
     /// A quoted channel post (owner 2026-11-06): only the id of the server's snapshot travels in the
@@ -907,6 +911,8 @@ struct Message: Identifiable, Equatable, Codable {
         var duration: Double = 0
         /// The key of the item's first upload (its clip for a video item), see `Message.origin`.
         var origin: String? = nil
+        /// That file's plaintext byte count, see `Message.originSize`.
+        var originSize: Int? = nil
         var isVideo: Bool { kind == "video" }
         /// What this item's file is called for the media cache: `origin`, else its own storage path.
         var mediaOrigin: String? {
@@ -943,6 +949,7 @@ struct Message: Identifiable, Equatable, Codable {
         case callerUid, callOutcome, callVideo, callDuration, callJoinedUids, callRungUids
         case quoteId, bubbleStyle, bubbleDecor, boldSpans
         case origin   // owner 2026-11-15: the media cache key by file (`MediaOrigin`)
+        case originSize   // bug 4 2026-11-15: that file's byte count, the reuse check
         case countsStore   // a channel post's views, reactions and quotes (owner 2026-11-06)
         case postSeq   // a channel post's number, for its link (owner 2026-11-12)
         case sealUnreadable   // owner 2026-11-10: a cold open must hide old locks on its first frame too
@@ -1079,7 +1086,12 @@ struct Message: Identifiable, Equatable, Codable {
         self.albumSizes = (data["albumSizes"] as? [[Double]]) ?? []
         self.clientId = data["clientId"] as? String
         self.enc = (data["enc"] as? [String: Any]).flatMap(EncMeta.init(map:))
-        self.origin = MediaOrigin.valid(data["origin"] as? String)
+        // Sealed like `fwd` in a 1:1 and an end-to-end group (bug 3); a clear key (older builds, a
+        // plain group or channel) still reads. "<key>.<size>": the size binds it to the file (bug 4).
+        let originAuthor = data["authorId"] as? String ?? ""
+        let originClaim = MediaOrigin.open(data["origin"], cid: cid, authorId: originAuthor, crypto: crypto)
+        self.origin = originClaim?.key
+        self.originSize = originClaim?.size
         // Each reaction is sealed by ITS reactor (the map key), so decrypt with that uid as
         // the author — group reactions (encg1) need it; 1:1 ignores authorId. Skip sentinels
         // (…, 🔒) so a not-yet-decryptable or tampered reaction never renders as a garbage pill.
@@ -1095,6 +1107,7 @@ struct Message: Identifiable, Equatable, Codable {
         self.album = (data["album"] as? [[String: Any]])?.compactMap { d in
             guard let url = d["imageUrl"] as? String,
                   let enc = (d["enc"] as? [String: Any]).flatMap(EncMeta.init(map:)) else { return nil }
+            let itemClaim = MediaOrigin.open(d["origin"], cid: cid, authorId: originAuthor, crypto: crypto)
             return AlbumItem(imageUrl: url, enc: enc,
                              width: (d["width"] as? NSNumber)?.doubleValue ?? 1,
                              height: (d["height"] as? NSNumber)?.doubleValue ?? 1,
@@ -1102,7 +1115,7 @@ struct Message: Identifiable, Equatable, Codable {
                              videoUrl: d["videoUrl"] as? String,
                              videoEnc: (d["videoEnc"] as? [String: Any]).flatMap(EncMeta.init(map:)),
                              duration: MediaDuration.clean((d["duration"] as? NSNumber)?.doubleValue) ?? 0,
-                             origin: MediaOrigin.valid(d["origin"] as? String))
+                             origin: itemClaim?.key, originSize: itemClaim?.size)
         } ?? []
         // ⛔ A ONE-ITEM ALBUM IS THE PHOTO OR VIDEO IT HOLDS — owner, 2026-08-28 and again
         // 2026-09-26: send two, cancel one, and the survivor drew beside a BLANK tile, because the
@@ -1130,6 +1143,7 @@ struct Message: Identifiable, Equatable, Codable {
             width = only.width
             height = only.height
             origin = only.origin
+            originSize = only.originSize
         }
         if type == "sticker" {
             stickerPack = data["stickerPack"] as? String
@@ -2577,6 +2591,7 @@ extension Message.AlbumItem {
         videoEnc = try c.decodeIfPresent(EncMeta.self, forKey: .videoEnc)
         duration = MediaDuration.clean(try c.decodeIfPresent(Double.self, forKey: .duration)) ?? 0
         origin = MediaOrigin.valid(try c.decodeIfPresent(String.self, forKey: .origin))
+        originSize = origin == nil ? nil : (try c.decodeIfPresent(Int.self, forKey: .originSize)).flatMap { $0 > 0 ? $0 : nil }
     }
 }
 

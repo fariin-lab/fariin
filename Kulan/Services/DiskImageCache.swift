@@ -333,7 +333,7 @@ final class DiskImageCache {
                     cont.resume(returning: nil); return
                 }
                 // Only this url's own file names it for other messages, never an alias copy.
-                if f.pathExtension != Self.aliasExt { MediaOrigin.imageCached(url: url) }
+                if f.pathExtension != Self.aliasExt { MediaOrigin.imageCached(url: url, bytes: data.count) }
                 // Force the bitmap decode NOW (off-main) — UIImage(data:) is lazy and would
                 // otherwise decode on the main thread at draw time, causing scroll hitches.
                 // Bounded to display size so a huge original never becomes a huge bitmap in memory.
@@ -456,14 +456,23 @@ final class DiskImageCache {
         }
     }
 
+    /// The byte count of this url's OWN file (never an alias copy), nil when it is not on disk. A
+    /// forward writes it beside the origin key so a receiver reuses only the very same file (bug 4).
+    func ownBytes(for url: String) -> Int? {
+        let f = ownFileURL(url)
+        guard let n = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? NSNumber)?.intValue,
+              n > 0 else { return nil }
+        return n
+    }
+
     /// Store a decoded image in memory + persist its bytes to disk. Pass the original
     /// `data` when available to avoid a re-encode; otherwise it is JPEG-encoded.
     /// `owned: true` marks this as a chat photo the phone must KEEP (see the .own note above).
     func store(_ image: UIImage, data: Data? = nil, for url: String, owned: Bool = false) {
         mem.setObject(image, forKey: url as NSString, cost: Self.cost(image))
-        MediaOrigin.imageCached(url: url)
         let bytes = data ?? image.jpegData(compressionQuality: 0.85)
         guard let bytes else { return }
+        MediaOrigin.imageCached(url: url, bytes: bytes.count)   // the bytes the file will hold (bug 4)
         let f = fileURL(url, owned: owned)
         // Promoting cache -> owned: drop the old .img so the photo is not stored twice.
         if owned { try? FileManager.default.removeItem(at: fileURL(url)) }
