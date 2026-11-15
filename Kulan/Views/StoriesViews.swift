@@ -1888,6 +1888,16 @@ struct StoryViewer: View {
                     Task { @MainActor in
                         guard let target = await ChannelPostLink.storyTarget(
                             ChannelPostLink.Target(name: name, cid: cid, mid: mid)) else { return }
+                        // ⛔ THE CHANNEL OPENS UNDER THE STORY FIRST (owner 2026-11-15, the reference
+                        // app's order): pushed with no animation on the stack of the tab on screen,
+                        // then this viewer drifts away over it. Its avatar landing would aim at a
+                        // card the channel now covers, so the drift close (`onClose`) is the right
+                        // one. Anything that cannot take it falls through to close-then-open.
+                        if let under = await ChannelPostLink.chatUnderStory(target),
+                           await StoryUnderPush.run(under.chat, messageId: under.mid) {
+                            onClose()
+                            return
+                        }
                         onClose()
                         try? await Task.sleep(nanoseconds: 350_000_000)   // the story's close first
                         _ = await ChannelPostLink.open(target, push: true)

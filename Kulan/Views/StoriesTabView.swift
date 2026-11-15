@@ -151,6 +151,11 @@ struct StoriesTabView: View {
                     guard (note.object as? Int) == 0 else { return }
                     if !path.isEmpty { path = NavigationPath() } else { TabReselect.popOrScrollToTop() }
                 }
+                // A story's "View post" opened from this tab: the channel goes on THIS stack, under
+                // the story viewer, so Back returns here (StoryUnderPush, owner 2026-11-15).
+                .onChange(of: AppRouter.shared.pendingUnderStory) { _, _ in
+                    StoryUnderPush.take(tab: 0, blocked: false) { path.append($0) }
+                }
                 // ⛔ THE HOLD IS LATCHED HERE, ON THE PAGE, NOT ON THE LIST — audit #5: the list
                 // leaves the tree while a search is up, and its `initial: true` re-latched the split
                 // from the CURRENT seen state when it came back, moving people mid-session. The page

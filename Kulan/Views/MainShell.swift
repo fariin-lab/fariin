@@ -147,6 +147,8 @@ struct MainShell: View {
         .onChange(of: AppRouter.shared.pendingChatId) { _, id in
             if id != nil { tab = 2 }   // 2 = Chats: Stories took 0 and Calls took 1
         }
+        // Which tab's stack may take a chat pushed under the story viewer (StoryUnderPush).
+        .onChange(of: tab) { _, t in AppRouter.shared.visibleTab = t }
         // REMOVED: the conversations delta-detector banner. It was the SECOND in-app banner system.
         // `InAppBannerCenter`, added in build 383 and mounted on RootView, is driven by the push actually
         // arriving while the app is foregrounded — so one incoming message tripped both: the push fired
@@ -3254,6 +3256,10 @@ struct ChatsView: View {
             RecentsCache.prewarm()
         }
         .onChange(of: router.pendingChatId) { _, _ in openPendingChat() }
+        // A story's "View post": the channel pushed under the story viewer (StoryUnderPush).
+        .onChange(of: router.pendingUnderStory) { _, _ in
+            StoryUnderPush.take(tab: 2, blocked: searchPresented) { path.append($0) }
+        }
         .onChange(of: repo.conversations.count) { _, _ in openPendingChat() }   // retry once chats load
         .onChange(of: router.pendingPublicGroup) { _, _ in openPendingPublicGroup() }
         .onChange(of: router.pendingInviteCode) { _, _ in openPendingInvite() }
@@ -5763,7 +5769,67 @@ private struct ChatPeekPreview: View {
 /// Waits until no sheet is over the app window (audit N1/N2, 2026-10-23). A sheet still sliding
 /// away is waited for; a sheet left up is closed first. A full-screen cover (the call screen, a
 /// photo) is never closed from here; the door then goes ahead as it always did.
+/// A chat to push under the story viewer (`AppRouter.pendingUnderStory`).
+struct UnderStoryPush: Equatable {
+    let chat: ChatTarget
+    let messageId: String
+    let token: UUID
+}
+
+/// ⛔ STORY "VIEW POST" (owner 2026-11-15): the channel is already open under the story when the
+/// story goes. `run` hands the chat to the stack of the tab on screen and waits up to 0.3 s for it
+/// to be pushed (with no animation, under the viewer). True = pushed, the caller now closes the
+/// viewer with its drift-away. False = nobody could (another sheet or cover is up, a tab without
+/// a chat stack): the intent is withdrawn and the caller takes the old close-then-open path.
+@MainActor enum StoryUnderPush {
+    static func run(_ chat: ChatTarget, messageId: String) async -> Bool {
+        let r = AppRouter.shared
+        let token = UUID()
+        r.underStoryTaken = nil
+        r.pendingUnderStory = UnderStoryPush(chat: chat, messageId: messageId, token: token)
+        for _ in 0..<6 {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            if r.underStoryTaken == token { return true }
+        }
+        if r.pendingUnderStory?.token == token { r.pendingUnderStory = nil }
+        return r.underStoryTaken == token
+    }
+
+    /// Called by a stack's `onChange`: pushes when this stack's tab is on screen and the viewer is
+    /// the one thing up. `append` is that stack's own push (run here inside a no-animation
+    /// transaction). The post to land on goes through `pendingMessageId`, as a post link's does.
+    static func take(tab: Int, blocked: Bool, append: (ChatTarget) -> Void) {
+        let r = AppRouter.shared
+        guard let req = r.pendingUnderStory, r.visibleTab == tab, !blocked,
+              StoryZoomPresenter.isActive, PresentationGate.onlyStoryUp() else { return }
+        r.pendingUnderStory = nil
+        if !req.messageId.isEmpty {
+            r.pendingMessageId = req.messageId
+            let jump = req.messageId
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+                if AppRouter.shared.pendingMessageId == jump { AppRouter.shared.pendingMessageId = nil }
+            }
+        }
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { append(req.chat) }
+        r.underStoryTaken = req.token
+    }
+}
+
 @MainActor enum PresentationGate {
+    /// The story viewer alone over the app window (nothing presented over it, not leaving).
+    static func onlyStoryUp() -> Bool {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .filter { $0.windowLevel == .normal && !$0.isHidden && $0.rootViewController != nil }
+        guard let root = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController,
+              let top = root.presentedViewController, top is StoryZoomContainerVC,
+              top.presentedViewController == nil, !top.isBeingDismissed else { return false }
+        return true
+    }
+
     /// Exactly one sheet over the app window, settled (not arriving, not leaving), and nothing over
     /// it: the Forward / Quote picker alone over a chat, so a chat may be pushed under it at once.
     static func onlyOneSheetUp() -> Bool {

@@ -591,6 +591,14 @@ extension Notification.Name {
     @ObservationIgnored var pendingChatImmediateCid: String?
     @ObservationIgnored var afterImmediatePush: (() -> Void)?
     @ObservationIgnored var immediateToken: UUID?
+    /// ⛔ A STORY'S "VIEW POST": THE CHANNEL OPENS UNDER THE STORY (owner 2026-11-15, the reference
+    /// app's order). Set by `StoryUnderPush.run`; taken by the stack of the tab on screen (Chats or
+    /// Stories), which pushes the chat with no animation while the viewer is still up and writes
+    /// `underStoryTaken`; the viewer then drifts away over it. Nobody takes it = the old path.
+    var pendingUnderStory: UnderStoryPush?
+    @ObservationIgnored var underStoryTaken: UUID?
+    /// The shell's selected tab (0 Stories, 1 Calls, 2 Chats), so only that tab's stack takes it.
+    @ObservationIgnored var visibleTab = 2
     /// Drops the immediate request, handing back the sheet's dismiss so the caller can run it.
     @discardableResult func takeImmediate() -> (() -> Void)? {
         let close = afterImmediatePush

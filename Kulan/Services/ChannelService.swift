@@ -1048,6 +1048,20 @@ enum ChannelAdminInvites {
         return Target(name: t.name, cid: cid, mid: t.mid)
     }
 
+    /// Story "View post": the channel as a chat to push under the story, with the post to land on.
+    /// Nil whenever `open` would do anything else (not a channel I am in or follow: its public page;
+    /// the channel already on screen), and the caller then takes the old path.
+    static func chatUnderStory(_ t: Target) async -> (chat: ChatTarget, mid: String)? {
+        guard let cid = await Self.cid(for: t) else { return nil }
+        var t = t
+        if isNumber(t.mid) { t.mid = await Self.mid(for: t, cid: cid) ?? "" }
+        let me = AuthService.shared.uid ?? ""
+        guard AppRouter.shared.activeChatId != cid,
+              let mine = ConversationsRepository.shared.conversations.first(where: { $0.id == cid && ($0.users.contains(me) || $0.isFollower(me)) })
+                ?? ChannelFollows.shared.conversations.first(where: { $0.id == cid }) else { return nil }
+        return (ChatTarget(id: cid, name: mine.title, photo: mine.avatarUrl), t.mid)
+    }
+
     /// Opens the channel at the post. False when the link names no channel this phone can find.
     static func open(_ t: Target, push: Bool) async -> Bool {
         guard let cid = await Self.cid(for: t) else { return false }
