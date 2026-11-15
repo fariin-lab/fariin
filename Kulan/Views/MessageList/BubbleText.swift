@@ -171,16 +171,32 @@ enum BubbleText {
                 .font: BubbleMetrics.metaItalicFont, .foregroundColor: color]))
         }
         // A channel post (2026-10-28): the eye and how many have seen it, before everything else.
+        // Owner 2026-11-15 (close-up of "eye 1 1:32 PM"): the three did not sit as one group. Now:
+        //  · the eye is drawn at the text's own weight and size (it was semibold, heavier than the
+        //    digits), so it reads as part of the line;
+        //  · its INK is centred on the digits' middle (cap height / 2). The symbol image carries
+        //    clear space of its own (alignmentRectInsets); centring the whole image put the eye off;
+        //  · fixed gaps instead of spaces: eye→count 3pt, count→time 6pt (one space and two spaces
+        //    of this font were 3.7 and 6.7pt and looked uneven).
         if let v = m.views,
            let eye = UIImage(systemName: "eye",
-                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)) {
+                             withConfiguration: UIImage.SymbolConfiguration(
+                                pointSize: (BubbleMetrics.metaFont.pointSize * 0.86).rounded(), weight: .regular)) {
+            let font = BubbleMetrics.metaFont
             let a = NSTextAttachment()
             a.image = eye.withTintColor(color, renderingMode: .alwaysOriginal)
-            let cap = BubbleMetrics.metaFont.capHeight
-            a.bounds = CGRect(x: 0, y: (cap - eye.size.height) / 2, width: eye.size.width, height: eye.size.height)
-            s.append(NSAttributedString(attachment: a))
-            s.append(NSAttributedString(string: " \(compactViews(v))  ", attributes: [
-                .font: BubbleMetrics.metaFont, .foregroundColor: color]))
+            let ins = eye.alignmentRectInsets
+            let inkH = eye.size.height - ins.top - ins.bottom
+            let scale = UIScreen.main.scale
+            let y = ((font.capHeight - inkH) / 2 - ins.bottom) * scale
+            a.bounds = CGRect(x: 0, y: y.rounded() / scale, width: eye.size.width, height: eye.size.height)
+            let eyeStr = NSMutableAttributedString(attachment: a)
+            eyeStr.addAttribute(.kern, value: 3, range: NSRange(location: 0, length: eyeStr.length))
+            s.append(eyeStr)
+            let count = NSMutableAttributedString(string: compactViews(v), attributes: [
+                .font: font, .foregroundColor: color])
+            count.addAttribute(.kern, value: 6, range: NSRange(location: count.length - 1, length: 1))
+            s.append(count)
         }
         if m.edited {
             s.append(NSAttributedString(string: "edited ", attributes: [
