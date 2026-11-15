@@ -2379,7 +2379,7 @@ struct ThreadView: View {
         // Leaving the chat stops a story still being made, and drops one made but not yet shown.
         .onDisappear {
             PostToStory.cancel()
-            pendingStoryDraft = nil
+            if let d = pendingStoryDraft { pendingStoryDraft = nil; PostToStory.discard(d) }
         }
         .sheet(isPresented: $showPinnedSheet) {
             PinnedMessagesSheet(

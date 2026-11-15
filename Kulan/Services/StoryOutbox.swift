@@ -68,6 +68,9 @@ enum StoryOutbox {
         /// the SAME story instead of leaving a half-written one behind (reference-app research,
         /// 2026-10-12: its pending item carries a stable id). Optional so older tickets still decode.
         var storyDocId: String?
+        /// The JPEG budget the bytes were encoded to (a post card's story: `StoryPhoto.postCardBudget`).
+        /// Optional so older tickets decode, as `budget`.
+        var byteLimit: Int? = nil
     }
 
     /// Beside the story media cache rather than in `Caches`: the OS empties `Caches` under pressure,
@@ -99,7 +102,8 @@ enum StoryOutbox {
                          excluded: Set<String>, included: Set<String>, everyone: Bool,
                          allowsReplies: Bool, tag: StoryAudienceTag, captureProtected: Bool,
                          ownerUid: String, repostOf: StoryRepost? = nil, storyDocId: String? = nil,
-                         expiryHours: Double = 24, id: String = UUID().uuidString) -> String {
+                         expiryHours: Double = 24, byteLimit: Int = StoryPhoto.budget,
+                         id: String = UUID().uuidString) -> String {
         lock.lock(); liveIds.insert(id); lock.unlock()
         var t = Ticket(id: id, caption: caption, stickers: stickers,
                        excluded: Array(excluded), included: Array(included),
@@ -112,6 +116,7 @@ enum StoryOutbox {
                        storyDocId: storyDocId)
         try? image.write(to: bytes(id), options: .atomic)
         t.expiryHours = expiryHours
+        t.byteLimit = byteLimit
         if let d = try? JSONEncoder().encode(t) { try? d.write(to: meta(id), options: .atomic) }
         return id
     }
@@ -225,6 +230,7 @@ enum StoryOutbox {
             forget(t.id)
             StoriesService.shared.postStoryBackground(
                 image: img, caption: t.caption, stickers: t.stickers,
+                byteLimit: t.byteLimit ?? StoryPhoto.budget,
                 excluded: Set(t.excluded), included: Set(t.included),
                 everyone: t.everyone, allowsReplies: t.allowsReplies,
                 tag: StoryAudienceTag(label: t.tagLabel, name: t.tagName, listIds: t.tagListIds ?? []),

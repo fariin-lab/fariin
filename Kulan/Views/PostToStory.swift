@@ -84,6 +84,9 @@ struct PostStoryDraft: Identifiable {
     static func start(_ m: Message, in conv: Conversation, toast: @escaping (String) -> Void,
                       ready: @escaping (PostStoryDraft) -> Void) {
         if busy { toast("Still preparing your last story"); return }
+        // Asked again at the tap: the channel's rules (public, No Forwarding, No Saving) or the post
+        // may have changed since the sheet opened.
+        guard eligible(m, in: conv) else { toast("This post can't be shared to a story"); return }
         guard let postKind = kind(m), let link = StoryPostLink.url(cid: conv.id, mid: m.id),
               let linkURL = URL(string: link) else { return }
         guard AppLimits.shared.storiesEnabled else { toast(AppLimits.storiesOffMessage); return }
@@ -152,6 +155,10 @@ struct PostStoryDraft: Identifiable {
                 poster = await PostStoryVideo.firstFrame(local).image
             }
             if Task.isCancelled { return nil }
+            // No clip here: the post's own poster file is the largest still it has (the inline
+            // `thumb` is never used). Its size is whatever the sender's phone made, so a small
+            // poster makes a softer card than a photo post; asking for the frame from the clip
+            // would mean downloading the whole video.
             if poster == nil, let t = posterUrl, !t.isEmpty {
                 poster = await photo(url: t, enc: posterEnc, cid: conv.id, expectedLongSide: 0)
             }
@@ -163,19 +170,27 @@ struct PostStoryDraft: Identifiable {
         if Task.isCancelled { return nil }
 
         let frozen = content
-        let drawn = await Task.detached(priority: .userInitiated) { () -> (UIImage, PostStoryCard.CardSticker, PostStoryCard.CardSticker) in
+        // Only the night card now; the day card is drawn if and when the switch is used
+        // (`StoryEditorView.togglePostCard`), so one ~20 MB card picture is held at a time.
+        let drawn = await Task.detached(priority: .userInitiated) { () -> (UIImage, PostStoryCard.CardSticker) in
             (PostStoryCard.background(frozen),
-             PostStoryCard.cardSticker(frozen, light: false),
-             PostStoryCard.cardSticker(frozen, light: true))
+             PostStoryCard.cardSticker(frozen, light: false))
         }.value
         if Task.isCancelled { return nil }
-        let seed = StoryEditorView.PostCardSeed(dark: drawn.1.image, light: drawn.2.image,
+        let seed = StoryEditorView.PostCardSeed(dark: drawn.1.image, content: frozen,
                                                 cardShare: drawn.1.cardShare, link: link)
         return PostStoryDraft(background: drawn.0, card: seed)
     }
 
+    /// A draft that will not be opened (the chat closed first). It holds only pictures in memory
+    /// (this path writes no files), so dropping it is the whole cleanup; kept as one door so a
+    /// future draft with a file on disk is cleaned up from every place that drops one.
+    static func discard(_ d: PostStoryDraft) { _ = d.id }
+
     /// Opens the story editor on a draft, over whatever is on screen. A presenter that finds no
-    /// screen to present from closes at once; that is said rather than left silent.
+    /// screen to present from closes at once; that is said rather than left silent. The editor
+    /// holds the draft's pictures (`PostCardSeed`) and they go with it when it closes; nothing here
+    /// keeps a reference.
     static func openEditor(_ d: PostStoryDraft, toast: @escaping (String) -> Void) {
         let opened = Date()
         let editor = StoryEditorView(source: d.background,
@@ -200,19 +215,30 @@ struct PostStoryDraft: Identifiable {
             let long = Double(max(img.size.width, img.size.height) * img.scale)
             return long >= min(1200, expectedLongSide * 0.9)
         }
-        if let img = await DiskImageCache.shared.image(for: url), fullEnough(img) { return img }
-        if await download(url, finish: MediaFetch.photoFinisher(url: url, enc: enc, cid: cid)),
-           let img = await DiskImageCache.shared.image(for: url), fullEnough(img) { return img }
-        if Task.isCancelled { return nil }
-        guard let u = URL(string: url), u.scheme?.lowercased() == "https",
-              let got = try? await URLSession.shared.download(from: u),
-              (got.1 as? HTTPURLResponse)?.statusCode == 200 else {
-            return await DiskImageCache.shared.image(for: url)
+        // ONE REFETCH AT MOST, then whatever the cache has is accepted (review 2026-11-15: a post
+        // whose stated size the cache never reaches was fetched three times).
+        if let img = await DiskImageCache.shared.image(for: url) {
+            if fullEnough(img) { return img }
+            _ = await fetchDirect(url, enc: enc, cid: cid)   // cached but too small: once, straight
+            return await DiskImageCache.shared.image(for: url) ?? img
         }
-        let finish = MediaFetch.photoFinisher(url: url, enc: enc, cid: cid)
-        _ = await finish(got.0)
-        try? FileManager.default.removeItem(at: got.0)
+        if await download(url, finish: MediaFetch.photoFinisher(url: url, enc: enc, cid: cid)),
+           let img = await DiskImageCache.shared.image(for: url) { return img }
+        if Task.isCancelled { return nil }
+        // The job said done (or failed) and the cache has nothing: the bytes straight from the url.
+        _ = await fetchDirect(url, enc: enc, cid: cid)
         return await DiskImageCache.shared.image(for: url)
+    }
+
+    /// The file straight from its url, through the photo viewer's finisher (decrypt, store in
+    /// `DiskImageCache`). True when it was stored.
+    private static func fetchDirect(_ url: String, enc: EncMeta?, cid: String) async -> Bool {
+        guard !Task.isCancelled, let u = URL(string: url), u.scheme?.lowercased() == "https",
+              let got = try? await URLSession.shared.download(from: u) else { return false }
+        defer { try? FileManager.default.removeItem(at: got.0) }
+        guard (got.1 as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        let finish = MediaFetch.photoFinisher(url: url, enc: enc, cid: cid)
+        return await finish(got.0)
     }
 
     /// The shared download job, waited on for two minutes at most and stopped waiting when the job

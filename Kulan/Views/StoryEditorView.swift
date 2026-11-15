@@ -242,8 +242,11 @@ struct StoryEditorView: View {
     var postCard: PostCardSeed? = nil
 
     struct PostCardSeed {
+        /// The night card, placed first.
         let dark: UIImage
-        let light: UIImage
+        /// What the card is drawn from, so the other colour is drawn only when the switch is used
+        /// (`togglePostCard`) and only one card picture is held at a time (each is ~20 MB at 2x).
+        let content: PostStoryContent
         /// The card's width over its picture's width (the picture carries a shadow margin).
         let cardShare: CGFloat
         let link: URL
@@ -684,6 +687,8 @@ struct StoryEditorView: View {
     @State private var postCardStickerID: UUID?
     @State private var postCardPlaced = false
     @State private var postCardLight = false
+    /// The other colour is being drawn (`togglePostCard`); taps meanwhile are ignored.
+    @State private var postCardRendering = false
     /// The card sticker exactly as `placePostCard` put it down, so an editor nobody has touched yet
     /// closes without "Discard this story?" (`stickersAreWork`).
     @State private var postCardSeeded: StickerOverlay?
@@ -1776,7 +1781,7 @@ struct StoryEditorView: View {
             // Detents/drag-indicator are set INSIDE ShareStorySheet now, so both the photo and text
             // flows get the same compact fitted sheet.
             ShareStorySheet(image: s.data, caption: s.caption, video: s.video, extras: pendingExtras,
-                            stickers: s.stickers,
+                            stickers: s.stickers, byteLimit: s.byteLimit,
                             expiryHours: storyHours,
                             // The shape he left it in decides the credit: a card carries the
                             // author on the picture, full screen carries it in the header.
@@ -2707,7 +2712,8 @@ struct StoryEditorView: View {
                     // Repost to Story only: the post card's day / night switch (`togglePostCard`).
                     if postCard != nil, let id = postCardStickerID, stickers.contains(where: { $0.id == id }) {
                         capsuleTool(postCardLight ? "moon" : "sun.max", active: false) { togglePostCard() }
-                            .accessibilityLabel(postCardLight ? "Dark card" : "Light card")
+                            .accessibilityLabel("Card colour")
+                            .accessibilityValue(postCardLight ? "Light" : "Dark")
                     }
                     if currentIsVideo {
                         // (Sound is NOT here any more — it is beside the ✕ at the top, on his
@@ -3858,7 +3864,12 @@ struct StoryEditorView: View {
     @MainActor private func placePostCard() {
         guard let seed = postCard, !postCardPlaced, canvasSize.width > 1 else { return }
         postCardPlaced = true
-        let width = canvasSize.width * 0.84 / max(0.1, seed.cardShare)
+        // The card at 84% of the width, unless that makes it taller than 80% of the canvas (a
+        // squat canvas, e.g. a small phone): then the height decides.
+        let byWidth = canvasSize.width * 0.84 / max(0.1, seed.cardShare)
+        let img = seed.dark.size
+        let byHeight = img.height > 1 ? canvasSize.height * 0.80 * img.width / img.height : byWidth
+        let width = min(byWidth, byHeight)
         drawingOnTop = false
         let card = StickerOverlay(image: seed.dark, center: canvasCentre, baseWidth: width,
                                   action: .link(seed.link))
@@ -3870,13 +3881,25 @@ struct StoryEditorView: View {
     /// The day/night switch: the other card's picture on the same sticker, so its place, size and
     /// turn stay. `chipStyle` changes too only because the sticker's equality ignores the picture
     /// (see `StickerOverlay ==`); a sticker with no `chip` recipe never draws that style.
+    /// The other colour is drawn now, off the main thread, and replaces the picture; the old one is
+    /// let go, so one card picture is held at a time.
     @MainActor private func togglePostCard() {
-        guard let seed = postCard, let id = postCardStickerID,
-              let i = stickers.firstIndex(where: { $0.id == id }) else { return }
-        postCardLight.toggle()
-        stickers[i].image = postCardLight ? seed.light : seed.dark
-        stickers[i].chipStyle = postCardLight ? .black : .white
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        guard let seed = postCard, let id = postCardStickerID, !postCardRendering,
+              stickers.contains(where: { $0.id == id }) else { return }
+        let light = !postCardLight
+        let content = seed.content
+        postCardRendering = true
+        Task { @MainActor in
+            let card: UIImage = await Task.detached(priority: .userInitiated) {
+                PostStoryCard.cardSticker(content, light: light).image
+            }.value
+            postCardRendering = false
+            guard let i = stickers.firstIndex(where: { $0.id == id }) else { return }
+            postCardLight = light
+            stickers[i].image = card
+            stickers[i].chipStyle = light ? .black : .white
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
     }
 
     /// The first frame of a sticker, from disk if it has ever been drawn before.
@@ -4392,6 +4415,7 @@ struct StoryEditorView: View {
         // than from what is on screen, so restoring an item is enough to render it correctly.
         var rendered: [(data: Data, video: URL?, burn: StoryBurnIn?, muted: Bool,
                         trim: ClosedRange<Double>?, taps: [StoryTapTarget], caption: String)] = []
+        var firstLimit = StoryPhoto.budget   // the first item's JPEG budget, handed to the post call
         for i in items.indices {
             index = i
             restoreCurrent()
@@ -4406,7 +4430,14 @@ struct StoryEditorView: View {
                                  items[i].caption.trimmingCharacters(in: .whitespacesAndNewlines)))
                 continue
             }
-            rendered.append((await flatten(), nil, nil, false, nil, tapTargets(crop: nil),
+            // ⛔ ONE CONDITION FOR THE EDITOR AND THE SERVICE (Repost to Story): the bigger budget
+            // only while the post card is on this item AND its tap target survived (a card dragged
+            // out of the frame has none, so the story has no post link and the normal budget).
+            let taps = tapTargets(crop: nil)
+            let card = postCardOnCanvas && StoryPostLink.ref(in: taps) != nil
+            let limit = card ? StoryPhoto.postCardBudget : StoryPhoto.budget
+            if i == 0 { firstLimit = limit }
+            rendered.append((await flatten(limit: limit), nil, nil, false, nil, taps,
                              items[i].caption.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
         index = keep
@@ -4443,6 +4474,7 @@ struct StoryEditorView: View {
         pendingShare?.caption = rendered.first?.caption ?? ""
         pendingShare?.video = leadVideo
         pendingShare?.stickers = rendered.first?.taps ?? []
+        pendingShare?.byteLimit = leadVideo == nil ? firstLimit : StoryPhoto.budget
         pendingExtras = extras
     }
 
@@ -4647,7 +4679,9 @@ struct StoryEditorView: View {
         return r.uiImage
     }
 
-    @MainActor private func flatten() async -> Data {
+    /// `limit`: the JPEG byte budget, `StoryPhoto.budget` unless `send` found this item carries a
+    /// post card whose link survives (see `send`); the same number goes to the post call.
+    @MainActor private func flatten(limit: Int = StoryPhoto.budget) async -> Data {
         let base = edited
         let size = canvasSize == .zero ? UIScreen.main.bounds.size : canvasSize
         // THE FAST PATH IS NOW ALSO A "DOES IT FILL" TEST. Nothing to draw, nothing to type, no
@@ -4797,7 +4831,7 @@ struct StoryEditorView: View {
             let q: CGFloat = repostOf != nil || hasWords ? 0.93 : StoryPhoto.quality
             // ⛔ A POST CARD STAYS AT 1320 (Repost to Story): its own, bigger byte budget, and only
             // while the card sticker is on the canvas (the post's link is what `postStory` checks).
-            let limit = postCardOnCanvas ? StoryPhoto.postCardBudget : StoryPhoto.budget
+            // (`limit` is decided once in `send` and handed to the post too.)
             return await Task.detached(priority: .userInitiated) {
                 StoryPhoto.encode(img, quality: q, top: canvasW, limit: limit)
             }.value

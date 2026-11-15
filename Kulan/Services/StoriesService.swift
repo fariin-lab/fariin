@@ -1297,7 +1297,7 @@ final class StoriesService {
 
     // Fire-and-forget post: pop back to chat immediately, upload in the background, show progress.
     @MainActor private static var autoRetries = 0
-    @MainActor func postStoryBackground(image: Data, caption: String = "", stickers: [StoryTapTarget] = [], excluded: Set<String> = [], included: Set<String> = [], everyone: Bool = false, allowsReplies: Bool = true, tag: StoryAudienceTag = .friends, captureProtected: Bool = false, repostOf: StoryRepost? = nil, storyDocId: String? = nil, resumed: Bool = false, expiryHours: Double = 24) {
+    @MainActor func postStoryBackground(image: Data, caption: String = "", stickers: [StoryTapTarget] = [], byteLimit: Int = StoryPhoto.budget, excluded: Set<String> = [], included: Set<String> = [], everyone: Bool = false, allowsReplies: Bool = true, tag: StoryAudienceTag = .friends, captureProtected: Bool = false, repostOf: StoryRepost? = nil, storyDocId: String? = nil, resumed: Bool = false, expiryHours: Double = 24) {
         // One id for this post from the start, kept in the ticket, so a resume writes the same story.
         let docId = storyDocId ?? Self.newStoryId()
         let ticketId = UUID().uuidString   // named here so the X can tear the ticket up by itself
@@ -1354,7 +1354,8 @@ final class StoriesService {
                                               // 2026-09-24 audit: and whose story it reposts, so a
                                               // resumed repost keeps its credit.
                                               repostOf: repostOf,
-                                              storyDocId: docId, expiryHours: expiryHours, id: ticketId)
+                                              storyDocId: docId, expiryHours: expiryHours,
+                                              byteLimit: byteLimit, id: ticketId)
             // The card's thumbnail is NOT made here any more — see `quick` below.
             return (nil, ticket)
         }
@@ -1401,7 +1402,7 @@ final class StoriesService {
             var cancelled = false
             var landed: String?
             do {
-                landed = try await postStory(image: image, caption: caption, stickers: stickers, expiryHours: expiryHours, excluded: excluded, included: included, everyone: everyone, allowsReplies: allowsReplies, tag: tag, captureProtected: captureProtected, repostOf: repostOf, storyId: docId, replaceExisting: resumed)
+                landed = try await postStory(image: image, caption: caption, stickers: stickers, byteLimit: byteLimit, expiryHours: expiryHours, excluded: excluded, included: included, everyone: everyone, allowsReplies: allowsReplies, tag: tag, captureProtected: captureProtected, repostOf: repostOf, storyId: docId, replaceExisting: resumed)
                 if await self.finishRunning(pendingId) { return }   // left behind on a swap: the retry owns it
                 StoryOutbox.forget(ticket)   // it landed; there is nothing to resume
             }
@@ -2106,7 +2107,7 @@ final class StoriesService {
     // Post a photo to "My Status": chosen audience can see it for 24h.
     /// Returns the id the story landed under, which a resumed post picks afresh.
     @discardableResult
-    func postStory(image: Data, caption: String = "", stickers: [StoryTapTarget] = [], expiryHours: Double = 24,
+    func postStory(image: Data, caption: String = "", stickers: [StoryTapTarget] = [], byteLimit: Int = StoryPhoto.budget, expiryHours: Double = 24,
                    excluded: Set<String> = [], included: Set<String> = [], everyone: Bool = false, allowsReplies: Bool = true, tag: StoryAudienceTag = .friends,
                    captureProtected: Bool = false,
                    repostOf: StoryRepost? = nil,
@@ -2164,9 +2165,13 @@ final class StoriesService {
         // audience resolve, which is a local main-actor hop — nothing worth capturing a class for.
         // ONE ENCODE, DONE IN THE COMPOSER. This was `ChatService.downscaledJPEG(image)`, a second
         // lossy pass that also capped the frame at 1600px. See `StoryPhoto`.
-        // A post card's story (`StoryPostLink` sticker) was encoded against the bigger budget.
+        // ⛔ THE EDITOR'S OWN BUDGET, ONE CONDITION ON BOTH SIDES (Repost to Story). The editor
+        // passes the budget it encoded to (`byteLimit`); the bigger one is honoured only when it says
+        // it is a post card AND the post's link survived into the tap targets, the same test the
+        // editor ran. A link sticker alone never earns it. Within that budget nothing is re-encoded.
+        let cardBudget = byteLimit == StoryPhoto.postCardBudget && StoryPostLink.ref(in: stickers) != nil
         let jpeg = StoryPhoto.ensureWithinBudget(
-            image, limit: StoryPostLink.ref(in: stickers) != nil ? StoryPhoto.postCardBudget : StoryPhoto.budget)
+            image, limit: cardBudget ? StoryPhoto.postCardBudget : StoryPhoto.budget)
         // THE PHONE'S HALF IS OVER. Everything past this line is the network, and this person's own
         // copy is already complete — so the ring comes down here, not at the end.
         await markSending()

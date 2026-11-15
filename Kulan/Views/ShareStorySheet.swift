@@ -17,6 +17,8 @@ struct StoryShareData: Identifiable {
     var video: StoryVideoPayload? = nil
     /// The Link and Location stickers on this item — see `StoryTapTarget`.
     var stickers: [StoryTapTarget] = []
+    /// The JPEG budget the editor encoded `data` to; see `ShareStorySheet.byteLimit`.
+    var byteLimit: Int = StoryPhoto.budget
 }
 
 /// A STICKER THAT STILL DOES SOMETHING AFTER IT HAS BEEN POSTED.
@@ -187,6 +189,9 @@ struct ShareStorySheet: View {
     /// The Link and Location stickers on the FIRST item. Each extra carries its own — see
     /// `StoryTapTarget` and the note on `StoryExtra.stickers`.
     var stickers: [StoryTapTarget] = []
+    /// The first item's JPEG byte budget as the editor encoded it (`StoryPhoto.postCardBudget` for a
+    /// post card's story, else `budget`), handed to the post so the service never re-encodes it.
+    var byteLimit: Int = StoryPhoto.budget
     /// How long the story stays up, picked in the editor's caption bar (owner 2026-10-31).
     var expiryHours: Double = 24
     /// ⚠️ THE STORY WHOSE AUDIENCE IS BEING CHANGED — set only by the "Edit viewers" door on a
@@ -798,7 +803,7 @@ struct ShareStorySheet: View {
                 allowsReplies: groupAllowsReplies, tag: tag, captureProtected: captureProtected, expiryHours: expiryHours)
         } else {
             StoriesService.shared.postStoryBackground(
-                image: image, caption: caption, stickers: stickers,
+                image: image, caption: caption, stickers: stickers, byteLimit: byteLimit,
                 excluded: [], included: [], everyone: false,
                 allowsReplies: groupAllowsReplies, tag: tag, captureProtected: captureProtected, expiryHours: expiryHours)
         }
@@ -948,7 +953,7 @@ struct ShareStorySheet: View {
                 repostOf: repostOf, expiryHours: expiryHours)   // a video repost credits its author too
         } else {
             StoriesService.shared.postStoryBackground(
-                image: image, caption: caption, stickers: stickers,
+                image: image, caption: caption, stickers: stickers, byteLimit: byteLimit,
                 excluded: excluded, included: included, everyone: everyone, allowsReplies: replies,
                 tag: tag, captureProtected: captureProtected,
                 // ⚠️ THE FIRST ITEM ONLY, AND THAT IS CORRECT RATHER THAN AN OVERSIGHT. A repost
@@ -1152,7 +1157,7 @@ struct ShareStorySheet: View {
                 repostOf: repostOf, expiryHours: expiryHours)
         } else {
             StoriesService.shared.postStoryBackground(
-                image: image, caption: caption, stickers: stickers,
+                image: image, caption: caption, stickers: stickers, byteLimit: byteLimit,
                 excluded: excluded, included: included, everyone: false, allowsReplies: replies,
                 tag: tag, captureProtected: captureProtected,
                 repostOf: repostOf, expiryHours: expiryHours)
@@ -1215,7 +1220,7 @@ struct ShareStorySheet: View {
                 repostOf: repostOf, expiryHours: expiryHours)   // a repost sent one-time keeps its credit too
         } else {
             StoriesService.shared.postStoryBackground(
-                image: image, caption: caption, stickers: stickers,
+                image: image, caption: caption, stickers: stickers, byteLimit: byteLimit,
                 excluded: [], included: people, everyone: false,
                 allowsReplies: true, tag: StoryAudienceTag(label: "oneTime"), captureProtected: captureProtected,
                 repostOf: repostOf, expiryHours: expiryHours)
