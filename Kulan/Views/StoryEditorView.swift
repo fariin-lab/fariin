@@ -3871,8 +3871,9 @@ struct StoryEditorView: View {
         let byHeight = img.height > 1 ? canvasSize.height * 0.80 * img.width / img.height : byWidth
         let width = min(byWidth, byHeight)
         drawingOnTop = false
-        let card = StickerOverlay(image: seed.dark, center: canvasCentre, baseWidth: width,
+        var card = StickerOverlay(image: seed.dark, center: canvasCentre, baseWidth: width,
                                   action: .link(seed.link))
+        card.lockX = true   // up and down only (owner 2026-11-15)
         postCardStickerID = card.id
         postCardSeeded = card
         stickers.append(card)
@@ -5023,6 +5024,9 @@ struct StickerOverlay: Identifiable, Equatable {
     var chip: ChipRecipe? = nil
     /// White, black, blue, in that order, one tap apart. See `StoryChipStyle`.
     var chipStyle: StoryChipStyle = .white
+    /// ⛔ UP AND DOWN ONLY (owner 2026-11-15): the channel post card keeps its centre line; a drag
+    /// moves it vertically and ignores the horizontal part. Every other sticker moves freely.
+    var lockX: Bool = false
 
     var drawnSize: CGSize {
         let s = image.size
@@ -5210,10 +5214,13 @@ struct StickerOverlayView: View {
     }
 
     private var transform: some Gesture {
+        let lockX = sticker.lockX
         let drag = DragGesture(minimumDistance: 2, coordinateSpace: .named("canvas"))
-            .updating($dragT) { v, s, _ in s = v.translation }
+            .updating($dragT) { v, s, _ in
+                s = lockX ? CGSize(width: 0, height: v.translation.height) : v.translation
+            }
             .onChanged { v in
-                let raw = CGPoint(x: sticker.center.x + v.translation.width,
+                let raw = CGPoint(x: sticker.center.x + (lockX ? 0 : v.translation.width),
                                   y: sticker.center.y + v.translation.height)
                 let cx = canvasSize.width / 2, cy = canvasSize.height / 2, t: CGFloat = 12
                 onSnap(abs(raw.x - cx) < t, abs(raw.y - cy) < t)
@@ -5224,7 +5231,7 @@ struct StickerOverlayView: View {
                 onDragChange(v.location)
             }
             .onEnded { v in
-                let nc = snappedPure(CGPoint(x: sticker.center.x + v.translation.width,
+                let nc = snappedPure(CGPoint(x: sticker.center.x + (lockX ? 0 : v.translation.width),
                                              y: sticker.center.y + v.translation.height))
                 sticker.center = nc
                 onDragEnd(v.location)
