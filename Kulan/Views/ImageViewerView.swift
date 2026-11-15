@@ -111,6 +111,11 @@ struct ImageViewerView: View {
     // Which screen's tile registry this viewer lands on (chat bubble vs All Media tile vs profile
     // thumb). They share message ids, so the scope is what keeps them apart.
     var rectScope: MediaOpenRects.Scope = .chat
+    /// Album pages are synthetic "<parentId>-<index>" messages that exist on no server, so Forward
+    /// cannot send one. The screen that built the pages hands back the real album message by its id
+    /// (the chat's repository), and Forward sends the WHOLE album, as the chat's own Forward does.
+    /// nil, or no match: Forward is hidden on album pages (the system share stays).
+    var albumMessage: ((String) -> Message?)? = nil
     /// The chat opens this viewer as the photo starts flying (`ThreadView.openPhoto`), the way the
     /// video viewer opens: until the copy lands only the controls show, fading in over it; the black
     /// and the photo wait for the landing, and nothing takes a touch or a swipe before it. Everywhere
@@ -143,8 +148,10 @@ struct ImageViewerView: View {
          onDeleteForEveryone: ((Message) -> Void)? = nil,
          clipProvider: @escaping () -> CGRect? = { nil },
          rectScope: MediaOpenRects.Scope = .chat,
-         arrival: EditorArrival = EditorArrival(landed: true)) {
+         arrival: EditorArrival = EditorArrival(landed: true),
+         albumMessage: ((String) -> Message?)? = nil) {
         _arrival = ObservedObject(wrappedValue: arrival)
+        self.albumMessage = albumMessage
         let list = gallery.isEmpty ? [message] : gallery
         self.gallery = list
         self.cid = cid
@@ -928,9 +935,18 @@ struct ImageViewerView: View {
     /// The page on screen, for Forward (an album page carries its own picture and key).
     private var currentMessage: Message { gallery.first(where: { $0.id == current }) ?? message }
 
+    /// What Forward sends for the page on screen: the page itself, or for an album page the real
+    /// album message it came from (nil when that cannot be found: a synthetic page id is not on the
+    /// server, and forwarding it failed with "Couldn't forward some messages").
+    private var forwardTarget: Message? {
+        let m = currentMessage
+        guard let parent = Self.albumParent(m.id) else { return m }
+        return albumMessage?(parent)
+    }
+
     /// Forward rules, as the video viewer: sent, not deleted, not one-time, No Forwarding off.
     private var canForward: Bool {
-        let m = currentMessage
+        guard let m = forwardTarget else { return false }
         return m.sendState == nil && !m.deleted && !m.viewOnce && !message.viewOnce
             && !ChatRestrictions.isOn(.noForwarding, cid: cid)
     }
@@ -943,7 +959,8 @@ struct ImageViewerView: View {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("Fariin-\(UUID().uuidString.prefix(8)).jpg")
             if (try? jpg.write(to: url, options: .atomic)) != nil { file = url }
         }
-        sharingToChats = ForwardShare(message: currentMessage, file: file)
+        guard let target = forwardTarget else { return }
+        sharingToChats = ForwardShare(message: target, file: file)
     }
 
     /// The album a page belongs to: album pages carry synthetic "<parentId>-<index>" ids, parsed the

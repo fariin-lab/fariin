@@ -778,7 +778,7 @@ final class ConversationsRepository {
         // owner 2026-11-15: each chat's last good line is kept for a cold start (see `shown`), and a
         // chat whose server line went blank is repaired even when its row is drawn from the phone.
         if let me = Auth.auth().currentUser?.uid, !me.isEmpty {
-            LastGoodPreview.note(raw, uid: me)
+            LastGoodPreview.note(raw, uid: me, newest: localSummaries)
             let blanks = raw.filter(Self.blankLine).map(\.id)
             if !blanks.isEmpty {
                 Task { @MainActor in for cid in blanks { ChatService.repairBlankSummary(cid) } }
@@ -1201,7 +1201,7 @@ extension ConversationsRepository {
         let blank = Self.blankLine(c)
         // The remembered line first: it is the server's own words for this same event, where the
         // phone's copy of a call row can still say how it stood when it rang.
-        if blank, let g = LastGoodPreview.line(for: c, uid: me) {
+        if blank, let g = LastGoodPreview.line(for: c, uid: me, newest: localSummaries[c.id]) {
             var o = c
             o.lastMessageCipher = g.text
             o.lastForwarded = g.forwarded
@@ -1278,6 +1278,13 @@ extension ConversationsRepository {
 /// whose server line is "" with a sender, and only while the sender and the time are still the ones
 /// that line came with: a summary rewrite (a delete, the expiry sweep) leaves `updatedAt` alone, a new
 /// message moves it. A line whose own timer has run out is never put back.
+///
+/// A delete blanks the line the same way (sender and time unchanged), and putting the line back
+/// then showed the deleted message's words again. So each entry also keeps the id of the phone's
+/// newest message it belongs to ("m"), and the line comes back only while that message is still
+/// the newest here and not deleted or hidden. `forget` drops a chat's entry whenever this phone
+/// deletes a message there (for everyone or for me) and whenever the chat's newest message goes
+/// (a tombstone or a removal from the listener, see `ThreadRepository.notePreviewNewest`).
 enum LastGoodPreview {
     private static let key = "lastGoodPreview"
     /// A group line carries a key wrap per member; those are not worth a defaults write.
@@ -1287,7 +1294,8 @@ enum LastGoodPreview {
         (UserDefaults.standard.dictionary(forKey: key) as? [String: [String: Any]]) ?? [:]
 
     /// Remember every chat's line from a server list. One defaults write, only when one changed.
-    static func note(_ convs: [Conversation], uid: String) {
+    /// - Parameter newest: the phone database's newest message per chat (`localSummaries`).
+    static func note(_ convs: [Conversation], uid: String, newest: [String: LocalMessageDB.Summary]) {
         lock.withLock {
             var changed = false
             for c in convs where !c.lastMessageCipher.isEmpty {
@@ -1295,11 +1303,16 @@ enum LastGoodPreview {
                     if cache.removeValue(forKey: c.id) != nil { changed = true }
                     continue
                 }
-                let entry: [String: Any] = [
+                var entry: [String: Any] = [
                     "u": uid, "t": c.lastMessageCipher, "f": c.lastForwarded, "s": c.lastSender,
                     "at": c.updatedAtMillis,
                     "x": (c.lastExpiresAt?.timeIntervalSince1970 ?? 0) * 1000,
                 ]
+                // The message this line belongs to, when the phone has it (not newer than the
+                // server's event: a call row is stamped when it rang, the chat when it ended).
+                if let s = newest[c.id], !s.deleted, !s.lastId.isEmpty, s.lastAt <= c.updatedAtMillis + 1 {
+                    entry["m"] = s.lastId
+                }
                 if let old = cache[c.id], NSDictionary(dictionary: old).isEqual(to: entry) { continue }
                 cache[c.id] = entry
                 changed = true
@@ -1309,15 +1322,31 @@ enum LastGoodPreview {
     }
 
     /// The remembered line for `c`, when it still describes the same newest event.
-    static func line(for c: Conversation, uid: String) -> (text: String, forwarded: Bool)? {
+    /// - Parameter newest: the phone database's newest message in this chat, if it has one.
+    static func line(for c: Conversation, uid: String,
+                     newest: LocalMessageDB.Summary?) -> (text: String, forwarded: Bool)? {
         lock.withLock {
             guard !uid.isEmpty, let e = cache[c.id], e["u"] as? String == uid,
                   let text = e["t"] as? String, !text.isEmpty,
                   e["s"] as? String == c.lastSender,
                   (e["at"] as? NSNumber)?.doubleValue == c.updatedAtMillis else { return nil }
+            // The newest message here was deleted: the blank line is that delete, not a lost line.
+            if let n = newest, n.deleted { return nil }
+            if let mid = e["m"] as? String {
+                if HiddenMessages.isHidden(mid) { return nil }               // deleted for me
+                if let n = newest, n.lastId != mid { return nil }            // no longer the newest
+            }
             let expires = (e["x"] as? NSNumber)?.doubleValue ?? 0
             if expires > 0, expires <= Date().timeIntervalSince1970 * 1000 { return nil }   // ran out
             return (text, e["f"] as? Bool ?? false)
+        }
+    }
+
+    /// A message in `cid` was deleted or went away: its remembered line may be that message's words.
+    static func forget(_ cid: String) {
+        lock.withLock {
+            guard cache.removeValue(forKey: cid) != nil else { return }
+            UserDefaults.standard.set(cache, forKey: key)
         }
     }
 

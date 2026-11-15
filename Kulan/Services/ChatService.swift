@@ -4140,6 +4140,8 @@ enum ChatService {
     /// diagnosable at all, and a destructive action must never fail silently either way.
     @discardableResult
     static func deleteMessage(cid: String, messageId: String) async -> Bool {
+        // The chat list's remembered line may be this message's words (LastGoodPreview).
+        LastGoodPreview.forget(cid)
         // A "<parentId>-<index>" id is a synthetic ALBUM CHILD (the viewer's album pages, the gallery's
         // expanded items). There is no such doc on the server — the whole album is ONE message — and
         // the delete rule's resource.data lookup on a nonexistent doc reads as a refusal, which is the

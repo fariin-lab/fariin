@@ -920,12 +920,29 @@ final class ThreadRepository {
         seenRowIds.reserveCapacity(merged.count)
         merged.removeAll { !seenRowIds.insert($0.rowId).inserted }
         items = merged
+        notePreviewNewest()
 
         indexById = Dictionary(items.enumerated().map { ($0.element.rowId, $0.offset) },
                                uniquingKeysWith: { a, _ in a })
         refreshQuotedDeleted()
         itemsVersion += 1
         checkQuotedOriginals()
+    }
+
+    /// The newest sent message on screen at the last publish (`notePreviewNewest`).
+    private var previewNewestId: String?
+
+    /// The chat list's remembered line (`LastGoodPreview`) belongs to the newest message. When that
+    /// message goes (a tombstone from the listener, a removal, a local delete, Delete for Me), the
+    /// line may be its words, so it is dropped; a new message arriving on top leaves it alone.
+    private func notePreviewNewest() {
+        let alive: (Message) -> Bool = { $0.sendState == nil && !$0.deleted && !HiddenMessages.isHidden($0.id) }
+        let newest = items.last(where: alive)?.id
+        if let prev = previewNewestId, prev != newest,
+           !items.contains(where: { $0.id == prev && alive($0) }) {
+            LastGoodPreview.forget(cid)
+        }
+        previewNewestId = newest
     }
 
     func addPending(_ m: Message) { pending.append(m); refreshItems() }
@@ -992,6 +1009,7 @@ final class ThreadRepository {
             let before = visible.dropLast().last
             HiddenLast.set(cid: cid, at: conv.updatedAtMillis, text: before?.text ?? "")
         }
+        if visible.last?.id == id { LastGoodPreview.forget(cid) }
         HiddenMessages.hide(id); refreshItems()
     }
 
@@ -1096,7 +1114,7 @@ final class ThreadRepository {
     /// the overlay goes and the real message, never touched, is drawn again.
     func endLocalEdit(_ id: String, saved: Bool) {
         guard var e = localEdits[id] else { return }
-        if saved, let m = byId[id], m.text != e.text {
+        if saved, let m = byId[id], !Self.storedCopyMatches(m, text: e.text, bold: e.bold) {
             e.confirmed = true
             localEdits[id] = e
             return
@@ -1104,6 +1122,17 @@ final class ThreadRepository {
         localEdits.removeValue(forKey: id)
         rebuild()
     }
+    /// The stored message already carries the edit: the same words AND the same bold (normalized,
+    /// so the same bold written in another order or split reads as equal). A bold-only edit has
+    /// unchanged words, and comparing the words alone dropped the overlay at once and flashed the
+    /// old bold until the server copy landed.
+    private static func storedCopyMatches(_ m: Message, text: String, bold: [[Int]]?) -> Bool {
+        guard m.text == text else { return false }
+        let length = (text as NSString).length
+        return TextFormat.normalized(m.boldRanges, length: length)
+            == TextFormat.normalized(TextFormat.ranges(bold), length: length)
+    }
+
     // Un-guarded from `#if DEBUG`: ThreadView's demo send calls this, and that path is live in
     // TestFlight now. Nothing reaches it unless DemoMode.active is true.
     func addDemoMessage(_ text: String, from authorId: String) {
@@ -2366,7 +2395,7 @@ final class ThreadRepository {
             localEdits = localEdits.filter { id, e in
                 guard let m = byId[id], !m.deleted else { return false }
                 guard e.confirmed else { return true }
-                return m.text != e.text && Date().timeIntervalSince(e.at) < 30
+                return !Self.storedCopyMatches(m, text: e.text, bold: e.bold) && Date().timeIntervalSince(e.at) < 30
             }
             msgs = msgs.map { m in
                 guard let e = localEdits[m.id], !m.deleted else { return m }

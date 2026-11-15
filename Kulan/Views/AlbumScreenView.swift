@@ -86,7 +86,8 @@ struct AlbumScreenView: View {
         // see, which is exactly the wrong-area class of bug.
         .fullScreenCover(item: $viewerImage) { m in
             ImageViewerView(message: m, in: imageGallery, cid: cid,
-                            onDeleteForMe: { _ in }, rectScope: .album)
+                            onDeleteForMe: { _ in }, rectScope: .album,
+                            albumMessage: { id in id == message.id ? message : nil })
         }
         .fullScreenCover(item: $viewerVideo) { m in
             VideoPlayerScreen(message: m, cid: cid, rectScope: .album)

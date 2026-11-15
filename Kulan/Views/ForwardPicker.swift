@@ -413,8 +413,14 @@ struct ForwardPicker: View {
         let first = messages.min { $0.createdAt < $1.createdAt }
         let from = first.map { Self.senderName(of: $0, in: srcConv, me: me) } ?? ""
         let router = AppRouter.shared
+        let stagedAt = Date()
         router.pendingForward = StagedForward(cid: id, messages: messages, sourceCid: src,
-                                              isShare: isShare, senderName: from, at: Date())
+                                              isShare: isShare, senderName: from, at: stagedAt)
+        // Not taken by its chat within the open: it goes, so it cannot turn up later by surprise
+        // (a quiet copy of the chat skips it, and the old rule kept it for a minute).
+        DispatchQueue.main.asyncAfter(deadline: .now() + StagedForward.takeWindow) {
+            if let f = router.pendingForward, f.cid == id, f.at == stagedAt { router.pendingForward = nil }
+        }
         onSent()
         if router.activeChatId == id {
             // That chat is already on screen (the source chat itself, most often): no navigation,
@@ -558,6 +564,9 @@ struct StagedForward {
     let senderName: String
     /// When it was staged: a hand-off that never reached its chat goes stale (see ThreadView).
     let at: Date
+    /// How long the hand-off waits for its chat to take it, from the pick. After that the picker
+    /// clears `AppRouter.pendingForward`, and a chat never accepts an older one.
+    static let takeWindow: TimeInterval = 5
 }
 
 extension Notification.Name {

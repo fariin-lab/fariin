@@ -1971,7 +1971,8 @@ struct ThreadView: View {
                             },
                             onDeleteForMe: { m in deleteForMe(m) },
                             clipProvider: { MediaOpenRects.clipRect },
-                            arrival: viewerPhotoArrival)
+                            arrival: viewerPhotoArrival,
+                            albumMessage: { id in repo.items.first { $0.id == id } })
             .ignoresSafeArea(.keyboard)   // as the single-photo cover: the keys never lay it out
             // NO `.navigationTransition(.zoom)` here any more. The album viewer was the last place the
             // SYSTEM zoom transition still ran for chat media, and it is a third pipeline: it scales the
@@ -2986,12 +2987,13 @@ struct ThreadView: View {
 
     /// Messages tapped onto this chat in the Forward sheet (owner 2026-11-15): staged above the
     /// composer, keyboard left as it is, nothing sent until Send. From `.task` when the sheet opened
-    /// this chat, and from `.forwardStaged` when this chat was already on screen. A hand-off older
-    /// than a minute never reached its chat (a failed open) and is dropped, not shown later.
+    /// this chat, and from `.forwardStaged` when this chat was already on screen. Only right after
+    /// the pick (`StagedForward.takeWindow`): an older hand-off never reached its chat (a failed
+    /// open) and is dropped, not shown later. The picker also clears it once that window is over.
     private func takePendingForward() {
         guard !quiet, let f = AppRouter.shared.pendingForward, f.cid == cid else { return }
         AppRouter.shared.pendingForward = nil
-        guard Date().timeIntervalSince(f.at) < 60, !f.messages.isEmpty else { return }
+        guard Date().timeIntervalSince(f.at) < StagedForward.takeWindow, !f.messages.isEmpty else { return }
         withAnimation(.easeInOut(duration: 0.2)) {
             replyingTo = nil   // one card above the field, as a quote does
             quoting = nil
@@ -3044,8 +3046,14 @@ struct ThreadView: View {
         let notes = text.isEmpty ? [] : Self.splitForBubbles(text)
         mentionMap = [:]
         input = ""
+        // The composer's link card and reply card go with the Send, as a normal send clears them
+        // (`send()`); before, they stayed up over an empty field after the forward went.
+        linkDetectTask?.cancel()
+        linkDraft = nil
+        linkLoadingUrl = nil
+        suppressedLinkUrl = nil
         typingSent = false
-        withAnimation(.easeInOut(duration: 0.2)) { stagedForward = nil }
+        withAnimation(.easeInOut(duration: 0.2)) { stagedForward = nil; replyingTo = nil }
         ForwardRun.start(messages: f.messages, sourceCid: f.sourceCid, targets: [cid], notes: notes,
                          isShare: f.isShare,
                          onFailed: { showJumpToast("Couldn't forward some messages. Check your connection and try again.") })
