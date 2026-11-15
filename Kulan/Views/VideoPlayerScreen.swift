@@ -36,6 +36,11 @@ struct VideoPlayerScreen: View {
     @State private var saveError = false
     /// Save was pressed before the clip was on this phone: the alert says so, not "permission".
     @State private var saveStillArriving = false
+    private var saveAlertTitle: String { saveStillArriving ? "Video not saved" : "Couldn't save video" }
+    private var saveAlertMessage: String {
+        saveStillArriving ? "The video is still downloading. Save it once it has finished."
+                          : "Check Photos permission and try again."
+    }
     @State private var confirmDelete = false
     @State private var deleteFailed = false
     @State private var forwarding: Message?
@@ -308,7 +313,7 @@ struct VideoPlayerScreen: View {
             cleanup(); MediaPresentGate.noteClosed(); MediaDismissHost.scheduleOrphanSweep()
         }
         // 2026-09-24 decision D16: the photo viewer's alerts and sheets, video wording.
-        .alert(saveStillArriving ? "Video not saved" : "Couldn't save video", isPresented: $saveError) {
+        .alert(saveAlertTitle, isPresented: $saveError) {
             // The usual cause is Photos access being off: one tap to the switch.
             if !saveStillArriving {
                 Button("Open Settings") {
@@ -317,8 +322,7 @@ struct VideoPlayerScreen: View {
             }
             Button("OK", role: .cancel) {}
         } message: {
-            Text(saveStillArriving ? "The video is still downloading. Save it once it has finished."
-                                   : "Check Photos permission and try again.")
+            Text(saveAlertMessage)
         }
         .alert("Couldn't delete for everyone", isPresented: $deleteFailed) {
             Button("OK", role: .cancel) {}
