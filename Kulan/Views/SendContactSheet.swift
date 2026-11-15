@@ -324,18 +324,18 @@ struct SendContactSheet: View {
         }
     }
 
-    /// "Repost to Story": a face-sized circle with a blue, purple and pink ring around a dark middle
-    /// and a plus, named in two lines in the same type as the chats beside it.
+    /// "Repost to Story": a face-sized circle named in two lines in the same type as the chats beside it.
+    /// ⛔ OWNER 2026-11-15 (screenshot): the plain grey of a chat with no photo, NO coloured ring, and
+    /// the app's own add-story drawing (`ic_stories`, the one profiles and channels use for Add Story).
     private var repostTile: some View {
         VStack(spacing: 4) {
             ZStack {
-                Circle().fill(AngularGradient(
-                    colors: [Color(red: 0.16, green: 0.52, blue: 1.0), Color(red: 0.62, green: 0.32, blue: 0.98),
-                             Color(red: 1.0, green: 0.33, blue: 0.62), Color(red: 0.16, green: 0.52, blue: 1.0)],
-                    center: .center))
-                Circle().fill(Color(white: 0.11)).padding(3)
-                Image(systemName: "plus.circle")
-                    .font(.system(size: 26, weight: .regular))
+                Circle().fill(AvatarPalette.placeholderFill)
+                Image("ic_stories")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: Self.face * 0.42, height: Self.face * 0.42)
                     .foregroundStyle(.white)
             }
             .frame(width: Self.face, height: Self.face)
