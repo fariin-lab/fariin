@@ -1456,6 +1456,14 @@ private extension StoryDetailView {
                             .allowsHitTesting(true)
                             .onTapGesture { armTapArea(t) }
                     }
+                    // ⛔ A POST CARD'S "View post" AND "Shared from", DRAWN LIVE (owner 2026-11-15:
+                    // baked into the story they came out soft). Under the card's own rectangle, crisp
+                    // at any size; the pill opens the post at once.
+                    ForEach(story.taps.filter { $0.chrome != nil }) { t in
+                        if let chrome = t.chrome {
+                            liveChrome(chrome, for: t, card: tapRect(t, in: geo.size), in: geo.size)
+                        }
+                    }
                     // THE CONFIRMATION, AND THE TAP THAT DISMISSES IT. The catcher is a sibling of
                     // the areas rather than a wrapper so it does not swallow their touches when it
                     // is not there; it exists only while something is armed.
@@ -1469,6 +1477,49 @@ private extension StoryDetailView {
             }
             .allowsHitTesting(!isHolding && !chromeHidden && !flightActive)
         }
+    }
+
+    /// The pill (at least 44pt tall, white over thin glass) and the small line under it, centred
+    /// just below `card`, kept on the canvas. Gone while the chrome is (a hold, the viewers sheet).
+    @ViewBuilder
+    private func liveChrome(_ chrome: StoryTapChrome, for t: StoryTapArea, card: CGRect,
+                            in canvas: CGSize) -> some View {
+        let height: CGFloat = chrome.subtitle == nil ? 44 : 70
+        let y = min(card.maxY + 12 + height / 2, canvas.height - height / 2 - 8)
+        VStack(spacing: 8) {
+            Button {
+                // Opened straight from the pill: the same pause the bubble's arming takes, which
+                // `open` then hands on.
+                NotificationCenter.default.post(name: .pauseStory, object: nil)
+                open(t.url)
+            } label: {
+                HStack(spacing: 6) {
+                    Text(chrome.title).font(.system(size: 16, weight: .semibold))
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 20)
+                .frame(minHeight: 44)
+                .background(
+                    Capsule().fill(.ultraThinMaterial).environment(\.colorScheme, .dark)
+                        .overlay(Capsule().fill(Color.white.opacity(0.18)))
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            if let sub = chrome.subtitle {
+                Text(sub)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.white.opacity(0.9))
+                    .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
+                    .lineLimit(1)
+                    .frame(maxWidth: canvas.width - 48)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .position(x: card.midX, y: y)
+        .opacity(isHolding || chromeHidden ? 0 : 1)
+        .allowsHitTesting(!isHolding && !chromeHidden && !flightActive)
     }
 
     /// ⛔ THE AREA, PUT WHERE THE PICTURE ACTUALLY PUT IT — owner, 2026-08-23: a text story's link

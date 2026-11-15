@@ -224,10 +224,13 @@ public struct StoryTapArea: Identifiable, Hashable {
     /// The bubble's words in place of "Visit link" (the host's own links, e.g. "View post" for a
     /// channel post's story card). Nil keeps "Visit link".
     public var title: String?
+    /// Live words under the area (a channel post's card: a "View post" pill and "Shared from"),
+    /// drawn by the viewer rather than baked into the picture. Nil draws nothing.
+    public var chrome: StoryTapChrome?
 
     public init(id: String = UUID().uuidString, x: Double, y: Double, w: Double, h: Double,
                 rotation: Double, url: URL, aspect: Double? = nil, person: StoryTapPerson? = nil,
-                title: String? = nil) {
+                title: String? = nil, chrome: StoryTapChrome? = nil) {
         self.id = id
         self.x = x; self.y = y; self.w = w; self.h = h
         self.rotation = rotation
@@ -235,6 +238,17 @@ public struct StoryTapArea: Identifiable, Hashable {
         self.aspect = aspect
         self.person = person
         self.title = title
+        self.chrome = chrome
+    }
+}
+
+/// The live pill under a tap area: its words, and an optional small line under it.
+public struct StoryTapChrome: Hashable {
+    public var title: String
+    public var subtitle: String?
+    public init(title: String, subtitle: String? = nil) {
+        self.title = title
+        self.subtitle = subtitle
     }
 }
 

@@ -2040,7 +2040,10 @@ struct StoryViewer: View {
                                                         // A channel post's card (Repost to Story) says
                                                         // "View post"; every other link "Visit link".
                                                         title: Flags.postToStory && StoryPostLink.ref(fromURL: t.url) != nil
-                                                            ? "View post" : nil)
+                                                            ? "View post" : nil,
+                                                        // A card made by this build (`post.v` 2) has no
+                                                        // pill in its picture: the viewer draws it live.
+                                                        chrome: postChrome(s, url: t.url))
                         },
                         date: s.isWelcome ? "" : timeAgo(s.createdAt),
                         isLiked: StoryPrefs.isStoryLiked(s.id),   // heart stays red on reopen
@@ -5367,6 +5370,21 @@ struct StoryViewer: View {
     /// profile. Laid over EVERY repost, card or not, from the stored credit — nothing extra is
     /// written to the story. The column is `RepostCard.tapRect`, kept off the left and right fifths
     /// where taps move between stories.
+    /// The live "View post" pill and "Shared from <channel>" under a post card (Repost to Story), for
+    /// a story whose `post` says the picture has none (`StoryPostLink.Ref.liveChrome`) and only on the
+    /// tap area that is that post's link. The name is the one the story carries, else the channel as
+    /// this phone knows it; unknown leaves the line out.
+    private func postChrome(_ s: Story, url: String) -> StoryUI.StoryTapChrome? {
+        guard Flags.postToStory, let post = s.post, post.liveChrome,
+              let linked = StoryPostLink.ref(fromURL: url), linked.cid == post.cid, linked.mid == post.mid
+        else { return nil }
+        let known = ConversationsRepository.shared.conversations.first { $0.id == post.cid }
+            ?? ChannelFollows.shared.conversations.first { $0.id == post.cid }
+        let title = known.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let name = post.name ?? linked.name ?? ((title?.isEmpty ?? true) ? nil : title)
+        return StoryUI.StoryTapChrome(title: "View post", subtitle: name.map { "Shared from \($0)" })
+    }
+
     private func repostTapArea(_ s: Story) -> [StoryUI.StoryTapArea] {
         guard let r = s.repostOf, let u = URL(string: "kulan://repost") else { return [] }
         let t = RepostCard.tapRect
