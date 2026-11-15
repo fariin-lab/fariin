@@ -4271,6 +4271,12 @@ struct StoryEditorView: View {
         return !(stickers.count == 1 && stickers[0] == seeded && !postCardLight)
     }
 
+    /// Repost to Story's card sticker is still on the canvas.
+    private var postCardOnCanvas: Bool {
+        guard postCard != nil, let id = postCardStickerID else { return false }
+        return stickers.contains(where: { $0.id == id })
+    }
+
     private func closeEditor() {
         if hasWork { showDiscard = true } else if flies { flyCloseToken += 1 } else { dismiss() }
     }
@@ -4789,7 +4795,12 @@ struct StoryEditorView: View {
         // to stay on main; the encode does not.
         if let img = r.uiImage {
             let q: CGFloat = repostOf != nil || hasWords ? 0.93 : StoryPhoto.quality
-            return await Task.detached(priority: .userInitiated) { StoryPhoto.encode(img, quality: q, top: canvasW) }.value
+            // ⛔ A POST CARD STAYS AT 1320 (Repost to Story): its own, bigger byte budget, and only
+            // while the card sticker is on the canvas (the post's link is what `postStory` checks).
+            let limit = postCardOnCanvas ? StoryPhoto.postCardBudget : StoryPhoto.budget
+            return await Task.detached(priority: .userInitiated) {
+                StoryPhoto.encode(img, quality: q, top: canvasW, limit: limit)
+            }.value
         }
         // A card that could not be drawn falls back to a card drawn now by the plain renderer,
         // never to the bare original: that would post full screen still marked a card, with no

@@ -913,6 +913,12 @@ enum StoryPhoto {
     /// The reference app's standard-quality budget, and for the same reason: a predictable upload
     /// on a phone that may be on one bar.
     static let budget = 1_500_000
+    /// ⛔ REPOST TO STORY ONLY: a story carrying a channel post's card (a `StoryPostLink` sticker)
+    /// keeps the full `wordsCanvasWidth` instead of stepping down to 1080/900 on a busy photo, so the
+    /// card's picture stays sharp. A 1320 px frame at 0.93 of a detailed photo is about 2 to 3.5 MB.
+    /// The Storage rule caps `stories/{id}/photo.jpg` at 10 MB (`storage.rules`), so 4 MB keeps a
+    /// 2.5x margin under it. Every other story keeps `budget`.
+    static let postCardBudget = 4_000_000
     /// Fixed, like theirs. When a frame will not fit, pixels give way rather than quality — a
     /// smaller sharp picture beats a full-size mushy one.
     static let quality: CGFloat = 0.85
@@ -925,12 +931,14 @@ enum StoryPhoto {
     /// The one encode. Returns the first rung that fits the budget, or the smallest if none do.
     /// `q`: a repost card asks for more (0.93): its picture was already a JPEG once, and a second
     /// pass at 0.85 is the visible loss he reported (2026-10-12). Same budget and ladder either way.
-    static func encode(_ image: UIImage, quality q: CGFloat = quality, top: CGFloat = canvasWidth) -> Data {
+    /// `limit`: the byte budget, `budget` for every story but a post card's (`postCardBudget`).
+    static func encode(_ image: UIImage, quality q: CGFloat = quality, top: CGFloat = canvasWidth,
+                       limit: Int = budget) -> Data {
         var last = Data()
         for w in (top > canvasWidth ? [top] : []) + widthLadder {
             guard let d = fit(image, toWidth: w).jpegData(compressionQuality: q) else { continue }
             last = d
-            if d.count <= budget { return d }
+            if d.count <= limit { return d }
         }
         return last
     }
@@ -956,9 +964,10 @@ enum StoryPhoto {
     /// and carries no camera metadata because it is drawn from pixels rather than copied. So this
     /// decodes NOTHING on the normal path — it is a length check. ⚠️ A future caller that passes a
     /// camera file straight through would keep its EXIF, GPS included: hand it to `encode` first.
-    static func ensureWithinBudget(_ data: Data) -> Data {
-        guard data.count > budget, let img = UIImage(data: data) else { return data }
-        return encode(img)
+    /// `limit` is `postCardBudget` for a story carrying a post card, else `budget`.
+    static func ensureWithinBudget(_ data: Data, limit: Int = budget) -> Data {
+        guard data.count > limit, let img = UIImage(data: data) else { return data }
+        return encode(img, top: limit > budget ? wordsCanvasWidth : canvasWidth, limit: limit)
     }
 }
 
@@ -2155,7 +2164,9 @@ final class StoriesService {
         // audience resolve, which is a local main-actor hop — nothing worth capturing a class for.
         // ONE ENCODE, DONE IN THE COMPOSER. This was `ChatService.downscaledJPEG(image)`, a second
         // lossy pass that also capped the frame at 1600px. See `StoryPhoto`.
-        let jpeg = StoryPhoto.ensureWithinBudget(image)
+        // A post card's story (`StoryPostLink` sticker) was encoded against the bigger budget.
+        let jpeg = StoryPhoto.ensureWithinBudget(
+            image, limit: StoryPostLink.ref(in: stickers) != nil ? StoryPhoto.postCardBudget : StoryPhoto.budget)
         // THE PHONE'S HALF IS OVER. Everything past this line is the network, and this person's own
         // copy is already complete — so the ring comes down here, not at the end.
         await markSending()
