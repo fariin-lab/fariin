@@ -1043,7 +1043,7 @@ fileprivate final class StoryPartFiles: @unchecked Sendable {
 /// prepared parts are ever waiting.
 fileprivate final class StoryVideoPipe: @unchecked Sendable {
     static let ahead = 2
-    typealias Arrival = (part: StoryVideoPart, result: Result<PreparedStoryPart, Error>)
+    typealias Arrival = (part: StoryVideoPart, result: Swift.Result<PreparedStoryPart, Error>)
     let partStream: AsyncStream<Arrival>
     let parts: AsyncStream<Arrival>.Continuation
     let credits: AsyncStream<Void>
@@ -2511,7 +2511,7 @@ final class StoriesService {
             for part in plan {
                 guard await credits.next() != nil, !Task.isCancelled, let self else { break }
                 // Up to three tries, as a part's encode used to get inside the old per-part retry.
-                var result: Result<PreparedStoryPart, Error> = .failure(CancellationError())
+                var result: Swift.Result<PreparedStoryPart, Error> = .failure(CancellationError())
                 for attempt in 0..<3 {
                     do {
                         let prepared = try await self.prepareVideoSegment(videoURL: videoURL, range: part.range,
