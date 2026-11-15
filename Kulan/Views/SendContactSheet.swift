@@ -339,7 +339,9 @@ struct SendContactSheet: View {
                     .renderingMode(.template)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: Self.face * 0.4, height: Self.face * 0.4)
+                    // 0.62 (owner 2026-11-15, "icon looks small"): the drawing carries its own
+                    // clear margin, so 0.4 read far smaller than the placeholder person beside it.
+                    .frame(width: Self.face * 0.62, height: Self.face * 0.62)
                     .foregroundStyle(.white)
             }
             .frame(width: Self.face, height: Self.face)
