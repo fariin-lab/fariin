@@ -23,7 +23,7 @@ struct PostStoryContent {
 ///     text post gets a calm two-colour diagonal (#2b5876 to #4e4376);
 ///   • the card: 84% of the width, 24pt corners, rgb(24,24,28) at 94%, a soft shadow. Header (the
 ///     channel's photo as a rounded square, its name, the seal), the media, then the words (six
-///     lines with "…"; a text post's are larger and get ten);
+///     lines with "…"; a text post's are larger, six lines too);
 ///   • under it a "View post" pill, which the story makes a real link (`StoryPostLink`), and
 ///     "Shared from <channel>" at the bottom.
 ///
@@ -34,6 +34,9 @@ enum PostStoryCard {
 
     static let cardCorner: CGFloat = 24 * 3
     static let mediaCorner: CGFloat = 12 * 3
+    /// The top of the "Shared from <channel>" line: 130pt above the bottom, clear of the story
+    /// viewer's own chrome there. The card block always ends above it (`layout`).
+    static let sharedTop: CGFloat = 1920 - 130 * 3
 
     struct Layout {
         var card: CGRect
@@ -58,21 +61,8 @@ enum PostStoryCard {
         let hasMedia = (aspect ?? 0) > 0
         let font = UIFont.systemFont(ofSize: (hasMedia ? 17 : 22) * k, weight: .regular)
         let words = c.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let textH = words.isEmpty ? 0 : textHeight(words, font: font, width: innerW, maxLines: hasMedia ? 6 : 10)
-
-        // The whole card stays inside ~62% of the height; the media gives way first.
-        let maxCardH = canvas.height * 0.62
-        var fixed = pad + headerH + pad
-        if textH > 0 { fixed += gap + textH }
-        var mediaSize: CGSize?
-        if hasMedia, let a = aspect {
-            var w = innerW
-            var h = w / a
-            let room = max(canvas.height * 0.22, maxCardH - fixed - gap)
-            if h > room { h = room; w = h * a }
-            mediaSize = CGSize(width: w.rounded(), height: h.rounded())
-        }
-        let cardH = fixed + (mediaSize.map { gap + $0.height } ?? 0)
+        // Six lines at most for every post, the approved mockup's limit; the last ends with "…".
+        let textH = words.isEmpty ? 0 : textHeight(words, font: font, width: innerW, maxLines: 6)
 
         let pillFont = UIFont.systemFont(ofSize: 16 * k, weight: .semibold)
         let labelW = ceil(("View post" as NSString).size(withAttributes: [.font: pillFont]).width)
@@ -80,9 +70,27 @@ enum PostStoryCard {
         let pillW = 20 * k + labelW + 6 * k + 7 * k + 18 * k
         let pillGap = 16 * k
 
-        // The card and its pill as one block, a little above the middle.
+        // The card and its pill end above "Shared from" (`sharedTop`), which sits clear of the
+        // viewer's bottom chrome; the card also stays within ~62% of the height. Media gives way first.
+        let topMin = 70 * k
+        let blockBottomMax = sharedTop - 20 * k
+        let maxCardH = min(canvas.height * 0.62, blockBottomMax - topMin - pillGap - pillH)
+        var fixed = pad + headerH + pad
+        if textH > 0 { fixed += gap + textH }
+        var mediaSize: CGSize?
+        if hasMedia, let a = aspect {
+            var w = innerW
+            var h = w / a
+            let room = max(canvas.height * 0.2, maxCardH - fixed - gap)
+            if h > room { h = room; w = h * a }
+            mediaSize = CGSize(width: w.rounded(), height: h.rounded())
+        }
+        let cardH = fixed + (mediaSize.map { gap + $0.height } ?? 0)
+
+        // The card and its pill as one block, a little above the middle, never past `blockBottomMax`.
         let blockH = cardH + pillGap + pillH
-        let top = max(70 * k, ((canvas.height - blockH) / 2 - 12 * k).rounded())
+        let centred = ((canvas.height - blockH) / 2 - 12 * k).rounded()
+        let top = max(topMin, min(centred, (blockBottomMax - blockH).rounded()))
         let card = CGRect(x: ((canvas.width - cardW) / 2).rounded(), y: top, width: cardW, height: cardH)
         let avatar = CGRect(x: card.minX + pad, y: card.minY + pad, width: headerH, height: headerH)
         var y = avatar.maxY + gap
@@ -179,8 +187,7 @@ enum PostStoryCard {
                 .paragraphStyle: centred()]
             let shared = "Shared from \(c.channelName.isEmpty ? "a channel" : c.channelName)"
             let sharedH = ceil(sharedFont.lineHeight)
-            let sharedY = max(l.pill.maxY + 24 * k, canvas.height - 64 * k)
-            (shared as NSString).draw(with: CGRect(x: 40 * k / 2, y: min(sharedY, canvas.height - 20 * k - sharedH),
+            (shared as NSString).draw(with: CGRect(x: 40 * k / 2, y: sharedTop,
                                                    width: canvas.width - 40 * k, height: sharedH + 2),
                                       options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
                                       attributes: sharedAttrs, context: nil)
@@ -313,7 +320,7 @@ enum PostStoryCard {
 /// pipeline (`prepareStory` copies an already story-shaped file instead of encoding it again).
 enum PostStoryVideo {
     static func render(source: URL, still: UIImage, media: CGRect, corner: CGFloat,
-                       maxSeconds: Double) async -> URL? {
+                       maxSeconds: Double, progress: (@Sendable (Double) -> Void)? = nil) async -> URL? {
         let asset = AVURLAsset(url: source)
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let natural = try? await track.load(.naturalSize),
@@ -350,7 +357,7 @@ enum PostStoryVideo {
             comp = try await AVMutableVideoComposition.videoComposition(with: asset) { request in
                 var f = request.sourceImage
                 // Some OS versions hand the frame over already rotated and some do not; the size
-                // says which (the same test `StoryVideoEncoder.encode` uses).
+                // says which (the same test `StoryVideoEncoder.encode` uses). iOS 26 hands it over rotated.
                 let ext = f.extent.size
                 let alreadyRotated = abs(ext.width - shown.width) < 2 && abs(ext.height - shown.height) < 2
                 if !alreadyRotated { f = f.transformed(by: transform) }
@@ -385,10 +392,13 @@ enum PostStoryVideo {
 
         let seconds = min(duration.seconds, maxSeconds)
         let range = CMTimeRange(start: .zero, duration: CMTime(seconds: seconds, preferredTimescale: 600))
-        let out = FileManager.default.temporaryDirectory.appendingPathComponent("poststory-\(UUID().uuidString).mp4")
+        if Task.isCancelled { return nil }
+        let out = PostStoryTemp.newURL()
+        // Cancellable: leaving the chat or the app stops the reader and the write fails.
         let ok = await StoryVideoEncoder.write(asset: asset, track: track, composition: comp, range: range,
-                                               stripAudio: false, size: canvas, fps: fps, to: out)
-        guard ok else { try? FileManager.default.removeItem(at: out); return nil }
+                                               stripAudio: false, size: canvas, fps: fps, to: out,
+                                               progress: progress, cancellable: true)
+        guard ok, !Task.isCancelled else { PostStoryTemp.remove(out); return nil }
         return out
     }
 
@@ -414,8 +424,34 @@ enum PostStoryVideo {
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.maximumSize = CGSize(width: 1080, height: 1080)
-        let frame = (try? await gen.image(at: CMTime(seconds: 0.1, preferredTimescale: 600)))
+        // 0.1 s skips a black first frame; a clip shorter than that has none there, so .zero next.
+        var frame = (try? await gen.image(at: CMTime(seconds: 0.1, preferredTimescale: 600)))
             .map { UIImage(cgImage: $0.image) }
+        if frame == nil {
+            frame = (try? await gen.image(at: .zero)).map { UIImage(cgImage: $0.image) }
+        }
         return (frame, aspect)
+    }
+}
+
+/// The video drafts' mp4 files in the temporary folder, all named `poststory-<uuid>.mp4`.
+enum PostStoryTemp {
+    static let prefix = "poststory-"
+
+    static func newURL() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)\(UUID().uuidString).mp4")
+    }
+
+    static func remove(_ url: URL?) {
+        guard let url, url.lastPathComponent.hasPrefix(prefix) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    /// At launch: nothing from an earlier run is still needed (a resumed post uses the outbox's copy).
+    static func sweep() {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
+        for n in names where n.hasPrefix(prefix) { try? fm.removeItem(at: dir.appendingPathComponent(n)) }
     }
 }

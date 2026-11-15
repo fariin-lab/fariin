@@ -163,9 +163,13 @@ enum StoryVideoEncoder {
 
     /// Internal, not private: a channel post's story (`PostStoryVideo`) writes its own composition
     /// through this same writer, so it lands at the story bitrate and is posted without a re-encode.
+    /// `progress`: 0-1 through `range`, from the video samples as they are written (off the main
+    /// thread). `cancellable`: a cancelled calling task stops the reader and the write fails; off for
+    /// the story encoder's own callers, whose nil means "fall back to the old path".
     static func write(asset: AVURLAsset, track: AVAssetTrack, composition: AVVideoComposition,
                       range: CMTimeRange, stripAudio: Bool, size: CGSize, fps: Double,
-                      to out: URL) async -> Bool {
+                      to out: URL, progress: (@Sendable (Double) -> Void)? = nil,
+                      cancellable: Bool = false) async -> Bool {
         guard let reader = try? AVAssetReader(asset: asset),
               let writer = try? AVAssetWriter(outputURL: out, fileType: .mp4) else { return false }
         reader.timeRange = range
@@ -235,9 +239,27 @@ enum StoryVideoEncoder {
         }
         writer.startSession(atSourceTime: range.start)
 
-        async let video: Void = pump(vOut, into: vIn, label: "story.video")
-        if let pair = audioPair { await pump(pair.0, into: pair.1, label: "story.audio") }
-        await video
+        let start = range.start.seconds
+        let length = max(0.001, range.duration.seconds)
+        let onTime: (@Sendable (CMTime) -> Void)?
+        if let report = progress {
+            onTime = { @Sendable t in report(min(1, max(0, (t.seconds - start) / length))) }
+        } else {
+            onTime = nil
+        }
+        final class ReaderBox: @unchecked Sendable {
+            let reader: AVAssetReader
+            init(_ r: AVAssetReader) { reader = r }
+        }
+        let box = ReaderBox(reader)
+        await withTaskCancellationHandler {
+            async let video: Void = Self.pump(vOut, into: vIn, label: "story.video", onTime: onTime)
+            if let pair = audioPair { await Self.pump(pair.0, into: pair.1, label: "story.audio") }
+            await video
+        } onCancel: {
+            // The pumps then read nil, finish, and the status check below fails the write.
+            if cancellable { box.reader.cancelReading() }
+        }
 
         guard reader.status == .completed else {
             reader.cancelReading(); writer.cancelWriting(); return false
@@ -247,7 +269,8 @@ enum StoryVideoEncoder {
     }
 
     /// Feeds one reader output into one writer input until the reader runs dry.
-    private static func pump(_ output: AVAssetReaderOutput, into input: AVAssetWriterInput, label: String) async {
+    private static func pump(_ output: AVAssetReaderOutput, into input: AVAssetWriterInput, label: String,
+                             onTime: (@Sendable (CMTime) -> Void)? = nil) async {
         final class Flag: @unchecked Sendable { var done = false }
         let queue = DispatchQueue(label: label)
         let flag = Flag()
@@ -261,6 +284,7 @@ enum StoryVideoEncoder {
                         cont.resume()
                         return
                     }
+                    onTime?(CMSampleBufferGetPresentationTimeStamp(sample))
                 }
             }
         }

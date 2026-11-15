@@ -636,6 +636,10 @@ struct ThreadView: View {
     @HeapState private var sharePost: Message? = nil
     /// A channel post drawn as a story, waiting on the audience sheet (`PostToStory`).
     @HeapState private var postStoryDraft: PostStoryDraft? = nil
+    /// A draft made while the Share with sheet was still up; shown from that sheet's onDismiss.
+    @HeapState private var pendingStoryDraft: PostStoryDraft? = nil
+    /// The Share with sheet is on screen (from its appearing to its onDismiss, the whole animation).
+    @HeapState private var shareSheetUp = false
     /// A plain flag now that the field is a `UITextView`: in, it asks the field to take or give up
     /// first responder; out, the field's delegate writes what actually happened (see
     /// `ChatComposerView.syncText`). `@FocusState` only ever spoke for a SwiftUI `TextField`.
@@ -2361,14 +2365,26 @@ struct ThreadView: View {
                                  onSent: { exitSelection(); showJumpToast($0) })
             }
         }
-        .sheet(item: $sharePost) { m in postShareSheet(m) }
+        // The Share with sheet's own close is when a Repost to Story draft that is already made may
+        // come up (`presentStoryDraft`).
+        .sheet(item: $sharePost, onDismiss: {
+            shareSheetUp = false
+            if let d = pendingStoryDraft { pendingStoryDraft = nil; presentStoryDraft(d) }
+        }) { m in postShareSheet(m).onAppear { shareSheetUp = true } }
         // Repost to Story: the post's story card on the normal audience sheet (`PostToStory`).
-        .sheet(item: $postStoryDraft) { d in
+        .sheet(item: $postStoryDraft, onDismiss: { PostToStory.sheetClosed() }) { d in
             ShareStorySheet(image: d.image, video: d.video, stickers: d.stickers,
                             onPosted: {
+                                PostToStory.markPosted()
                                 postStoryDraft = nil
                                 showJumpToast("Posting to your story")
                             })
+            .onAppear { PostToStory.appeared(d.id) }
+        }
+        // Leaving the chat stops a story still being made, and drops one made but not yet shown.
+        .onDisappear {
+            PostToStory.cancel()
+            if let d = pendingStoryDraft { pendingStoryDraft = nil; PostToStory.discard(d) }
         }
         .sheet(isPresented: $showPinnedSheet) {
             PinnedMessagesSheet(
@@ -5370,7 +5386,23 @@ struct ThreadView: View {
     private func repostToStoryAction(_ m: Message) -> (() -> Void)? {
         guard let conv = conversation, PostToStory.eligible(m, in: conv) else { return nil }
         return {
-            PostToStory.start(m, in: conv, toast: { showJumpToast($0) }, ready: { postStoryDraft = $0 })
+            PostToStory.start(m, in: conv, toast: { showJumpToast($0) }, ready: { presentStoryDraft($0) })
+        }
+    }
+
+    /// Opens the audience sheet on a made draft. While the Share with sheet is still up (or still
+    /// leaving) it waits for that sheet's onDismiss, since SwiftUI drops a sheet presented during
+    /// another's exit. If the sheet still does not appear, the draft is dropped with a word.
+    private func presentStoryDraft(_ d: PostStoryDraft) {
+        if shareSheetUp || sharePost != nil { pendingStoryDraft = d; return }
+        PostToStory.presented(d)
+        postStoryDraft = d
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !PostToStory.didAppear(d.id) else { return }
+            if postStoryDraft?.id == d.id { postStoryDraft = nil }
+            PostToStory.failedToPresent(d)
+            showJumpToast("Couldn't open Share Story. Try again.")
         }
     }
 

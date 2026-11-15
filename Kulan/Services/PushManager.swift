@@ -48,6 +48,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
                                   diskCapacity: 1024 * 1024 * 1024,
                                   directory: storyCacheDir)
         URLCache.shared = storyCache
+        // Repost to Story's leftover video drafts from an earlier run (`PostStoryTemp`), off the main thread.
+        DispatchQueue.global(qos: .utility).async { PostStoryTemp.sweep() }
         // Audit M19: re-downloadable story media, up to 1 GB, has no place in the iCloud backup.
         // The folder is made here if URLCache has not made it yet, so the flag can be set on it.
         try? FileManager.default.createDirectory(at: storyCacheDir, withIntermediateDirectories: true)
