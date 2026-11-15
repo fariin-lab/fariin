@@ -39,18 +39,9 @@ final class PanelGifGrid: UIView, UICollectionViewDataSource, UICollectionViewDe
         }
     }
     private var shelf: Shelf = .trending
-    /// "Powered by GIPHY" (Giphy's API terms, owner 2026-11-13): under the grid whenever its GIFs
-    /// came from GIPHY (Trending, a mood, a search), not on Recent / Favorites from this phone.
-    private let giphyCredit: UILabel = {
-        let l = UILabel()
-        l.text = "Powered by GIPHY"
-        l.font = .systemFont(ofSize: 11, weight: .medium)
-        l.textColor = .tertiaryLabel
-        l.textAlignment = .center
-        l.isUserInteractionEnabled = false
-        return l
-    }()
-    private var showsGiphy: Bool { searching || (shelf != .recent && shelf != .favorites) }
+    // ⛔ NO "Powered by GIPHY" LINE UNDER THE GRID — owner 2026-11-15. GIPHY's attribution lives in
+    // the search instead: the field reads "Search GIPHY", and the panel's round search button at
+    // rest carries a tiny "GIPHY" mark (StickerKeyboardView). The grid reserves no footer room.
     /// Each mood's GIFs once fetched, for this panel's life.
     private var moodGifs: [Shelf: [GiphyService.Gif]] = [:]
     private var moodTask: Task<Void, Never>?
@@ -134,7 +125,7 @@ final class PanelGifGrid: UIView, UICollectionViewDataSource, UICollectionViewDe
         searchField.textColor = .label
         searchField.tintColor = .label
         searchField.attributedPlaceholder = NSAttributedString(
-            string: "Search GIFs",
+            string: "Search GIPHY",
             attributes: [.foregroundColor: UIColor.secondaryLabel]
         )
         searchField.returnKeyType = .search
@@ -268,15 +259,10 @@ final class PanelGifGrid: UIView, UICollectionViewDataSource, UICollectionViewDe
         searchIcon.frame = CGRect(x: 14, y: (ph - 18) / 2, width: 18, height: 18)
         searchField.frame = CGRect(x: 40, y: 0, width: max(0, searchPill.bounds.width - 48), height: ph)
         grid.frame = CGRect(x: 0, y: gridTop, width: w, height: max(0, bounds.height - gridTop))
-        let creditH: CGFloat = showsGiphy ? 18 : 0
         let footInset = barAtFoot && !searching
             ? footGap + bottomRoom
             : max(safeAreaInsets.bottom, 8) + bottomRoom
-        grid.contentInset.bottom = footInset + creditH
-        if giphyCredit.superview == nil { addSubview(giphyCredit) }
-        bringSubviewToFront(giphyCredit)
-        giphyCredit.isHidden = !showsGiphy
-        giphyCredit.frame = CGRect(x: 0, y: bounds.height - footInset - creditH, width: w, height: creditH)
+        grid.contentInset.bottom = footInset
         emptyLabel.frame = CGRect(x: 32, y: gridTop + 28, width: max(0, w - 64), height: 60)
         if lastGridWidth != w {
             lastGridWidth = w
