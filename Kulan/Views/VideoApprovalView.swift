@@ -182,6 +182,9 @@ struct VideoApprovalView: View {
     /// No zoom-out first (owner 2026-10-14, as the photo editor): a zoomed X lifts off the zoomed
     /// rect (`zoomedRect`). The keyboard still goes down first, or the close is refused.
     private func close() {
+        // Refused while Send is exporting (as the drag-down is, `canBegin`): the X closed the
+        // screen, then the export finished and sent the video anyway.
+        guard !exporting else { return }
         guard sourceKey != nil else { dismiss(); return }
         closeFlag.buttonClose = true
         guard captionFocused else { closeToken += 1; return }
