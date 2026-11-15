@@ -363,12 +363,6 @@ struct GroupInfoView: View {
                      ? "Stories open when this channel reaches \(need) followers. It has \(have) now."
                      : "Stories open when this group reaches \(need) members. It has \(have) now.")
             }
-            // Statistics below the minimum (owner 2026-11-15): the row is shown, the tap explains.
-            .alert("Statistics", isPresented: $statsTooSmall) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(statsTooSmallText)
-            }
             .alert("Clear all messages?", isPresented: $confirmClearAll) {
                 Button("Cancel", role: .cancel) {}
                 Button("Clear", role: .destructive) { clearAllMessages() }
@@ -1433,6 +1427,14 @@ struct GroupInfoView: View {
                 rowDivider
                 ProfileInfoRow(title: "Statistics", icon: "ic_statistics", badge: "groupInfo.statistics") {   // his drawing
                     if statsReachable { showStats = true } else { statsTooSmall = true }
+                }
+                // Statistics below the minimum (owner 2026-11-15): the row is shown, the tap explains.
+                // ⚠️ On the ROW, not on the page body: one more modifier there made the body's
+                // chain too long to type-check (CI 43744742560).
+                .alert("Statistics", isPresented: $statsTooSmall) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(statsTooSmallText)
                 }
             }
         }
