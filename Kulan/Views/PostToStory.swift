@@ -33,11 +33,15 @@ struct PostStoryDraft: Identifiable {
 
     private enum Kind {
         case text
-        case photo(url: String, enc: EncMeta?)
-        case video
+        /// `expected` = the photo's long side in pixels as the message records it (0 = unknown).
+        case photo(url: String, enc: EncMeta?, expected: Double)
+        /// A still card: `clipKey` names the clip in `VideoCache` (the message id for a video post,
+        /// "<id>-<index>" for an album item), the poster is the fallback when the clip is not here.
+        case video(clipKey: String, posterUrl: String?, posterEnc: EncMeta?)
     }
 
-    /// Only a PUBLIC channel's delivered photo, video, album (its first photo) or text post (owner
+    /// Only a PUBLIC channel's delivered photo, video, album (photos and/or videos; the card shows its
+    /// FIRST item, a video one as its still poster like a single video) or text post (owner
     /// decision 2026-11-15: a private channel's followers-only post never goes onto a story), never a
     /// poll, sticker, GIF, voice note, file, deleted or view-once one, and not in a chat with No
     /// Forwarding or No Saving on. (The app has no round video messages, so there is nothing to
@@ -54,10 +58,19 @@ struct PostStoryDraft: Identifiable {
     }
 
     private static func kind(_ m: Message) -> Kind? {
-        if m.isVideo { return .video }
-        if m.isImage, let u = m.imageUrl, !u.isEmpty { return .photo(url: u, enc: m.enc) }
-        if m.isAlbum, let first = m.album.first(where: { !$0.isVideo }), !first.imageUrl.isEmpty {
-            return .photo(url: first.imageUrl, enc: first.enc)
+        if m.isVideo { return .video(clipKey: m.id, posterUrl: m.thumbUrl, posterEnc: m.thumbEnc) }
+        if m.isImage, let u = m.imageUrl, !u.isEmpty {
+            return .photo(url: u, enc: m.enc, expected: max(m.width ?? 0, m.height ?? 0))
+        }
+        // An album is its FIRST item, as the album's own bubble leads with it. For a video item
+        // `imageUrl`/`enc` are its poster (`Message.AlbumItem`) and the clip is cached as "<id>-0".
+        if m.isAlbum, let first = m.album.first {
+            if first.isVideo {
+                return .video(clipKey: "\(m.id)-0", posterUrl: first.imageUrl, posterEnc: first.enc)
+            }
+            if !first.imageUrl.isEmpty {
+                return .photo(url: first.imageUrl, enc: first.enc, expected: max(first.width, first.height))
+            }
         }
         let words = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if m.type == nil || m.type == "text", !words.isEmpty { return .text }
@@ -124,24 +137,23 @@ struct PostStoryDraft: Identifiable {
         switch postKind {
         case .text:
             break
-        case .photo(let url, let enc):
+        case .photo(let url, let enc, let expected):
             // ⛔ THE FULL PICTURE ONLY (owner 2026-11-15: the card's photo was blurry). Never the
             // inline `thumb`: a card made from 40 pixels is worse than no card.
-            let expected = max(m.width ?? 0, m.height ?? 0)
             let picture = await photo(url: url, enc: enc, cid: conv.id, expectedLongSide: expected)
             if Task.isCancelled { return nil }
             guard let pic = picture else { toast("Couldn't load this photo. Try again."); return nil }
             content.picture = pic
-        case .video:
+        case .video(let clipKey, let posterUrl, let posterEnc):
             // A still card: the clip's own first frame at full size when the clip is on the phone,
             // else the largest poster (cached or fetched, never the whole clip).
             var poster: UIImage?
-            if let local = VideoCache.url(for: m.id) {
+            if let local = VideoCache.url(for: clipKey) {
                 poster = await PostStoryVideo.firstFrame(local).image
             }
             if Task.isCancelled { return nil }
-            if poster == nil, let t = m.thumbUrl, !t.isEmpty {
-                poster = await photo(url: t, enc: m.thumbEnc, cid: conv.id, expectedLongSide: 0)
+            if poster == nil, let t = posterUrl, !t.isEmpty {
+                poster = await photo(url: t, enc: posterEnc, cid: conv.id, expectedLongSide: 0)
             }
             if Task.isCancelled { return nil }
             guard let still = poster else { toast("Couldn't load this video. Try again."); return nil }
