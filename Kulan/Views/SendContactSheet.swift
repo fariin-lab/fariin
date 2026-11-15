@@ -255,7 +255,10 @@ struct SendContactSheet: View {
     /// own grid gives it. The avatar size does NOT change with this; `face` stays 60 and `sideInset`
     /// re-derives itself, so the first face still lines up under the header's search button.
     private static let perRow = 4
-    private static let columns = Array(repeating: GridItem(.flexible(), spacing: gutter), count: perRow)
+    // `.top` (owner 2026-11-15): a two-line name ("Repost to Story", "Annas Duldheer") centred its
+    // tile in the row, lifting that circle above its neighbours. Tops aligned: every circle on one
+    // line, the longer name hangs below.
+    private static let columns = Array(repeating: GridItem(.flexible(), spacing: gutter, alignment: .top), count: perRow)
     private static let gutter: CGFloat = 8
     private static let pageInset: CGFloat = 16
 
