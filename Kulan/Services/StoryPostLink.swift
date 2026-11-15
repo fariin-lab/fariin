@@ -23,11 +23,27 @@ enum StoryPostLink {
     /// Writes `post` on the story document. False leaves the field off; the pill keeps working
     /// through its tap target.
     static let enabled = true
+    /// 2 (owner 2026-11-15): the card picture holds only the card; the pill and "Shared from" are
+    /// drawn by the viewer. Written as `post.v`; the stories rules have no key list.
+    static let chromeVersion = 2
 
     struct Ref: Equatable, Hashable, Codable {
         var cid: String
         var mid: String
-        var asData: [String: Any] { ["cid": cid, "mid": mid] }
+        /// `chromeVersion` on a story this build writes; nil on one an older build wrote (its pill and
+        /// "Shared from" are baked into the picture, so the viewer draws nothing extra).
+        var v: Int? = nil
+        /// What is written: always the current `chromeVersion`.
+        var asData: [String: Any] {
+            var d: [String: Any] = ["cid": cid, "mid": mid, "v": StoryPostLink.chromeVersion]
+            if let name, !name.isEmpty { d["name"] = name }
+            return d
+        }
+        /// The viewer draws the "View post" pill and "Shared from" live.
+        var liveChrome: Bool { (v ?? 0) >= 2 }
+        /// The channel's name as it was when the story was made, for the viewer's "Shared from" (the
+        /// link's `n`); nil when unknown.
+        var name: String? = nil
     }
 
     /// Plain string, so this stays usable off the main actor (the app's `linkHost` lives on the
@@ -40,9 +56,21 @@ enum StoryPostLink {
     }
 
     /// The pill's url for a post, or nil for ids that cannot be a path piece.
-    static func url(cid: String, mid: String) -> String? {
+    /// `name`: the channel's name, carried as `?n=` so the story document can say "Shared from" it
+    /// (`Ref.name`) without another lookup; the app's link parser reads the path only.
+    static func url(cid: String, mid: String, name: String? = nil) -> String? {
         guard segmentOK(cid), segmentOK(mid) else { return nil }
-        return "https://\(host)/c/\(cid)/\(mid)"
+        let base = "https://\(host)/c/\(cid)/\(mid)"
+        guard let n = cleanName(name), var c = URLComponents(string: base) else { return base }
+        c.queryItems = [URLQueryItem(name: "n", value: n)]
+        return c.url?.absoluteString ?? base
+    }
+
+    /// A channel name fit to travel: trimmed, one line, at most 64 characters; nil when empty.
+    static func cleanName(_ s: String?) -> String? {
+        guard let s else { return nil }
+        let one = s.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return one.isEmpty ? nil : String(one.prefix(64))
     }
 
     /// The post a link names, only for the id form (`/c/<cid>/<mid>`, mid not a post number).
@@ -53,7 +81,8 @@ enum StoryPostLink {
         let parts = u.pathComponents.filter { $0 != "/" }
         guard parts.count == 3, parts[0] == "c", segmentOK(parts[1]), segmentOK(parts[2]),
               parts[2].range(of: "^[0-9]+$", options: .regularExpression) == nil else { return nil }
-        return Ref(cid: parts[1], mid: parts[2])
+        let n = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "n" }?.value
+        return Ref(cid: parts[1], mid: parts[2], name: cleanName(n))
     }
 
     static func ref(in stickers: [StoryTapTarget]) -> Ref? {
@@ -66,6 +95,6 @@ enum StoryPostLink {
         guard let m = raw as? [String: Any],
               let c = m["cid"] as? String, let i = m["mid"] as? String,
               segmentOK(c), segmentOK(i) else { return nil }
-        return Ref(cid: c, mid: i)
+        return Ref(cid: c, mid: i, v: (m["v"] as? NSNumber)?.intValue, name: cleanName(m["name"] as? String))
     }
 }

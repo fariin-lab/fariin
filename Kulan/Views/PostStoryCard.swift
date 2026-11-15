@@ -300,16 +300,12 @@ enum PostStoryCard {
         let cardShare: CGFloat
     }
 
-    /// The card on transparency: header, media (a video's poster with a play mark), up to six lines,
-    /// the "View post" pill under it and "Shared from <channel>" under that. `light` is the day card
-    /// (white, dark words); otherwise the night card of v1. Pixels at the 1080-wide story scale.
+    /// The card on transparency: header, media (a video's poster with a play mark), up to six lines.
+    /// `light` is the day card (white, dark words); otherwise the night card of v1. Pixels at the
+    /// 1080-wide story scale. The "View post" pill and "Shared from" are the viewer's, drawn live.
     static func cardSticker(_ c: PostStoryContent, light: Bool) -> CardSticker {
         let l = layout(c)
-        let sharedFont = UIFont.systemFont(ofSize: 13 * k, weight: .medium)
-        let sharedH = ceil(sharedFont.lineHeight)
-        let sharedY = l.pill.maxY + 12 * k
-        let bounds = CGRect(x: l.card.minX, y: l.card.minY, width: l.card.width,
-                            height: sharedY + sharedH - l.card.minY)
+        let bounds = l.card
         let margin = 24 * k
         let size = CGSize(width: (bounds.width + 2 * margin).rounded(.up),
                           height: (bounds.height + 2 * margin).rounded(.up))
@@ -352,22 +348,9 @@ enum PostStoryCard {
                                          attributes: attrs, context: nil)
             }
 
-            drawPill(l.pill, cg: cg,
-                     fill: light ? UIColor(white: 1, alpha: 0.94) : UIColor.white.withAlphaComponent(0.18),
-                     ink: light ? ink : .white)
-
-            // Under the pill, over whatever the story is: white with a soft shadow in both cards.
-            let shadow = NSShadow()
-            shadow.shadowColor = UIColor.black.withAlphaComponent(0.5)
-            shadow.shadowBlurRadius = 3 * k
-            shadow.shadowOffset = CGSize(width: 0, height: 1)
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: sharedFont, .foregroundColor: UIColor.white.withAlphaComponent(0.9),
-                .paragraphStyle: centred(), .shadow: shadow]
-            let shared = "Shared from \(c.channelName.isEmpty ? "a channel" : c.channelName)"
-            (shared as NSString).draw(with: CGRect(x: bounds.minX, y: sharedY, width: bounds.width, height: sharedH + 2),
-                                      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                                      attributes: attrs, context: nil)
+            // ⛔ NO PILL AND NO "Shared from" IN THE PICTURE ANY MORE (owner 2026-11-15: both looked
+            // soft after the story's JPEG). The viewer draws them live under the card for a story
+            // whose `post` carries `v: 2` (`StoryPostLink.chromeVersion`).
         }
         return CardSticker(image: image, cardShare: bounds.width / size.width)
     }

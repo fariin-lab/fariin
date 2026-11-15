@@ -87,7 +87,9 @@ struct PostStoryDraft: Identifiable {
         // Asked again at the tap: the channel's rules (public, No Forwarding, No Saving) or the post
         // may have changed since the sheet opened.
         guard eligible(m, in: conv) else { toast("This post can't be shared to a story"); return }
-        guard let postKind = kind(m), let link = StoryPostLink.url(cid: conv.id, mid: m.id),
+        // The link carries the channel's name for the viewer's live "Shared from" (`StoryPostLink.url`).
+        guard let postKind = kind(m),
+              let link = StoryPostLink.url(cid: conv.id, mid: m.id, name: conv.displayName(AuthService.shared.uid ?? "")),
               let linkURL = URL(string: link) else { return }
         guard AppLimits.shared.storiesEnabled else { toast(AppLimits.storiesOffMessage); return }
         if StoriesService.shared.dailyLimitReached {
