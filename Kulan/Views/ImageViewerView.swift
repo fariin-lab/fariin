@@ -156,6 +156,7 @@ struct ImageViewerView: View {
     @State private var confirmDelete = false
     @State private var deleteFailed = false     // the server refused — say so, like the bubble delete does
     @State private var shareItems: [Any]?
+    @State private var sharingToChats: ForwardShare?
     @State private var loaded: [String: UIImage] = [:]   // page id -> decrypted image (near pages only, see trimLoaded)
     @State private var stripThumbs: [String: UIImage] = [:]   // page id -> small filmstrip copy (audit H8)
     @State private var pageZoom: CGFloat = 1              // current page's zoom (1 == fit); gates drag-close
@@ -347,6 +348,14 @@ struct ImageViewerView: View {
         }
         .sheet(isPresented: Binding(get: { shareItems != nil }, set: { if !$0 { shareItems = nil } })) {
             if let items = shareItems { ActivityView(items: items) }
+        }
+        // Owner 2026-11-15: the bottom-left button is Forward and opens OUR share sheet (chats, Save
+        // to Photos, the round system-share button), the same sheet the video viewer opens.
+        .sheet(item: $sharingToChats) { s in
+            SendContactSheet(contactText: "", forwardMessages: [s.message], sourceCid: cid,
+                             systemShareFile: savingLocked ? nil : s.file,
+                             allowsSystemShare: !savingLocked && s.file != nil,
+                             saveToPhotos: savingLocked ? nil : { save() })
         }
         // Pen flow (user spec): opens straight into DRAW mode; tapping Done there lands in the SAME full
         // image editor used for fresh photos (crop, pen, HD, filters, caption — no new flow), and Send
@@ -774,8 +783,10 @@ struct ImageViewerView: View {
     private var bottomBar: some View {
         HStack {
             // A one-time photo keeps Delete only — see the note in `header`.
-            if !savingLocked {
-                barButton("ic_link_share") { share() }
+            if canForward {
+                barButton("arrowshape.turn.up.right") { openForward() }
+            } else if !savingLocked {
+                barButton("ic_link_share") { share() }   // No Forwarding on: the system sheet only
             }
             Spacer()
             // PEN (replaces Reply, user spec): opens the pen editor on THIS image; Done lands in the
@@ -901,6 +912,27 @@ struct ImageViewerView: View {
     private func share() {
         guard !savingLocked, let image = currentImage else { return }
         shareItems = [image]
+    }
+
+    /// The page on screen, for Forward (an album page carries its own picture and key).
+    private var currentMessage: Message { gallery.first(where: { $0.id == current }) ?? message }
+
+    /// Forward rules, as the video viewer: sent, not deleted, not one-time, No Forwarding off.
+    private var canForward: Bool {
+        let m = currentMessage
+        return m.sendState == nil && !m.deleted && !m.viewOnce && !message.viewOnce
+            && !ChatRestrictions.isOn(.noForwarding, cid: cid)
+    }
+
+    /// Opens the share sheet; the picture goes to a temp JPEG so the round system-share button has
+    /// a file to hand over (nil while the photo is still loading: the chats grid still works).
+    private func openForward() {
+        var file: URL?
+        if !savingLocked, let img = currentImage, let jpg = img.jpegData(compressionQuality: 0.95) {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("Fariin-\(UUID().uuidString.prefix(8)).jpg")
+            if (try? jpg.write(to: url, options: .atomic)) != nil { file = url }
+        }
+        sharingToChats = ForwardShare(message: currentMessage, file: file)
     }
 
     /// The album a page belongs to: album pages carry synthetic "<parentId>-<index>" ids, parsed the
@@ -1448,4 +1480,12 @@ struct ViewOncePhotoPage: View {
             ViewedOnce.burnImage(cid: cid, messageId: m.id)
         }
     }
+}
+
+/// What the photo viewer's Forward sheet carries: the page's message and, when the picture is on
+/// this phone, a temp JPEG for the system share button.
+private struct ForwardShare: Identifiable {
+    let id = UUID()
+    let message: Message
+    let file: URL?
 }
