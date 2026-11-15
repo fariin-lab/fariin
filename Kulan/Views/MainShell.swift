@@ -3691,6 +3691,20 @@ struct ChatsView: View {
     // so we can resolve name/photo, then routes straight to it.
     private func openPendingChat() {
         guard let cid = router.pendingChatId else { return }
+        // ⛔ FORWARD / QUOTE ONE-CHAT TAP (owner 2026-11-15): the chat goes on the stack NOW, with no
+        // animation, under the picker sheet that is still up, and the sheet is told to slide down a
+        // turn later, so it reveals the chat already open. No cover wait: the only cover is that
+        // sheet, and it is the one leaving. This stack is not inside the sheet, so the push lands.
+        if router.pendingChatImmediate {
+            router.pendingChatImmediate = false
+            let thenDismiss = router.afterImmediatePush
+            router.afterImmediatePush = nil
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { openPendingChatTarget(cid) }
+            DispatchQueue.main.async { thenDismiss?() }
+            return
+        }
         // CLOSE WHATEVER IS COVERING THIS STACK FIRST (audit). The chat is pushed onto the path
         // underneath, so with the Archive sheet, a story cover, the compose sheet or a profile sheet
         // up, a notification tap looked like it did nothing — and the intent is consumed below, so

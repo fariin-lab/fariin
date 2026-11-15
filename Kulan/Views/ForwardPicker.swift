@@ -323,8 +323,14 @@ struct ForwardPicker: View {
             return
         }
         if let onPick, let c = repo.conversations.first(where: { $0.id == id }) {
-            dismiss()
-            onPick(c)
+            // Quote into the chat on screen: nothing to open, the sheet just slides away.
+            if AppRouter.shared.activeChatId == c.id {
+                dismiss()
+                onPick(c)
+            } else {
+                // Another chat: startQuote sets pendingChatId; it is opened under this sheet first.
+                openUnderSheet { onPick(c) }
+            }
             return
         }
         // Not selecting: this one chat opens with the messages staged over its composer; nothing
@@ -412,16 +418,36 @@ struct ForwardPicker: View {
             dismiss()
             NotificationCenter.default.post(name: .forwardStaged, object: nil)
         } else {
-            // ⛔ THE SAME SEQUENCE AS QUOTE'S PICK (owner 2026-11-15: "use exactly the animation you
-            // use when I Quote and click a chat"): the sheet slides away as usual, then MainShell
-            // (which waits for it to be gone, `clearCovers`) PUSHES the chat on top of the one this
-            // was opened from, so it comes in from the right and Back returns to the source chat.
-            // See ThreadView.startQuote: pendingChatPush + pendingChatId, nothing else.
-            dismiss()
-            router.pendingChatName = c.displayName(me)
-            router.pendingChatPhoto = c.displayPhoto(me)
-            router.pendingChatPush = true
-            router.pendingChatId = id
+            // The same sequence as Quote's pick (`openUnderSheet`): the chat is pushed on top of the
+            // one this was opened from, so Back returns to the source chat.
+            openUnderSheet {
+                router.pendingChatName = c.displayName(me)
+                router.pendingChatPhoto = c.displayPhoto(me)
+                router.pendingChatPush = true
+                router.pendingChatId = id
+            }
+        }
+    }
+
+    /// ⛔ THE CHOSEN CHAT IS OPEN BEFORE THIS SHEET LEAVES (owner 2026-11-15, the reference app's
+    /// order: it puts the target chat under the picker, then takes the picker away). `request`
+    /// sets `pendingChatId` (+ push); MainShell sees `pendingChatImmediate`, pushes the chat
+    /// without animation right under this sheet, and a turn later runs `afterImmediatePush`, our
+    /// normal animated dismiss, so the sheet slides down over a chat already drawn with its
+    /// staged card. Before: the sheet went first and MainShell waited for it (`clearCovers`),
+    /// which was a visible stop on the source chat. If nothing takes the intent (no chat-list
+    /// stack mounted), the sheet still closes after half a second instead of staying up.
+    private func openUnderSheet(_ request: () -> Void) {
+        let router = AppRouter.shared
+        let close = dismiss
+        router.afterImmediatePush = { close() }
+        router.pendingChatImmediate = true
+        request()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            guard router.pendingChatImmediate || router.afterImmediatePush != nil else { return }
+            router.pendingChatImmediate = false
+            router.afterImmediatePush = nil
+            close()
         }
     }
 

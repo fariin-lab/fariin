@@ -580,6 +580,13 @@ extension Notification.Name {
     /// instead of replacing the stack. Set by a tap made inside a chat (a profile card's Send
     /// Message); a notification tap leaves it false. Cleared with the intent.
     var pendingChatPush = false
+    /// The pending chat is pushed AT ONCE, without animation, under the sheet that asked for it, and
+    /// only then does that sheet slide down (owner 2026-11-15, the reference app's order: the chosen
+    /// chat is already open behind the Forward / Quote sheet as it leaves). Skips every cover wait
+    /// in `MainShell.openPendingChat`. Set only by `ForwardPicker`'s one-chat tap; cleared with the
+    /// intent. `afterImmediatePush` is that sheet's dismiss, run one turn after the push.
+    var pendingChatImmediate = false
+    @ObservationIgnored var afterImmediatePush: (() -> Void)?
     /// The chat takes the place of the page on top (a public group's page that learned I am a
     /// member), in one update, so Back still returns to where that page came from (audit N3).
     var pendingChatReplaceTop = false

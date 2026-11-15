@@ -2971,7 +2971,9 @@ struct ThreadView: View {
         // transition running anywhere in the window, checked every 50 ms, at most 2 s.
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 150_000_000)
-            for _ in 0..<40 where Self.navigationIsMoving() {
+            // The Quote sheet now slides down AFTER this chat is pushed under it (owner 2026-11-15),
+            // so its slide counts as movement too.
+            for _ in 0..<40 where Self.navigationIsMoving() || Self.sheetIsMoving() {
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
             inputFocused = true
@@ -7011,6 +7013,18 @@ struct ThreadView: View {
     /// hosting controller; its `transitionCoordinator` only looks at itself and its parents, never at
     /// the navigation controller inside it, so it was always nil, the wait ended at once and the
     /// keyboard rose 0.1s into the pop. This walks down to the navigation controllers themselves.
+    /// A sheet over the window is still coming up or going down (the Quote picker leaving after it
+    /// opened this chat under itself). Only the quote's keyboard wait asks this.
+    private static func sheetIsMoving() -> Bool {
+        var vc = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first?.presentedViewController
+        while let p = vc {
+            if p.isBeingDismissed || p.isBeingPresented { return true }
+            vc = p.presentedViewController
+        }
+        return false
+    }
+
     private static func navigationIsMoving() -> Bool {
         func moving(_ vc: UIViewController?) -> Bool {
             guard let vc else { return false }
