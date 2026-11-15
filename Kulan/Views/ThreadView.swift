@@ -6875,6 +6875,9 @@ struct ThreadView: View {
     /// caption is sealed in the same `text` field, so any of my delivered messages WITH a body is
     /// editable inside the window; the server holds the same window (firestore.rules
     /// `editAllowedNow`, plus a small clock margin) and the same mute.
+    /// A message whose words are a CAPTION: it stands without them, so an edit may add or remove them.
+    static func captionOptional(_ m: Message) -> Bool { m.isImage || m.isVideo || m.isAlbum || m.isFile }
+
     private func canEdit(_ m: Message) -> Bool {
         // ⛔ NEVER A FORWARDED MESSAGE — owner, 2026-09-29, Edit offered on a forwarded Fariin post:
         // "never edit a forwarded message". Its words are somebody else's; the copy is mine to
@@ -6885,7 +6888,7 @@ struct ThreadView: View {
             // A photo, video, album or file with NO caption is editable too (owner 2026-11-15: a
             // channel video sent without words had no Edit, so adding text meant uploading again).
             // Edit then adds the caption. Other bodiless messages (stickers, GIFs) stay out.
-            && (!m.text.isEmpty || m.isImage || m.isVideo || m.isAlbum || m.isFile)
+            && (!m.text.isEmpty || Self.captionOptional(m))
             // ⛔ A CHANNEL POST HAS NO WINDOW (owner 2026-11-05): the owner and admins who post may
             // correct a post at any age, as in the reference app. Only admins post, so only they get
             // here. The rules' `editAllowedNow` drops the window for channels too.
@@ -11440,14 +11443,17 @@ struct ThreadView: View {
         // meanwhile. Too late reads as the same refusal the server would give.
         // The typed words are not thrown away: they stay in the composer as an ordinary draft, so
         // they can still go out as a new message.
-        if !newText.isEmpty && changed,
+        // A photo/video/album/file may be saved with NO words: that removes its caption (owner
+        // 2026-11-15). Any other message still treats empty as "cancel the edit".
+        let saves = (!newText.isEmpty || Self.captionOptional(e)) && changed
+        if saves,
            !canEdit(repo.items.first(where: { $0.id == e.id }) ?? e) {
             sendError = "Couldn't save your edit. The message still has its original text for both of you."
             withAnimation(.easeInOut(duration: 0.2)) { editingMessage = nil }
             Drafts.shared.set(cid, newText)
             setInputSilently(newText)   // no phantom typing
             return
-        } else if !newText.isEmpty && changed {
+        } else if saves {
             // 2026-09-24 audit: a refused edit (message deleted meanwhile, or the server said no) was
             // dropped by `try?` and edit mode closed as if it had saved. Say so, the way Delete for
             // Everyone does. The original text needs no restoring by hand: the edit is only a pending
@@ -11458,7 +11464,8 @@ struct ThreadView: View {
             // answers (offline, on reconnect), so the footer's sending clock shows for exactly that long.
             editPendingIds.insert(mid)
             Task {
-                do { try await ChatService.editMessage(cid: cid, messageId: mid, newText: newText, group: members, bold: newBold) }
+                do { try await ChatService.editMessage(cid: cid, messageId: mid, newText: newText, group: members, bold: newBold,
+                                                       allowEmpty: Self.captionOptional(e)) }
                 catch {
                     await MainActor.run {
                         sendError = "Couldn't save your edit. The message still has its original text for both of you."
@@ -11680,7 +11687,10 @@ struct ThreadView: View {
         s.canFormat = conversation?.isChannel != true || conversation?.users.contains(me) == true
         s.banners = composerBanners
         // A quote, or a staged forward, may go with no words.
-        s.sendsWithoutText = (quoting != nil || stagedForward?.cid == cid) && editingMessage == nil
+        // Editing a photo/video/album/file: clearing the words is a real edit (owner 2026-11-15,
+        // "remove the caption"), so Save stays on screen with the field empty.
+        s.sendsWithoutText = ((quoting != nil || stagedForward?.cid == cid) && editingMessage == nil)
+            || (editingMessage.map(Self.captionOptional) ?? false)
         // The bar is shown the REVEALED hold, not the raw touch-down — see `holdRevealed`.
         s.holdStarted = holdStarted && holdRevealed
         s.recordLocked = recordLocked

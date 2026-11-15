@@ -4705,13 +4705,16 @@ enum ChatService {
     /// Edit a text message in place: re-encrypt the new text and flag it edited.
     /// Server still never sees plaintext (same E2EE path as sendText).
     static func editMessage(cid: String, messageId: String, newText: String, group: [String]? = nil,
-                            bold: [NSRange] = []) async throws {
+                            bold: [NSRange] = [], allowEmpty: Bool = false) async throws {
         let t = newText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
+        // allowEmpty: a photo/video/album/file losing its caption (owner 2026-11-15). The empty
+        // text is stored as "" exactly as a caption-less send stores it; nothing to seal.
+        guard !t.isEmpty || allowEmpty else { return }
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
         // Re-seal for the group (author = me, since only the author may edit) or the 1:1 pair.
-        let cipher = members != nil
+        let cipher = t.isEmpty ? ""
+            : members != nil
             ? try await Crypto.shared.sealForGroup(t, members: members!, cid: cid)
             : try await Crypto.shared.encryptForConversation(cid, t)
         let convRef = db.collection("conversations").document(cid)
@@ -4746,6 +4749,10 @@ enum ChatService {
             update["fmt"] = FieldValue.delete()
         }
         try await msgRef.updateData(update)
+        // A photo/video/album/file's chat-list line is its label ("📷 Photo", "🎥 Video · 0:34"),
+        // never its caption, so a caption edit leaves the list alone (an empty caption would have
+        // blanked the row).
+        if allowEmpty { return }
         // If this WAS the newest message, the chat list still shows the pre-edit text on both
         // phones until something else arrives (audit) — re-point the summary at the new wording.
         // 2026-09-24 audit: guarded, so a message that arrives mid-edit keeps its own summary.
