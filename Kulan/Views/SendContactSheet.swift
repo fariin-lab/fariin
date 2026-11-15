@@ -331,11 +331,12 @@ struct SendContactSheet: View {
         VStack(spacing: 4) {
             ZStack {
                 Circle().fill(AvatarPalette.placeholderFill)
-                Image("ic_stories")
+                // Owner 2026-11-15: the same mark as the channel page's add-story button.
+                Image("ic_new_story")
                     .renderingMode(.template)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: Self.face * 0.42, height: Self.face * 0.42)
+                    .frame(width: Self.face * 0.4, height: Self.face * 0.4)
                     .foregroundStyle(.white)
             }
             .frame(width: Self.face, height: Self.face)
