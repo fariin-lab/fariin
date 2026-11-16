@@ -38,7 +38,7 @@ enum WireBody {
         if let e = m.expiresAt { w["expiresAt"] = ms(e) }
 
         // Content
-        if let fmt = TextFormat.json(m.boldRanges) { w["fmt"] = fmt }
+        if let fmt = TextFormat.json(m.boldRanges, links: m.textLinks) { w["fmt"] = fmt }
         if !m.mentions.isEmpty { w["mentions"] = m.mentions }
         if let lp = m.linkPreview {
             var d: [String: Any] = ["url": lp.url, "title": lp.title, "desc": lp.desc]
@@ -153,6 +153,8 @@ enum WireBody {
         // Content
         if let fmt = str("fmt"), !fmt.isEmpty {
             m.boldSpans = TextFormat.spans(TextFormat.parse(fmt, length: (m.text as NSString).length))
+            let links = TextFormat.parseLinks(fmt, length: (m.text as NSString).length)
+            m.linkSpans = links.isEmpty ? nil : links
         }
         m.mentions = strings("mentions") ?? []
         if let lp = w["linkPreview"] as? [String: Any], let url = lp["url"] as? String, !url.isEmpty {

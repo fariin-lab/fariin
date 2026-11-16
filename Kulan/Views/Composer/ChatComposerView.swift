@@ -500,7 +500,7 @@ final class ChatComposerView: UIView {
             return true
         }
         // Pasted bold stays bold (owner 2026-11-11).
-        textView.onPasteBold = { [weak self] text, bold in self?.pasteBold(text, bold) ?? false }
+        textView.onPasteBold = { [weak self] text, bold, links in self?.pasteBold(text, bold, links) ?? false }
         // ⛔ DIMMER THAN THE MIC, AND ONLY THIS ONE (owner 2026-08-22: "GIF icon make it low
         // brightness but don't touch the voice recording icon"). The mic is the button people
         // reach for without looking; the stickers are a browse.
@@ -920,12 +920,13 @@ final class ChatComposerView: UIView {
             // Setting `text` drops every attribute: bring the bold spans back (an edit's own, or
             // the ones the rewrite did not touch).
             let oldText = textView.text ?? ""
-            let oldBold = currentBold()
+            let oldBold = currentBold(), oldLinks = currentLinks()
             resetTypingAttributes()
             textView.text = s.text
-            let bold = ComposerFormat.takePrefill(for: s.text)
-                ?? ComposerFormat.carry(oldBold, from: oldText, to: s.text)
-            applyBold(s.canFormat ? bold : [])
+            let kept = ComposerFormat.takePrefill(for: s.text)
+                ?? (bold: ComposerFormat.carry(oldBold, from: oldText, to: s.text),
+                    links: ComposerFormat.carry(oldLinks, from: oldText, to: s.text))
+            applyBold(s.canFormat ? kept.bold : [], links: s.canFormat ? kept.links : [])
             // 2026-09-24 decision D-composer-5: a mention inserted mid-text keeps the caret after it.
             if let c = s.caret, c <= (s.text as NSString).length {
                 textView.selectedRange = NSRange(location: c, length: 0)
@@ -1929,6 +1930,16 @@ extension ChatComposerView: UITextViewDelegate {
     // A turn later for the same reason as the focus reports: `syncText` moves the caret from inside
     // a SwiftUI update, and a state write there is the "modifying state during view update" warning.
     func textViewDidChangeSelection(_ tv: UITextView) {
+        // Typing right after a link does not grow it (UIKit hands the caret the attributes of the
+        // character before it). Inside a link it still does, so the words can be corrected.
+        if tv.selectedRange.length == 0, tv.typingAttributes[.composerLink] != nil {
+            let at = tv.selectedRange.location
+            let storage = tv.textStorage
+            let inside = at < storage.length && at > 0
+                && storage.attribute(.composerLink, at: at, effectiveRange: nil) as? String
+                    == storage.attribute(.composerLink, at: at - 1, effectiveRange: nil) as? String
+            if !inside { resetTypingAttributes() }
+        }
         let at = tv.selectedRange.location
         DispatchQueue.main.async { [weak self] in self?.actions.caretChanged(at) }
     }
@@ -1937,7 +1948,7 @@ extension ChatComposerView: UITextViewDelegate {
 
     /// Pasted rich text with bold: the words go in plain with our own bold marks on the bold parts.
     /// False = paste the ordinary way (bold not offered here, or it would pass the length cap).
-    private func pasteBold(_ text: String, _ bold: [NSRange]) -> Bool {
+    private func pasteBold(_ text: String, _ bold: [NSRange], _ links: [TextLink] = []) -> Bool {
         guard formatAllowed else { return false }
         let range = textView.selectedRange
         let ns = (textView.text ?? "") as NSString
@@ -1946,9 +1957,13 @@ extension ChatComposerView: UITextViewDelegate {
         let piece = NSMutableAttributedString(string: text, attributes: textView.typingAttributes)
         piece.addAttribute(.font, value: baseFont, range: NSRange(location: 0, length: piece.length))
         piece.removeAttribute(.composerBold, range: NSRange(location: 0, length: piece.length))
+        piece.removeAttribute(.composerLink, range: NSRange(location: 0, length: piece.length))
         for r in TextFormat.normalized(bold, length: piece.length) {
             piece.addAttribute(.composerBold, value: true, range: r)
             piece.addAttribute(.font, value: boldFont, range: r)
+        }
+        for k in TextFormat.normalizedLinks(links, length: piece.length) {
+            piece.addAttributes([.composerLink: k.url, .foregroundColor: linkColor], range: k.range)
         }
         let storage = textView.textStorage
         storage.beginEditing()
@@ -1967,7 +1982,11 @@ extension ChatComposerView: UITextViewDelegate {
         let bold = UIAction(title: "Bold", image: UIImage(systemName: "bold")) { [weak self] _ in
             self?.toggleBold(range)
         }
-        let format = UIMenu(title: "Format", image: UIImage(systemName: "textformat"), children: [bold])
+        // Link (owner 2026-11-16, the reference app's Format > Link): the chosen words open an address.
+        let link = UIAction(title: "Link", image: UIImage(systemName: "link")) { [weak self] _ in
+            self?.askLink(range)
+        }
+        let format = UIMenu(title: "Format", image: UIImage(systemName: "textformat"), children: [bold, link])
         // On the menu's first page, where Look Up was (owner 2026-11-07: it only showed after the ">"
         // arrow): in front of Look Up, else after Cut/Copy/Paste, else first.
         var items = suggestedActions
@@ -2002,6 +2021,99 @@ extension ChatComposerView: UITextViewDelegate {
         textViewDidChange(textView)   // height and the stored spans
     }
 
+    // MARK: Link (owner 2026-11-16)
+
+    /// The address box: words chosen, an address typed, Done. Over words that are already a link
+    /// it shows that address, and offers to take the link off.
+    private func askLink(_ range: NSRange) {
+        let storage = textView.textStorage
+        guard range.length > 0, NSMaxRange(range) <= storage.length,
+              let top = WebLink.topViewController() else { return }
+        var current: String?
+        storage.enumerateAttribute(.composerLink, in: range) { v, _, stop in
+            if let u = v as? String { current = u; stop.pointee = true }
+        }
+        let words = (storage.string as NSString).substring(with: range)
+        let alert = UIAlertController(title: current == nil ? "Add Link" : "Edit Link",
+                                      message: "\u{201C}\(words.count > 40 ? String(words.prefix(39)) + "…" : words)\u{201D}",
+                                      preferredStyle: .alert)
+        var done: UIAlertAction?
+        alert.addTextField { f in
+            f.placeholder = "https://"
+            f.text = current ?? (TextLink.cleanURL(words) != nil && words.contains(".") ? words : nil)
+            f.keyboardType = .URL
+            f.autocapitalizationType = .none
+            f.autocorrectionType = .no
+            f.spellCheckingType = .no
+            f.clearButtonMode = .whileEditing
+            f.returnKeyType = .done
+            f.addAction(UIAction { [weak f] _ in
+                done?.isEnabled = TextLink.cleanURL(f?.text ?? "") != nil
+            }, for: .editingChanged)
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+            self?.backToField(range)
+        })
+        if current != nil {
+            alert.addAction(UIAlertAction(title: "Remove Link", style: .destructive) { [weak self] _ in
+                self?.setLink(nil, on: range)
+            })
+        }
+        let ok = UIAlertAction(title: "Done", style: .default) { [weak self, weak alert] _ in
+            guard let url = TextLink.cleanURL(alert?.textFields?.first?.text ?? "") else { return }
+            self?.setLink(url, on: range)
+        }
+        ok.isEnabled = TextLink.cleanURL(alert.textFields?.first?.text ?? "") != nil
+        done = ok
+        alert.addAction(ok)
+        alert.preferredAction = ok
+        top.present(alert, animated: true)
+    }
+
+    /// Puts the link on the words (or takes it off), the field keeps the selection and the keyboard.
+    private func setLink(_ url: String?, on range: NSRange) {
+        let storage = textView.textStorage
+        guard NSMaxRange(range) <= storage.length else { return }
+        storage.beginEditing()
+        storage.removeAttribute(.composerLink, range: range)
+        storage.removeAttribute(.foregroundColor, range: range)
+        storage.addAttribute(.foregroundColor, value: textView.textColor ?? UIColor.label, range: range)
+        // One link per word: a new one over part of an old one cuts the old one there.
+        if let url {
+            storage.addAttributes([.composerLink: url, .foregroundColor: linkColor], range: range)
+        }
+        storage.endEditing()
+        resetTypingAttributes()
+        textViewDidChange(textView)   // the stored spans
+        backToField(range)
+    }
+
+    private func backToField(_ range: NSRange) {
+        if !textView.isFirstResponder { textView.becomeFirstResponder() }
+        if NSMaxRange(range) <= textView.textStorage.length {
+            textView.selectedRange = NSRange(location: NSMaxRange(range), length: 0)
+        }
+        resetTypingAttributes()
+    }
+
+    /// Linked words in the field: the app's link blue.
+    private var linkColor: UIColor { .systemBlue }
+
+    /// The links in the field now.
+    fileprivate func currentLinks() -> [TextLink] {
+        let storage = textView.textStorage
+        var out: [TextLink] = []
+        storage.enumerateAttribute(.composerLink, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
+            guard let u = v as? String else { return }
+            if let last = out.last, last.url == u, NSMaxRange(last.range) == r.location {
+                out[out.count - 1].length += r.length
+            } else {
+                out.append(TextLink(location: r.location, length: r.length, url: u))
+            }
+        }
+        return TextFormat.normalizedLinks(out, length: storage.length)
+    }
+
     /// Always the REGULAR weight at the field's size. `textView.font` reads the first character's
     /// font, so with bold words at the start it came back semibold and "removing" bold wrote bold
     /// again (owner 2026-11-07, twice).
@@ -2021,6 +2133,10 @@ extension ChatComposerView: UITextViewDelegate {
         var ta = textView.typingAttributes
         ta[.font] = baseFont
         ta[.composerBold] = nil
+        if ta[.composerLink] != nil {
+            ta[.composerLink] = nil
+            ta[.foregroundColor] = textView.textColor ?? UIColor.label
+        }
         textView.typingAttributes = ta
     }
 
@@ -2034,18 +2150,26 @@ extension ChatComposerView: UITextViewDelegate {
         return TextFormat.normalized(out, length: storage.length)
     }
 
-    /// Puts `ranges` in bold over freshly set text.
-    fileprivate func applyBold(_ ranges: [NSRange]) {
+    /// Puts `ranges` in bold, and `links` on their words, over freshly set text.
+    fileprivate func applyBold(_ ranges: [NSRange], links: [TextLink] = []) {
         let storage = textView.textStorage
         let rs = TextFormat.normalized(ranges, length: storage.length)
+        let ls = TextFormat.normalizedLinks(links, length: storage.length)
         if storage.length > 0 {
             let whole = NSRange(location: 0, length: storage.length)
             storage.beginEditing()
             storage.removeAttribute(.composerBold, range: whole)
             storage.addAttribute(.font, value: baseFont, range: whole)
+            if storageHasLink(storage) {
+                storage.removeAttribute(.composerLink, range: whole)
+                storage.addAttribute(.foregroundColor, value: textView.textColor ?? UIColor.label, range: whole)
+            }
             for r in rs {
                 storage.addAttribute(.composerBold, value: true, range: r)
                 storage.addAttribute(.font, value: boldFont, range: r)
+            }
+            for k in ls {
+                storage.addAttributes([.composerLink: k.url, .foregroundColor: linkColor], range: k.range)
             }
             storage.endEditing()
         }
@@ -2053,14 +2177,25 @@ extension ChatComposerView: UITextViewDelegate {
         noteFormat()
     }
 
+    private func storageHasLink(_ storage: NSTextStorage) -> Bool {
+        var found = false
+        storage.enumerateAttribute(.composerLink, in: NSRange(location: 0, length: storage.length)) { v, _, stop in
+            if v != nil { found = true; stop.pointee = true }
+        }
+        return found
+    }
+
     private func noteFormat() {
-        ComposerFormat.note(text: textView.text ?? "", bold: formatAllowed ? currentBold() : [])
+        ComposerFormat.note(text: textView.text ?? "", bold: formatAllowed ? currentBold() : [],
+                            links: formatAllowed ? currentLinks() : [])
     }
 }
 
 private extension NSAttributedString.Key {
     /// Marks bold the person chose in the composer (the font alone cannot tell it from a mention).
     static let composerBold = NSAttributedString.Key("kulan.composerBold")
+    /// The address of words the person linked (Format > Link, owner 2026-11-16).
+    static let composerLink = NSAttributedString.Key("kulan.composerLink")
 }
 
 extension ChatComposerView: UIGestureRecognizerDelegate {
@@ -2197,11 +2332,11 @@ final class ComposerTextView: UITextView {
     }
 
     /// Rich text with bold on the clipboard (owner 2026-11-11): the composer keeps the bold.
-    var onPasteBold: ((String, [NSRange]) -> Bool)?
+    var onPasteBold: ((String, [NSRange], [TextLink]) -> Bool)?
 
     override func paste(_ sender: Any?) {
         if let imgs = pastedImages, onPasteImages?(imgs) == true { return }
-        if let rich = TextFormat.pastedBold(), onPasteBold?(rich.text, rich.bold) == true { return }
+        if let rich = TextFormat.pastedBold(), onPasteBold?(rich.text, rich.bold, rich.links) == true { return }
         super.paste(sender)
     }
 

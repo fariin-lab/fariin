@@ -562,6 +562,10 @@ struct Message: Identifiable, Equatable, Codable {
     /// 2026-11-07, every chat 2026-11-11). Nil = plain.
     var boldSpans: [[Int]]? = nil
     var boldRanges: [NSRange] { TextFormat.ranges(boldSpans) }
+    /// Words the author turned into a link (Format > Link, owner 2026-11-16): `fmt` entries
+    /// `[location, length, "l", url]`. Nil = none.
+    var linkSpans: [TextLink]? = nil
+    var textLinks: [TextLink] { linkSpans ?? [] }
     var pollClosed: Bool = false            // 2026-10-19: the poll's creator tapped Stop Poll
     /// THE MESSAGE EXISTS, THE PICTURE DOES NOT YET.
     ///
@@ -716,6 +720,7 @@ struct Message: Identifiable, Equatable, Codable {
         m.bubbleStyle = nil
         m.bubbleDecor = false
         m.boldSpans = nil
+        m.linkSpans = nil
         m.localImageData = nil; m.localAudioData = nil; m.localFile = false; m.localMediaURL = nil
         return m
     }
@@ -952,7 +957,7 @@ struct Message: Identifiable, Equatable, Codable {
         case clientId, replyTo, storyMention, reactions, mentions, viewOnce, album
         case createdAt, width, blurhash, thumb, height
         case callerUid, callOutcome, callVideo, callDuration, callJoinedUids, callRungUids
-        case quoteId, bubbleStyle, bubbleDecor, boldSpans
+        case quoteId, bubbleStyle, bubbleDecor, boldSpans, linkSpans
         case origin   // owner 2026-11-15: the media cache key by file (`MediaOrigin`)
         case originSize   // bug 4 2026-11-15: that file's byte count, the reuse check
         case countsStore   // a channel post's views, reactions and quotes (owner 2026-11-06)
@@ -1085,6 +1090,8 @@ struct Message: Identifiable, Equatable, Codable {
            !cid.contains("_") || (raw.hasPrefix("enc1:") && rawText.hasPrefix("enc1:")) {
             let clear = crypto.decrypt(raw, cid: cid, authorId: data["authorId"] as? String ?? "")
             self.boldSpans = TextFormat.spans(TextFormat.parse(clear, length: (decrypted as NSString).length))
+            let links = TextFormat.parseLinks(clear, length: (decrypted as NSString).length)
+            self.linkSpans = links.isEmpty ? nil : links
         }
         self.pollClosed = data["pollClosed"] as? Bool ?? false
         self.uploading = data["uploading"] as? Bool ?? false
@@ -2827,6 +2834,32 @@ extension Message {
     }
 }
 
+/// Words that open an address (Format > Link, owner 2026-11-16). UTF-16 range of the text.
+struct TextLink: Codable, Equatable, Hashable {
+    var location: Int
+    var length: Int
+    var url: String
+    var range: NSRange { NSRange(location: location, length: length) }
+
+    /// The address as it is stored and opened, or nil when it is not one we open. A bare
+    /// "fariin.com" gets https; only web, mail, phone and our own links (never javascript: or file:).
+    static func cleanURL(_ raw: String) -> String? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, s.count <= 2048, s.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+        if !s.contains(":") || s.lowercased().hasPrefix("www.") { s = "https://" + s }
+        guard let u = URL(string: s), let scheme = u.scheme?.lowercased() else { return nil }
+        switch scheme {
+        case "http", "https":
+            guard let host = u.host, host.contains(".") || host == "localhost" else { return nil }
+            return s
+        case "mailto", "tel", "fariin", "kulan":
+            return s
+        default:
+            return nil
+        }
+    }
+}
+
 /// One picture a chat-list reaction preview shows (see `Conversation.lastReactionToImages`).
 struct ReactionThumb: Hashable {
     let url: String
@@ -2836,6 +2869,10 @@ struct ReactionThumb: Hashable {
 /// Bold text (channel posts owner 2026-11-07, groups and 1:1 chats 2026-11-11). On the message, `fmt` is a JSON string
 /// `[[location, length, "b"], ...]` in UTF-16 units of the sent text, sealed like `text` when the
 /// chat seals. A string because Firestore cannot store a list inside a list.
+///
+/// LINKS (owner 2026-11-16, Format > Link like the reference app): an entry
+/// `[location, length, "l", "https://..."]` in the same array. Builds before it, and Android until
+/// it learns them, skip any kind but "b", so those readers see plain words.
 enum TextFormat {
     /// Sorted, clamped to `length`, overlaps and neighbours merged, empty spans dropped.
     static func normalized(_ rs: [NSRange], length: Int) -> [NSRange] {
@@ -2852,12 +2889,40 @@ enum TextFormat {
         return out
     }
 
-    /// The wire form, or nil when nothing is bold.
-    static func json(_ rs: [NSRange]) -> String? {
-        guard !rs.isEmpty else { return nil }
-        let arr: [[Any]] = rs.map { [$0.location, $0.length, "b"] }
+    /// The wire form, or nil when nothing is bold and nothing is linked.
+    static func json(_ rs: [NSRange], links: [TextLink] = []) -> String? {
+        guard !rs.isEmpty || !links.isEmpty else { return nil }
+        var arr: [[Any]] = rs.map { [$0.location, $0.length, "b"] }
+        arr += links.map { [$0.location, $0.length, "l", $0.url] }
         guard let d = try? JSONSerialization.data(withJSONObject: arr) else { return nil }
         return String(data: d, encoding: .utf8)
+    }
+
+    /// The links in the wire form; a bad address or range is dropped.
+    static func parseLinks(_ s: String, length: Int) -> [TextLink] {
+        guard s.contains("\"l\""), s.utf8.count <= 40_000, let d = s.data(using: .utf8),
+              let arr = (try? JSONSerialization.jsonObject(with: d)) as? [Any] else { return [] }
+        var out: [TextLink] = []
+        for case let e as [Any] in arr.prefix(1000) where e.count >= 4 {
+            guard e[2] as? String == "l", let l = (e[0] as? NSNumber)?.intValue,
+                  let n = (e[1] as? NSNumber)?.intValue, let raw = e[3] as? String,
+                  let url = TextLink.cleanURL(raw) else { continue }
+            out.append(TextLink(location: l, length: n, url: url))
+        }
+        return normalizedLinks(out, length: length)
+    }
+
+    /// Sorted, clamped to `length`, empty ones dropped; where two overlap the earlier one wins.
+    static func normalizedLinks(_ ls: [TextLink], length: Int) -> [TextLink] {
+        var out: [TextLink] = []
+        for k in ls.sorted(by: { $0.location < $1.location }) {
+            guard k.location >= 0, k.length > 0, k.location < length else { continue }
+            var c = k
+            c.length = min(k.length, length - k.location)
+            if let last = out.last, c.location < NSMaxRange(last.range) { continue }
+            out.append(c)
+        }
+        return out
     }
 
     /// Reads the wire form; anything malformed or out of range is dropped.
@@ -2885,11 +2950,13 @@ enum TextFormat {
 
     /// Copy: the plain words, plus rich text with the bold when there is some, so a paste here or
     /// in another app keeps it.
-    static func copy(_ text: String, bold: [NSRange]) {
+    static func copy(_ text: String, bold: [NSRange], links: [TextLink] = []) {
         let rs = normalized(bold, length: (text as NSString).length)
-        let rtf: Data? = rs.isEmpty ? nil : {
+        let ls = normalizedLinks(links, length: (text as NSString).length)
+        let rtf: Data? = rs.isEmpty && ls.isEmpty ? nil : {
             let a = NSMutableAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 17)])
             for r in rs { a.addAttribute(.font, value: UIFont.boldSystemFont(ofSize: 17), range: r) }
+            for k in ls { if let u = URL(string: k.url) { a.addAttribute(.link, value: u, range: k.range) } }
             return try? a.data(from: NSRange(location: 0, length: a.length),
                                documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
         }()
@@ -2897,9 +2964,9 @@ enum TextFormat {
         UIPasteboard.general.items = [["public.utf8-plain-text": text, "public.rtf": rtf]]
     }
 
-    /// The rich text on the pasteboard, if any of it is bold: its plain words and bold spans.
-    /// Nil sends the paste down the ordinary plain-text way.
-    static func pastedBold() -> (text: String, bold: [NSRange])? {
+    /// The rich text on the pasteboard, if any of it is bold or linked: its plain words, bold spans
+    /// and links. Nil sends the paste down the ordinary plain-text way.
+    static func pastedBold() -> (text: String, bold: [NSRange], links: [TextLink])? {
         let pb = UIPasteboard.general
         let kinds: [(String, NSAttributedString.DocumentType)] = [
             ("com.apple.flat-rtfd", .rtfd), ("public.rtf", .rtf), ("public.html", .html)]
@@ -2917,11 +2984,22 @@ enum TextFormat {
                     rs.append(r)
                 }
             }
+            // Linked words (copied here, or from a web page), but not a bare address: the bubble
+            // finds those itself.
+            var ls: [TextLink] = []
+            a.enumerateAttribute(.link, in: NSRange(location: 0, length: a.length)) { v, r, _ in
+                let raw = (v as? URL)?.absoluteString ?? (v as? String)
+                guard let raw, let url = TextLink.cleanURL(raw) else { return }
+                let words = (a.string as NSString).substring(with: r)
+                guard TextLink.cleanURL(words) != url else { return }
+                ls.append(TextLink(location: r.location, length: r.length, url: url))
+            }
             // HTML ends with a line break of its own; the bold must not reach past the words.
             var text = a.string
             while text.hasSuffix("\n") { text.removeLast() }
-            let out = normalized(rs, length: (text as NSString).length)
-            return out.isEmpty ? nil : (text, out)
+            let n = (text as NSString).length
+            let out = normalized(rs, length: n), links = normalizedLinks(ls, length: n)
+            return out.isEmpty && links.isEmpty ? nil : (text, out, links)
         }
         return nil
     }

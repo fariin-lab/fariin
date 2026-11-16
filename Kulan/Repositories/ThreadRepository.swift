@@ -392,7 +392,7 @@ final class ThreadRepository {
     /// snapshot landing in the gap cannot flash the old words back. Id -> the new words, their bold
     /// spans, when it was made, and whether the server has said yes (then it stays only until the
     /// stored copy carries the same words, or 30 s). See `showEditLocally`.
-    private var localEdits: [String: (text: String, bold: [[Int]]?, at: Date, confirmed: Bool)] = [:]
+    private var localEdits: [String: (text: String, bold: [[Int]]?, at: Date, confirmed: Bool, links: [TextLink])] = [:]
     // clientId -> my link card while its attach write is on the way (see showLocalCard).
     private var localCards: [String: Message.LinkPreviewData] = [:]
     private var droppedCards: Set<String> = []   // attach settled without a card: never shown again
@@ -1102,9 +1102,9 @@ final class ThreadRepository {
     /// Optimistic edit: the bubble takes the new words (or loses its caption) at once and reads as
     /// edited. Returns false when the message is not here (nothing to undo then).
     @discardableResult
-    func showEditLocally(_ id: String, text: String, bold: [NSRange]) -> Bool {
+    func showEditLocally(_ id: String, text: String, bold: [NSRange], links: [TextLink] = []) -> Bool {
         guard let m = byId[id], !m.deleted else { return false }
-        localEdits[id] = (text, TextFormat.spans(bold), Date(), false)
+        localEdits[id] = (text, TextFormat.spans(bold), Date(), false, links)
         rebuild()
         return true
     }
@@ -1114,7 +1114,7 @@ final class ThreadRepository {
     /// the overlay goes and the real message, never touched, is drawn again.
     func endLocalEdit(_ id: String, saved: Bool) {
         guard var e = localEdits[id] else { return }
-        if saved, let m = byId[id], !Self.storedCopyMatches(m, text: e.text, bold: e.bold) {
+        if saved, let m = byId[id], !Self.storedCopyMatches(m, text: e.text, bold: e.bold, links: e.links) {
             e.confirmed = true
             localEdits[id] = e
             return
@@ -1126,11 +1126,13 @@ final class ThreadRepository {
     /// so the same bold written in another order or split reads as equal). A bold-only edit has
     /// unchanged words, and comparing the words alone dropped the overlay at once and flashed the
     /// old bold until the server copy landed.
-    private static func storedCopyMatches(_ m: Message, text: String, bold: [[Int]]?) -> Bool {
+    private static func storedCopyMatches(_ m: Message, text: String, bold: [[Int]]?, links: [TextLink] = []) -> Bool {
         guard m.text == text else { return false }
         let length = (text as NSString).length
         return TextFormat.normalized(m.boldRanges, length: length)
             == TextFormat.normalized(TextFormat.ranges(bold), length: length)
+            && TextFormat.normalizedLinks(m.textLinks, length: length)
+            == TextFormat.normalizedLinks(links, length: length)
     }
 
     // Un-guarded from `#if DEBUG`: ThreadView's demo send calls this, and that path is live in
@@ -2395,13 +2397,14 @@ final class ThreadRepository {
             localEdits = localEdits.filter { id, e in
                 guard let m = byId[id], !m.deleted else { return false }
                 guard e.confirmed else { return true }
-                return !Self.storedCopyMatches(m, text: e.text, bold: e.bold) && Date().timeIntervalSince(e.at) < 30
+                return !Self.storedCopyMatches(m, text: e.text, bold: e.bold, links: e.links) && Date().timeIntervalSince(e.at) < 30
             }
             msgs = msgs.map { m in
                 guard let e = localEdits[m.id], !m.deleted else { return m }
                 var c = m
                 c.text = e.text
                 c.boldSpans = e.bold
+                c.linkSpans = e.links.isEmpty ? nil : e.links
                 c.edited = true
                 return c
             }

@@ -4042,7 +4042,7 @@ struct ThreadView: View {
                 onInfo: { infoTarget = MessageRef(id: $0.id) },
                 onEdit: { m in
                     withAnimation(.easeInOut(duration: 0.2)) { editingMessage = m; replyingTo = nil }
-                    ComposerFormat.setPrefill(m.text, bold: m.boldRanges)   // the post's bold comes with it
+                    ComposerFormat.setPrefill(m.text, bold: m.boldRanges, links: m.textLinks)   // the post's bold and links come with it
                     input = m.text
                     mentionMap = [:]   // a stale pick from before must not resurface (audit)
                     inputFocused = true
@@ -4398,6 +4398,7 @@ struct ThreadView: View {
                 if let r = m.replyTo, !r.isStatus, repo.isFromBeforeThisDevice(id: r.id) { linkTok += ":QO" }
                 // Bold spans: an edit may change only them.
                 if let b = m.boldSpans { linkTok += ":B\(b.hashValue)" }
+                if let l = m.linkSpans { linkTok += ":L\(l.hashValue)" }
                 // Live location card: running or ended, and the minutes-left text.
                 if let live = m.liveCard {
                     let running = LiveDocState.running(card: live.until, doc: liveDocs[m.authorId], now: liveNow)
@@ -4746,7 +4747,7 @@ struct ThreadView: View {
         if canEdit(m) {
             items.append(UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { _ in
                 withAnimation(.easeInOut(duration: 0.2)) { editingMessage = m; replyingTo = nil }
-                ComposerFormat.setPrefill(m.text, bold: m.boldRanges)   // the post's bold comes with it
+                ComposerFormat.setPrefill(m.text, bold: m.boldRanges, links: m.textLinks)   // the post's bold and links come with it
                 input = m.text
                 mentionMap = [:]   // a stale pick from before must not resurface (audit)
                 inputFocused = true
@@ -4768,7 +4769,7 @@ struct ThreadView: View {
         if savingAllowed {
             items.append(UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
                 guard savingAllowed else { return }   // switched on while the menu was open
-                TextFormat.copy(m.text, bold: m.boldRanges)   // bold goes too (owner 2026-11-11)
+                TextFormat.copy(m.text, bold: m.boldRanges, links: m.textLinks)   // bold goes too (owner 2026-11-11)
             })
         }
         // Same `canForward` as the other two paths. Today every row that reaches this menu already
@@ -4985,7 +4986,7 @@ struct ThreadView: View {
                     showJumpToast("That message is no longer available")
                     return
                 }
-                TextFormat.copy(live.text, bold: live.boldRanges)   // bold goes too (owner 2026-11-11)
+                TextFormat.copy(live.text, bold: live.boldRanges, links: live.textLinks)   // bold goes too (owner 2026-11-11)
             })
         }
         // ⛔ BUBBLE STYLE (owner 2026-11-07, the reference app's menu): on MY text messages only, it
@@ -5004,7 +5005,7 @@ struct ThreadView: View {
         if canEdit(m) {
             out.append(CMAction(title: "Edit", icon: "pencil", badge: "chatMenu.edit") {
                 withAnimation(.easeInOut(duration: 0.2)) { editingMessage = m; replyingTo = nil }
-                ComposerFormat.setPrefill(m.text, bold: m.boldRanges)   // the post's bold comes with it
+                ComposerFormat.setPrefill(m.text, bold: m.boldRanges, links: m.textLinks)   // the post's bold and links come with it
                 input = m.text
                 mentionMap = [:]   // a stale pick from before must not resurface (audit)
                 inputFocused = true
@@ -6861,7 +6862,7 @@ struct ThreadView: View {
             case .share:
                 multiSwipeShare(live)
             case .copy:   // the menu's Copy, plus a toast: a swipe has no menu closing to say it worked
-                TextFormat.copy(live.text, bold: live.boldRanges)
+                TextFormat.copy(live.text, bold: live.boldRanges, links: live.textLinks)
                 showJumpToast("Copied")
             case .save:
                 // A photo (or an album still uploading) goes through the menu's Save Image; a
@@ -8518,6 +8519,7 @@ struct ThreadView: View {
         let mentions = resolveMentions(in: text).filter { groupMembers.contains($0) }
         // Bold spans from the field, on the trimmed text.
         let bold = ComposerFormat.bold(for: input)
+        let links = ComposerFormat.links(for: input)   // Format > Link (owner 2026-11-16)
         mentionMap = [:]
         input = ""
         let reply = replyingTo.map {
@@ -8575,6 +8577,7 @@ struct ThreadView: View {
         outgoing.bubbleStyle = style.id
         outgoing.bubbleDecor = style.decor
         outgoing.boldSpans = TextFormat.spans(bold)
+        outgoing.linkSpans = links.isEmpty ? nil : links
         repo.addPending(outgoing)
         // 2026-10-23: the card is attached after the text lands; my bubble keeps it meanwhile.
         if let pendingPreview { repo.showLocalCard(clientId: clientId, card: pendingPreview) }
@@ -8594,7 +8597,7 @@ struct ThreadView: View {
         }
         Task {
             await deliver(text: text, reply: reply, clientId: clientId, mentions: mentions, draft: draft,
-                          lateCard: lateCard, tapTs: tapTs, turn: turn, style: style, bold: bold)
+                          lateCard: lateCard, tapTs: tapTs, turn: turn, style: style, bold: bold, links: links)
         }
     }
 
@@ -9615,7 +9618,7 @@ struct ThreadView: View {
                          lateCard: Task<LinkPreviewService.LinkDraft?, Never>? = nil,
                          tapTs: Double? = nil, turn: ChatService.SendTurn? = nil,
                          style: BubbleStyles.Snapshot? = nil, bold: [NSRange]? = nil,
-                         quote: String? = nil) async {
+                         links: [TextLink]? = nil, quote: String? = nil) async {
         // owner audit 2026-10-06 chat #24: a place in the send line taken at the tap is given back on
         // EVERY way out of here (the early return below included), or the next send would wait on it.
         defer { turn?.finish() }
@@ -9630,6 +9633,7 @@ struct ThreadView: View {
         let now = BubbleStyles.snapshotForSending(cid: cid)
         let style = style ?? prior?.style ?? now
         let bold = bold ?? TextFormat.ranges(prior?.bold)   // a retry keeps the queued spans
+        let links = links ?? prior?.links ?? []
         // The quote too (audit Q10): the reopen drain passes none, and must not send it bare.
         let quote = quote ?? prior?.quote
         var storedPreview: (url: String, title: String, desc: String)?
@@ -9642,7 +9646,7 @@ struct ThreadView: View {
         if draft == nil, let p = prior { priorPreview = await SendQueue.outgoingPreview(for: p) }
         SendQueue.add(clientId: clientId, cid: cid, text: text, mentions: mentions, reply: reply,
                       ts: Date().timeIntervalSince1970, preview: storedPreview, style: style,
-                      bold: TextFormat.spans(bold), quote: quote)
+                      bold: TextFormat.spans(bold), quote: quote, links: links.isEmpty ? nil : links)
         // Already on its way (an offline send suspends, it does not fail): a Retry tap or a reopen
         // drain must not start a second copy (2026-09-24 audit, see `SendQueue.beginSending`). The
         // bubble stays; the original's echo or failure settles it.
@@ -9670,7 +9674,7 @@ struct ThreadView: View {
             try await ChatService.sendText(cid: cid, text: text, replyTo: reply, clientId: clientId,
                                            group: isGroup ? groupMembers : nil, mentions: mentions,
                                            preview: nil, tapTs: tapTs, turn: turn, quote: quote,
-                                           style: style, bold: bold)
+                                           style: style, bold: bold, links: links)
             SendQueue.remove(clientId: clientId)   // landed → no re-drive needed
             let members = isGroup ? groupMembers : nil
             let convId = cid
@@ -9739,6 +9743,7 @@ struct ThreadView: View {
                         redrawn.bubbleDecor = style.decor
                     }
                     redrawn.boldSpans = entry.bold
+                    redrawn.linkSpans = entry.links
                     redrawn.quoteId = entry.quote   // the quote card it was sent with (audit Q10)
                     repo.addPending(redrawn)
                     if let card { repo.showLocalCard(clientId: entry.clientId, card: card) }   // 2026-10-23
@@ -11593,7 +11598,9 @@ struct ThreadView: View {
         let newText = input.trimmingCharacters(in: .whitespacesAndNewlines)
         // A change of bold alone is an edit too (channel posts).
         let newBold = ComposerFormat.bold(for: input)
+        let newLinks = ComposerFormat.links(for: input)   // and of links alone (owner 2026-11-16)
         let changed = newText != e.text || newBold != TextFormat.normalized(e.boldRanges, length: (e.text as NSString).length)
+            || newLinks != TextFormat.normalizedLinks(e.textLinks, length: (e.text as NSString).length)
         // Empty text = cancel the edit (an edit can't erase a message) — the old silent return
         // left the composer STUCK in edit mode with no way out.
         // Unchanged text = nothing to save; just leave edit mode.
@@ -11625,10 +11632,10 @@ struct ThreadView: View {
             // ⛔ THE BUBBLE TAKES THE EDIT NOW (owner 2026-11-15: the new words or caption came only
             // when the server answered, then popped in). Drawn from an overlay the repository holds
             // until the write returns; refused, the overlay goes and the old words are back.
-            repo.showEditLocally(mid, text: newText, bold: newBold)
+            repo.showEditLocally(mid, text: newText, bold: newBold, links: newLinks)
             Task {
                 var saved = true
-                do { try await ChatService.editMessage(cid: cid, messageId: mid, newText: newText, group: members, bold: newBold,
+                do { try await ChatService.editMessage(cid: cid, messageId: mid, newText: newText, group: members, bold: newBold, links: newLinks,
                                                        allowEmpty: Self.captionOptional(e)) }
                 catch {
                     saved = false

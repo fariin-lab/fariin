@@ -100,12 +100,29 @@ struct ChatComposerState: Equatable {
 @MainActor enum ComposerFormat {
     private static var text = ""
     private static var bold: [NSRange] = []
-    private static var prefill: (text: String, bold: [NSRange])?
+    private static var links: [TextLink] = []
+    private static var prefill: (text: String, bold: [NSRange], links: [TextLink])?
 
-    /// The field's text and its bold spans, as they are now.
-    static func note(text: String, bold: [NSRange]) {
+    /// The field's text, its bold spans and its links (owner 2026-11-16), as they are now.
+    static func note(text: String, bold: [NSRange], links: [TextLink] = []) {
         self.text = text
         self.bold = bold
+        self.links = links
+    }
+
+    /// Links for `raw` (the untrimmed field text), moved onto its trimmed form; a link the trim
+    /// cut into is dropped.
+    static func links(for raw: String) -> [TextLink] {
+        guard raw == text, !links.isEmpty else { return [] }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let at = (raw as NSString).range(of: trimmed)
+        guard !trimmed.isEmpty, at.location != NSNotFound else { return [] }
+        let moved = links.compactMap { k -> TextLink? in
+            let start = k.location - at.location
+            guard start >= 0, start + k.length <= at.length else { return nil }
+            return TextLink(location: start, length: k.length, url: k.url)
+        }
+        return TextFormat.normalizedLinks(moved, length: at.length)
     }
 
     /// Bold spans for `raw` (the untrimmed field text), moved onto its trimmed form.
@@ -123,22 +140,46 @@ struct ChatComposerState: Equatable {
         return TextFormat.normalized(moved, length: at.length)
     }
 
-    /// The chat is about to put `text` in the field (an edit): give it these bold spans.
-    static func setPrefill(_ text: String, bold: [NSRange]) {
-        prefill = bold.isEmpty ? nil : (text, bold)
+    /// The chat is about to put `text` in the field (an edit): give it these bold spans and links.
+    static func setPrefill(_ text: String, bold: [NSRange], links: [TextLink] = []) {
+        prefill = bold.isEmpty && links.isEmpty ? nil : (text, bold, links)
     }
 
     /// The prefill for `text`, once; nil when it is for other words.
-    static func takePrefill(for text: String) -> [NSRange]? {
+    static func takePrefill(for text: String) -> (bold: [NSRange], links: [TextLink])? {
         guard let p = prefill, p.text == text else { return nil }
         prefill = nil
-        return p.bold
+        return (p.bold, p.links)
+    }
+
+    /// `carry` for links: the same rule, a link the change touched is dropped.
+    static func carry(_ ls: [TextLink], from old: String, to new: String) -> [TextLink] {
+        guard !ls.isEmpty else { return [] }
+        let kept = carry(ls.map(\.range), from: old, to: new, merge: false)
+        // Each range comes back in order or not at all; match them up by length and order.
+        var out: [TextLink] = []
+        var i = 0
+        for k in ls.sorted(by: { $0.location < $1.location }) {
+            guard i < kept.count else { break }
+            if let r = kept[i].1, kept[i].0 == k.range {
+                out.append(TextLink(location: r.location, length: r.length, url: k.url))
+            }
+            i += 1
+        }
+        return TextFormat.normalizedLinks(out, length: (new as NSString).length)
     }
 
     /// Keeps spans when the chat rewrites the field (an @mention picked): spans before the change
     /// stay, spans after it move with the text, spans across it are dropped.
     static func carry(_ rs: [NSRange], from old: String, to new: String) -> [NSRange] {
         guard !rs.isEmpty else { return [] }
+        return TextFormat.normalized(carry(rs, from: old, to: new, merge: false).compactMap { $0.1 },
+                                     length: (new as NSString).length)
+    }
+
+    /// Each range of `rs` (sorted) and where it lands in `new`, nil when the change touched it.
+    private static func carry(_ rs: [NSRange], from old: String, to new: String,
+                              merge: Bool) -> [(NSRange, NSRange?)] {
         let a = old as NSString, b = new as NSString
         var head = 0
         while head < a.length, head < b.length, a.character(at: head) == b.character(at: head) { head += 1 }
@@ -146,12 +187,11 @@ struct ChatComposerState: Equatable {
         while tail < a.length - head, tail < b.length - head,
               a.character(at: a.length - 1 - tail) == b.character(at: b.length - 1 - tail) { tail += 1 }
         let shift = b.length - a.length
-        let out = rs.compactMap { r -> NSRange? in
-            if NSMaxRange(r) <= head { return r }
-            if r.location >= a.length - tail { return NSRange(location: r.location + shift, length: r.length) }
-            return nil
+        return rs.sorted(by: { $0.location < $1.location }).map { r -> (NSRange, NSRange?) in
+            if NSMaxRange(r) <= head { return (r, r) }
+            if r.location >= a.length - tail { return (r, NSRange(location: r.location + shift, length: r.length)) }
+            return (r, nil)
         }
-        return TextFormat.normalized(out, length: b.length)
     }
 }
 

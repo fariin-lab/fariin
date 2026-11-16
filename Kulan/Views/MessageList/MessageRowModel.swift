@@ -411,6 +411,8 @@ enum BubbleBody: Equatable {
         var linkPreview: LinkPreview? = nil
         /// Bold spans the author set (channel posts), UTF-16 ranges of `text`.
         var bold: [NSRange] = []
+        /// Words the author linked (Format > Link, owner 2026-11-16).
+        var links: [TextLink] = []
     }
 }
 

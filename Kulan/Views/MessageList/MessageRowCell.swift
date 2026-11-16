@@ -782,8 +782,22 @@ final class MessageRowCell: UICollectionViewCell {
                 delegate?.rowCell(self, didTapSender: s.uid)
                 return
             }
-            if let url = rowView.link(at: p) {
-                delegate?.rowCell(self, didTapLink: url)
+            if let run = rowView.linkRun(at: p) {
+                guard run.hidden else { delegate?.rowCell(self, didTapLink: run.url); return }
+                // Words linked to an address they do not show (Format > Link, owner 2026-11-16):
+                // the address first, the reference app's way, so a link cannot pass for another site.
+                guard let top = WebLink.topViewController() else { return }
+                let shown = run.url.absoluteString.count > 300
+                    ? String(run.url.absoluteString.prefix(299)) + "…" : run.url.absoluteString
+                let ask = UIAlertController(title: "Open This Link?", message: shown, preferredStyle: .alert)
+                ask.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                let open = UIAlertAction(title: "Open", style: .default) { [weak self] _ in
+                    guard let self else { return }
+                    self.delegate?.rowCell(self, didTapLink: run.url)
+                }
+                ask.addAction(open)
+                ask.preferredAction = open
+                top.present(ask, animated: true)
                 return
             }
         }

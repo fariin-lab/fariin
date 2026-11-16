@@ -2663,7 +2663,10 @@ final class MessageRowView: UIView {
     }
 
     /// Hit-test a tapped link inside the body, in this view's coordinates.
-    func link(at point: CGPoint) -> URL? {
+    func link(at point: CGPoint) -> URL? { linkRun(at: point)?.url }
+
+    /// The tapped link run, with whether its address is hidden behind other words.
+    func linkRun(at point: CGPoint) -> BubbleText.LinkRun? {
         guard let p = plan, case .bubble(let b) = p.body, !b.links.isEmpty else { return nil }
         let inBubble = CGPoint(x: point.x - b.bubble.minX, y: point.y - b.bubble.minY)
         guard b.text.contains(inBubble) else { return nil }
@@ -2689,7 +2692,7 @@ final class MessageRowView: UIView {
                                             actualCharacterRange: nil)
         let box = manager.boundingRect(forGlyphRange: glyphRange, in: container)
         guard box.contains(local) else { return nil }
-        return b.links.first { NSLocationInRange(index, $0.range) }?.url
+        return b.links.first { NSLocationInRange(index, $0.range) }
     }
 
     /// Is this point on the reply quote? A tap there jumps to the original rather than opening.

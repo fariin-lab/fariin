@@ -1388,7 +1388,7 @@ enum ChatService {
                          tapTs: Double? = nil, turn: SendTurn? = nil,
                          storyMention: StoryMentionRef? = nil,
                          quote: String? = nil, style taken: BubbleStyles.Snapshot? = nil,
-                         bold: [NSRange] = []) async throws {
+                         bold: [NSRange] = [], links: [TextLink] = []) async throws {
         // owner audit 2026-10-06 chat #24: stamped and queued BEFORE the first await. `clientTs` used
         // to be read after encryption and the server reads, so of two quick sends whichever cleared
         // those awaits first took the earlier stamp, and nothing kept their writes in tap order.
@@ -1411,13 +1411,13 @@ enum ChatService {
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
         if let members {
             try await sendGroupText(cid: cid, members: members, text: t, replyTo: replyTo, clientId: clientId, mentions: mentions, preview: preview, forwarded: forwarded,
-                                    clientTs: clientTs, turn: turn, quote: quote, style: style, bold: bold)
+                                    clientTs: clientTs, turn: turn, quote: quote, style: style, bold: bold, links: links)
             return
         }
 
         let cipher = try await Crypto.shared.encryptForConversation(cid, t)
         // Bold spans (owner 2026-11-11), sealed for the pair exactly like the text, never in the clear.
-        let fmt = try await sealedPairFormat(bold, text: t, cid: cid)
+        let fmt = try await sealedPairFormat(bold, links: links, text: t, cid: cid)
         // A quote with no words of mine: the chat list says "Quoted post" (owner 2026-11-06).
         // A forward's line carries the mark INSIDE the seal (owner 2026-11-14, Conversation.forwardMark).
         let summary = t.isEmpty && quote != nil ? try await Crypto.shared.encryptForConversation(cid, "Quoted post")
@@ -1648,15 +1648,19 @@ enum ChatService {
     }
 
     /// Bold spans for `fmt` (TextFormat), sealed the way the text is; nil when nothing is bold.
-    private static func sealedFormat(_ bold: [NSRange], text t: String, members: [String], cid: String) async throws -> String? {
-        guard let json = TextFormat.json(TextFormat.normalized(bold, length: (t as NSString).length)) else { return nil }
+    private static func sealedFormat(_ bold: [NSRange], links: [TextLink] = [], text t: String, members: [String], cid: String) async throws -> String? {
+        let n = (t as NSString).length
+        guard let json = TextFormat.json(TextFormat.normalized(bold, length: n),
+                                         links: TextFormat.normalizedLinks(links, length: n)) else { return nil }
         return try await Crypto.shared.sealForGroup(json, members: members, cid: cid)
     }
 
     /// The same for a 1:1 (owner 2026-11-11): sealed for the pair like the text. Nil when nothing
     /// is bold, or when the seal did not come out sealed: bold is never written in the clear there.
-    private static func sealedPairFormat(_ bold: [NSRange], text t: String, cid: String) async throws -> String? {
-        guard let json = TextFormat.json(TextFormat.normalized(bold, length: (t as NSString).length)) else { return nil }
+    private static func sealedPairFormat(_ bold: [NSRange], links: [TextLink] = [], text t: String, cid: String) async throws -> String? {
+        let n = (t as NSString).length
+        guard let json = TextFormat.json(TextFormat.normalized(bold, length: n),
+                                         links: TextFormat.normalizedLinks(links, length: n)) else { return nil }
         let sealed = try await Crypto.shared.encryptForConversation(cid, json)
         return sealed.hasPrefix("enc1:") ? sealed : nil
     }
@@ -1667,9 +1671,10 @@ enum ChatService {
                                       replyTo: ReplyRef?, clientId: String?, mentions: [String] = [],
                                       preview: OutgoingLinkPreview? = nil, forwarded: Bool = false,
                                       clientTs: Double, turn: SendTurn, quote: String? = nil,
-                                      style: BubbleStyles.Snapshot, bold: [NSRange] = []) async throws {
+                                      style: BubbleStyles.Snapshot, bold: [NSRange] = [],
+                                      links: [TextLink] = []) async throws {
         let cipher = try await Crypto.shared.sealForGroup(t, members: members, cid: cid)
-        let fmt = try await sealedFormat(bold, text: t, members: members, cid: cid)
+        let fmt = try await sealedFormat(bold, links: links, text: t, members: members, cid: cid)
         let summary = t.isEmpty && quote != nil ? try await Crypto.shared.sealForGroup("Quoted post", members: members, cid: cid)
             : forwarded ? try await Crypto.shared.sealForGroup(Conversation.forwardMark + t, members: members, cid: cid) : cipher
         var replyEnc: [String: Any]?
@@ -3376,6 +3381,7 @@ enum ChatService {
         guard let liveText = await liveForwardText(m, in: sourceCid) else { throw ForwardGoneError() }
         // The bold goes along (owner 2026-11-11) while the words are the ones it was made for.
         let bold = liveText == m.text ? m.boldRanges : []
+        let links = liveText == m.text ? m.textLinks : []
         var m = m
         m.text = liveText
         let forwarded = isForward(m, from: sourceCid, to: targetCid)
@@ -3516,7 +3522,7 @@ enum ChatService {
             else { throw ForwardError.sourceUnavailable }
             try await sendFile(cid: targetCid, data: dec, fileName: m.fileName ?? "File", clientId: clientId, forwarded: forwarded)
         } else {
-            try await sendText(cid: targetCid, text: m.text, clientId: clientId, forwarded: forwarded, bold: bold)
+            try await sendText(cid: targetCid, text: m.text, clientId: clientId, forwarded: forwarded, bold: bold, links: links)
         }
     }
 
@@ -4775,7 +4781,7 @@ enum ChatService {
     /// Edit a text message in place: re-encrypt the new text and flag it edited.
     /// Server still never sees plaintext (same E2EE path as sendText).
     static func editMessage(cid: String, messageId: String, newText: String, group: [String]? = nil,
-                            bold: [NSRange] = [], allowEmpty: Bool = false) async throws {
+                            bold: [NSRange] = [], links: [TextLink] = [], allowEmpty: Bool = false) async throws {
         let t = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         // allowEmpty: a photo/video/album/file losing its caption (owner 2026-11-15). The empty
         // text is stored as "" exactly as a caption-less send stores it; nothing to seal.
@@ -4811,8 +4817,8 @@ enum ChatService {
         if size(edits) <= 700_000 && !isChannel { update["edits"] = edits }
         // Bold spans go with the new text; written only when there are some now or were before.
         let fmt = members != nil
-            ? try await sealedFormat(bold, text: t, members: members!, cid: cid)
-            : try await sealedPairFormat(bold, text: t, cid: cid)
+            ? try await sealedFormat(bold, links: links, text: t, members: members!, cid: cid)
+            : try await sealedPairFormat(bold, links: links, text: t, cid: cid)
         if let fmt {
             update["fmt"] = fmt
         } else if data["fmt"] != nil {

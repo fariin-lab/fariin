@@ -26,6 +26,9 @@ enum BubbleText {
     struct LinkRun: Equatable {
         var range: NSRange
         var url: URL
+        /// Words the author linked to an address they do not show (Format > Link): a tap asks
+        /// first and shows the address, so a link cannot pretend to be another site.
+        var hidden = false
     }
 
     struct Built {
@@ -73,7 +76,8 @@ enum BubbleText {
         // Fast path: no links, no @, no mentions → skip all regex work (the common case).
         // A bare "fariin.com" is a link too (owner 2026-11-06), so the test is the detector's own
         // cheap pre-check, not only "http".
-        guard LinkPreviewService.mayHoldLink(full) || full.contains("@") || !t.mentionTokens.isEmpty else {
+        guard LinkPreviewService.mayHoldLink(full) || full.contains("@") || !t.mentionTokens.isEmpty
+                || !t.links.isEmpty else {
             return (out, links)
         }
 
@@ -125,6 +129,16 @@ enum BubbleText {
                 run.url.scheme == "kulan" && run.url.host == "u"
                     && mentionRanges.contains { NSIntersectionRange($0, run.range).length > 0 }
             }
+        }
+        // Words the author linked (Format > Link, owner 2026-11-16). Last, so they win over an
+        // address or @name found inside them.
+        for k in TextFormat.normalizedLinks(t.links, length: ns.length) {
+            guard let url = URL(string: k.url) else { continue }
+            links.removeAll { NSIntersectionRange($0.range, k.range).length > 0 }
+            out.addAttribute(.foregroundColor, value: linkColor, range: k.range)
+            out.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: k.range)
+            let words = ns.substring(with: k.range)
+            links.append(LinkRun(range: k.range, url: url, hidden: TextLink.cleanURL(words) != k.url))
         }
         return (out, links)
     }
