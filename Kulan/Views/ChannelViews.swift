@@ -79,7 +79,8 @@ struct ChannelFollowerBar: View {
                         }
                     }
                 } label: {
-                    barLabel(icon: muted ? "bell" : "bell.slash", text: muted ? "Unmute" : "Mute", blue: false)
+                    // Words only (owner 2026-11-16: "remove icon use only text").
+                    barLabel(icon: nil, text: muted ? "Unmute" : "Mute", blue: false)
                 } primaryAction: {
                     setMute(muted ? 0 : ChatService.muteUntil(nil))
                 }
@@ -121,11 +122,11 @@ struct ChannelFollowerBar: View {
         .foregroundStyle(blue ? Color(.systemBackground) : Color.primary)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 18)
-        // 44 tall, the back button's size (owner 2026-11-16; was 50).
-        .frame(height: 44)
-        .liquidGlass(RoundedRectangle(cornerRadius: 22, style: .continuous),
+        // 46 tall (owner 2026-11-16, after 44: "make it 46pt"; was 50).
+        .frame(height: 46)
+        .liquidGlass(RoundedRectangle(cornerRadius: 23, style: .continuous),
                      interactive: true, tint: blue ? Color.primary : nil)
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 23, style: .continuous))
     }
 
     /// The official chat's bottom card, word for word in style (`OfficialChatView.cannotReplyBar`).
