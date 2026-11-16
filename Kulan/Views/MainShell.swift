@@ -3130,7 +3130,8 @@ struct ChatsView: View {
                         AvatarView(name: title, photoUrl: leave.barPhoto, size: 24)
                             .avatarSquircle(leave.barKind == .deleteChannel)
                         Text(leave.barKind == .deleteGroup ? "Group deleted."
-                             : leave.barKind == .deleteChannel ? "Channel deleted." : "You left the group.")
+                             : leave.barKind == .deleteChannel ? "Channel deleted."
+                             : leave.barIsChannel ? "You left the channel." : "You left the group.")
                             .font(.subheadline).lineLimit(1)
                         // Hugs its words, not the screen's width (owner 2026-10-31: full width was too long).
                         Text("Undo").font(.subheadline.weight(.semibold)).padding(.leading, 6)

@@ -121,10 +121,11 @@ struct ChannelFollowerBar: View {
         .foregroundStyle(blue ? Color(.systemBackground) : Color.primary)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 18)
-        .frame(height: 50)
-        .liquidGlass(RoundedRectangle(cornerRadius: 25, style: .continuous),
+        // 44 tall, the back button's size (owner 2026-11-16; was 50).
+        .frame(height: 44)
+        .liquidGlass(RoundedRectangle(cornerRadius: 22, style: .continuous),
                      interactive: true, tint: blue ? Color.primary : nil)
-        .contentShape(RoundedRectangle(cornerRadius: 25, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     /// The official chat's bottom card, word for word in style (`OfficialChatView.cannotReplyBar`).

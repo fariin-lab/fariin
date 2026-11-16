@@ -1902,6 +1902,12 @@ struct StoryViewer: View {
                            StoryZoomPresenter.pushChat(under.chat, messageId: under.mid) {
                             return
                         }
+                        // Not followed: its visitor page slides in over the story the same way
+                        // (owner 2026-11-16: it closed the story, went to the chat list, then opened).
+                        if let page = await ChannelPostLink.pageUnderStory(target),
+                           StoryZoomPresenter.pushPage(page.page, messageId: page.mid) {
+                            return
+                        }
                         onClose()
                         try? await Task.sleep(nanoseconds: 350_000_000)   // the story's close first
                         _ = await ChannelPostLink.open(target, push: true)

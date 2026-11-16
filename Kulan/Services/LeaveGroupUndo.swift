@@ -19,7 +19,9 @@ import Observation
 final class LeaveGroupUndo {
     static let shared = LeaveGroupUndo()
 
-    enum Kind: String { case leave, deleteGroup, deleteChannel }
+    /// `unfollow`: a channel I only follow (owner 2026-11-16: leaving one showed no Undo bar; it
+    /// unfollowed at the tap). Same 5 s window, then `ChannelService.unfollow`.
+    enum Kind: String { case leave, deleteGroup, deleteChannel, unfollow }
 
     /// Groups hidden from my lists and screens while their leave is waiting, each with the ACCOUNT that
     /// hid it.
@@ -43,6 +45,8 @@ final class LeaveGroupUndo {
     private(set) var barKind: Kind = .leave
     /// The group's photo on the bar, so it says WHAT went (owner 2026-10-31); nil draws its initials.
     private(set) var barPhoto: String?
+    /// The bar's thing is a channel: "You left the channel." (owner 2026-11-16: both said group).
+    private(set) var barIsChannel = false
     /// When the bar's time runs out, for its countdown ring.
     private(set) var barEnds = Date()
 
@@ -113,6 +117,7 @@ final class LeaveGroupUndo {
         save(pending)
         hide(cid)
         barKind = kind
+        barIsChannel = kind == .unfollow || kind == .deleteChannel || Conversation.Right.isChannel(cid)
         let me = AuthService.shared.uid ?? ""
         barPhoto = ConversationsRepository.shared.conversations.first { $0.id == cid }?.displayPhoto(me)
         barEnds = Date().addingTimeInterval(Self.window)
@@ -147,6 +152,7 @@ final class LeaveGroupUndo {
             do {
                 switch p.kind {
                 case .leave: try await ChatService.leaveGroup(cid: p.cid)
+                case .unfollow: try await ChannelService.unfollow(cid: p.cid)
                 case .deleteGroup, .deleteChannel: try await GroupInviteService.deleteGroup(cid: p.cid)
                 }
                 self?.save(nil)
@@ -160,7 +166,7 @@ final class LeaveGroupUndo {
                 // Shown and given back; not retried at every launch.
                 self?.save(nil)
                 self?.unhide(p.cid)
-                let what = p.kind == .leave ? "leave" : "delete"
+                let what = p.kind == .leave || p.kind == .unfollow ? "leave" : "delete"
                 self?.failure = "Couldn't \(what) \"\(p.title)\". Check your connection and try again."
             }
         }

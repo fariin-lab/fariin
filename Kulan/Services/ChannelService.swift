@@ -1062,6 +1062,16 @@ enum ChannelAdminInvites {
         return (ChatTarget(id: cid, name: mine.title, photo: mine.avatarUrl), t.mid)
     }
 
+    /// A channel I neither follow nor am in: its visitor page (`PublicGroupSheet`, a public one shows
+    /// its posts there), pushed over the story the same way (owner 2026-11-16: it closed the story,
+    /// went to the chat list, then opened). Nil when the link names no channel this phone can find.
+    static func pageUnderStory(_ t: Target) async -> (page: PublicGroupTarget, mid: String)? {
+        guard let cid = await Self.cid(for: t), AppRouter.shared.activeChatId != cid else { return nil }
+        var t = t
+        if isNumber(t.mid) { t.mid = await Self.mid(for: t, cid: cid) ?? "" }
+        return (PublicGroupTarget(cid: cid, name: nil), t.mid)
+    }
+
     /// Opens the channel at the post. False when the link names no channel this phone can find.
     static func open(_ t: Target, push: Bool) async -> Bool {
         guard let cid = await Self.cid(for: t) else { return false }

@@ -156,6 +156,20 @@ enum StoryZoomPresenter {
         return true
     }
 
+    /// The visitor page of a channel I do not follow, pushed over the story like `pushChat`.
+    static func pushPage(_ page: PublicGroupTarget, messageId: String) -> Bool {
+        guard let vc = container, vc.isViewLoaded else { return false }
+        if vc.hasChat { return true }
+        if !messageId.isEmpty {
+            AppRouter.shared.pendingMessageId = messageId
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+                if AppRouter.shared.pendingMessageId == messageId { AppRouter.shared.pendingMessageId = nil }
+            }
+        }
+        vc.showStack(StoryChatStack(chat: nil, page: page, onPopped: {}))
+        return true
+    }
+
     /// Delete-refeed: swap the viewer for one fed the remaining stories, in place, no re-present.
     /// `.id(UUID())` forces a fresh identity so the new viewer starts with fresh @State instead of
     /// inheriting the deleted story's — the same reason the old cover did its nil→fresh dance.
@@ -301,12 +315,17 @@ final class StoryZoomContainerVC: UIViewController {
     var hasChat: Bool { chatHost != nil }
 
     func showChat(_ chat: ChatTarget) {
+        showStack(StoryChatStack(chat: chat, onPopped: {}))
+    }
+
+    /// A chat or a visitor page over the story (`StoryChatStack`); its pop hands the story back.
+    func showStack(_ stack: StoryChatStack) {
         guard chatHost == nil, isViewLoaded else { return }
         // The story holds still under the chat; its own reason, so a sheet's resume cannot start it.
         NotificationCenter.default.post(name: .init("pauseStory"), object: "chat")
-        let hc = UIHostingController(rootView: StoryChatStack(chat: chat, onPopped: { [weak self] in
-            self?.hideChat()
-        }))
+        var root = stack
+        root.onPopped = { [weak self] in self?.hideChat() }
+        let hc = UIHostingController(rootView: root)
         hc.view.backgroundColor = .clear
         addChild(hc)
         hc.view.frame = view.bounds
@@ -539,8 +558,10 @@ final class StoryComposerHostVC: UIHostingController<AnyView> {
 /// stack's first page, which gives it the system Back, the edge swipe and every page it pushes
 /// itself (member profiles, info), exactly as in the chat list's stack.
 struct StoryChatStack: View {
-    let chat: ChatTarget
-    let onPopped: () -> Void
+    let chat: ChatTarget?
+    /// A channel I do not follow: its visitor page instead of a chat (owner 2026-11-16).
+    var page: PublicGroupTarget? = nil
+    var onPopped: () -> Void
     @State private var path = NavigationPath()
     @State private var pushed = false
 
@@ -557,12 +578,20 @@ struct StoryChatStack: View {
                             .id(t.id)
                     }
                 }
+                .navigationDestination(for: PublicGroupTarget.self) { t in
+                    PublicGroupSheet(target: t, pushed: true, openInStack: { chat in
+                        // Followed from the page: the chat takes its place, Back still the story.
+                        var p = NavigationPath(); p.append(chat); path = p
+                    }).id(t.id)
+                }
         }
         .onAppear {
             guard !pushed else { return }
             pushed = true
             // A turn after the stack is on screen, so this is a real push with its slide.
-            DispatchQueue.main.async { path.append(chat) }
+            DispatchQueue.main.async {
+                if let chat { path.append(chat) } else if let page { path.append(page) }
+            }
         }
         .onChange(of: path.count) { _, n in
             guard n == 0, pushed else { return }

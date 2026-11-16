@@ -721,32 +721,12 @@ struct GroupInfoView: View {
         // ⛔ GONE AT THE TAP (owner 2026-11-08: "Leaving..." sat on the row while the server
         // answered). The channel closes and leaves the list at once; the server unfollows behind.
         // If it refuses, the channel comes back to the list and a toast says so.
-        unfollowing = true
-        LeaveGroupUndo.shared.closeChat(cid)
+        // ⛔ WITH THE UNDO BAR (owner 2026-11-16: leaving a followed channel showed none). The
+        // channel closes and leaves the list at once (`start` hides it, ThreadView then dismisses,
+        // one step to the chat list); the unfollow runs after the 5 s bar unless Undo comes first.
+        // A refusal brings it back with the bar's failure line.
+        LeaveGroupUndo.shared.start(cid: cid, title: conv?.displayName(me) ?? "the channel", kind: .unfollow)
         if fromStory { dismiss() }
-        let cid = cid
-        Task {
-            do {
-                try await ChannelService.unfollow(cid: cid)
-                // The channel closes and leaves the list too (owner 2026-10-29: left open, it turned
-                // into a 1:1 chat with Voice, Video and Block).
-                // ⛔ EVERY CHANNEL CLOSES ON LEAVE (owner 2026-10-29, later: "do what the reference
-                // app does: go to the chat list, the channel not appearing; only with a link can he
-                // join again"). Reverses the same day's "a public channel stays right here". Public
-                // or private, I land in the chat list and the channel is gone from it; a link (or,
-                // for a public one, its @name) brings it back.
-                // ⛔ ONE STEP TO THE CHAT LIST (owner 2026-10-29: "it goes back to the channel feed,
-                // then the chat list, two steps"). `closeChat` makes ThreadView dismiss itself, and
-                // that pops this page with it in one animation; dismissing here first was the extra
-                // step. Opened from a story there is no chat under this page, so it closes itself.
-                // (Both now happen at the tap, above.)
-            }
-            catch {
-                LeaveGroupUndo.shared.reopen(cid)
-                ToastNotice.show("Couldn't leave the channel. Check your connection and try again.")
-            }
-            unfollowing = false
-        }
     }
 
     private func reportChannel() {

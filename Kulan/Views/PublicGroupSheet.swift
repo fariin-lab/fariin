@@ -34,6 +34,9 @@ struct PublicGroupSheet: View {
     let target: PublicGroupTarget
     /// Pushed onto the Chats stack: the system back button, no X of its own.
     var pushed = false
+    /// Over a story (`StoryChatStack`): the chat replaces this page in THAT stack, not on the Chats
+    /// tab under the story (owner 2026-11-16).
+    var openInStack: ((ChatTarget) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var preview: PublicGroupPreview?
@@ -57,9 +60,10 @@ struct PublicGroupSheet: View {
     /// from `.task` IN THE MIDDLE OF THE PUSH, so the chat's own navigation item went in during the
     /// transition, and when that lost the race the stack showed the list. Search rows and Recent rows
     /// are warmed (preview + peek), so the chat is built here, before the push begins.
-    init(target: PublicGroupTarget, pushed: Bool = false) {
+    init(target: PublicGroupTarget, pushed: Bool = false, openInStack: ((ChatTarget) -> Void)? = nil) {
         self.target = target
         self.pushed = pushed
+        self.openInStack = openInStack
         // Only for a group I am NOT in: a member's page swaps itself for the chat (`openChat`).
         if let p = GroupDirectory.cachedPreview(name: target.name, cid: target.cid), !p.isMember,
            let readable = GroupDirectory.cachedPeek(p.cid) {
@@ -358,6 +362,7 @@ struct PublicGroupSheet: View {
 
     private func openChatNow(_ p: PublicGroupPreview) {
         AppRouter.shared.pendingPublicGroup = nil
+        if let openInStack { openInStack(ChatTarget(id: p.cid, name: p.title, photo: p.photoUrl)); return }
         // Pushed on the Chats path, the router swaps THIS page for the chat and keeps the pages under
         // it (audit N3; it used to replace the whole stack, so Back lost the chat you came from).
         // A pop here as well was a second path change in the same moment (owner 2026-10-23).

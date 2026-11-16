@@ -107,15 +107,8 @@ struct LeaveGroupAlert: View {
                     if ownsChannel {
                         LeaveGroupUndo.shared.start(cid: conv.id, title: name, kind: .deleteChannel)
                     } else if followerOnly {
-                        let cid = conv.id
-                        Task {
-                            do {
-                                try await ChannelService.unfollow(cid: cid)
-                                await MainActor.run { LeaveGroupUndo.shared.closeChat(cid) }
-                            } catch {
-                                await MainActor.run { ToastNotice.show(error.localizedDescription) }
-                            }
-                        }
+                        // The Undo bar too (owner 2026-11-16), as a group's leave has.
+                        LeaveGroupUndo.shared.start(cid: conv.id, title: name, kind: .unfollow)
                     } else {
                         LeaveGroupUndo.shared.start(cid: conv.id, title: name)
                     }

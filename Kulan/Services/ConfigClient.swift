@@ -85,7 +85,9 @@ final class ConfigClient {
     /// The old switches (config/features keys) that apply on the NEXT launch. The rest of the
     /// switches the server sends (groupCreate, groupStats, and every app limit) apply live.
     static let nextLaunchKeys: Set<String> = [
-        "glow", "insights", "profileLinks", "myProfileCard", "twoStep", "storyList", "pollRows", "pollCard",
+        // profileLinks applies live (owner 2026-11-16: switched on, but the Links row waited for a
+        // second launch); it only adds a row to Edit Profile and the chips, nothing mid-screen.
+        "glow", "insights", "myProfileCard", "twoStep", "storyList", "pollRows", "pollCard",
         "stickerEdit", "chatBackup", "chatTransfer", "historyPull", "videoStream", "r2Media",
         "groups", "groupE2EE", "groupCalls", "callLinks",
     ]
