@@ -96,9 +96,88 @@ struct SettingsView: View {
     @State private var meHasPhoto = false
     @State private var photoCloseTick = 0         // toolbar X → viewer close (see ProfilePhotoViewer.closeSignal)
     @State private var avatarFrame: CGRect = .zero   // the circle's global rect — the morph's start and end
+    /// ⛔ TWO COLUMNS ON A WIDE WINDOW (owner 2026-11-16, iPad and the unfolded iPhone Duo): this list
+    /// on the left, the page picked from it on the right. The same rule as the Chats tab
+    /// (`ChatsView.wide`), and only for the tab, never the sheet. An iPhone is always compact, so on
+    /// it every row is the `NavigationLink` it always was (`pageLink`).
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    /// The page in the right-hand column. Only ever set while `wide`.
+    @State private var widePage: SettingsWidePage?
+    /// Tab first, then size class, so an iPhone never even reads the switch.
+    private var wide: Bool { asTab && hSizeClass == .regular && Flags.splitViewEnabled }
 
     var body: some View {
+        if wide {
+            NavigationSplitView {
+                settingsList
+            } detail: {
+                settingsDetail
+            }
+        } else {
+            NavigationStack {
+                settingsList
+            }
+        }
+    }
+
+    /// The right-hand column: the picked page at the root of its own stack (its own rows push
+    /// inside this column), remade per page. The tab bar stays: nothing here hides it.
+    private var settingsDetail: some View {
         NavigationStack {
+            if let p = widePage {
+                settingsPageView(p)
+            } else {
+                Text("Select a setting")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .id(widePage)
+    }
+
+    /// ⛔ ONE DOOR FOR EVERY ROW THAT OPENS A PAGE. Narrow (every iPhone): exactly the row it was,
+    /// `NavigationLink { <page>.toolbar(.hidden, for: .tabBar) } label: { <label> }`. Wide: a row
+    /// that puts the page in the right-hand column and stays lit while it is there.
+    @ViewBuilder
+    private func pageLink<L: View>(_ page: SettingsWidePage, @ViewBuilder label: () -> L) -> some View {
+        let row = label()
+        if wide {
+            let bg: Color? = widePage == page ? Color(uiColor: .systemFill) : nil
+            Button { widePage = page } label: { row }
+                .tint(.primary)
+                .listRowBackground(bg)
+        } else {
+            NavigationLink { settingsPageView(page).toolbar(.hidden, for: .tabBar) } label: { row }
+        }
+    }
+
+    /// The pages the rows open, each built exactly as its row built it before.
+    @ViewBuilder
+    private func settingsPageView(_ page: SettingsWidePage) -> some View {
+        switch page {
+        case .myProfile:
+            GlowProfileView(uid: AuthService.shared.uid ?? "",
+                            initialName: profile.me?.name ?? "",
+                            initialPhoto: profile.me?.photoUrl)
+        case .subscriptions: SubscriptionsView()
+        case .account: AccountSettingsView(onSignOut: onSignOut)
+        case .devices: DevicesView()
+        case .notifications: NotificationsSettingsView()
+        case .appearance: AppearanceSettingsView()
+        case .chats: ChatsSettingsView()
+        case .chatBackup: ChatBackupPage()
+        case .stories: StorySettingsView()
+        case .privacy: PrivacySettingsView()
+        case .storage: StorageDataView()
+        case .announcements: AnnouncementAdminView()
+        case .verification: VerificationAdminView()
+        case .about: AboutView()
+        }
+    }
+
+    /// The list itself, unchanged; `body` puts it in a stack (narrow) or the left column (wide).
+    private var settingsList: some View {
             List {
                 // ⛔ THE HEADER IS BACK OUT OF THE CARD — his ask, 2026-09-11, with a screenshot of
                 // the card he does not want: "remove the gray rounded background from the profile
@@ -164,12 +243,7 @@ struct SettingsView: View {
                     // already exists for photo, name, handle, bio, the Glow stats card and Posted
                     // stories. A second "my profile" screen would be a second place for those to
                     // drift.
-                    NavigationLink {
-                        GlowProfileView(uid: AuthService.shared.uid ?? "",
-                                        initialName: profile.me?.name ?? "",
-                                        initialPhoto: profile.me?.photoUrl)
-                            .toolbar(.hidden, for: .tabBar)
-                    } label: {
+                    pageLink(.myProfile) {
                         SettingsRowLabel("My Profile", "ic_account")
                     }
                 } }   // hidden 2026-10-11 — see `AppFeatures.myProfileCard`
@@ -181,31 +255,31 @@ struct SettingsView: View {
                     // is debug or TestFlight), so a paid-features page with no purchase cannot reach
                     // the public even if the handle check ever lets someone through.
                     if DemoStoryMedia.isAvailable, profile.me?.handle.lowercased() == "v" {
-                        NavigationLink { SubscriptionsView().toolbar(.hidden, for: .tabBar) } label: {
+                        pageLink(.subscriptions) {
                             SettingsRowLabel("Subscriptions", system: "star.circle")
                         }
                     }
                     // Account is data + session actions only — no profile fields here, they all
                     // live above now (see AccountSettingsView's own note, user direction 2026-07-22).
-                    NavigationLink { AccountSettingsView(onSignOut: onSignOut).toolbar(.hidden, for: .tabBar) } label: {
+                    pageLink(.account) {
                         SettingsRowLabel("Account", "ic_account")
                     }
-                    NavigationLink { DevicesView().toolbar(.hidden, for: .tabBar) } label: {
+                    pageLink(.devices) {
                         SettingsRowLabel("Devices", "ic_linked_devices")
                     }
                 }
 
                 Section {
-                    NavigationLink { NotificationsSettingsView().toolbar(.hidden, for: .tabBar) } label: {
+                    pageLink(.notifications) {
                         SettingsRowLabel("Notifications", "ic_notifications")
                     }
-                    NavigationLink { AppearanceSettingsView().toolbar(.hidden, for: .tabBar) } label: {
+                    pageLink(.appearance) {
                         SettingsRowLabel("Appearance", system: "paintbrush")
                     }
                     // NO App Icon row here: it lives inside Appearance, and one door is enough (user
                     // 2026-07-29, after seeing both). Two rows leading to the same page reads as a
                     // duplicate, which is what it was.
-                    NavigationLink { ChatsSettingsView().toolbar(.hidden, for: .tabBar) } label: {
+                    pageLink(.chats) {
                         // ITS OWN OUTLINED DRAWING, not the tab bar's. `ic_chat` is a SOLID bubble
                         // because a tab bar icon has to read at 24pt against a selected pill; dropped
                         // into this list it was a black blob beside Account, Devices, Notifications
@@ -215,21 +289,21 @@ struct SettingsView: View {
                     }
                     // Owner 2026-11-12: Chat Backup is its own row here, not inside Chats.
                     if ChatBackup.enabled {
-                        NavigationLink { ChatBackupPage().toolbar(.hidden, for: .tabBar) } label: {
+                        pageLink(.chatBackup) {
                             SettingsRowLabel("Chat Backup", system: "icloud")
                         }
                     }
-                    NavigationLink { StorySettingsView().toolbar(.hidden, for: .tabBar) } label: {
+                    pageLink(.stories) {
                         // ⛔ HIS NEW MARK, OUTLINE WEIGHT — owner, 2026-09-11, with the SVG. It is
                         // the same drawing the tab bar now fills, and the pair is the app's usual
                         // rule: a settings row is a place you go, so it takes the outline; the tab
                         // you are standing on takes the fill.
                         SettingsRowLabel("Stories", "ic_stories_stack")
                     }
-                    NavigationLink { PrivacySettingsView().toolbar(.hidden, for: .tabBar) } label: {
+                    pageLink(.privacy) {
                         SettingsRowLabel("Privacy & Security", "ic_privacy")
                     }
-                    NavigationLink { StorageDataView().toolbar(.hidden, for: .tabBar) } label: {
+                    pageLink(.storage) {
                         SettingsRowLabel("Storage and Data", system: "externaldrive")
                     }
                 }
@@ -244,7 +318,7 @@ struct SettingsView: View {
                     // 2026-09-25). See `Flags.inAppAnnouncementAdmin`.
                     if Flags.inAppAnnouncementAdmin {
                         Section {
-                            NavigationLink { AnnouncementAdminView().toolbar(.hidden, for: .tabBar) } label: {
+                            pageLink(.announcements) {
                                 SettingsRowLabel("Official Announcements", system: "megaphone")
                             }
                         } footer: {
@@ -259,7 +333,7 @@ struct SettingsView: View {
                     // again before any write lands.
                     if Flags.verificationConsole, admin.can(.verify) {
                         Section {
-                            NavigationLink { VerificationAdminView().toolbar(.hidden, for: .tabBar) } label: {
+                            pageLink(.verification) {
                                 SettingsRowLabel("Verification", system: "checkmark.seal")
                             }
                         } footer: {
@@ -281,7 +355,7 @@ struct SettingsView: View {
                         SettingsRowLabel("Safety", system: "checkmark.shield")
                     }
                     .tint(.primary)
-                    NavigationLink { AboutView().toolbar(.hidden, for: .tabBar) } label: {
+                    pageLink(.about) {
                         SettingsRowLabel("Help & About", system: "questionmark.circle")
                     }
                 }
@@ -396,7 +470,6 @@ struct SettingsView: View {
                                         set: { if !$0 { profile.photoError = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(profile.photoError ?? "") }
-        }
     }
 
     // Centered profile header (mockup style): big avatar, name, @handle. Tap to edit.
@@ -479,6 +552,13 @@ struct SettingsView: View {
         // in the cards' own colour has no shadow; the press dims it instead.
         .buttonStyle(ProfileCapsuleButtonStyle())
     }
+}
+
+/// The pages Settings' own rows open, so a wide window can show one in the right-hand column
+/// (`SettingsView.pageLink`).
+enum SettingsWidePage: Hashable {
+    case myProfile, subscriptions, account, devices, notifications, appearance, chats, chatBackup
+    case stories, privacy, storage, announcements, verification, about
 }
 
 /// Edit profile / Share profile: a solid capsule in the grouped cards' colour, dimmed while pressed.

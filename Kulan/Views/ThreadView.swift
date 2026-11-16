@@ -317,6 +317,9 @@ struct ThreadView: View {
     @State private var showLibrary = false
     @State private var showVideoSoon = false
     @State private var showContactInfo = false   // tap avatar/name in header → profile (or Group Info for groups)
+    /// The same page as a side panel, only in the right-hand pane of a wide window (`inSplitDetail`).
+    /// Never set on an iPhone; see `openInfoPage`.
+    @State private var showInfoPanel = false
     @State private var showMyProfile = false     // my own username tapped in a message → my profile
     @State private var showRestrictAnswer = false   // their request to turn Restricted chat off
     /// The two confirmations behind the request's Accept and Reject buttons (owner, 2026-10-12: the
@@ -1675,7 +1678,7 @@ struct ThreadView: View {
             if conversation?.fariinLocked == true { return }
             inputFocused = false
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            showContactInfo = true
+            openInfoPage()
         }, onPullDown: sheetPullDown, hidesBackAlways: inSplitDetail))
         .toolbar(tabBarInChat, for: .tabBar)
         .background(TabBarReturnsWithPop())   // back with the slide, not after it (owner 2026-11-12)
@@ -1752,17 +1755,12 @@ struct ThreadView: View {
             if recordLocked { parkRecordingDraft() }
         }
         .navigationDestination(isPresented: $showContactInfo) {
-            if let guest {
-                PublicGroupInfoView(guest: guest)
-            } else if isGroup {
-                if Flags.groupsEnabled { GroupInfoView(cid: cid, onSearch: { searchFromInfoPage() }) }
-            } else {
-                // The conversation already carries their tall crop, so the header can draw it on the
-                // first frame instead of waiting for a fetch. Absent → falls back to the avatar.
-                ContactInfoView(cid: cid, name: title, photoUrl: photoUrl,
-                                posterUrl: conversation?.posterUrl(for: me), onSearch: { searchFromInfoPage() })
-            }
+            contactInfoPage
         }
+        // A wide window's right-hand pane: the same page as a trailing panel (owner 2026-11-16).
+        // Not applied at all anywhere else, so an iPhone's chain is the content alone.
+        .modifier(SplitInfoPanel(on: inSplitDetail, isPresented: $showInfoPanel,
+                                 panel: { AnyView(NavigationStack { contactInfoPage }) }))
         .confirmationDialog("\(title) asked you to turn off Restricted chat",
                             isPresented: $showRestrictAnswer, titleVisibility: .visible) {
             Button("Turn Off") { Task { await ChatService.answerUnrestrict(cid, accept: true) } }
@@ -2615,7 +2613,10 @@ struct ThreadView: View {
             // FLASHES the profile. Disabling the animation cuts straight to the conversation — the
             // profile is never rendered. (ContactInfoView clears showAllMedia the same way.)
             var t = Transaction(); t.disablesAnimations = true
-            withTransaction(t) { showContactInfo = false }
+            withTransaction(t) {
+                showContactInfo = false
+                if showInfoPanel { showInfoPanel = false }   // the side panel (wide only)
+            }
             // owner audit 2026-10-06 chat #75: a message out of reach (older than the paging limit,
             // or gone) said nothing at all, with the gallery already popped. Same toast as the other
             // jumps. #10: superseded by a newer jump or the down arrow.
@@ -5277,7 +5278,7 @@ struct ThreadView: View {
             guard conversation?.fariinLocked != true else { return }
             closeRepliesThen {
                 inputFocused = false
-                showContactInfo = true
+                openInfoPage()
             }
         }
         return sheet
@@ -5734,7 +5735,7 @@ struct ThreadView: View {
             }
             if await ProfileCardDoor.chatId(handle) == cid {
                 inputFocused = false
-                showContactInfo = true
+                openInfoPage()
                 return
             }
             if !(await ProfileCardDoor.open(handle, push: true)) {
@@ -7259,9 +7260,35 @@ struct ThreadView: View {
         WallpaperPickerSheet(cid: cid, sharedGroup: isGroup, channel: conversation?.isChannel == true)
     }
 
+    /// The chat's profile (or group info) page: the pushed page as always, or in the right-hand
+    /// pane of a wide window the trailing side panel. On an iPhone `inSplitDetail` is false, so this
+    /// is exactly `showContactInfo = true`.
+    private func openInfoPage() {
+        if inSplitDetail {
+            showInfoPanel = true
+        } else {
+            showContactInfo = true
+        }
+    }
+
+    /// What the profile page shows: a visitor's group page, the group's info, or the person.
+    @ViewBuilder private var contactInfoPage: some View {
+        if let guest {
+            PublicGroupInfoView(guest: guest)
+        } else if isGroup {
+            if Flags.groupsEnabled { GroupInfoView(cid: cid, onSearch: { searchFromInfoPage() }) }
+        } else {
+            // The conversation already carries their tall crop, so the header can draw it on the
+            // first frame instead of waiting for a fetch. Absent → falls back to the avatar.
+            ContactInfoView(cid: cid, name: title, photoUrl: photoUrl,
+                            posterUrl: conversation?.posterUrl(for: me), onSearch: { searchFromInfoPage() })
+        }
+    }
+
     /// The profile's (or the group info page's) Search button.
     private func searchFromInfoPage() {
         showContactInfo = false   // pop back to the chat…
+        if showInfoPanel { showInfoPanel = false }   // …or close the side panel (wide only)
         // …then open search once the pop has LANDED — owner, 2026-10-08: the keyboard came
         // in from the left, cut off. A fixed 0.35s fired while the iOS 26 pop was still
         // sliding, and a keyboard raised mid-transition rides it sideways. Wait for the
@@ -15770,4 +15797,25 @@ struct OneConversationWatch: View {
 final class HeapStateBox<Value> {
     var value: Value
     init(_ value: Value) { self.value = value }
+}
+
+/// The chat's profile as a trailing side panel, in the right-hand pane of a wide window only
+/// (`ThreadView.openInfoPage`). Off, the chat is returned as it is: no inspector is attached.
+/// Not generic on purpose: an `AnyView` panel keeps ThreadView's long chain cheap to type-check.
+private struct SplitInfoPanel: ViewModifier {
+    let on: Bool
+    @Binding var isPresented: Bool
+    let panel: () -> AnyView
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if on {
+            content.inspector(isPresented: $isPresented) {
+                panel()
+                    .inspectorColumnWidth(min: 320, ideal: 375, max: 440)
+            }
+        } else {
+            content
+        }
+    }
 }
