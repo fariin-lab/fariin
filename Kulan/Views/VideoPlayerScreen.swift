@@ -140,7 +140,7 @@ struct VideoPlayerScreen: View {
     /// reference app's gallery: the clip's edge stops at the screen's edge, a drag past it stretches
     /// (rubber band) and springs back on release.
     private func panLimit(_ scale: CGFloat) -> CGSize {
-        let bounds = UIScreen.main.bounds
+        let bounds = AppWindow.bounds
         var size = bounds.size
         if let w = message.width, let h = message.height, w > 0, h > 0 { size = CGSize(width: w, height: h) }
         let fit = mediaFitRect(size, in: bounds).size
@@ -260,7 +260,7 @@ struct VideoPlayerScreen: View {
                 canBegin: { arrival.landed && !zoomed && !scrubbing && !boosting && !fullScreen },
                 media: {
                     // The video's fitted rect from its stored dimensions (fallback: full screen).
-                    let bounds = UIScreen.main.bounds
+                    let bounds = AppWindow.bounds
                     var size = bounds.size
                     if let w = message.width, let h = message.height, w > 0, h > 0 {
                         size = CGSize(width: w, height: h)

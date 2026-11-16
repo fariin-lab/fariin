@@ -215,7 +215,7 @@ struct ReportSheet: View {
     private var page: Page { stack.last ?? .reasons }
     private var isDone: Bool { if case .done = page { return true }; return false }
     private var showsBack: Bool { stack.count > 1 && !isDone }
-    private var cap: CGFloat { UIScreen.main.bounds.height * 0.92 }
+    private var cap: CGFloat { AppWindow.bounds.height * 0.92 }
 
     /// The most a page may take before it scrolls: the cap, or with the keyboard up (the note on
     /// "Something else", sheet large) whatever is left above it.

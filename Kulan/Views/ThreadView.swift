@@ -1558,7 +1558,7 @@ struct ThreadView: View {
     /// position is wrong" over "You're following this channel": measured from the screen's bottom it
     /// counted the home-indicator band too, and the arrow floated that much higher).
     static func barLift(top: CGFloat) -> CGFloat? {
-        let h = UIScreen.main.bounds.height
+        let h = AppWindow.bounds.height
         guard top > 0, top < h else { return nil }
         let safe = (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first { $0.isKeyWindow })?.safeAreaInsets.bottom ?? 0
@@ -9922,7 +9922,7 @@ struct ThreadView: View {
             // call instantly. Native centered alert → Call / Cancel. A LIVE row (ringing/ongoing)
             // offers no call-back — that call is still happening.
             .onTapGesture { if !ringing, !ongoing { pendingCallBack = video ? .video : .voice } }
-            .frame(maxWidth: UIScreen.main.bounds.width * 0.7, alignment: mine ? .trailing : .leading)
+            .frame(maxWidth: AppWindow.bounds.width * 0.7, alignment: mine ? .trailing : .leading)
             if !mine { Spacer(minLength: 60) }
         }
     }
@@ -13600,7 +13600,7 @@ struct MessageBubble: View, Equatable {
     // a clean, uniform line regardless of length. The list's width, not the screen's: on a phone they
     // are the same number, on an iPad in Stage Manager they are not, and the sizer and the cell are
     // both handed the same value so measurement still equals render. See `RowWidthKey`.
-    private var maxBubbleWidth: CGFloat { (rowWidth > 0 ? rowWidth : UIScreen.main.bounds.width) * 0.72 }
+    private var maxBubbleWidth: CGFloat { (rowWidth > 0 ? rowWidth : AppWindow.bounds.width) * 0.72 }
 
     /// The sending clock with its 0.8s grace window — see the `.sending` case above. The glyph is
     /// drawn at opacity 0 during the grace so the slot's size never shifts; `bornAt` anchors the

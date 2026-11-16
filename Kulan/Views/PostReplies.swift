@@ -2204,7 +2204,7 @@ private struct ReplyComposer: View {
 
     /// A short screen (iPhone SE, mini): fewer people offered, so the field and the row being
     /// answered still fit above the keyboard (2026-11-09 audit R-16).
-    private var mentionRows: Int { UIScreen.main.bounds.height < 700 ? 3 : 5 }
+    private var mentionRows: Int { AppWindow.bounds.height < 700 ? 3 : 5 }
 
     /// The "@word" being typed at the end of the field, without the "@"; nil when there is none.
     private var mentionToken: String? {

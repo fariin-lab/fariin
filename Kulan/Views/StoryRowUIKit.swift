@@ -1145,7 +1145,7 @@ final class StoryRowController: UIViewController, UIScrollViewDelegate, UIGestur
         let central = centralIndex
         let rowPos = geometry.rowPosition(scroll: scroll, centralIndex: central, pageDrag: pageDrag)
         let containerW = view.bounds.width
-        let screenW = UIScreen.main.bounds.width
+        let screenW = AppWindow.bounds.width
         // EVERY PLACEMENT IS COMPUTED IN WINDOW COORDINATES, and that is not bookkeeping.
         //
         // The cards used to be positioned in the row's own coordinates while the live story was
@@ -1620,7 +1620,7 @@ final class StoryRowController: UIViewController, UIScrollViewDelegate, UIGestur
         // The Y is the screen's middle rather than the card's true centre, which is a few points
         // high. This runs only before any card has reported its metrics, and with the estimate now
         // matching the measurement that window is a frame or two on the first open of a process.
-        let scr = UIScreen.main.bounds
+        let scr = AppWindow.bounds
         let w = scr.width
         let h = geometry.slotW > 1 ? w * (geometry.slotH / geometry.slotW) : geometry.slotH
         return CGRect(x: midX - w / 2, y: scr.midY - h / 2, width: w, height: h)
@@ -1634,7 +1634,7 @@ final class StoryRowController: UIViewController, UIScrollViewDelegate, UIGestur
     /// there is nothing for the story to be off-centre from.
     private func placeLiveStoryWithoutARow() {
         guard geometry.slotH > 1 else { return }
-        let midX = UIScreen.main.bounds.midX
+        let midX = AppWindow.bounds.midX
         placeLiveStory(geometry.placement(combinedFraction: 0,
                                           rest: restContentWindowRect(midX: midX),
                                           containerMidX: midX))

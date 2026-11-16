@@ -72,10 +72,10 @@ import StoryUI
     /// The half card is also the only thing on the page that says the strip scrolls, which is what a
     /// row of exactly four cards could never say.
     ///
-    /// Still measured against `UIScreen.main.bounds` rather than the row's own width, so the answer
+    /// Still measured against `AppWindow.bounds` rather than the row's own width, so the answer
     /// cannot depend on when it is asked (the row is laid out inside a list whose width arrives late)
     /// and cannot disagree with the width the SwiftUI row reported to MainShell before it.
-    static var cardW: CGFloat { (UIScreen.main.bounds.width - hPad - spacing * 3) / 3.5 }
+    static var cardW: CGFloat { (AppWindow.bounds.width - hPad - spacing * 3) / 3.5 }
 
     /// ⛔ THE HEIGHT FOLLOWS THE WIDTH AGAIN — owner, 2026-09-05 evening: "friends story is looks
     /// short, only fix height, add height".
@@ -2028,6 +2028,6 @@ struct StoriesRow: UIViewRepresentable {
     /// margin, so it has to be the row's real height and it has to be known without waiting for a
     /// layout pass. Every part of it is a constant or derives from the screen width.
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: StoriesRowUIView, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? UIScreen.main.bounds.width, height: StoryRowMetrics.rowH)
+        CGSize(width: proposal.width ?? AppWindow.bounds.width, height: StoryRowMetrics.rowH)
     }
 }

@@ -377,7 +377,7 @@ struct AddStorySheet: View {
     /// A screen-sized copy of the picture, decoded off the main thread, so a 48 MP original cannot
     /// stall the flight's first frames. The editor keeps the full one.
     private static func screenSized(_ ui: UIImage) async -> UIImage {
-        let px = UIScreen.main.bounds.size.applying(.init(scaleX: UIScreen.main.scale, y: UIScreen.main.scale))
+        let px = AppWindow.bounds.size.applying(.init(scaleX: UIScreen.main.scale, y: UIScreen.main.scale))
         let fitted = AVMakeRect(aspectRatio: ui.size, insideRect: CGRect(origin: .zero, size: px)).size
         return await Task.detached(priority: .userInitiated) { ui.preparingThumbnail(of: fitted) ?? ui }.value
     }
@@ -1311,7 +1311,7 @@ private struct StoryPhotoPreview: View {
     /// Big enough to be worth looking at, and inside the screen on both axes so iOS never has to
     /// shrink the platter to fit it.
     private var box: CGSize {
-        let screen = UIScreen.main.bounds
+        let screen = AppWindow.bounds
         let wide = min(screen.width - 40, 360)
         let tall = min(screen.height * 0.62, 560)
         let pw = max(1, CGFloat(asset.pixelWidth)), ph = max(1, CGFloat(asset.pixelHeight))
@@ -1348,7 +1348,7 @@ private struct StoryPhotoPreview: View {
         .onAppear { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
         .task(id: asset.localIdentifier) {
             image = nil
-            let side = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * UIScreen.main.scale
+            let side = max(AppWindow.bounds.width, AppWindow.bounds.height) * UIScreen.main.scale
             for await img in store.thumbnails(asset, size: CGSize(width: side, height: side)) {
                 image = img
             }

@@ -425,7 +425,7 @@ struct NativeMessageList: UIViewControllerRepresentable {
 private struct MeasuringRowKey: EnvironmentKey { static let defaultValue = false }
 
 /// THE WIDTH THE ROW IS BEING LAID OUT AT, from the list, for anything in a row that sizes itself
-/// against "the width". `MessageBubble.maxBubbleWidth` used to read `UIScreen.main.bounds.width`,
+/// against "the width". `MessageBubble.maxBubbleWidth` used to read `AppWindow.bounds.width`,
 /// which equals the list on a phone and is wrong the moment the list is narrower than the screen
 /// (iPad multitasking, Stage Manager). Set identically on the sizer and on the cell, so measurement
 /// and render still agree; only the number they agree on is now the right one.
@@ -1762,7 +1762,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             return
         }
         let center = initialScrollId.flatMap { ids.firstIndex(of: $0) } ?? ids.count - 1
-        let screen = collectionView.bounds.height > 0 ? collectionView.bounds.height : UIScreen.main.bounds.height
+        let screen = collectionView.bounds.height > 0 ? collectionView.bounds.height : AppWindow.bounds.height
         let budget = screen * 1.5
         func exact(_ i: Int) -> CGFloat {
             let id = ids[i]

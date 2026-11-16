@@ -428,7 +428,7 @@ struct StoryTextCard: View {
     /// paragraph that jumps a size smaller the moment you tap it reads as a glitch, and the picture
     /// he is composing is the one with the keyboard DOWN.
     private var textBoxWidth: CGFloat {
-        max(1, (cardWidth > 1 ? cardWidth : UIScreen.main.bounds.width) - 56)
+        max(1, (cardWidth > 1 ? cardWidth : AppWindow.bounds.width) - 56)
     }
     private var fontSize: CGFloat {
         TextStoryStyles.fittedSize(for: text, boxWidth: textBoxWidth, fontIndex: fontIndex)

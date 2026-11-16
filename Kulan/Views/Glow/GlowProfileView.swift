@@ -125,7 +125,7 @@ struct GlowProfileView: View {
     /// The photograph's height. Named because three things now measure against it — the header's
     /// own frame, the name that tucks up into its fade, and the bar's material — and a stray copy
     /// of the number is how those three drift apart.
-    private static var photoHeight: CGFloat { UIScreen.main.bounds.width }
+    private static var photoHeight: CGFloat { AppWindow.bounds.width }
 
     /// ⛔ THE HERO IS ONLY BIG WHEN THERE IS A PHOTOGRAPH TO BE BIG — owner, 2026-09-11, with the
     /// page screenshotted: "my profile, when I am not using a profile photo it is showing big size,
@@ -205,7 +205,7 @@ struct GlowProfileView: View {
                 // picture unfolds, the page is long again, and it folds — a loop. A page that can
                 // fold is always at least a screen plus a little, so the folded page can still sit
                 // above the unfold line.
-                .frame(minHeight: canCircle ? UIScreen.main.bounds.height + 60 : nil, alignment: .top)
+                .frame(minHeight: canCircle ? AppWindow.bounds.height + 60 : nil, alignment: .top)
             }
             // The space the header measures its overscroll against — see `stretch` in `header`.
             .coordinateSpace(.named("profileScroll"))

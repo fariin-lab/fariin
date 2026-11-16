@@ -506,7 +506,7 @@ struct GroupCallParticipantsSheet: View {
                         .fill(Color(.secondarySystemGroupedBackground)))
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, UIScreen.main.bounds.width >= 400 ? 20 : 16)
+            .padding(.horizontal, AppWindow.bounds.width >= 400 ? 20 : 16)
             .padding(.top, 10).padding(.bottom, 8)
             // The rows scroll under the bar: a short fade into the sheet colour instead of a hard
             // edge, so a card passing under it reads as scrolling, not cut off.

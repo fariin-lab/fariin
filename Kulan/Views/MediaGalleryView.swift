@@ -839,7 +839,7 @@ struct MediaGalleryView: View {
     /// and every number is clamped: UIKit throws an assertion on a preview with a NaN centre, which
     /// is the shape of the crash already on file from build 425.
     @ViewBuilder private func mediaPreview(_ m: Message) -> some View {
-        let screen = UIScreen.main.bounds
+        let screen = AppWindow.bounds
         let w0 = m.width ?? 0, h0 = m.height ?? 0
         let ratio = (w0 > 0 && h0 > 0) ? CGFloat(h0 / w0) : 1
         let safeRatio = min(max(ratio, 0.3), 2.2)          // extreme panoramas stay a sane shape

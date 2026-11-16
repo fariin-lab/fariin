@@ -394,7 +394,7 @@ struct ShareStorySheet: View {
             // Nothing here can resize under the finger that is choosing.
             + (oneTimeActive ? rowH : 0)
             + rowH * CGFloat(max(2, store.all.count))
-        return min(wanted, UIScreen.main.bounds.height * 0.88)
+        return min(wanted, AppWindow.bounds.height * 0.88)
     }
 
     /// ⚠️ MEASURED, NOT BUDGETED. This used to be a flat 44 for "the footer line under the list",
@@ -426,7 +426,7 @@ struct ShareStorySheet: View {
             "Only the people in this list can watch it."
         ]
         // A grouped list footer is footnote, inset from both edges by the list AND the cell.
-        let width = max(120, UIScreen.main.bounds.width - 72)
+        let width = max(120, AppWindow.bounds.width - 72)
         let font = UIFont.preferredFont(forTextStyle: .footnote)
         let tallest = candidates.map { text -> CGFloat in
             (text as NSString).boundingRect(
@@ -452,7 +452,7 @@ struct ShareStorySheet: View {
     /// came up exactly one section too short and the switch sat below the fold. Same measured rule as
     /// the footer: the real string, the real font, the real width.
     private static var captureSectionHeight: CGFloat {
-        let width = max(120, UIScreen.main.bounds.width - 72)
+        let width = max(120, AppWindow.bounds.width - 72)
         // The taller of the two, never the one currently showing — the same rule and the same reason
         // as `footerHeight`: a detent that depends on which audience is ticked resizes the sheet
         // under the finger that is ticking it.
@@ -786,7 +786,7 @@ struct ShareStorySheet: View {
         // so its sheet is that much shorter.
         let channel = g.isChannel || Conversation.Right.isChannel(g.id)
         return 56 + 44 + 60 + 40 + Self.captureSectionHeight + 76 + Self.bottomSafeInset + (channel ? 0 : 72)
-            + (UIScreen.main.bounds.height * 0.03).rounded()
+            + (AppWindow.bounds.height * 0.03).rounded()
     }
 
     /// Posts to the group: `StoriesService` reads its members from the server and the rules check I

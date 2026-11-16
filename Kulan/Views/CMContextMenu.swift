@@ -29,7 +29,7 @@ import UIKit
     private struct Weak { weak var view: CMWindowProbeView? }
 
     static func capture(_ id: String, _ rect: CGRect, radius: CGFloat) {
-        guard !rect.isEmpty, rect.intersects(UIScreen.main.bounds) else { return }
+        guard !rect.isEmpty, rect.intersects(AppWindow.bounds) else { return }
         rects[id] = (rect, radius)
     }
 
@@ -1208,7 +1208,7 @@ final class CMReactionBar: UIView {
         "😐", "🤓", "👻", "🤡", "💩", "🥳", "😏", "🙄", "😬", "✅", "💪", "🌹", "⚡", "🏆", "🍾",
     ]
 
-    private var barHeight: CGFloat { UIScreen.main.bounds.width <= 375 ? 50 : 56 }
+    private var barHeight: CGFloat { AppWindow.bounds.width <= 375 ? 50 : 56 }
     private let padding: CGFloat = 6
     private var buttonSide: CGFloat { barHeight - padding * 2 }
     private var focusedIndex: Int? {

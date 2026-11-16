@@ -24,7 +24,7 @@ struct ShotPlan: Equatable {
     /// Splits the rows into pictures no taller than the screen, always between two messages.
     static func plan(rows: [ShotMessage], look: ShotLook, cid: String) -> ShotPlan {
         guard !rows.isEmpty else { return ShotPlan() }
-        let screen = UIScreen.main.bounds.size
+        let screen = AppWindow.bounds.size
         let budget = screen.height - pageTop - footerBlock
         let places = ShotPlacement.of(rows)
         let probe = ShotRowUIView()
@@ -53,7 +53,7 @@ struct ShotPlan: Equatable {
                        cid: String) async -> [UIImage] {
         guard !rows.isEmpty else { return [] }
         await warmPhotos(rows)
-        let width = UIScreen.main.bounds.width
+        let width = AppWindow.bounds.width
         let places = ShotPlacement.of(rows)
         let pages = plan(rows: rows, look: look, cid: cid).pages.map { page in
             pageView(page.map { rows[$0] }, places: page.map { places[$0] }, look: look,

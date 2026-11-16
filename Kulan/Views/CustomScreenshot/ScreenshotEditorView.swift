@@ -189,8 +189,8 @@ private struct ShotCard: View {
     @State private var messagesHeight: CGFloat = 0
 
     private static let corner: CGFloat = 32
-    private var width: CGFloat { UIScreen.main.bounds.width - ScreenshotEditorView.side * 2 }
-    private var maxHeight: CGFloat { min(width + 40, UIScreen.main.bounds.height * 0.52) }
+    private var width: CGFloat { AppWindow.bounds.width - ScreenshotEditorView.side * 2 }
+    private var maxHeight: CGFloat { min(width + 40, AppWindow.bounds.height * 0.52) }
     private var footerBlock: CGFloat {
         ScreenshotExporter.footerHeight + ScreenshotExporter.footerSpacing + ScreenshotExporter.footerBottom
     }

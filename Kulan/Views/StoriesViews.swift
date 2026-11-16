@@ -312,7 +312,7 @@ struct StoryImage: View {
         guard img.size.width > 0 else { return false }
         let ratio = img.size.height / img.size.width
         if let threshold { return ratio >= threshold - 0.02 }
-        let screen = UIScreen.main.bounds
+        let screen = AppWindow.bounds
         return ratio >= screen.height / screen.width - 0.02
     }
 
@@ -3198,7 +3198,7 @@ struct StoryViewer: View {
                 // Same gate as `openViewers`: an uploading placeholder has no viewers to show.
                 guard !isUploadingItem else { return }
                 sheetAnimator.cancel()   // the finger owns progress; kill any in-flight snap
-                let sheetH = UIScreen.main.bounds.height * StoryViewersSheetView.heightFraction
+                let sheetH = AppWindow.bounds.height * StoryViewersSheetView.heightFraction
                 if !showViewers {
                     sheetStoryId = targetStoryId; showViewers = true
                     // Freeze the story the INSTANT the sheet starts to open (don't wait for the
@@ -3258,7 +3258,7 @@ struct StoryViewer: View {
                     resumeStoryIfAllowed()
                     return
                 }
-                let sheetH = UIScreen.main.bounds.height * StoryViewersSheetView.heightFraction
+                let sheetH = AppWindow.bounds.height * StoryViewersSheetView.heightFraction
                 // The reference app's open rule, in points (from the reference implementation's dismiss-pan handling): commit past
                 // 200pt of pull, or past 100pt with 100pt/s of speed behind it. The finger's
                 // velocity rides into the spring, so a flick's sheet arrives at flick speed.
@@ -3393,7 +3393,7 @@ struct StoryViewer: View {
         /// geometry is left to guess.
         func row(fraction: CGFloat) -> StoryRowGeometry {
             StoryRowGeometry(slotW: w, slotH: h, centerY: centerY,
-                             fullW: UIScreen.main.bounds.width, fraction: max(0, min(1, fraction)))
+                             fullW: AppWindow.bounds.width, fraction: max(0, min(1, fraction)))
         }
     }
 
@@ -3422,14 +3422,14 @@ struct StoryViewer: View {
     /// The pull does not read a content height at all any more (it is the drag itself), so the story's
     /// own rectangle is asked for in exactly one place: here.
     private var estimatedContentHeight: CGFloat {
-        let scr = UIScreen.main.bounds
+        let scr = AppWindow.bounds
         return min(ceil(scr.width * 1.77778),
                    scr.height - topInset - max(currentHasOwnerBar ? Self.ownerFooterHeight : 0,
                                                bottomInset + 1))
     }
 
     private var cardSlot: CardSlot {
-        let scr = UIScreen.main.bounds
+        let scr = AppWindow.bounds
         let sheetH = scr.height * StoryViewersSheetView.heightFraction
         let avail = scr.height - sheetH - topInset          // free area above the open sheet
         // Card block = the centred card + the big count row (~40) below it, centred vertically in
@@ -4045,7 +4045,7 @@ struct StoryViewer: View {
         guard !key.isEmpty,
               let r = MediaOpenRects.liveViewRect(MediaOpenRects.key(.storyRow, key)),
               r.width > 1, r.height > 1,
-              UIScreen.main.bounds.insetBy(dx: -r.width / 2, dy: -r.height / 2).contains(CGPoint(x: r.midX, y: r.midY))
+              AppWindow.bounds.insetBy(dx: -r.width / 2, dy: -r.height / 2).contains(CGPoint(x: r.midX, y: r.midY))
         else { return nil }
         return r
     }
@@ -4063,7 +4063,7 @@ struct StoryViewer: View {
     private func heroLooseEndpoints() -> (rest: CGPoint, anchor: CGRect)? {
         guard let card = StoryCardMorph.shared.flightRestRect, card.width > 1 else { return nil }
         let w = card.width * 0.25, h = card.height * 0.25
-        let screen = UIScreen.main.bounds
+        let screen = AppWindow.bounds
         let anchor = CGRect(x: card.midX - w / 2, y: screen.height * 0.78 - h / 2, width: w, height: h)
         return (CGPoint(x: card.midX, y: card.midY), anchor)
     }
@@ -4095,7 +4095,7 @@ struct StoryViewer: View {
         guard key.hasPrefix("row-"),
               let r = MediaOpenRects.recordedRect(MediaOpenRects.key(.storyRow, key)),
               r.width > 1, r.height > 1,
-              UIScreen.main.bounds.contains(CGPoint(x: r.midX, y: r.midY)) else { return nil }
+              AppWindow.bounds.contains(CGPoint(x: r.midX, y: r.midY)) else { return nil }
         DiagLog.add("STORYCLOSE# written rect key=\(key)")
         return r
     }
@@ -4416,7 +4416,7 @@ struct StoryViewer: View {
         // so the stop moves with the shrink instead of being a second guess at it.
         if let rect = StoryCardMorph.shared.flightRestRect, rect.width > 1 {
             let scaleNow = 1 + (hero.anchor.width / rect.width - 1) * hero.f
-            let floorY = UIScreen.main.bounds.height - rect.height * scaleNow / 2 - 10
+            let floorY = AppWindow.bounds.height - rect.height * scaleNow / 2 - 10
             y = min(y, max(hero.rest.y, floorY))
         }
         return y
@@ -5061,7 +5061,7 @@ struct StoryViewer: View {
     /// working. Derived from the same `cardSlot` the carousel lays out from, so they cannot drift.
     private var carouselBandRect: CGRect {
         let slot = cardSlot
-        return CGRect(x: 0, y: slot.top, width: UIScreen.main.bounds.width, height: slot.h)
+        return CGRect(x: 0, y: slot.top, width: AppWindow.bounds.width, height: slot.h)
     }
 
     /// THE ONE RELEASE RULE, for every finger that lets go of the sheet — the panel drag, the
@@ -5071,11 +5071,11 @@ struct StoryViewer: View {
     /// deliberate pull OR a modest flick; anything less springs back open. Their old counterpart
     /// here demanded 80% of the sheet's travel, which is why "scroll down to close is soo hard".
     private func settleViewers(progress p: CGFloat, dragStart: CGFloat, velocityUp: CGFloat) {
-        let sheetH = UIScreen.main.bounds.height * StoryViewersSheetView.heightFraction
+        let sheetH = AppWindow.bounds.height * StoryViewersSheetView.heightFraction
         let droppedPts = (dragStart - p) * sheetH          // + = dragged toward closed
         let vDownPts = -velocityUp * sheetH                // + = moving toward closed, pt/s
         // The reference app: close if the drag covered ≥30% of the screen, or ≥5% with ≥150pt/s of speed.
-        let screenH = UIScreen.main.bounds.height
+        let screenH = AppWindow.bounds.height
         if droppedPts >= screenH * 0.30 || (droppedPts >= screenH * 0.05 && vDownPts >= 150) {
             closeViewers(velocity: velocityUp)
         } else {

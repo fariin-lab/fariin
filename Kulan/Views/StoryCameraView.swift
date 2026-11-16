@@ -954,7 +954,7 @@ struct StoryCameraView: View {
 
     /// How far a page sits off to the side when it is not the one being shown. A whole screen width,
     /// so the resting page is fully outside the card's clip whatever the padding is doing.
-    private var pageSlide: CGFloat { UIScreen.main.bounds.width }
+    private var pageSlide: CGFloat { AppWindow.bounds.width }
 
     /// ⚠️ ONE CURVE FOR BOTH WAYS IN. The swipe animated and the TAP DID NOT — the segmented control
     /// wrote `mode` straight through its binding, so tapping CAMERA or TEXT teleported while swiping

@@ -105,7 +105,7 @@ struct OfficialChatView: View {
 
     private func barGlassReporter() -> some View {
         GeometryReader { g in
-            let under = UIScreen.main.bounds.height - g.frame(in: .global).maxY
+            let under = AppWindow.bounds.height - g.frame(in: .global).maxY
             // ⛔ LESS THE HOME-INDICATOR BAND — build 796, his screenshot: still ~58pt of empty space
             // over the bar where ~14 belongs. The list's clearance is `keyboardOverlap + this + pad`,
             // and at rest `keyboardOverlap` IS the band (`restSafeBottom`), so a report that also
@@ -787,7 +787,7 @@ struct OfficialChatInfoView: View {
     }
 
     /// One slot of a five-circle row across this page's width (16pt margins each side).
-    private var actionSlot: CGFloat { (UIScreen.main.bounds.width - 32) / 5 }
+    private var actionSlot: CGFloat { (AppWindow.bounds.width - 32) / 5 }
 
     // MARK: Cards
 
@@ -1052,7 +1052,7 @@ struct AnnouncementRow: View {
     ///
     /// Its list, scrolling, bottom position, long press and reactions are the chat's own; only the
     /// drawing of a post is the channel's.
-    static var postWidth: CGFloat { min(UIScreen.main.bounds.width * 0.76, 380) }
+    static var postWidth: CGFloat { min(AppWindow.bounds.width * 0.76, 380) }
     private static let radius: CGFloat = 20
     private static let side: CGFloat = 12
 

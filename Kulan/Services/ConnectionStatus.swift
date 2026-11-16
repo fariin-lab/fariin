@@ -551,7 +551,7 @@ struct ConnectionTitleLabel: View {
     /// How far right the label moves, and how wide it may be once it has moved.
     private var placement: (shift: CGFloat, width: CGFloat?) {
         guard slot.width > 0 else { return (0, nil) }
-        let mid = UIScreen.main.bounds.width / 2
+        let mid = AppWindow.bounds.width / 2
         let shift = mid - slot.midX
         // Room either side of the screen's centre inside the slot; the label gets twice the smaller.
         let half = min(mid - slot.minX, slot.maxX - mid)

@@ -3852,7 +3852,7 @@ struct ArchivedChatsView: View {
     /// people's stories live in the Stories tab's Hidden Stories list now, which is also where they
     /// are unhidden. Kept as an empty list so the strip and everything keyed to it stand down.
     private var archivedStories: [StoryGroup] { [] }
-    private var storyCardW: CGFloat { (UIScreen.main.bounds.width - 24 - 30) / 4 }
+    private var storyCardW: CGFloat { (AppWindow.bounds.width - 24 - 30) / 4 }
 
     /// The archived row's long-press menu. Deliberately short: this is a drawer you visit to take
     /// something OUT of, so the actions are the ones that belong to that, and every one of them is
@@ -5671,7 +5671,7 @@ private struct ChatPeekPreview: View {
     // knew it, UIKit was free to pick a different platter and the difference showed as bare
     // background around the picture.
     static var platterSize: CGSize {
-        let screen = UIScreen.main.bounds.size
+        let screen = AppWindow.bounds.size
         return CGSize(width: screen.width, height: screen.height * 0.62)
     }
     private var size: CGSize { Self.platterSize }

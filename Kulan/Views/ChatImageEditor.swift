@@ -432,7 +432,7 @@ struct ChatImageEditor: View {
     @MainActor private func bakeDrawing() {
         guard !drawing.bounds.isEmpty else { return }
         guard pendingEdit?.gen != editGen else { whenSettled { bakeDrawing() }; return }
-        let canvas = canvasSize == .zero ? UIScreen.main.bounds.size : canvasSize
+        let canvas = canvasSize == .zero ? AppWindow.bounds.size : canvasSize
         let img = edited.size
         guard img.width > 0, img.height > 0, canvas.width > 0, canvas.height > 0 else { return }
         // The photo is drawn scaledToFit inside the canvas, so it occupies a CENTERED fitted rect. The
@@ -711,7 +711,7 @@ struct ChatImageEditor: View {
         if drawing.bounds.isEmpty {
             return base.jpegData(compressionQuality: quality) ?? Data()
         }
-        let size = canvasSize == .zero ? UIScreen.main.bounds.size : canvasSize
+        let size = canvasSize == .zero ? AppWindow.bounds.size : canvasSize
         let composed = ZStack {
             Image(uiImage: base).resizable().scaledToFit().frame(width: size.width, height: size.height)
             if !drawing.bounds.isEmpty {

@@ -96,7 +96,7 @@ final class KeyboardWatcher: ObservableObject {
                 #endif
                 // ⚠️ ONLY A REAL CHANGE. `@Published` announces every assignment, equal or not, and each
                 // announcement rebuilds the whole editor from inside the keyboard's own layout pass.
-                let newHeight = max(0, UIScreen.main.bounds.height - f.origin.y)
+                let newHeight = max(0, AppWindow.bounds.height - f.origin.y)
                 if self.height != newHeight { self.height = newHeight }
                 if self.topOnScreen != f.origin.y { self.topOnScreen = f.origin.y }
         })
@@ -2608,7 +2608,7 @@ struct StoryEditorView: View {
         else { return 0 }
         let win = UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-        let screenH = win?.bounds.height ?? UIScreen.main.bounds.height
+        let screenH = win?.bounds.height ?? AppWindow.bounds.height
         return max(0, screenH - f.origin.y - (win?.safeAreaInsets.bottom ?? 0))
     }
 
@@ -2927,7 +2927,7 @@ struct StoryEditorView: View {
                 // The 5% is the step-back's own arithmetic ((1 - 0.9) / 2), so this follows the card
                 // if that number ever changes. 22 past it puts the number a clear thumb's width
                 // inside the corner instead of on it.
-                .padding(.horizontal, (canvasSize.width > 1 ? canvasSize.width : UIScreen.main.bounds.width) * 0.05 + 22)
+                .padding(.horizontal, (canvasSize.width > 1 ? canvasSize.width : AppWindow.bounds.width) * 0.05 + 22)
                 // Up off the bottom curve for the same reason — the corner eats both edges, not one.
                 .padding(.bottom, 16)
                 // REAL BINDINGS NOW, not `.constant`. Dragging a handle seeks the clip, so you can
@@ -3759,7 +3759,7 @@ struct StoryEditorView: View {
 
     /// Every phone narrower than the Pro Max (440pt). At the full spacing the tools and NEXT need
     /// about 400pt; at the compact one about 340, which fits the 375pt phones too.
-    private var compactBottomBar: Bool { UIScreen.main.bounds.width < 420 }
+    private var compactBottomBar: Bool { AppWindow.bounds.width < 420 }
     private var barToolSpacing: CGFloat { compactBottomBar ? 14 : 22 }
     private var barToolPadding: CGFloat { compactBottomBar ? 16 : 20 }
     private var nextPadding: CGFloat { compactBottomBar ? 16 : 22 }
@@ -3854,7 +3854,7 @@ struct StoryEditorView: View {
     /// place that is on screen whatever the picture is, and the first thing anybody does with a
     /// sticker is drag it somewhere else.
     private var canvasCentre: CGPoint {
-        let s = canvasSize == .zero ? UIScreen.main.bounds.size : canvasSize
+        let s = canvasSize == .zero ? AppWindow.bounds.size : canvasSize
         return CGPoint(x: s.width / 2, y: s.height / 2)
     }
 
@@ -4525,7 +4525,7 @@ struct StoryEditorView: View {
     /// rectangle is the difference between a link you can tap and a link somewhere off the edge of
     /// the frame. Photos pass nil because `flatten` renders the whole canvas.
     private func tapTargets(crop: CGRect?) -> [StoryTapTarget] {
-        let canvas = canvasSize == .zero ? UIScreen.main.bounds.size : canvasSize
+        let canvas = canvasSize == .zero ? AppWindow.bounds.size : canvasSize
         guard canvas.width > 1, canvas.height > 1 else { return [] }
         let keep = crop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
         guard keep.width > 0.01, keep.height > 0.01 else { return [] }
@@ -4565,7 +4565,7 @@ struct StoryEditorView: View {
     /// does NOT draw is the picture itself — the frames are the picture, and painting the poster in
     /// would freeze the first frame over the whole video.
     @MainActor private func videoBurnIn() async -> StoryBurnIn? {
-        let size = canvasSize == .zero ? UIScreen.main.bounds.size : canvasSize
+        let size = canvasSize == .zero ? AppWindow.bounds.size : canvasSize
         // THE PINCH IS THE VIDEO'S CROP TOOL. A zoomed/panned clip LOOKED reframed in here and
         // then uploaded with its original framing — photoZoom/photoOffset were never read on this
         // path, only the photo flatten's. That was the owner's report word for word: "the Story
@@ -4704,7 +4704,7 @@ struct StoryEditorView: View {
     /// post card whose link survives (see `send`); the same number goes to the post call.
     @MainActor private func flatten(limit: Int = StoryPhoto.budget) async -> Data {
         let base = edited
-        let size = canvasSize == .zero ? UIScreen.main.bounds.size : canvasSize
+        let size = canvasSize == .zero ? AppWindow.bounds.size : canvasSize
         // THE FAST PATH IS NOW ALSO A "DOES IT FILL" TEST. Nothing to draw, nothing to type, no
         // zoom AND the photo already fills the frame → post it untouched at full resolution, which
         // keeps a 9:16 photo off the renderer and out of a re-encode.

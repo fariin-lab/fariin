@@ -380,7 +380,7 @@ enum StoryItemViewStore {
     private static weak var parkingLotView: UIView?
     private static func parkingLot() -> UIView {
         if let v = parkingLotView, v.window != nil { return v }
-        let scr = UIScreen.main.bounds
+        let scr = StoryWindowSize.bounds
         let v = UIView(frame: CGRect(x: -scr.width * 2, y: 0, width: scr.width, height: scr.height))
         v.isUserInteractionEnabled = false
         v.backgroundColor = .clear
@@ -421,7 +421,7 @@ enum StoryItemViewStore {
         // nobody is looking is fully live. Full size, so nothing about the layer's geometry changes
         // between parking and coming back — a resize is its own way to lose a frame.
         parkingLot().addSubview(view)
-        view.frame = CGRect(origin: .zero, size: UIScreen.main.bounds.size)
+        view.frame = CGRect(origin: .zero, size: StoryWindowSize.bounds.size)
         kept.append((key, view))
         // ⚠️ THE CAP EVICTS FROM OUTSIDE THE WINDOW FIRST, and that ordering is the whole point.
         //

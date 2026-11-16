@@ -664,7 +664,7 @@ struct WallpaperPreviewScreen: View {
         if let c = ChatColorStore.shared.globalChosenColor ?? wallpaper.pairedColor, c.isGradient {
             GeometryReader { g in
                 let f = g.frame(in: .global)
-                let screen = UIScreen.main.bounds
+                let screen = AppWindow.bounds
                 let a = (ChatColorSpec.angleDegrees(forStops: c.colors) - 180) / 180 * Double.pi
                 let v = CGPoint(x: sin(a), y: -cos(a))
                 let k = 0.5 / max(abs(v.x), abs(v.y))

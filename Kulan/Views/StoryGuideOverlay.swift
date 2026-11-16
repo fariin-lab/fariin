@@ -111,7 +111,7 @@ private struct StoryGuideOverlay: View {
                     Text("Got it")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: max(170, UIScreen.main.bounds.width * 0.44), height: 52)
+                        .frame(width: max(170, AppWindow.bounds.width * 0.44), height: 52)
                         .background(Capsule().fill(Color(white: 0.11)))
                 }
                 .buttonStyle(.plain)

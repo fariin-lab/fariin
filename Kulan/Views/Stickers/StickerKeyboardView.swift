@@ -32,7 +32,7 @@ enum StickerPanelHeight {
 
     static var current: CGFloat {
         if lastKeyboard > 170 { return lastKeyboard }
-        let screen = UIScreen.main.bounds.size
+        let screen = AppWindow.bounds.size
         let longSide = max(screen.width, screen.height)
         let window = UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
@@ -172,7 +172,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         let layout = UICollectionViewFlowLayout()
         layout.sectionHeadersPinToVisibleBounds = false
         grid = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        super.init(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: height),
+        super.init(frame: CGRect(x: 0, y: 0, width: AppWindow.bounds.width, height: height),
                    inputViewStyle: .keyboard)
         allowsSelfSizing = true
         // The pack strip slides up out of the panel when the grid scrolls; it leaves at the panel's top

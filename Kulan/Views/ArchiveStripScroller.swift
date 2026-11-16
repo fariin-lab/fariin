@@ -115,7 +115,7 @@ struct ArchiveStripScroller<Content: View>: UIViewRepresentable {
 
     /// Height comes from the caller; width is whatever it is offered.
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIScrollView, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? UIScreen.main.bounds.width, height: height)
+        CGSize(width: proposal.width ?? AppWindow.bounds.width, height: height)
     }
 
     static func dismantleUIView(_ sv: UIScrollView, coordinator: Coordinator) {

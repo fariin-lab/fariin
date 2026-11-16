@@ -260,7 +260,7 @@ struct MediaDismissHost: UIViewRepresentable {
         // flying copy, so the two exits cannot drift apart.
         //
         // ONE geometry base for both directions: the open fits the media into the WINDOW's bounds; the
-        // viewers' closures were fitting into `UIScreen.main.bounds`. Identical on a full-screen iPhone
+        // viewers' closures were fitting into `AppWindow.bounds`. Identical on a full-screen iPhone
         // cover, but recomputing against this root keeps the promise by construction.
         //
         // The copy lives in the WINDOW, above the presented root, so the root itself can be faded as

@@ -502,7 +502,7 @@ struct WallpaperImageLRU {
     static var windowFrame: CGRect {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first
-        return window?.bounds ?? UIScreen.main.bounds
+        return window?.bounds ?? AppWindow.bounds
     }
 
     // MARK: - Rendering

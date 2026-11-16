@@ -87,7 +87,7 @@ struct ImageViewerView: View {
     // REMOVED: a second source-rect open state, a SECOND open animation that lived alongside
     // MediaOpen.fly. Every call site passed nil, so it never ran — but it was a whole parallel
     // pipeline with a different spring (0.38 vs the reference app's 0.25), a hardcoded 16pt radius, and
-    // `UIScreen.main.bounds` instead of the transition container. Exactly the duplicated-view and
+    // `AppWindow.bounds` instead of the transition container. Exactly the duplicated-view and
     // frame-mismatch hazard the media transition is supposed to be free of. One pipeline now: the
     // UIKit animator pair in MediaDismiss.swift owns both directions.
     @State private var current: String  // id of the page being shown
@@ -283,7 +283,7 @@ struct ImageViewerView: View {
                     let m = message
                     guard let img = loaded[current] ?? m.localImageData.flatMap(UIImage.init(data:))
                         ?? m.imageUrl.flatMap({ DiskImageCache.shared.memoryImage($0) }) else { return nil }
-                    return (mediaFitRect(img.size, in: UIScreen.main.bounds), img)
+                    return (mediaFitRect(img.size, in: AppWindow.bounds), img)
                 },
                 onHideContent: { dismissing = $0 },
                 // Land on the thumbnail this photo came from. Reported live by MediaRectReporter,

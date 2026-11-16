@@ -477,7 +477,7 @@ extension UIResponder {
 // SwiftUI, that ran alongside the UIKit pair in MediaDismiss.swift. Every call site passed nil so
 // it never fired, but it disagreed with the real pipeline on every number that matters: spring response
 // 0.38 with 0.86 damping against the reference app's 0.25 critically damped, a hardcoded 16pt corner radius against
-// the bubble's real one, `UIScreen.main.bounds` against the transition container's geometry, and
+// the bubble's real one, `AppWindow.bounds` against the transition container's geometry, and
 // `aspectRatio(.fill)` on a view with no clipping view around it.
 //
 // Keeping a dormant second animator "in case" is how an area ends up with two sources of truth, and this

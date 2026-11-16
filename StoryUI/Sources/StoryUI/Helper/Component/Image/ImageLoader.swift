@@ -375,7 +375,7 @@ final class ImageLoader: UIView {
         // and an effect view composites outside its own view's transform — so the loading state
         // sheared away from the card during the very gesture (the story flight) that it is most
         // often on screen for. `loadingVeil` is the same look as ordinary pixels.
-        let box = bounds.width > 1 ? bounds.size : UIScreen.main.bounds.size
+        let box = bounds.width > 1 ? bounds.size : StoryWindowSize.bounds.size
         view.image = StoryCanvas.loadingVeil(of: image, covering: box)
         view.frame = bounds
         view.isHidden = false
