@@ -218,6 +218,8 @@ final class ConfigClient {
             lastFetchAt = nil
             knownEpoch = 0
             publishLive()
+            RegionLock.shared.reset()
+            RegionLock.shared.restore(uid: uid)   // blocked last time: the screen from the first frame
         }
         self.uid = uid
         watchApp()
@@ -227,7 +229,11 @@ final class ConfigClient {
 
     /// Sign-out. The cache stays (it is per account); the live values go back to the defaults so the
     /// next account never runs on this one's values. The launch snapshot stays, like RemoteFeatures.
+    /// Ask the server now (the region screen's Try Again).
+    @MainActor func refreshNow() { fetch(epoch: nil) }
+
     @MainActor func stop() {
+        RegionLock.shared.reset()
         listener?.remove(); listener = nil
         epochWait?.cancel(); epochWait = nil
         uid = nil
@@ -320,6 +326,8 @@ final class ConfigClient {
             }
             let v = (reply?["v"] as? NSNumber)?.intValue ?? 0
             if let reply {
+                // Country access (2026-11-16): every answer says blocked or not (RegionLock).
+                RegionLock.shared.update(from: reply, uid: uid)
                 self.apply(reply, uid: uid, v: v)
             }
             // The answer is older than the epoch it was asked for (the server's bundle had not caught
