@@ -29,8 +29,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         intent is INStartCallIntent ? StartCallIntentHandler() : nil
     }
 
-    // Portrait everywhere, except the call screen showing the other person's shared screen
-    // (see OrientationLock). Per window: only the call screen's window may turn (1:1 audit #39).
+    // OrientationLock decides: the iPhone's list, chats and Settings turn (owner 2026-11-16), full
+    // screen covers stay upright, the call and video screens turn on their own terms.
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         MainActor.assumeIsolated { OrientationLock.mask(for: window) }
@@ -38,6 +38,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        MainActor.assumeIsolated { OrientationLock.installPresentationWatch() }   // owner 2026-11-16
         // Large PERSISTENT URLCache — this is the story viewer's cache tier (StoryUI's image loader +
         // its AVPlayer both read URLCache.shared first). It was left at the tiny iOS default, so warmed
         // story images/videos were evicted between launches and re-downloaded. A 100 MB memory / 1 GB

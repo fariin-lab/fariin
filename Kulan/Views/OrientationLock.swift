@@ -59,14 +59,96 @@ enum OrientationLock {
         // iPad (adaptive layout, 2026-11-16): every orientation, always. The portrait lock below is
         // the iPhone's; an iPad app must turn with the device and live in any window shape.
         if UIDevice.current.userInterfaceIdiom == .pad { return .all }
-        guard mask != .portrait, !portraitHeld else { return .portrait }
+        guard mask != .portrait, !portraitHeld else { return portraitHeld ? .portrait : base(for: window) }
         if ownerUnknown { return mask }
         // 1:1 audit check, 2026-10-08: the owner may sit anywhere in the presented chain, so an
         // alert or sheet over the call screen keeps landscape.
         guard let window, let owner = landscapeOwner, chain(in: window).contains(where: { $0 === owner }) else {
-            return .portrait
+            return base(for: window)
         }
         return mask
+    }
+
+    // MARK: The iPhone turns sideways (owner 2026-11-16, like the reference app)
+
+    /// ⛔ THE iPHONE TURNS LIKE THE REFERENCE APP — owner 2026-11-16, after reading its source: every
+    /// iPhone turns (not upside down), and the two columns come only where iOS calls the window
+    /// wide (Plus / Pro Max held sideways, iPad), by the size class, never by a device list. Smaller
+    /// iPhones just show the same one column sideways.
+    /// The chat list, chats, Settings and their sheets turn. Anything full screen on top (stories,
+    /// camera, editors, the call screen, the photo viewer) stays upright, as it was built; the call
+    /// and video screens still turn on their own terms (`allowLandscape`). Remote switch
+    /// `phoneLandscape` (off = upright everywhere again, as before).
+    static var phoneTurns: Bool { RemoteFeatures.offOnly("phoneLandscape", default: true) }
+
+    /// The app's own answer with no screen asking for landscape.
+    private static func base(for window: UIWindow?) -> UIInterfaceOrientationMask {
+        guard phoneTurns, let window, !uprightOnTop(in: window) else { return .portrait }
+        return .allButUpsideDown
+    }
+
+    /// Something full screen is on top: a cover, or any presentation that is not a sheet, popover or
+    /// alert.
+    private static func uprightOnTop(in window: UIWindow) -> Bool {
+        chain(in: window).dropFirst().contains { vc in
+            if vc is UIAlertController { return false }
+            // UIKit's own passing layers (a hold menu's preview, the edit menu): never a reason to
+            // turn the app upright under a finger.
+            if String(describing: type(of: vc)).hasPrefix("_UI") { return false }
+            switch vc.modalPresentationStyle {
+            case .pageSheet, .formSheet, .popover, .automatic: return false
+            default: return true
+            }
+        }
+    }
+
+    /// Every presentation and dismissal asks again (installed once at launch): a full-screen cover
+    /// opened while the phone is sideways turns the app upright first, and the list turns back with
+    /// the phone once it closes. UIKit does that by itself only for some presentation styles.
+    static func installPresentationWatch() {
+        guard UIDevice.current.userInterfaceIdiom == .phone, !watchInstalled else { return }
+        watchInstalled = true
+        swap(#selector(UIViewController.present(_:animated:completion:)),
+             #selector(UIViewController.kulan_orientationPresent(_:animated:completion:)))
+        swap(#selector(UIViewController.dismiss(animated:completion:)),
+             #selector(UIViewController.kulan_orientationDismiss(animated:completion:)))
+    }
+    private static var watchInstalled = false
+
+    private static func swap(_ a: Selector, _ b: Selector) {
+        guard let m1 = class_getInstanceMethod(UIViewController.self, a),
+              let m2 = class_getInstanceMethod(UIViewController.self, b) else { return }
+        method_exchangeImplementations(m1, m2)
+    }
+
+    /// After a presentation change: when the way the app may turn changed, every scene is told, and
+    /// one that now must not stay sideways is turned upright.
+    static func presentationChanged() {
+        guard phoneTurns, UIDevice.current.userInterfaceIdiom == .phone else { return }
+        for scene in UIApplication.shared.connectedScenes {
+            guard let ws = scene as? UIWindowScene, let window = ws.keyWindow ?? ws.windows.first else { continue }
+            let allowed = mask(for: window)
+            for w in ws.windows {
+                var vc = w.rootViewController
+                while let current = vc {
+                    current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    vc = current.presentedViewController
+                }
+            }
+            let now = ws.effectiveGeometry.interfaceOrientation
+            let fits: Bool = switch now {
+            case .portrait: allowed.contains(.portrait)
+            case .landscapeLeft: allowed.contains(.landscapeLeft)
+            case .landscapeRight: allowed.contains(.landscapeRight)
+            case .portraitUpsideDown: allowed.contains(.portraitUpsideDown)
+            default: true
+            }
+            if !fits {
+                ws.requestGeometryUpdate(.iOS(interfaceOrientations: allowed)) { error in
+                    debugLog("[Orientation] update refused: \(error.localizedDescription)")
+                }
+            }
+        }
     }
 
     /// The window's root and everything presented over it, up to the top controller.
@@ -129,6 +211,26 @@ enum OrientationLock {
         portraitHeld = false   // a new on/off decision ends any hold
         mask = wanted
         debugLog("[ScreenShare] orientation \(on ? "landscape allowed" : "portrait only")")
-        refreshScenes(requesting: wanted)
+        // Off: back to what the app allows by itself (upright under a cover; the list may stay
+        // sideways once the iPhone turns, owner 2026-11-16).
+        refreshScenes(requesting: on ? wanted : base(for: currentWindow()))
+    }
+}
+
+extension UIViewController {
+    @objc func kulan_orientationPresent(_ vc: UIViewController, animated: Bool, completion: (() -> Void)?) {
+        // After the swap this calls UIKit's own present.
+        kulan_orientationPresent(vc, animated: animated) {
+            completion?()
+            OrientationLock.presentationChanged()
+        }
+        OrientationLock.presentationChanged()
+    }
+
+    @objc func kulan_orientationDismiss(animated: Bool, completion: (() -> Void)?) {
+        kulan_orientationDismiss(animated: animated) {
+            completion?()
+            OrientationLock.presentationChanged()
+        }
     }
 }
