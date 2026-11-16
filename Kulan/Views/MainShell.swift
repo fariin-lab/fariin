@@ -1587,6 +1587,23 @@ struct ChatsView: View {
     /// Answers per query for this session, so retyping or deleting back to a query is instant.
     @State private var peopleCache: [String: [UserProfile]] = [:]
     @State private var path = NavigationPath()
+    /// ⛔ TWO PANES ON A WIDE WINDOW (owner 2026-11-16, iPad and the unfolded iPhone Duo): the list on
+    /// the left, the open chat on the right, no back button. Size class, not device or orientation,
+    /// as Apple asks. An iPhone is always compact, so on it `wide` is false and every door below
+    /// does exactly what it did before. See `openChat`, `chatsColumns`, `wideChanged`.
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    /// The chat in the right-hand pane. Only ever set while `wide`.
+    @State private var selectedChat: ChatTarget?
+    /// The chat `openChat` last pushed on `path` and the depth it landed at, so unfolding can move
+    /// it into the right-hand pane (a NavigationPath cannot be read back). Bookkeeping only: nothing
+    /// on screen reads it.
+    @State private var lastPushedChat: PushedChat?
+    private struct PushedChat {
+        let target: ChatTarget
+        let depth: Int
+    }
+    /// Size class first, so an iPhone never even reads the switch.
+    private var wide: Bool { hSizeClass == .regular && Flags.splitViewEnabled }
     /// Where Explore sits in `path` (the count before it was pushed), nil when it is not on the stack.
     /// A Leave from a chat Explore opened returns to Explore (owner 2026-11-11, `ExploreStack`).
     @State private var exploreAt: Int?
@@ -1741,7 +1758,20 @@ struct ChatsView: View {
         return [AuthService.shared.uid ?? "", other].sorted().joined(separator: "_")
     }
     private func openStoryChat(_ g: StoryGroup) {
-        path.append(ChatTarget(id: storyCid(g.authorUid), name: g.name, photo: g.photoUrl))
+        openChat(ChatTarget(id: storyCid(g.authorUid), name: g.name, photo: g.photoUrl))
+    }
+    /// ⛔ ONE DOOR FOR EVERY CHAT THIS LIST OPENS. Narrow (every iPhone): the push it always was,
+    /// `path.append(t)`, plus a note of where it landed. Wide: the chat goes in the right-hand pane
+    /// and the list keeps whatever page it is on. A public group's page is not a chat and is still
+    /// pushed on `path` by its callers, in the list column.
+    private func openChat(_ t: ChatTarget) {
+        if wide {
+            selectedChat = t
+            return
+        }
+        let depth = path.count + 1
+        path.append(t)
+        lastPushedChat = PushedChat(target: t, depth: depth)
     }
     // Header fade: hide the nav-bar icons while a chat is pushed so they
     // don't float statically over the screen during the interactive swipe-back. Driven by
@@ -1888,7 +1918,7 @@ struct ChatsView: View {
     private func openPerson(_ u: UserProfile) {
         let cid = ChatService.convId(me, u.id)
         chatSearch = ""
-        path.append(ChatTarget(id: cid, name: u.name.isEmpty ? u.handle : u.name, photo: u.photoUrl))
+        openChat(ChatTarget(id: cid, name: u.name.isEmpty ? u.handle : u.name, photo: u.photoUrl))
         Task { try? await ChatService.openConversation(other: u) }
     }
 
@@ -1914,8 +1944,8 @@ struct ChatsView: View {
                 people: { newPeople },
                 personRow: { AnyView(newPersonRow($0)) },
                 onOpenChat: { conv in
-                    path.append(ChatTarget(id: conv.id, name: conv.displayName(me),
-                                           photo: conv.displayPhoto(me)))
+                    openChat(ChatTarget(id: conv.id, name: conv.displayName(me),
+                                        photo: conv.displayPhoto(me)))
                     // The page dismisses its search on open (`ChatSearchPage.select`), and the text
                     // goes with it, so Back lands on the plain list, as on Stories.
                     chatSearch = ""
@@ -1929,7 +1959,7 @@ struct ChatsView: View {
                     // path at once, like a chat row, instead of a visitor's page that swaps itself
                     // for the chat in the middle of the push.
                     if let cid = t.cid, let p = GroupDirectory.cachedPreview(name: nil, cid: cid), p.isMember {
-                        path.append(ChatTarget(id: cid, name: p.title, photo: p.photoUrl))
+                        openChat(ChatTarget(id: cid, name: p.title, photo: p.photoUrl))
                     } else {
                         path.append(t)
                     }
@@ -2618,8 +2648,8 @@ struct ChatsView: View {
             me: me,
             dark: dark,
             onOpen: { conv in
-                path.append(ChatTarget(id: conv.id, name: conv.displayName(me),
-                                       photo: conv.displayPhoto(me)))
+                openChat(ChatTarget(id: conv.id, name: conv.displayName(me),
+                                    photo: conv.displayPhoto(me)))
             },
             onOpenPerson: { openPerson($0) },
             personRow: { AnyView(newPersonRow($0)) },
@@ -3235,7 +3265,9 @@ struct ChatsView: View {
         }
     }
 
-    var body: some View {
+    /// The list's own stack, exactly as it always was: the whole screen when narrow, the left-hand
+    /// pane when wide.
+    private var chatListStack: some View {
         NavigationStack(path: $path) {
             // ⚠️ TYPE-ERASED, AND THAT IS NOT DECORATION. This body is one of the two in the app
             // that the compiler has given up on before ("unable to type-check this expression in
@@ -3246,6 +3278,92 @@ struct ChatsView: View {
             AnyView(homeStackC)
                 .voiceNoteBarSlot()   // under the search field (owner, 2026-09-29)
         }
+    }
+
+    /// Narrow: the list's stack and nothing else, which is every iPhone. Wide: two panes, the list's
+    /// stack on the left (archive, requests, Explore, public group pages all stay in it) and the
+    /// chat on the right.
+    @ViewBuilder private var chatsColumns: some View {
+        if wide {
+            NavigationSplitView {
+                chatListStack
+            } detail: {
+                splitDetail
+            }
+        } else {
+            chatListStack
+        }
+    }
+
+    /// The right-hand pane: the chosen chat at the root of its own stack (so a profile it opens
+    /// pushes inside this pane), remade per chat so no chat inherits another's state. No back
+    /// button and the tab bar stays (`inSplitDetail`).
+    private var splitDetail: some View {
+        NavigationStack {
+            if let t = selectedChat {
+                splitChat(t)
+                    .environment(\.inSplitDetail, true)
+            } else {
+                Text("Select a chat")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .id(selectedChat?.id ?? "")
+    }
+
+    /// The same two screens the list's `ChatTarget` destination shows.
+    @ViewBuilder private func splitChat(_ t: ChatTarget) -> some View {
+        if OfficialChannel.isOfficial(t.id) {
+            OfficialChatView().id(t.id)
+        } else {
+            ThreadView(cid: t.id, title: t.name, photoUrl: t.photo)
+                .id(t.id)
+        }
+    }
+
+    /// The columns plus what keeps the open chat on screen across a fold, an unfold or a resize.
+    private var chatsRoot: some View {
+        chatsColumns
+            .onChange(of: wide) { _, isWide in wideChanged(isWide) }
+            // The noted push is gone once the stack is shallower than where it landed.
+            .onChange(of: path.count) { _, n in
+                if let l = lastPushedChat, n < l.depth { lastPushedChat = nil }
+            }
+            // A chat left from the right-hand pane: the pane empties (narrow, the stack does it).
+            .onChange(of: LeaveGroupUndo.shared.hiddenIds) { old, new in
+                guard wide, let s = selectedChat, new.subtracting(old).contains(s.id) else { return }
+                selectedChat = nil
+            }
+    }
+
+    /// ⛔ FOLDING KEEPS THE OPEN CHAT ON SCREEN (owner 2026-11-16). Folding (wide → narrow): the
+    /// right-hand chat is pushed on the list's stack, on top of whatever page the list was on.
+    /// Unfolding (narrow → wide): the chat `openChat` pushed moves to the right-hand pane, but only
+    /// when it is still the top of the stack; anything pushed over it (a profile) or a chat opened
+    /// by another door leaves the stack as it is. No animation either way: it is the same chat.
+    private func wideChanged(_ isWide: Bool) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        if isWide {
+            guard let l = lastPushedChat, !path.isEmpty, l.depth == path.count else { return }
+            lastPushedChat = nil
+            withTransaction(tx) {
+                path.removeLast()
+                selectedChat = l.target
+            }
+        } else {
+            guard let s = selectedChat else { return }
+            withTransaction(tx) {
+                selectedChat = nil
+                openChat(s)   // narrow now, so this is the push
+            }
+        }
+    }
+
+    var body: some View {
+        chatsRoot
         // Both stores seeded from disk on the SAME line, synchronously, before the first frame.
         // The stories row had a persisted copy all along; it just could not reach the screen in
         // time, because every path to it went through `await load(force:)`. See `seedRowFromDisk`.
@@ -3259,7 +3377,7 @@ struct ChatsView: View {
         .onChange(of: router.pendingChatId) { _, _ in openPendingChat() }
         // A story's "View post": the channel pushed under the story viewer (StoryUnderPush).
         .onChange(of: router.pendingUnderStory) { _, _ in
-            StoryUnderPush.take(tab: 2, blocked: searchPresented) { path.append($0) }
+            StoryUnderPush.take(tab: 2, blocked: searchPresented) { openChat($0) }
         }
         .onChange(of: repo.conversations.count) { _, _ in openPendingChat() }   // retry once chats load
         .onChange(of: router.pendingPublicGroup) { _, _ in openPendingPublicGroup() }
@@ -3519,7 +3637,7 @@ struct ChatsView: View {
             // The three pages behind the filter menu name the phone's appearance for their bar
             // (`barFollowsPhone`): owner, 2026-09-28, all three came up with a dark bar in light mode.
             .navigationDestination(for: ArchiveRoute.self) { _ in
-                ArchivedChatsView(pushed: true, onOpenChat: { t in path.append(t) })
+                ArchivedChatsView(pushed: true, onOpenChat: { t in openChat(t) })
                     .barFollowsPhone()
             }
             // MESSAGE REQUESTS rides that same path, for the same reason (owner, 2026-09-09). A chat
@@ -3530,7 +3648,7 @@ struct ChatsView: View {
             // ⚠️ IT DECLARES NO DESTINATION OF ITS OWN. It is inside this stack, which already
             // answers for `ChatTarget`; the page hands the tap back up here through `onOpenChat`.
             .navigationDestination(for: RequestsRoute.self) { _ in
-                MessageRequestsView(onOpenChat: { t in path.append(t) })
+                MessageRequestsView(onOpenChat: { t in openChat(t) })
                     .barFollowsPhone()
             }
             // Replies and reactions to my comments (owner 2026-11-09). A tap on an item opens its
@@ -3583,7 +3701,7 @@ struct ChatsView: View {
                     showNew = false
                 }) { t in
                     // Push behind the sheet, then dismiss — no flash back to the list.
-                    path.append(t)
+                    openChat(t)
                     showNew = false
                 }
             }
@@ -3638,7 +3756,7 @@ struct ChatsView: View {
             .sheet(item: $getStartedSheet) { s in
                 switch s {
                 case .newGroup:
-                    NewGroupView { t in getStartedSheet = nil; path.append(t) }
+                    NewGroupView { t in getStartedSheet = nil; openChat(t) }
                 case .editProfile:
                     EditProfileView()
                 }
@@ -3776,7 +3894,10 @@ struct ChatsView: View {
         let conv = repo.conversations.first(where: { $0.id == cid })
         let name = conv?.displayName(me) ?? router.pendingChatName ?? "Chat"
         let photo = conv?.displayPhoto(me) ?? router.pendingChatPhoto
-        if replaceTop, !path.isEmpty {
+        if wide {
+            // Two panes: the chat goes in the right-hand pane; the list column keeps its pages.
+            selectedChat = ChatTarget(id: cid, name: name, photo: photo)
+        } else if replaceTop, !path.isEmpty {
             // Audit N3: the public group's page is swapped for its chat; the pages under it stay.
             var p = path
             p.removeLast()
@@ -3791,6 +3912,11 @@ struct ChatsView: View {
             var p = NavigationPath()
             p.append(ChatTarget(id: cid, name: name, photo: photo))
             path = p
+        }
+        // Narrow: the chat now on top is the one an unfold moves to the right-hand pane (`wideChanged`),
+        // never an older note whose depth the new stack happens to match. Bookkeeping only.
+        if !wide {
+            lastPushedChat = PushedChat(target: ChatTarget(id: cid, name: name, photo: photo), depth: path.count)
         }
         router.pendingChatId = nil
         router.pendingChatName = nil

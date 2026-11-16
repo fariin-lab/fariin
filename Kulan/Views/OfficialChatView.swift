@@ -14,6 +14,9 @@ struct OfficialChatView: View {
     private var store = OfficialChannelStore.shared
     @Environment(\.colorScheme) private var scheme
     @Environment(\.openURL) private var openURL
+    /// The right-hand pane of the two-pane Chats layout: the tab bar stays. False on every iPhone.
+    @Environment(\.inSplitDetail) private var inSplitDetail
+    private var tabBarInChat: Visibility { inSplitDetail ? Visibility.automatic : Visibility.hidden }
 
     @State private var isAtBottom = true
     @State private var scrollTarget: String?
@@ -129,7 +132,7 @@ struct OfficialChatView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { startSearch() }
                 }
             }
-            .toolbar(.hidden, for: .tabBar)
+            .toolbar(tabBarInChat, for: .tabBar)
             .background(TabBarReturnsWithPop())   // back with the slide (owner 2026-11-12)
             // Belt and braces under the custom header: UIKit shows the plain string title only
             // while titleView is nil, so any residual gap reads "Fariin" instead of nothing, and

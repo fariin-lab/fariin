@@ -42,6 +42,11 @@ enum Flags {
     /// saved links stay on the profile and in `ProfileLinksView`, and come back when this flips.
     /// Finished: on or off from the admin panel (RemoteFeatures, next open).
     static var profileLinksEnabled: Bool { RemoteFeatures.value("profileLinks", default: false) }
+    /// Two panes for Chats on a wide window (iPad, the unfolded iPhone Duo): the list on the left,
+    /// the open chat on the right (`ChatsView.wide`). OFF until it has been tried on a real iPad;
+    /// on from the admin panel (RemoteFeatures, next open). Never read on an iPhone, whose width
+    /// is always compact.
+    static var splitViewEnabled: Bool { RemoteFeatures.value("splitView", default: false) }
     /// The Official Announcements admin screen in Settings. OFF (owner, 2026-09-25): the admin panel
     /// will live on a fariin.com subdomain instead of inside the app. Only the door closes; the
     /// channel everyone reads, the admin rules and the sending functions are untouched, so the web

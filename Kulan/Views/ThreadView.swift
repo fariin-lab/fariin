@@ -650,6 +650,11 @@ struct ThreadView: View {
     @Environment(\.dismiss) private var dismiss
     /// Non-nil only inside the profile sheet over a story: the header pulls the sheet away.
     @Environment(\.chatSheetPullDown) private var sheetPullDown
+    /// The right-hand pane of the two-pane Chats layout (iPad, unfolded iPhone Duo): no back button,
+    /// tab bar left alone. False on every iPhone, where both stay exactly as before.
+    @Environment(\.inSplitDetail) private var inSplitDetail
+    private var hidesBackInChat: Bool { selecting || inSplitDetail }
+    private var tabBarInChat: Visibility { inSplitDetail ? Visibility.automatic : Visibility.hidden }
     @AppStorage("typingIndicators") private var typingPref = true
     @AppStorage("shareLastSeen") private var lastSeenPref = true
 
@@ -1671,8 +1676,8 @@ struct ThreadView: View {
             inputFocused = false
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             showContactInfo = true
-        }, onPullDown: sheetPullDown))
-        .toolbar(.hidden, for: .tabBar)
+        }, onPullDown: sheetPullDown, hidesBackAlways: inSplitDetail))
+        .toolbar(tabBarInChat, for: .tabBar)
         .background(TabBarReturnsWithPop())   // back with the slide, not after it (owner 2026-11-12)
         // ⛔ THE CHAT NAMES ITS OWN BAR SCHEME — owner, 2026-09-29, phone switched to dark with a
         // chat open: Back and the call capsule stayed light-mode glass until the chat was reopened.
@@ -1718,7 +1723,7 @@ struct ThreadView: View {
         // the NEXT pass (its re-assert is deferred on purpose, see that file). Every tap in selection
         // mode is a SwiftUI update, so every tap flashed the chevron. With SwiftUI asking for the
         // same thing, its own write already hides it and there is nothing left to flash.
-        .navigationBarBackButtonHidden(selecting)
+        .navigationBarBackButtonHidden(hidesBackInChat)
         // Leaving the chat (swipe-back to the list, or any pop) closes the keyboard so it never
         // lingers over the chat list.
         .onAppear { listenLive() }

@@ -34,6 +34,9 @@ struct ChatNavigationItem: UIViewRepresentable {
     var onTapAvatar: (() -> Void)? = nil
     /// Pull the header down to close the sheet this chat sits in (`ChatHeaderView.onPullDown`).
     var onPullDown: ((Bool) -> Void)? = nil
+    /// The right-hand pane of the two-pane layout (`inSplitDetail`): no back button in any mode.
+    /// False by default, so every other caller writes exactly what it wrote before.
+    var hidesBackAlways: Bool = false
 
     /// What sits either side of the header. Mirrors their `uiMode` switch.
     enum Bar {
@@ -94,6 +97,7 @@ struct ChatNavigationItem: UIViewRepresentable {
             c.header.configure(model)
         }
         c.setBar(bar)
+        c.setHidesBackAlways(hidesBackAlways)
         c.install(from: marker)                                  // synchronous — as early as possible
         DispatchQueue.main.async { c.install(from: marker) }     // and once laid out
     }
@@ -128,6 +132,14 @@ struct ChatNavigationItem: UIViewRepresentable {
             guard sig != barSignature else { return }   // shape unchanged → nothing to rebuild
             barSignature = sig
             rebuildItems()
+            scheduleAssert()
+        }
+
+        /// See `ChatNavigationItem.hidesBackAlways`. Only a change schedules a write.
+        private var hidesBackAlways = false
+        func setHidesBackAlways(_ on: Bool) {
+            guard on != hidesBackAlways else { return }
+            hidesBackAlways = on
             scheduleAssert()
         }
 
@@ -258,7 +270,8 @@ struct ChatNavigationItem: UIViewRepresentable {
                 item.rightBarButtonItems = rightItems; changed = true
             }
             if item.leftBarButtonItem !== leftItem { item.leftBarButtonItem = leftItem; changed = true }
-            if item.hidesBackButton != hidesBack { item.hidesBackButton = hidesBack; changed = true }
+            let wantHidesBack = hidesBack || hidesBackAlways
+            if item.hidesBackButton != wantHidesBack { item.hidesBackButton = wantHidesBack; changed = true }
             // The plain `title` is set beside the custom `titleView`, as the reference app does: the
             // bar never draws it while a title view is installed, but the back button on any screen
             // pushed from this chat reads it, so its long-press menu shows the name.
@@ -369,5 +382,20 @@ extension EnvironmentValues {
     var chatSheetPullDown: ((Bool) -> Void)? {
         get { self[ChatSheetPullDownKey.self] }
         set { self[ChatSheetPullDownKey.self] = newValue }
+    }
+}
+
+/// True only for a chat shown in the right-hand pane of the two-pane Chats layout (iPad, the
+/// unfolded iPhone Duo; `ChatsView.splitDetail`). That chat is the root of its own stack, so there
+/// is nothing behind it to go back to, and the tab bar stays where it is. False everywhere else,
+/// which is every iPhone.
+private struct InSplitDetailKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    var inSplitDetail: Bool {
+        get { self[InSplitDetailKey.self] }
+        set { self[InSplitDetailKey.self] = newValue }
     }
 }
