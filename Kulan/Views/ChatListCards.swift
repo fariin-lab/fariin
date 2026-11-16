@@ -338,9 +338,26 @@ final class ChatListCardHeader {
     }
 
     private func setHeight(_ h: CGFloat, on t: UITableView) {
+        // The frame is only set with no transform on (a transformed view's frame is undefined).
+        box.transform = .identity
         box.frame = CGRect(x: 0, y: 0, width: t.bounds.width, height: max(h, .leastNormalMagnitude))
         t.tableHeaderView = box
         t.layoutIfNeeded()
+        pin(t)
+    }
+
+    /// ⛔ THE CARD STAYS ON TOP WHILE THE CHATS SCROLL (owner 2026-11-16, his pick: "stay fixed on
+    /// top"). It stays the table's header, so it still grows in and shrinks out in place; a scroll
+    /// moves it down by the distance scrolled, so it holds still under the search bar while the rows
+    /// pass under it. On the list's own ground then, so no row shows through around the card; in
+    /// front of the cells for both drawing and touches. Called on every scroll (`ChatListTable`).
+    func pin(_ t: UITableView) {
+        guard t.tableHeaderView === box else { return }
+        let y = max(0, t.contentOffset.y + t.adjustedContentInset.top)
+        box.transform = y > 0 ? CGAffineTransform(translationX: 0, y: y) : .identity
+        box.layer.zPosition = y > 0 ? 10 : 0
+        box.backgroundColor = y > 0 ? (t.backgroundColor ?? .systemBackground) : .clear
+        if y > 0 { t.bringSubviewToFront(box) }
     }
 
     private func enter(_ card: ChatCard) {

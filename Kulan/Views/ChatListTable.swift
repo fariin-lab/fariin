@@ -2228,6 +2228,12 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// was not already at the top — so it needs its own flush for the case where nothing moves.
     func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { flushDeferredState() }
 
+    /// The chat list card holds still on top while the rows scroll (`ChatListCardHeader.pin`).
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard let table = scrollView as? UITableView else { return }
+        topCardHeader.pin(table)
+    }
+
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         guard let table = scrollView as? UITableView else { return }
         clearStuckHighlights(in: table)
