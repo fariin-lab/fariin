@@ -18,13 +18,18 @@ struct GroupWelcomeCard: View {
     // Change group info / Invite users saw tiles whose writes were then refused. Members by the
     // group's switch, unless restricted from it, as on the group info page.
     private var now: Double { Date().timeIntervalSince1970 * 1000 }
+    /// 2026-11-16 (same rule on Android): an ended or disabled group offers nothing to do here.
+    /// Suspended and limited groups keep their buttons; they can come back.
+    private var live: Bool { !["ended", "disabled"].contains(conv.groupMod.state) }
     private var canEdit: Bool {
-        conv.adminCan(me, .changeInfo) || (conv.membersCanEditInfo && !conv.isRestricted(me, .changeInfo, now: now))
+        guard live else { return false }
+        return conv.adminCan(me, .changeInfo) || (conv.membersCanEditInfo && !conv.isRestricted(me, .changeInfo, now: now))
     }
     private var canAdd: Bool {
-        conv.adminCan(me, .inviteUsers) || (conv.membersCanAdd && !conv.isRestricted(me, .addMembers, now: now))
+        guard live else { return false }
+        return conv.adminCan(me, .inviteUsers) || (conv.membersCanAdd && !conv.isRestricted(me, .addMembers, now: now))
     }
-    private var canLink: Bool { conv.adminCan(me, .inviteUsers) }
+    private var canLink: Bool { live && conv.adminCan(me, .inviteUsers) }
 
     private var startedLine: String {
         if conv.createdBy == me { return "You started this group" }

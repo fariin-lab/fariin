@@ -1374,7 +1374,7 @@ struct ThreadView: View {
         guard repo.didInitialLoad, isGroup, !notAMember, !preview, repo.historyStartReached,
               let conv = conversation, !repo.items.isEmpty else { return nil }
         let key = [conv.id, conv.title, conv.avatarUrl ?? "", "\(conv.users.count)", "\(conv.admins.count)",
-                   conv.createdBy, "\(dark)", "\(conv.hashValue)"].joined(separator: "|")
+                   conv.createdBy, conv.groupMod.state, "\(dark)", "\(conv.hashValue)"].joined(separator: "|")
         return (AnyView(GroupWelcomeCard(conv: conv, me: me, dark: dark).padding(.vertical, 20)), key)
     }
 
