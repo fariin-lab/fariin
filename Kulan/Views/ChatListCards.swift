@@ -351,13 +351,33 @@ final class ChatListCardHeader {
     /// moves it down by the distance scrolled, so it holds still under the search bar while the rows
     /// pass under it. On the list's own ground then, so no row shows through around the card; in
     /// front of the cells for both drawing and touches. Called on every scroll (`ChatListTable`).
+    ///
+    /// ⛔ FROZE THE APP — build 1209/1210, owner's 5 watchdog kills 2026-11-16 (main thread stuck in
+    /// layout, killed 12-50 s after every launch). This runs from `scrollViewDidScroll`, which UIKit
+    /// also calls from inside the table's own layout (the self-sizing footer resets `contentSize`).
+    /// The old body re-set the transform, colour and subview order on EVERY call, and
+    /// `bringSubviewToFront` marks the table for layout again: layout -> didScroll -> pin -> layout,
+    /// forever, whenever the list rested a little scrolled with a card up. Now it touches only what
+    /// changed, and moves the card to the front only when a cell has really been put above it, so a
+    /// still list does no work at all. Remote switch `cardPin` (off = the card scrolls away again).
     func pin(_ t: UITableView) {
         guard t.tableHeaderView === box else { return }
-        let y = max(0, t.contentOffset.y + t.adjustedContentInset.top)
-        box.transform = y > 0 ? CGAffineTransform(translationX: 0, y: y) : .identity
-        box.layer.zPosition = y > 0 ? 10 : 0
-        box.backgroundColor = y > 0 ? (t.backgroundColor ?? .systemBackground) : .clear
-        if y > 0 { t.bringSubviewToFront(box) }
+        let on = RemoteFeatures.offOnly("cardPin", default: true)
+        let y = on ? max(0, (t.contentOffset.y + t.adjustedContentInset.top).rounded()) : 0
+        let transform = y > 0 ? CGAffineTransform(translationX: 0, y: y) : .identity
+        if box.transform != transform { box.transform = transform }
+        let z: CGFloat = y > 0 ? 10 : 0
+        if box.layer.zPosition != z { box.layer.zPosition = z }
+        let ground = y > 0 ? (t.backgroundColor ?? .systemBackground) : UIColor.clear
+        if box.backgroundColor != ground { box.backgroundColor = ground }
+        if y > 0, rowAbove(box, in: t) { t.bringSubviewToFront(box) }
+    }
+
+    /// A row or section header drawn above the card. Only those: the scroll bars, which UIKit puts
+    /// back on top in every layout pass, would otherwise make each pass ask for another.
+    private func rowAbove(_ v: UIView, in t: UITableView) -> Bool {
+        guard let i = t.subviews.firstIndex(where: { $0 === v }) else { return false }
+        return t.subviews[(i + 1)...].contains { $0 is UITableViewCell || $0 is UITableViewHeaderFooterView }
     }
 
     private func enter(_ card: ChatCard) {
