@@ -56,6 +56,9 @@ enum OrientationLock {
 
     /// What `application(_:supportedInterfaceOrientationsFor:)` returns for `window`.
     static func mask(for window: UIWindow?) -> UIInterfaceOrientationMask {
+        // iPad (adaptive layout, 2026-11-16): every orientation, always. The portrait lock below is
+        // the iPhone's; an iPad app must turn with the device and live in any window shape.
+        if UIDevice.current.userInterfaceIdiom == .pad { return .all }
         guard mask != .portrait, !portraitHeld else { return .portrait }
         if ownerUnknown { return mask }
         // 1:1 audit check, 2026-10-08: the owner may sit anywhere in the presented chain, so an
