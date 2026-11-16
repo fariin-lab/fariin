@@ -12,14 +12,16 @@ import UIKit
 ///
 /// Prefer a view's own size (GeometryReader, `bounds`) where one is at hand; this is for code that
 /// has none (static layout constants, off-screen sizing, presenters).
-@MainActor
+///
+/// Callable from anywhere, as `UIScreen.main.bounds` was (several callers are not main-actor code):
+/// on the main thread it reads the scene; off it, it answers exactly what the old line did.
 enum AppWindow {
-    /// The scene last answered for; dropped by the system when it disconnects.
-    private static weak var scene: UIWindowScene?
+    /// The scene last answered for; dropped by the system when it disconnects. Main thread only.
+    nonisolated(unsafe) private static weak var scene: UIWindowScene?
 
     /// The app's scene: the one in the foreground first, else any. Nil before the first scene
     /// connects (very early launch), when `bounds` falls back to the screen.
-    static var windowScene: UIWindowScene? {
+    @MainActor static var windowScene: UIWindowScene? {
         if let s = scene, s.activationState == .foregroundActive { return s }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let pick = scenes.first { $0.activationState == .foregroundActive }
@@ -32,7 +34,8 @@ enum AppWindow {
 
     /// The app's drawing area. Same values as `UIScreen.main.bounds` on iPhone.
     static var bounds: CGRect {
-        windowScene?.coordinateSpace.bounds ?? UIScreen.main.bounds
+        guard Thread.isMainThread else { return UIScreen.main.bounds }
+        return MainActor.assumeIsolated { windowScene?.coordinateSpace.bounds } ?? UIScreen.main.bounds
     }
 
     static var size: CGSize { bounds.size }
