@@ -106,7 +106,45 @@ struct SettingsView: View {
     /// Tab first, then size class, so an iPhone never even reads the switch.
     private var wide: Bool { asTab && hSizeClass == .regular && Flags.splitViewEnabled }
 
+    /// The page a narrow row pushed and that is still open (any depth inside it), so turning the
+    /// window wide can select it. Bookkeeping only: nothing on screen reads it.
+    @State private var narrowPage: SettingsWidePage?
+    /// The page to push again after turning narrow (the one the right-hand column showed). Nil at
+    /// every other moment, so the narrow stack's extra destination below never fires.
+    @State private var narrowRestore: SettingsWidePage?
+    /// Could this screen ever turn wide: the tab, with the switch on. Off, the bookkeeping above is
+    /// never written, so the sheet and a switched-off build do exactly what they did.
+    private var canTurnWide: Bool { asTab && Flags.splitViewEnabled }
+
     var body: some View {
+        columns
+            // ⛔ THE OPEN PAGE SURVIVES A TURN (2026-11-17). Wide → narrow: the right-hand page is
+            // pushed in the one column. Narrow → wide: the pushed page is selected on the right
+            // (what was pushed inside it is the one loss). Typed text inside it is not kept.
+            .onChange(of: wide) { _, isWide in
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                if isWide {
+                    let p = narrowPage
+                    withTransaction(tx) {
+                        narrowPage = nil
+                        narrowRestore = nil
+                        if let p, rowExists(p) { widePage = p }
+                    }
+                } else if let p = widePage {
+                    withTransaction(tx) { widePage = nil }
+                    // After the narrow stack is on screen, or the push has nothing to land in.
+                    DispatchQueue.main.async { withTransaction(tx) { narrowRestore = p } }
+                }
+            }
+            // A row that goes away (an admin role taken back, a switch turned off) takes its page
+            // out of the right-hand column with it.
+            .onChange(of: widePageGone) { _, gone in
+                if gone { widePage = nil }
+            }
+    }
+
+    @ViewBuilder private var columns: some View {
         if wide {
             NavigationSplitView {
                 settingsList
@@ -116,8 +154,32 @@ struct SettingsView: View {
         } else {
             NavigationStack {
                 settingsList
+                    // Narrow is the root page again: nothing of ours is pushed.
+                    .onAppear { if canTurnWide { narrowPage = nil } }
+                    .navigationDestination(item: $narrowRestore) { p in
+                        settingsPageView(p).toolbar(.hidden, for: .tabBar)
+                            .onAppear { narrowPage = p }
+                    }
             }
         }
+    }
+
+    /// Is the row that opens `page` in the list right now. The same tests the list's own `if`s make.
+    private func rowExists(_ page: SettingsWidePage) -> Bool {
+        switch page {
+        case .myProfile: return AppFeatures.myProfileCard
+        case .subscriptions: return DemoStoryMedia.isAvailable && profile.me?.handle.lowercased() == "v"
+        case .chatBackup: return ChatBackup.enabled
+        case .announcements: return admin.isAdmin && Flags.inAppAnnouncementAdmin
+        case .verification: return admin.isAdmin && Flags.verificationConsole && admin.can(.verify)
+        default: return true
+        }
+    }
+
+    /// The right-hand page's row has gone from the list. False when nothing is picked or narrow.
+    private var widePageGone: Bool {
+        guard wide, let p = widePage else { return false }
+        return !rowExists(p)
     }
 
     /// The right-hand column: the picked page at the root of its own stack (its own rows push
@@ -148,7 +210,10 @@ struct SettingsView: View {
                 .tint(.primary)
                 .listRowBackground(bg)
         } else {
-            NavigationLink { settingsPageView(page).toolbar(.hidden, for: .tabBar) } label: { row }
+            NavigationLink {
+                settingsPageView(page).toolbar(.hidden, for: .tabBar)
+                    .onAppear { if canTurnWide { narrowPage = page } }   // bookkeeping for a turn to wide only
+            } label: { row }
         }
     }
 
@@ -460,6 +525,8 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showEdit) { EditProfileView() }
             .sheet(isPresented: $showQR) { MyQRView() }
+            // Wide too, for now: a result is a row deep inside any page, not one of the right-hand
+            // column's pages, so it cannot simply be selected there. It stays the full-screen cover.
             .fullScreenCover(isPresented: $showSearch) { SettingsSearchPage(onSignOut: onSignOut) }
             // ⚠️ THE HONEST HALF OF AN OPTIMISTIC PHOTO, and it belongs on THIS screen rather than in
             // the sheet: the sheet has already closed by the time an upload can fail. The old picture
