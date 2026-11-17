@@ -114,6 +114,9 @@ struct ChatNavigationItem: UIViewRepresentable {
         private var barSignature = ""
         private var rightItems: [UIBarButtonItem] = []
         private var leftItem: UIBarButtonItem?
+        /// Wide pane only: the left item this bridge last put in the bar, so the next write can take
+        /// it out again without touching anything the system put there.
+        private var placedLeft: UIBarButtonItem?
         private var hidesBack = false
         /// Does the title area belong to the header right now. False in selection mode, where theirs
         /// nils the `titleView` outright — the avatar and name give way to Delete All and Cancel.
@@ -269,7 +272,17 @@ struct ChatNavigationItem: UIViewRepresentable {
             if !(item.rightBarButtonItems ?? []).elementsEqual(rightItems, by: ===) {
                 item.rightBarButtonItems = rightItems; changed = true
             }
-            if item.leftBarButtonItem !== leftItem { item.leftBarButtonItem = leftItem; changed = true }
+            if hidesBackAlways {
+                // ⛔ THE RIGHT-HAND PANE KEEPS THE SYSTEM'S SIDEBAR BUTTON. Writing `leftBarButtonItem`
+                // (nil, outside selection mode) wiped the split view's own show/hide-list button, so
+                // there the left side is a list: ours first when we have one, then whatever the
+                // system placed, untouched. Narrow keeps the single-item write below.
+                let current = item.leftBarButtonItems ?? []
+                let others = current.filter { $0 !== placedLeft && $0 !== leftItem }
+                let wanted = (leftItem.map { [$0] } ?? []) + others
+                if !current.elementsEqual(wanted, by: ===) { item.leftBarButtonItems = wanted; changed = true }
+                placedLeft = leftItem
+            } else if item.leftBarButtonItem !== leftItem { item.leftBarButtonItem = leftItem; changed = true }
             let wantHidesBack = hidesBack || hidesBackAlways
             if item.hidesBackButton != wantHidesBack { item.hidesBackButton = wantHidesBack; changed = true }
             // The plain `title` is set beside the custom `titleView`, as the reference app does: the
@@ -346,7 +359,12 @@ struct ChatNavigationItem: UIViewRepresentable {
             guard let item = target?.navigationItem else { return }
             if item.titleView === header { item.titleView = nil }
             if (item.rightBarButtonItems ?? []).elementsEqual(rightItems, by: ===) { item.rightBarButtonItems = nil }
-            if item.leftBarButtonItem === leftItem { item.leftBarButtonItem = nil }
+            if hidesBackAlways {
+                // Wide pane: take out only what this bridge put there (see `assertAll`).
+                if let l = placedLeft, let items = item.leftBarButtonItems, items.contains(where: { $0 === l }) {
+                    item.leftBarButtonItems = items.filter { $0 !== l }
+                }
+            } else if item.leftBarButtonItem === leftItem { item.leftBarButtonItem = nil }
         }
     }
 }

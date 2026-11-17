@@ -1594,6 +1594,9 @@ struct ChatsView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     /// The chat in the right-hand pane. Only ever set while `wide`.
     @State private var selectedChat: ChatTarget?
+    /// Which columns of the wide layout show. Both, to start with: an upright iPad would otherwise
+    /// open on the chat alone with the list tucked away. Read only while `wide`.
+    @State private var splitColumns: NavigationSplitViewVisibility = .all
     /// The chat `openChat` last pushed on `path` and the depth it landed at, so unfolding can move
     /// it into the right-hand pane (a NavigationPath cannot be read back). Bookkeeping only: nothing
     /// on screen reads it.
@@ -3295,11 +3298,14 @@ struct ChatsView: View {
     /// chat on the right.
     @ViewBuilder private var chatsColumns: some View {
         if wide {
-            NavigationSplitView {
+            NavigationSplitView(columnVisibility: $splitColumns) {
                 chatListStack
             } detail: {
                 splitDetail
             }
+            // Side by side wherever both fit, an iPad upright included: the list never hides
+            // behind the chat. The system's sidebar button can still hide it (`splitColumns`).
+            .navigationSplitViewStyle(.balanced)
         } else {
             chatListStack
         }
