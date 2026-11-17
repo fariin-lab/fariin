@@ -185,6 +185,56 @@ final class ActivityStore {
 
     private init() {}
 
+    /// THE COLD-LAUNCH ROW (2026-11-17, same as Android b89c1e3d and our official row): the row
+    /// only existed once the items listener answered, so it landed a beat after the chats and
+    /// pushed them down. Until that first answer the last settled row is shown from this phone,
+    /// per account; the moment the live answer is in, it alone decides (a row that is gone is gone).
+    /// Wiped at sign-out: it holds names and comment text.
+    var rowSummary: ActivitySummary? {
+        guard loaded, !failed else { return Self.savedRow() }
+        let live = liveRowSummary
+        Self.saveRow(live)
+        return live
+    }
+
+    private static let rowKey = "activity.row.v1"
+    /// What was last written, so a redraw does not write the same row again.
+    private static var lastSaved: [String: Any]?
+
+    private static func savedRow() -> ActivitySummary? {
+        guard let uid = Auth.auth().currentUser?.uid,
+              let box = UserDefaults.standard.dictionary(forKey: rowKey),
+              box["uid"] as? String == uid else { return nil }
+        var s = ActivitySummary(data: [:])
+        s.unread = box["unread"] as? Int ?? 0
+        s.lastId = box["id"] as? String ?? ""
+        s.lastKind = box["kind"] as? String ?? ""
+        s.lastName = box["name"] as? String ?? ""
+        s.lastText = box["text"] as? String ?? ""
+        s.lastEmoji = box["emoji"] as? String ?? ""
+        s.lastAtMillis = box["at"] as? Double ?? 0
+        return s.lastAtMillis > 0 ? s : nil
+    }
+
+    private static func saveRow(_ s: ActivitySummary?) {
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        guard let s else {
+            if lastSaved != nil || UserDefaults.standard.object(forKey: rowKey) != nil {
+                UserDefaults.standard.removeObject(forKey: rowKey)
+                lastSaved = nil
+            }
+            return
+        }
+        let box: [String: Any] = ["uid": uid, "unread": s.unread, "id": s.lastId, "kind": s.lastKind,
+                                  "name": s.lastName, "text": s.lastText, "emoji": s.lastEmoji,
+                                  "at": s.lastAtMillis]
+        if let last = lastSaved, NSDictionary(dictionary: last).isEqual(to: box) { return }
+        UserDefaults.standard.set(box, forKey: rowKey)
+        lastSaved = box
+    }
+
+    /// The live row, worked out from what the listeners hold (see `rowSummary` for launch).
+    ///
     /// The chat list's Activity row (owner 2026-11-09): there whenever I have any activity at all,
     /// like a chat, with its badge only while something is unread. nil = no activity, no row.
     ///
@@ -195,7 +245,7 @@ final class ActivityStore {
     /// out from the items alone: newest visible item, unread visible items, no row when none. With a
     /// longer list the summary stands, minus the unread from blocked people, and a `last` naming a
     /// blocked person's item gives way to the newest visible one.
-    var rowSummary: ActivitySummary? {
+    private var liveRowSummary: ActivitySummary? {
         let blocks = BlockList.shared
         let visible = items.filter { $0.fromUid.isEmpty || !blocks.contains($0.fromUid) }
         if loaded, !failed, items.count < itemsLimit {
@@ -251,6 +301,8 @@ final class ActivityStore {
     /// Sign-out: the listeners and what they held. The pin stays on disk under this account's key.
     func wipe() {
         stop()
+        UserDefaults.standard.removeObject(forKey: Self.rowKey)   // the saved launch row
+        Self.lastSaved = nil
     }
 
     func start(uid: String) {

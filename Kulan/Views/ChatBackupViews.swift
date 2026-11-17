@@ -365,6 +365,9 @@ final class ChatRestoreOffer {
         let latest: ICloudBackup.Info?
         do { latest = try await ICloudBackup.shared.latestBackup() } catch { return }
         ChatBackupRunner.shared.latest = latest
+        // Same as Android (5c9775a4): iCloud answered and holds no backup = the question is settled
+        // for this account on this phone. An iCloud error above returns first and settles nothing.
+        if latest == nil { ChatBackupPrefs.restoreAnswered = true }
         if let latest {
             let made = ChatBackupText.ms(latest.made)
             if !hasHistory {
