@@ -1686,7 +1686,7 @@ struct ThreadView: View {
             if conversation?.fariinLocked == true { return }
             inputFocused = false
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            openInfoPage()
+            openInfoPage(toggle: true)
         }, onPullDown: sheetPullDown, hidesBackAlways: inSplitDetail))
         .toolbar(tabBarInChat, for: .tabBar)
         .background(TabBarReturnsWithPop())   // back with the slide, not after it (owner 2026-11-12)
@@ -1768,7 +1768,8 @@ struct ThreadView: View {
         // A wide window's right-hand pane: the same page as a trailing panel (owner 2026-11-16).
         // Not applied at all anywhere else, so an iPhone's chain is the content alone.
         .modifier(SplitInfoPanel(on: inSplitDetail, isPresented: $showInfoPanel,
-                                 panel: { AnyView(NavigationStack { contactInfoPage }) }))
+                                 pushedProfile: showContactInfo,
+                                 panel: { AnyView(NavigationStack { infoPanelPage }) }))
         .confirmationDialog("\(title) asked you to turn off Restricted chat",
                             isPresented: $showRestrictAnswer, titleVisibility: .visible) {
             Button("Turn Off") { Task { await ChatService.answerUnrestrict(cid, accept: true) } }
@@ -7272,9 +7273,17 @@ struct ThreadView: View {
     /// The chat's profile (or group info) page: the pushed page as always, or in the right-hand
     /// pane of a wide window the trailing side panel. On an iPhone `inSplitDetail` is false, so this
     /// is exactly `showContactInfo = true`.
-    private func openInfoPage() {
+    /// `toggle`: the header's tap, which on a wide window also closes an open panel, like the
+    /// system's own inspector button. Other doors (a mention, the replies sheet) only open it.
+    private func openInfoPage(toggle: Bool = false) {
         if inSplitDetail {
-            showInfoPanel = true
+            // Never beside a pushed copy of the same page (see `SplitInfoPanel`).
+            if toggle, showInfoPanel {
+                showInfoPanel = false
+            } else {
+                showContactInfo = false
+                showInfoPanel = true
+            }
         } else {
             showContactInfo = true
         }
@@ -7291,6 +7300,27 @@ struct ThreadView: View {
             // first frame instead of waiting for a fetch. Absent → falls back to the avatar.
             ContactInfoView(cid: cid, name: title, photoUrl: photoUrl,
                             posterUrl: conversation?.posterUrl(for: me), onSearch: { searchFromInfoPage() })
+        }
+    }
+
+    /// The same page in the side panel (wide only), each with a way to close the panel: the person's
+    /// page draws its own X and closes the panel from its own Delete and Wallpaper; the group pages
+    /// get an X in the bar here.
+    @ViewBuilder private var infoPanelPage: some View {
+        if guest == nil, !isGroup {
+            ContactInfoView(cid: cid, name: title, photoUrl: photoUrl,
+                            posterUrl: conversation?.posterUrl(for: me), onSearch: { searchFromInfoPage() },
+                            onClosePanel: { showInfoPanel = false })
+        } else {
+            contactInfoPage
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { showInfoPanel = false } label: {
+                            Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
+                        }
+                        .accessibilityLabel("Close")
+                    }
+                }
         }
     }
 
@@ -15820,6 +15850,9 @@ final class HeapStateBox<Value> {
 private struct SplitInfoPanel: ViewModifier {
     let on: Bool
     @Binding var isPresented: Bool
+    /// The pushed copy of the page is showing (`showContactInfo`). The two never show together:
+    /// a push closes the panel.
+    let pushedProfile: Bool
     let panel: () -> AnyView
 
     @ViewBuilder
@@ -15828,6 +15861,9 @@ private struct SplitInfoPanel: ViewModifier {
             content.inspector(isPresented: $isPresented) {
                 panel()
                     .inspectorColumnWidth(min: 320, ideal: 375, max: 440)
+            }
+            .onChange(of: pushedProfile) { _, pushed in
+                if pushed, isPresented { isPresented = false }
             }
         } else {
             content

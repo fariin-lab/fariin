@@ -56,6 +56,16 @@ struct ContactInfoView: View {
     /// real screen, so it can never drift from what it is previewing; it simply cannot be used.
     var previewUid: String? = nil
     var onSearch: () -> Void = {}   // "search" tile → pop back to the chat and open in-chat search
+    /// Non-nil only when this page is the chat's side panel on a wide window (`ThreadView`'s
+    /// `.inspector`). There it is the root of the panel's own stack, so `dismiss()` would do nothing:
+    /// every close below calls this instead, the leading slot gets an X, and the tab bar is left
+    /// alone. Nil on every iPhone, where all of that is exactly as before.
+    var onClosePanel: (() -> Void)? = nil
+    private var inPanel: Bool { onClosePanel != nil }
+    /// Close the page: the side panel when it is one, else the usual pop.
+    private func closePage() {
+        if let onClosePanel { onClosePanel() } else { dismiss() }
+    }
 
     /// THE HEADER'S SHAPE, DECIDED ONCE, BEFORE THE FIRST FRAME, AND NEVER AGAIN.
     ///
@@ -78,7 +88,7 @@ struct ContactInfoView: View {
     init(cid: String, name: String, photoUrl: String?, posterUrl: String? = nil,
          source: ProfileSource = .chat, isSelf: Bool = false, showsBack: Bool = false,
          previewUid: String? = nil,
-         onSearch: @escaping () -> Void = {}) {
+         onSearch: @escaping () -> Void = {}, onClosePanel: (() -> Void)? = nil) {
         self.previewUid = previewUid
         self.cid = cid
         self.name = name
@@ -88,6 +98,7 @@ struct ContactInfoView: View {
         self.isSelf = isSelf
         self.showsBack = showsBack
         self.onSearch = onSearch
+        self.onClosePanel = onClosePanel
         let me = AuthService.shared.uid ?? ""
         let other = previewUid ?? (cid.split(separator: "_").map(String.init).first { $0 != me } ?? "")
         // PREFER THE CONVERSATION'S OWN COPY over the url this screen was pushed with. Both are
@@ -985,6 +996,13 @@ struct ContactInfoView: View {
             }
             .tint(barGlyph)
             .accessibilityLabel("Back")
+        } else if inPanel {
+            // The side panel's close (wide only): nothing behind it to go back to.
+            Button { closePage() } label: {
+                Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
+            }
+            .tint(barGlyph)
+            .accessibilityLabel("Close")
         }
     }
 
@@ -1051,7 +1069,8 @@ struct ContactInfoView: View {
         // shrank the scroll's top inset, which jumped the whole page UP (user report). The
         // viewer's own full-screen backdrop covers the bar, so no toggle is needed.
         .toolbar(.visible, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
+        // The side panel sits beside the chat, whose tab bar stays (`inSplitDetail`).
+        .toolbar(inPanel ? Visibility.automatic : Visibility.hidden, for: .tabBar)
         // Hide the back chevron while the photo viewer is open so it doesn't float over the photo.
         // We hide the ITEMS, never the bar itself — toggling bar visibility changes the scroll
         // inset, which is what used to jump the whole page.
@@ -1438,7 +1457,7 @@ struct ContactInfoView: View {
                         .destructive("Delete Chat") {
                             Task {
                                 await ChatService.deleteForMe(cid)
-                                dismiss()
+                                closePage()
                             }
                         },
                        ])
@@ -1678,7 +1697,7 @@ struct ContactInfoView: View {
     // "Change Wallpaper" (from the "…" menu): pop back to the chat, then open the wallpaper picker.
     private func changeWallpaper() {
         let target = cid
-        dismiss()
+        closePage()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             NotificationCenter.default.post(name: .openChatWallpaper, object: target)
         }
