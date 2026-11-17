@@ -3385,6 +3385,7 @@ enum ChatService {
         var m = m
         m.text = liveText
         let forwarded = isForward(m, from: sourceCid, to: targetCid)
+        let quoteKept = m.quoteId.flatMap { QuoteStore.isQid($0) ? $0 : nil }
         // The instant way first (owner 2026-11-13): the file already on the server, copied there and
         // its key re-wrapped. Anything it cannot do goes on to the old way below, unchanged.
         if !m.isSticker, !m.isGif,
@@ -3405,7 +3406,7 @@ enum ChatService {
             // .high: a forward keeps the size the photo was sent at (an HD photo stays HD); it is
             // only re-encoded, never shrunk to Standard.
             try await sendImage(cid: targetCid, data: bytes, clientId: clientId, caption: m.text, forwarded: forwarded,
-                                quality: .high)
+                                quality: .high, quote: quoteKept)
         } else if m.isAlbum {
             // The album forwards as ONE album, grouped like the original — the owner rejected
             // the reference app's break-apart-into-singles ("is broke is send one by one"). Each item
@@ -3511,7 +3512,8 @@ enum ChatService {
             guard let bytes = await clipBytes, let thumb = await thumbBytes
             else { throw ForwardError.sourceUnavailable }
             try await sendVideo(cid: targetCid, video: bytes, thumbnail: thumb, duration: m.duration ?? 0,
-                                width: m.width ?? 720, height: m.height ?? 720, caption: m.text, clientId: clientId, forwarded: forwarded)
+                                width: m.width ?? 720, height: m.height ?? 720, caption: m.text, clientId: clientId, forwarded: forwarded,
+                                quote: quoteKept)
         } else if m.isGif {
             guard let gifUrl = m.imageUrl, !gifUrl.isEmpty else { throw ForwardError.sourceUnavailable }
             try await sendGif(cid: targetCid, url: gifUrl, width: m.width ?? 200, height: m.height ?? 200, clientId: clientId, forwarded: forwarded)
@@ -3522,7 +3524,10 @@ enum ChatService {
             else { throw ForwardError.sourceUnavailable }
             try await sendFile(cid: targetCid, data: dec, fileName: m.fileName ?? "File", clientId: clientId, forwarded: forwarded)
         } else {
-            try await sendText(cid: targetCid, text: m.text, clientId: clientId, forwarded: forwarded, bold: bold, links: links)
+            // The quoted post's card goes along (owner 2026-11-17: a forwarded quote arrived as bare
+            // text). The same card id, so nothing is counted as a new quote.
+            try await sendText(cid: targetCid, text: m.text, clientId: clientId, forwarded: forwarded,
+                               quote: quoteKept, bold: bold, links: links)
         }
     }
 
@@ -3714,6 +3719,7 @@ enum ChatService {
             if carriesCaption, !caption.isEmpty { msg["text"] = (await seal(caption)) ?? "" }
             if carriesCaption, let bh = m.blurhash, !bh.isEmpty, let s = await seal(bh), !s.isEmpty { msg["blurhash"] = s }
             if carriesCaption, let th = m.thumb, !th.isEmpty, let s = await seal(th), !s.isEmpty { msg["thumb"] = s }
+            if let q = m.quoteId, QuoteStore.isQid(q) { msg["quote"] = ["qid": q] }   // the quoted card goes along
 
             if m.isAlbum {
                 var out: [[String: Any]] = []
