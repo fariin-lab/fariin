@@ -104,6 +104,13 @@ enum ChatBackupPrefs {
         get { Int64(d.double(forKey: key("restoreSkipped"))) }
         set { d.set(Double(newValue), forKey: key("restoreSkipped")) }
     }
+    /// Owner 2026-11-17: the full restore screen was answered (Skip or Restore) on this phone for
+    /// this account: never shown again by itself. Kept in settings as well as the message store's
+    /// meta, so it outlives anything that empties the store.
+    static var restoreAnswered: Bool {
+        get { d.bool(forKey: key("restoreAnswered")) }
+        set { d.set(newValue, forKey: key("restoreAnswered")) }
+    }
 }
 
 /// Error text in plain words (flow D).
@@ -261,6 +268,7 @@ final class ChatRestoreOffer {
     func skipped(_ info: ICloudBackup.Info, uid: String) {
         LocalMessageDB.shared.setMeta(uid: uid, key: "restore.checked", String(ChatBackupText.ms(info.made)))
         ChatBackupPrefs.restoreSkippedMade = ChatBackupText.ms(info.made)
+        ChatBackupPrefs.restoreAnswered = true
         screen = nil
         circle = info
     }
@@ -271,6 +279,7 @@ final class ChatRestoreOffer {
         LocalMessageDB.shared.setMeta(uid: uid, key: "restore.checked", made)
         if complete { LocalMessageDB.shared.setMeta(uid: uid, key: "restored", made) }
         ChatBackupPrefs.restoreSkippedMade = 0
+        ChatBackupPrefs.restoreAnswered = true
         circle = nil
         // `screen` stays: the restore screen shows the count, its Continue closes it (RootView).
     }
@@ -364,11 +373,17 @@ final class ChatRestoreOffer {
                         c.resume(returning: Int64(m["restore.checked"] ?? "") ?? 0)
                     }
                 }
-                if made > checked { offer.screen = latest }
+                // Owner 2026-11-17 ("showing this every time I update"): a phone that backs up daily
+                // made a newer backup every day, and "a newer one once more" brought the full screen
+                // back after each update. Now it shows once per account on this phone; after Skip
+                // a newer backup only refreshes the Restore circle below.
+                if checked == 0, !ChatBackupPrefs.restoreAnswered { offer.screen = latest }
             }
             let skipped = ChatBackupPrefs.restoreSkippedMade
             if offer.screen == nil, skipped != 0 {
-                if skipped == made { offer.circle = latest } else { ChatBackupPrefs.restoreSkippedMade = 0 }
+                // The circle follows the newest backup; Hide on it (skipped = 0) ends it for good.
+                offer.circle = latest
+                if skipped != made { ChatBackupPrefs.restoreSkippedMade = made }
             }
         }
         while offer.screen != nil {
