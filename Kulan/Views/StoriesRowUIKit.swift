@@ -72,10 +72,21 @@ import StoryUI
     /// The half card is also the only thing on the page that says the strip scrolls, which is what a
     /// row of exactly four cards could never say.
     ///
-    /// Still measured against `AppWindow.bounds` rather than the row's own width, so the answer
-    /// cannot depend on when it is asked (the row is laid out inside a list whose width arrives late)
-    /// and cannot disagree with the width the SwiftUI row reported to MainShell before it.
-    static var cardW: CGFloat { (AppWindow.bounds.width - hPad - spacing * 3) / 3.5 }
+    /// ⚠️ MEASURED AGAINST THE ROW'S OWN WIDTH (adaptive layout, 2026-11-17). On an iPad, or an
+    /// iPhone held sideways, the row sits in a list column, not across the window, and cards sized
+    /// from the window came out too big for the column. The row passes its width (its bounds, or the
+    /// width SwiftUI proposes in `sizeThatFits`); the window's width is only the answer before the
+    /// row has one. On an upright iPhone the two are the same number, so nothing moves there.
+    ///
+    /// The width is capped at `maxRowWidth`, the widest upright iPhone: a wide row (a phone held
+    /// sideways, a full-width iPad window) shows more cards at the iPhone's size instead of three and
+    /// a half giant ones.
+    static func cardW(rowWidth: CGFloat) -> CGFloat {
+        (min(rowWidth, maxRowWidth) - hPad - spacing * 3) / 3.5
+    }
+    static let maxRowWidth: CGFloat = 440
+    /// Before the row has a width of its own.
+    static var cardW: CGFloat { cardW(rowWidth: AppWindow.bounds.width) }
 
     /// ⛔ THE HEIGHT FOLLOWS THE WIDTH AGAIN — owner, 2026-09-05 evening: "friends story is looks
     /// short, only fix height, add height".
@@ -94,9 +105,13 @@ import StoryUI
     /// DOWN THE PAGE WITH IT. That is not a side effect to be corrected — it is what "add height"
     /// means on a page where the strip is the first thing.
     static var cardH: CGFloat { cardW * 1.46 }
+    static func cardH(cardW w: CGFloat) -> CGFloat { w * 1.46 }
     static var labelH: CGFloat { ceil(labelFont.lineHeight) }
     /// What `sizeThatFits` reports and MainShell turns into the chat list's top content margin.
-    static var rowH: CGFloat { vPad * 2 + cardH + labelGap + labelH }
+    static var rowH: CGFloat { rowH(rowWidth: AppWindow.bounds.width) }
+    static func rowH(rowWidth: CGFloat) -> CGFloat {
+        vPad * 2 + cardH(cardW: cardW(rowWidth: rowWidth)) + labelGap + labelH
+    }
 }
 
 /// SwiftUI's `.spring(response:dampingFraction:)` in UIKit terms.
@@ -868,6 +883,12 @@ final class StoryCardUIView: UIControl {
     /// a friend's, 0.48 on my own. Stored rather than read back off the view, or the second layout
     /// pass would measure the size the first one guessed.
     private var emptyAvatarSize: CGFloat = 0
+    /// The circle's share of the card width, so a card that changes width (the row turned with the
+    /// phone) resizes the circle too.
+    private var emptyAvatarScale: CGFloat = 0
+    /// The width the row gave this card (`StoryRowMetrics.cardW(rowWidth:)`); before it has one,
+    /// the window-based answer.
+    private var cardWidth: CGFloat { bounds.width > 0 ? bounds.width : StoryRowMetrics.cardW }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -990,7 +1011,8 @@ final class StoryCardUIView: UIControl {
         cover.isHidden = !has
         emptyBG.isHidden = has
         bigAvatar.isHidden = has
-        emptyAvatarSize = StoryRowMetrics.cardW * emptyAvatarScale
+        self.emptyAvatarScale = emptyAvatarScale
+        emptyAvatarSize = cardWidth * emptyAvatarScale
         if has {
             cover.configure(url: url ?? "")
         } else {
@@ -1080,13 +1102,14 @@ final class StoryCardUIView: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let w = StoryRowMetrics.cardW
-        let h = StoryRowMetrics.cardH
+        let w = cardWidth
+        let h = StoryRowMetrics.cardH(cardW: w)
         heroBox.frame = CGRect(x: 0, y: 0, width: w, height: h)
         clip.frame = heroBox.bounds
         cover.frame = clip.bounds
         emptyBG.frame = clip.bounds
 
+        if emptyAvatarScale > 0 { emptyAvatarSize = w * emptyAvatarScale }
         if !bigAvatar.isHidden, emptyAvatarSize > 0 {
             let s = emptyAvatarSize
             bigAvatar.frame = CGRect(x: (w - s) / 2, y: (h - s) / 2, width: s, height: s)
@@ -1272,8 +1295,9 @@ final class StoryUploadingCardUIView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let w = StoryRowMetrics.cardW
-        let h = StoryRowMetrics.cardH
+        // The width the row gave this card (see `StoryCardUIView.cardWidth`).
+        let w = bounds.width > 0 ? bounds.width : StoryRowMetrics.cardW
+        let h = StoryRowMetrics.cardH(cardW: w)
         heroBox.frame = CGRect(x: 0, y: 0, width: w, height: h)
         clip.frame = heroBox.bounds
         imageView.frame = clip.bounds
@@ -1632,8 +1656,8 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
     // MARK: Layout
 
     private func layoutCards(removing gone: [String], fresh: Set<String> = [], animated: Bool) {
-        let w = StoryRowMetrics.cardW
-        let h = StoryRowMetrics.cardH + StoryRowMetrics.labelGap + StoryRowMetrics.labelH
+        let w = StoryRowMetrics.cardW(rowWidth: rowWidth)
+        let h = StoryRowMetrics.cardH(cardW: w) + StoryRowMetrics.labelGap + StoryRowMetrics.labelH
         let y = StoryRowMetrics.vPad
 
         func place(_ v: UIView, at index: Int) {
@@ -1670,8 +1694,9 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
         let count = displayedIds.count + 1
         let contentW = StoryRowMetrics.hPad * 2 + CGFloat(count) * w
             + CGFloat(max(0, count - 1)) * StoryRowMetrics.spacing
-        scrollView.contentSize = CGSize(width: contentW, height: StoryRowMetrics.rowH)
-        content.frame = CGRect(x: 0, y: 0, width: contentW, height: StoryRowMetrics.rowH)
+        let rowH = StoryRowMetrics.rowH(rowWidth: rowWidth)
+        scrollView.contentSize = CGSize(width: contentW, height: rowH)
+        content.frame = CGRect(x: 0, y: 0, width: contentW, height: rowH)
 
         // ⚠️ A CARD THAT HAS JUST BEEN BORN IS PLACED BEFORE THE SPRING, NEVER BY IT.
         //
@@ -1699,6 +1724,10 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
             self.publishRects()
         }
     }
+
+    /// The row's own width (a list column on an iPad or a phone held sideways); the window's before
+    /// the row has been laid out. The same number on an upright iPhone.
+    private var rowWidth: CGFloat { bounds.width > 0 ? bounds.width : AppWindow.bounds.width }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -1795,7 +1824,7 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
             // `.id(g.authorUid)` had.
             displayedOthers.first(where: { $0.id == id })?.authorUid == uid
         }) else { return }
-        let w = StoryRowMetrics.cardW
+        let w = StoryRowMetrics.cardW(rowWidth: rowWidth)
         let x = StoryRowMetrics.hPad + CGFloat(index + 1) * (w + StoryRowMetrics.spacing)
         // `scrollView.bounds.origin` IS the content offset, so this rectangle is exactly what is on
         // screen right now — no arithmetic to get wrong. The card is given the same y and height so
@@ -2028,6 +2057,7 @@ struct StoriesRow: UIViewRepresentable {
     /// margin, so it has to be the row's real height and it has to be known without waiting for a
     /// layout pass. Every part of it is a constant or derives from the screen width.
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: StoriesRowUIView, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? AppWindow.bounds.width, height: StoryRowMetrics.rowH)
+        let width = proposal.width ?? AppWindow.bounds.width
+        return CGSize(width: width, height: StoryRowMetrics.rowH(rowWidth: width))
     }
 }
