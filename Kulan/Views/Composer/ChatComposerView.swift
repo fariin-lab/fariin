@@ -1688,6 +1688,17 @@ extension ChatComposerView: UITextViewDelegate {
     /// ThreadView's copy of the draft would all keep describing the text from before the paste.
     func textView(_ tv: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         guard !text.isEmpty else { return true }          // a deletion is always allowed
+        // Typing right after a link starts plain text (owner 2026-11-17: a space and the words after
+        // the link came out blue). The selection hook alone missed it: UIKit can hand the caret the
+        // link's attributes again after that hook ran, so the check is made here, just before the
+        // characters go in.
+        if range.length == 0, range.location > 0, range.location <= tv.textStorage.length {
+            let storage = tv.textStorage
+            let before = storage.attribute(.composerLink, at: range.location - 1, effectiveRange: nil) as? String
+            let after = range.location < storage.length
+                ? storage.attribute(.composerLink, at: range.location, effectiveRange: nil) as? String : nil
+            if before != nil, before != after { resetTypingAttributes() }
+        }
         let ns = tv.text as NSString
         let room = Limits.messageMaxChars - (ns.length - range.length)
         guard room > 0 else { return false }

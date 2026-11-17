@@ -136,7 +136,12 @@ enum BubbleText {
             guard let url = URL(string: k.url) else { continue }
             links.removeAll { NSIntersectionRange($0.range, k.range).length > 0 }
             out.addAttribute(.foregroundColor, value: linkColor, range: k.range)
-            out.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: k.range)
+            // No line under linked words (owner 2026-11-17): the colour marks them. On my bubble the
+            // link is the same white as the text (a bubble style: its own text colour), so the line
+            // stays there or the link would vanish.
+            if isMe || styledLink != nil {
+                out.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: k.range)
+            }
             let words = ns.substring(with: k.range)
             links.append(LinkRun(range: k.range, url: url, hidden: TextLink.cleanURL(words) != k.url))
         }
