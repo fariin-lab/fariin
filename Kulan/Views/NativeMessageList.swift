@@ -258,12 +258,17 @@ struct NativeMessageList: UIViewControllerRepresentable {
         vc.coordinator = context.coordinator
         context.coordinator.controller = vc
         vc.loadViewIfNeeded()   // force viewDidLoad now so collectionView + dataSource exist before apply
+        vc.liftsOverTabBar = context.environment.inSplitDetail
         return vc
     }
 
     func updateUIViewController(_ vc: MessageListController, context: Context) {
         context.coordinator.parent = self
         vc.loadViewIfNeeded()
+        // The tab bar stays over the right-hand pane of a wide window; the composer rests on it.
+        if vc.liftsOverTabBar != context.environment.inSplitDetail {
+            vc.liftsOverTabBar = context.environment.inSplitDetail
+        }
         vc.setCaptureProtected(noScreenshots)
         vc.setHeaderBlurHidden(hidesHeaderBlur)
         vc.headerIsWholeChat = headerIsWholeChat
@@ -4658,7 +4663,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
               !collectionView.isTracking, !collectionView.isDragging, !collectionView.isDecelerating,
               !sendAnimating, !programmaticScrollAnimating, Date() >= sendHoldUntil,
               // Never on a spiked safe area: the bound is garbage for exactly that frame.
-              collectionView.safeAreaInsets.bottom <= restSafeBottom + 0.5 else { return }
+              collectionView.safeAreaInsets.bottom <= restFloor + 0.5 else { return }
         // ⛔ A SHORT CHAT'S TOP INSET IS WRITTEN AGAIN WHEN ITS CONTENT CHANGES (owner 2026-11-09,
         // VE3 blank: posts showed only while the keyboard was up). A chat too short to scroll sits
         // at the bottom only through its top inset (`bottomAlignShortfall`), read from the content
@@ -4737,7 +4742,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         guard didFirstLand, !isDisappearing, !isUpdatingInsets, !contextMenuVisible,
               !collectionView.isTracking, !collectionView.isDragging, !collectionView.isDecelerating,
               !sendAnimating, !programmaticScrollAnimating, Date() >= sendHoldUntil,
-              collectionView.safeAreaInsets.bottom <= restSafeBottom + 0.5 else { return }
+              collectionView.safeAreaInsets.bottom <= restFloor + 0.5 else { return }
         // ⛔ AN ANCHOR ROW FIRST, AND THE DISTANCE ONLY AS A FALLBACK — his report, 2026-08-28: react
         // to a message, open the person's profile, come back, and the conversation jumps.
         //
@@ -4921,21 +4926,29 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     @discardableResult
     private func setKeyboardGuideHeight(_ h: CGFloat) -> Bool {
         guard let c = keyboardGuideHeight else { return false }
-        let want = max(restSafeBottom, h)
+        let want = max(restFloor, h)
         guard abs(c.constant - want) > 0.01 else { return false }
         c.constant = want
         return true
     }
 
     /// Where the keyboard's top edge is. The guide IS the answer.
-    private var keyboardOverlap: CGFloat { keyboardGuideHeight?.constant ?? restSafeBottom }
+    private var keyboardOverlap: CGFloat { keyboardGuideHeight?.constant ?? restFloor }
 
     /// The resting height. The guide is built at zero because `viewDidLoad` has no window and so no
     /// honest safe area, and with the keys down nothing else would ever write it — the bar would rest
     /// in the home-indicator band. Stands down the moment the keys are up.
     private func refreshKeyboardGuideFloor() {
+        // The right-hand pane only: a floor that drops (the tab bar went away over the pane) would
+        // otherwise read as "keys up" and leave the bar floating at the old height. No text field
+        // holds focus, so no keyboard is on screen and the guide goes down to the new floor.
+        if liftsOverTabBar, keyboardIsUp, dockedBand <= 0.5, !windowHasTextFocus(),
+           let c = keyboardGuideHeight {
+            c.constant = restFloor
+            return
+        }
         guard !keyboardIsUp else { return }
-        setKeyboardGuideHeight(restSafeBottom)
+        setKeyboardGuideHeight(restFloor)
     }
 
     /// FEEDER 1 — THE SYSTEM GUIDE, observed rather than trusted. `keyboardTracker` hangs from
@@ -4990,7 +5003,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         if setKeyboardGuideHeight(reported) { view.setNeedsLayout() }
     }
 
-    private var keyboardIsUp: Bool { keyboardOverlap > restSafeBottom + 0.5 }
+    private var keyboardIsUp: Bool { keyboardOverlap > restFloor + 0.5 }
 
     /// ⛔ A SHEET'S KEYBOARD IS THE SHEET'S — owner 2026-11-01, his recording: GIF search, send, and
     /// the sheet closes over a chat with a big empty gap above the bar, then the new GIF jumps down.
@@ -5042,7 +5055,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         let overlap = max(0, view.bounds.maxY - local.minY)
         // An iPad floating, undocked or split keyboard is not docked to the bottom edge and covers
         // nothing the bar must clear: it reads as keys down. A phone keyboard is always docked.
-        let up = !(hiding || !keyboardFrameIsDocked(end) || overlap <= restSafeBottom + 0.5)
+        let up = !(hiding || !keyboardFrameIsDocked(end) || overlap <= restFloor + 0.5)
         keysAnnouncedUp = up
         // ⛔ A KEYBOARD THAT LEAVES BECAUSE THE APP IS LEAVING IS NOT A KEYBOARD BEING DISMISSED —
         // his report, 2026-08-27: switch to another app with the keys up, come back, and the bar is
@@ -5077,7 +5090,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         // The reader opened the keys: they have taken over, so the unread pin lets the list ride them
         // (the lockstep in `updateInsets`) instead of holding the landed row under the keyboard.
         if up { pinUnreadLanding = false }
-        let announced = up ? overlap : restSafeBottom
+        let announced = up ? overlap : restFloor
         let d = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
         if d > 0 {
             dockedBand = up ? overlap : 0
@@ -5195,7 +5208,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         guard keyboardFrameIsDocked(end) else { return }   // floating iPad keys: nothing to correct to
         let local = view.convert(end, from: nil)
         let truth = max(0, view.bounds.maxY - local.minY)
-        guard truth > restSafeBottom + 0.5 else { return }
+        guard truth > restFloor + 0.5 else { return }
         let was = keyboardOverlap
         guard abs(was - truth) > 16 else { return }
         DiagLog.add("KB# corrected guide=\(Int(was)) truth=\(Int(truth)) docked=\(Int(dockedBand))")
@@ -5216,7 +5229,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     private func settleKeyboardAtRest() {
         dockedBand = 0
         keyboardBlockUntil = .distantPast
-        setKeyboardGuideHeight(restSafeBottom)
+        setKeyboardGuideHeight(restFloor)
         positionBottomBar()
         view.layoutIfNeeded()
         updateInsets()
@@ -5244,10 +5257,10 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         let editing = (composerBar as? ChatComposerView)?.isEditingText == true
         if mayLower, !editing, keyboardIsUp {
             dockedBand = 0
-            setKeyboardGuideHeight(restSafeBottom)
+            setKeyboardGuideHeight(restFloor)
         } else {
             adoptSystemKeyboardGuide()   // measured, and raise-only, so it is asked first
-            guard !keyboardIsUp, editing, dockedBand > restSafeBottom + 0.5 else { return }
+            guard !keyboardIsUp, editing, dockedBand > restFloor + 0.5 else { return }
             setKeyboardGuideHeight(dockedBand)   // remembered: the fallback where nothing measures
         }
         positionBottomBar()
@@ -5258,7 +5271,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     /// FEEDER 3 — A DRAGGING FINGER, for an interactive dismiss on a phone whose system guide does
     /// not follow it. Returns the height the keys are being held at, or nil when no finger owns them.
     private var fingerDrivenHeight: CGFloat? {
-        let rest = restSafeBottom
+        let rest = restFloor
         // Only while UIKit actually hands the keys to the finger. ⚠️ Nothing sets this mode to
         // anything else any more — it is written once in `viewDidLoad` and never touched again, as
         // theirs is. It used to be parked at `.none` for the screenshot-capture window, and that
@@ -5334,6 +5347,35 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         }
         return view.safeAreaInsets.bottom
     }
+
+    /// True only for the chat in the right-hand pane of a wide window (`inSplitDetail`), where the
+    /// tab bar stays on screen over the pane. False everywhere else, which is every upright iPhone,
+    /// so there `restFloor` is `restSafeBottom` to the point and nothing moves.
+    var liftsOverTabBar = false {
+        didSet { if liftsOverTabBar != oldValue, isViewLoaded { view.setNeedsLayout() } }
+    }
+
+    /// How much of this view's bottom the tab bar covers, from the bar's real frame. Zero unless
+    /// `liftsOverTabBar`, and zero when the bar is hidden, off this window, or at the top of the
+    /// window (an iPad can put it there).
+    private var tabBarOverlap: CGFloat {
+        guard liftsOverTabBar, let w = view.window, let tabs = tabBarController,
+              !tabs.isTabBarHidden else { return 0 }
+        let bar = tabs.tabBar
+        guard !bar.isHidden, bar.alpha > 0.01, bar.window === w else { return 0 }
+        let r = view.convert(bar.bounds, from: bar)
+        guard r.height > 0, r.midY > view.bounds.midY else { return 0 }
+        return max(0, view.bounds.maxY - r.minY)
+    }
+
+    /// THE RESTING FLOOR OF THE KEYBOARD GUIDE: the window's bottom strip, or the tab bar's top when
+    /// the tab bar is visible over this pane (a sideways Pro Max, an iPad). The composer rests on it
+    /// and the list's clearance is measured from it; the keys ride above it as before. Off the pane
+    /// this is exactly `restSafeBottom`.
+    private var restFloor: CGFloat { max(restSafeBottom, tabBarOverlap) }
+
+    /// The tab bar is what the bar rests on right now, not the home-indicator strip.
+    private var restsOnTabBar: Bool { tabBarOverlap > restSafeBottom + 0.5 }
 
     // (`followKeyboardGuide` is gone. It existed to copy the system guide's position into the bar's
     // constraints on a layout pass, behind a `guideIsLive` latch that let a LATE guide outrank a
@@ -5935,6 +5977,9 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         detachHeaderEdgeEffectForTransition()   // the bar's own link has the list now
         isDisappearing = false
         isViewCompletelyAppeared = true   // theirs, same method — the lockstep may run from here on
+        // The right-hand pane: the tab bar's frame is only answerable once we are in the window, so
+        // the floor is asked again now (`restFloor`). Never set on an upright iPhone.
+        if liftsOverTabBar { view.setNeedsLayout() }
         collectionView.isPrefetchingEnabled = true     // re-enable after the jank-sensitive first presentation
         // Owner audit 2026-10-06 chat #5: a keyboard that went down WHILE the chat was leaving (a
         // swipe-back that was cancelled, a profile or photo pushed with the keys up) posted its hide
@@ -7672,7 +7717,10 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     private func positionBottomBar() {
         let safe = restSafeBottom   // never the keyboard-polluted view value — see `restSafeBottom`
         let keyboardUp = keyboardIsUp
-        let bottomInset = (keyboardUp || safe <= 0) ? Self.composerKeyboardGap : -Self.composerRestDip
+        // Resting on a visible tab bar (the right-hand pane only): 8 above the bar, as above the
+        // keys, never sunk into it. Off the pane `restsOnTabBar` is false and this is the old line.
+        let bottomInset = (keyboardUp || safe <= 0 || restsOnTabBar)
+            ? Self.composerKeyboardGap : -Self.composerRestDip
         let side = keyboardUp ? composerMargin : max(composerMargin, safe - Self.composerRestDip)
         // Guarded writes — see `syncBottomBarGeometry`: this runs on layout passes too.
         let bottomTarget = -bottomInset
