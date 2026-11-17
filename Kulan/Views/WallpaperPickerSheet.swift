@@ -149,62 +149,13 @@ struct WallpaperPickerSheet: View {
         // caches are observation-ignored, and `selected` stays .photo, so without this the tile kept
         // showing the first photo). Keyed on the photo id below so the Image reloads too.
         let _ = store.version
-        VStack(spacing: 16) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        noneTile.id("none")
-                        // Moving wallpapers (owner 2026-11-06), playing in their tiles. In a group
-                        // too (his word): admins set it (server setGroupWallpaper accepts "a:"),
-                        // every member sees it; members on older builds see no wallpaper.
-                        ForEach(AnimatedWallpapers.listed) { a in animatedTile(a).id("a-\(a.id)") }
-                        ForEach(ChatWallpapers.listed) { g in gradientTile(g).id(g.id) }   // built-ins: never deletable
-                        // The user's WALLPAPER LIBRARY: every gallery photo ever imported, newest first,
-                        // always shown (full history, not just the current one). Long-press → Delete.
-                        ForEach(store.libraryIds, id: \.self) { pid in
-                            libraryTile(pid).id("p-\(pid)")
-                        }
-                    }
-                    // ⛔ THE LEAD-IN IS SPLIT BETWEEN THE CONTENT AND THE VIEWPORT NOW — owner,
-                    // 2026-09-11, ringing both ends of this row: "wallpaper left and right angles,
-                    // make like an inner border, fix, make like image 2 — image 2 is not cutting
-                    // the corners like this. Only the angles, don't touch other areas."
-                    //
-                    // ⚠️ ALL TWENTY POINTS USED TO BE ON THE CONTENT, AND CONTENT PADDING SCROLLS
-                    // AWAY. It gives a gap before the first tile at rest and nothing at all once the
-                    // row has moved — and this row opens ALREADY SCROLLED, to centre whichever
-                    // wallpaper is in use. So in practice the first thing he ever sees is a tile
-                    // sliced off flat against the sheet's own edge, its rounded corner gone, at both
-                    // ends at once. That is the picture he ringed.
-                    //
-                    // Padding the SCROLL VIEW instead insets the viewport, so the clip happens 16
-                    // points in from the sheet and a strip of sheet shows either side however far
-                    // the row is scrolled — which is the inner border his reference has. The 4 left
-                    // on the content keeps the at-rest gap at the same 20 it has always been, so
-                    // nothing about the resting layout moves.
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 4)
-                }
-                .padding(.horizontal, 16)
-                // Open scrolled to the wallpaper currently in use, so it's visible + clearly selected.
-                .onAppear {
-                    DispatchQueue.main.async {
-                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(tileID(selected), anchor: .center) }
-                    }
-                }
-                // Picking a photo appends its tile at the far right — scroll to whatever's selected
-                // so the chosen photo (or gradient) always scrolls into view.
-                .onChange(of: selected) { _, w in
-                    withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(tileID(w), anchor: .center) }
-                }
-            }
-            // In a group the colour row works (owner 2026-11-09): the colour is this person's own,
-            // kept on their phone; Apply sends nothing to the group (see the bottom bar). In a
-            // channel there is no colour row at all (owner 2026-11-09; was greyed out since 11-07).
-            if !channel { chatColorSection }
-            if showsBubbleRow { bubbleStyleSection }
+        // The detent is a fixed number; a phone held sideways (or a short iPad window) can be
+        // shorter than it, and the rows were cut off. Exactly the old stack when it fits, the same
+        // stack scrolling when it does not.
+        ViewThatFits(in: .vertical) {
+            pickerStack.frame(maxHeight: .infinity, alignment: .top)
+            ScrollView { pickerStack }.scrollBounceBehavior(.basedOnSize)
         }
-        .frame(maxHeight: .infinity, alignment: .top)
         // ⛔ THE HEADER IS A TOP BAR FOR THE SAME REASON THE BUTTONS ARE A BOTTOM ONE — owner,
         // 2026-09-02, ringing the ✕ and Reset and sending the rule a fourth time: content inside the
         // safe area is APP CONTENT; edge-attached chrome is a SYSTEM BAR. The ✕ and Reset are chrome
@@ -371,6 +322,65 @@ struct WallpaperPickerSheet: View {
                     await MainActor.run { photoItem = nil }
                 }
             }
+        }
+    }
+
+    /// The strip and the rows, between the header and the bottom bar.
+    private var pickerStack: some View {
+        VStack(spacing: 16) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        noneTile.id("none")
+                        // Moving wallpapers (owner 2026-11-06), playing in their tiles. In a group
+                        // too (his word): admins set it (server setGroupWallpaper accepts "a:"),
+                        // every member sees it; members on older builds see no wallpaper.
+                        ForEach(AnimatedWallpapers.listed) { a in animatedTile(a).id("a-\(a.id)") }
+                        ForEach(ChatWallpapers.listed) { g in gradientTile(g).id(g.id) }   // built-ins: never deletable
+                        // The user's WALLPAPER LIBRARY: every gallery photo ever imported, newest first,
+                        // always shown (full history, not just the current one). Long-press → Delete.
+                        ForEach(store.libraryIds, id: \.self) { pid in
+                            libraryTile(pid).id("p-\(pid)")
+                        }
+                    }
+                    // ⛔ THE LEAD-IN IS SPLIT BETWEEN THE CONTENT AND THE VIEWPORT NOW — owner,
+                    // 2026-09-11, ringing both ends of this row: "wallpaper left and right angles,
+                    // make like an inner border, fix, make like image 2 — image 2 is not cutting
+                    // the corners like this. Only the angles, don't touch other areas."
+                    //
+                    // ⚠️ ALL TWENTY POINTS USED TO BE ON THE CONTENT, AND CONTENT PADDING SCROLLS
+                    // AWAY. It gives a gap before the first tile at rest and nothing at all once the
+                    // row has moved — and this row opens ALREADY SCROLLED, to centre whichever
+                    // wallpaper is in use. So in practice the first thing he ever sees is a tile
+                    // sliced off flat against the sheet's own edge, its rounded corner gone, at both
+                    // ends at once. That is the picture he ringed.
+                    //
+                    // Padding the SCROLL VIEW instead insets the viewport, so the clip happens 16
+                    // points in from the sheet and a strip of sheet shows either side however far
+                    // the row is scrolled — which is the inner border his reference has. The 4 left
+                    // on the content keeps the at-rest gap at the same 20 it has always been, so
+                    // nothing about the resting layout moves.
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 4)
+                }
+                .padding(.horizontal, 16)
+                // Open scrolled to the wallpaper currently in use, so it's visible + clearly selected.
+                .onAppear {
+                    DispatchQueue.main.async {
+                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(tileID(selected), anchor: .center) }
+                    }
+                }
+                // Picking a photo appends its tile at the far right — scroll to whatever's selected
+                // so the chosen photo (or gradient) always scrolls into view.
+                .onChange(of: selected) { _, w in
+                    withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(tileID(w), anchor: .center) }
+                }
+            }
+            // In a group the colour row works (owner 2026-11-09): the colour is this person's own,
+            // kept on their phone; Apply sends nothing to the group (see the bottom bar). In a
+            // channel there is no colour row at all (owner 2026-11-09; was greyed out since 11-07).
+            if !channel { chatColorSection }
+            if showsBubbleRow { bubbleStyleSection }
         }
     }
 

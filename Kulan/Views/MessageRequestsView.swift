@@ -246,7 +246,16 @@ struct MessageRequestsView: View {
     }
 
     /// The first-time explanation, in Kulan's sheet layout.
+    /// Exactly the card when it fits the 372pt sheet; scrolls when the sheet is shorter (a phone
+    /// held sideways, larger text), where the buttons were cut off.
     private var introSheet: some View {
+        ViewThatFits(in: .vertical) {
+            introCard
+            ScrollView { introCard }.scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var introCard: some View {
         VStack(spacing: 0) {
             Image("ic_message_request")
                 .renderingMode(.template)

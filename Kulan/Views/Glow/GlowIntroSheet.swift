@@ -28,6 +28,19 @@ struct GlowIntroSheet: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        // The sheet asks for 430pt; a phone held sideways (or a short iPad window) has less, and the
+        // button was cut off. Exactly as before when it fits, scrolls when it does not.
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }.scrollBounceBehavior(.basedOnSize)
+        }
+        // The button is edge-attached chrome and the system rests it — the rule he has sent four
+        // times now, and the same treatment the wallpaper sheet's Apply buttons take.
+        .safeAreaPadding(.bottom)
+        .presentationDetents([.height(430)])
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             hero
             VStack(spacing: 10) {
@@ -65,10 +78,6 @@ struct GlowIntroSheet: View {
             .buttonStyle(.plain)
             .padding(.horizontal, 24)
         }
-        // The button is edge-attached chrome and the system rests it — the rule he has sent four
-        // times now, and the same treatment the wallpaper sheet's Apply buttons take.
-        .safeAreaPadding(.bottom)
-        .presentationDetents([.height(430)])
     }
 
     private var displayName: String {
