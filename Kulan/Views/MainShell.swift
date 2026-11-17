@@ -1594,6 +1594,9 @@ struct ChatsView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     /// The chat in the right-hand pane. Only ever set while `wide`.
     @State private var selectedChat: ChatTarget?
+    /// Which columns of the wide layout show. Both, to start with: an upright iPad would otherwise
+    /// open on the chat alone with the list tucked away. Read only while `wide`.
+    @State private var splitColumns: NavigationSplitViewVisibility = .all
     /// The chat `openChat` last pushed on `path` and the depth it landed at, so unfolding can move
     /// it into the right-hand pane (a NavigationPath cannot be read back). Bookkeeping only: nothing
     /// on screen reads it.
@@ -1772,6 +1775,13 @@ struct ChatsView: View {
         let depth = path.count + 1
         path.append(t)
         lastPushedChat = PushedChat(target: t, depth: depth)
+    }
+    /// Wide only: a chat that leaves the list (deleted for me, archived, left) leaves the right-hand
+    /// pane too, as it would be popped off the stack narrow. Narrow does nothing here: the chat was
+    /// never in a pane, and a list action cannot reach a chat that is covering the list.
+    private func closeIfOpen<S: Sequence>(_ ids: S) where S.Element == String {
+        guard wide, let s = selectedChat, ids.contains(s.id) else { return }
+        selectedChat = nil
     }
     // Header fade: hide the nav-bar icons while a chat is pushed so they
     // don't float statically over the screen during the interactive swipe-back. Driven by
@@ -2475,6 +2485,7 @@ struct ChatsView: View {
             Task { await ChatService.setPinned(conv.id, !pinned) }
         })
         out.append(UIAction(title: "Archive", image: ChatListIcon.asset("ic_archive")) { _ in
+            closeIfOpen([conv.id])
             Task { await Self.archive(conv.id) }
         })
         // ⛔ SELECT FROM THE LONG PRESS — owner, 2026-11-09. The long press already opens this menu
@@ -2495,6 +2506,7 @@ struct ChatsView: View {
     // Batch ops run the per-chat writes CONCURRENTLY (was sequential = N round-trips in series).
     private func archiveSelected() {
         let ids = selection
+        closeIfOpen(ids)
         Task {
             let refused = await withTaskGroup(of: Bool.self, returning: Int.self) { g in
                 for id in ids { g.addTask { await ChatService.setArchived(id, true) } }
@@ -2558,6 +2570,7 @@ struct ChatsView: View {
     }
     private func deleteSelected() {
         let ids = selection
+        closeIfOpen(ids)
         Task { await ChatService.deleteChats(ids) }
         exitSelect()
     }
@@ -2681,7 +2694,7 @@ struct ChatsView: View {
             onTogglePin: { conv in
                 Task { await ChatService.setPinned(conv.id, !conv.isPinned(me)) }
             },
-            onArchive: { conv in Task { await Self.archive(conv.id) } },
+            onArchive: { conv in closeIfOpen([conv.id]); Task { await Self.archive(conv.id) } },
             // Delete raises the screen's own alert rather than acting — the swipe is the question,
             // not the answer. Mute acts at once (Always); the table only calls it for an unmuted chat.
             onDelete: { pendingDelete = $0 },
@@ -3285,11 +3298,14 @@ struct ChatsView: View {
     /// chat on the right.
     @ViewBuilder private var chatsColumns: some View {
         if wide {
-            NavigationSplitView {
+            NavigationSplitView(columnVisibility: $splitColumns) {
                 chatListStack
             } detail: {
                 splitDetail
             }
+            // Side by side wherever both fit, an iPad upright included: the list never hides
+            // behind the chat. The system's sidebar button can still hide it (`splitColumns`).
+            .navigationSplitViewStyle(.balanced)
         } else {
             chatListStack
         }
@@ -3303,6 +3319,13 @@ struct ChatsView: View {
             if let t = selectedChat {
                 splitChat(t)
                     .environment(\.inSplitDetail, true)
+                    // A chat that closes itself (a declined request) empties the pane, since there is
+                    // nothing under it for `dismiss()` to pop back to. Only for the chat shown here.
+                    .environment(\.closeSplitDetail, { id in
+                        guard selectedChat?.id == id else { return false }
+                        selectedChat = nil
+                        return true
+                    })
             } else {
                 Text("Select a chat")
                     .font(.body)
@@ -3340,17 +3363,24 @@ struct ChatsView: View {
 
     /// ⛔ FOLDING KEEPS THE OPEN CHAT ON SCREEN (owner 2026-11-16). Folding (wide → narrow): the
     /// right-hand chat is pushed on the list's stack, on top of whatever page the list was on.
-    /// Unfolding (narrow → wide): the chat `openChat` pushed moves to the right-hand pane, but only
-    /// when it is still the top of the stack; anything pushed over it (a profile) or a chat opened
-    /// by another door leaves the stack as it is. No animation either way: it is the same chat.
+    /// Unfolding (narrow → wide): the chat `openChat` (or a notification) pushed moves to the
+    /// right-hand pane, and whatever was pushed over it (a profile) comes off with it; a chat opened
+    /// by a door that keeps no note stays where it is. No animation either way: it is the same chat.
+    /// The chat view is rebuilt in its new column either way (a different container), so anything
+    /// held only in that view's memory (a half-picked attachment) does not survive the turn; the
+    /// typed draft is kept by `Drafts`.
     private func wideChanged(_ isWide: Bool) {
         var tx = Transaction()
         tx.disablesAnimations = true
         if isWide {
-            guard let l = lastPushedChat, !path.isEmpty, l.depth == path.count else { return }
+            // ⛔ THE CHAT MOVES EVEN WITH A PAGE OVER IT (2026-11-17: turning a Plus or Pro Max
+            // iPhone sideways with a profile open over the chat left the chat squeezed into the
+            // list column). The chat and anything pushed over it come off the list's stack and the
+            // chat alone goes to the right-hand pane; the pages over it are the one loss.
+            guard let l = lastPushedChat, l.depth >= 1, path.count >= l.depth else { return }
             lastPushedChat = nil
             withTransaction(tx) {
-                path.removeLast()
+                path.removeLast(path.count - l.depth + 1)
                 selectedChat = l.target
             }
         } else {
@@ -3556,6 +3586,9 @@ struct ChatsView: View {
             // Except a chat opened from Explore (owner 2026-11-11): Explore closes it itself and stays,
             // so the stack is left as it is (Explore on top). Opened anywhere else: the chat list.
             .onChange(of: LeaveGroupUndo.shared.hiddenIds) { old, new in
+                // Wide: the left chat is in the right-hand pane, and `chatsRoot` empties that. The
+                // list column holds pages (Archive, Requests, Explore), not the chat, so it stays.
+                guard !wide else { return }
                 let gone = new.subtracting(old)
                 guard !gone.isEmpty, !path.isEmpty else { return }
                 if let at = exploreAt, path.count == at + 1,
@@ -3637,7 +3670,8 @@ struct ChatsView: View {
             // The three pages behind the filter menu name the phone's appearance for their bar
             // (`barFollowsPhone`): owner, 2026-09-28, all three came up with a dark bar in light mode.
             .navigationDestination(for: ArchiveRoute.self) { _ in
-                ArchivedChatsView(pushed: true, onOpenChat: { t in openChat(t) })
+                ArchivedChatsView(pushed: true, onOpenChat: { t in openChat(t) },
+                                  onChatsGone: { ids in closeIfOpen(ids) })
                     .barFollowsPhone()
             }
             // MESSAGE REQUESTS rides that same path, for the same reason (owner, 2026-09-09). A chat
@@ -3723,7 +3757,7 @@ struct ChatsView: View {
                    isPresented: Binding(get: { pendingDelete.map { !$0.isGroup } ?? false },
                                         set: { if !$0 { pendingDelete = nil } })) {
                 Button("Delete Chat", role: .destructive) {
-                    if let c = pendingDelete { Task { await ChatService.deleteForMe(c.id) } }
+                    if let c = pendingDelete { closeIfOpen([c.id]); Task { await ChatService.deleteForMe(c.id) } }
                     pendingDelete = nil
                 }
                 Button("Cancel", role: .cancel) { pendingDelete = nil }
@@ -3895,8 +3929,11 @@ struct ChatsView: View {
         let name = conv?.displayName(me) ?? router.pendingChatName ?? "Chat"
         let photo = conv?.displayPhoto(me) ?? router.pendingChatPhoto
         if wide {
-            // Two panes: the chat goes in the right-hand pane; the list column keeps its pages.
+            // Two panes: the chat goes in the right-hand pane; the list column keeps its pages,
+            // except the public group's visitor page that just asked for its chat (Join, Open):
+            // that one is done, so it comes off the list column, as narrow swaps it for the chat.
             selectedChat = ChatTarget(id: cid, name: name, photo: photo)
+            if replaceTop, !path.isEmpty { path.removeLast() }
         } else if replaceTop, !path.isEmpty {
             // Audit N3: the public group's page is swapped for its chat; the pages under it stay.
             var p = path
@@ -3937,14 +3974,19 @@ struct ArchivedChatsView: View {
     /// answers. So a pushed archive hands the tap up to its parent instead.
     var pushed = false
     var onOpenChat: ((ChatTarget) -> Void)? = nil
+    /// Chats this page removed from the list (deleted, left), so a wide window's right-hand pane can
+    /// let go of one it shows. Nil everywhere narrow-only.
+    var onChatsGone: (([String]) -> Void)? = nil
     /// ⚠️ SPELLED OUT, because the synthesised one cannot be called from here. Every other stored
     /// property below is `private`, so the memberwise initializer is synthesised private too — and
     /// `private` reaches this type and its own extensions, NOT the view next door that presents it,
     /// even in the same file. Without this, `ArchivedChatsView(pushed:)` resolves to the no-argument
     /// init and the compiler says the call takes no arguments.
-    init(pushed: Bool = false, onOpenChat: ((ChatTarget) -> Void)? = nil) {
+    init(pushed: Bool = false, onOpenChat: ((ChatTarget) -> Void)? = nil,
+         onChatsGone: (([String]) -> Void)? = nil) {
         self.pushed = pushed
         self.onOpenChat = onOpenChat
+        self.onChatsGone = onChatsGone
     }
     private var repo = ConversationsRepository.shared
     private var storiesRepo = StoriesRepository.shared   // archived (hidden) stories appear at the top
@@ -3978,7 +4020,18 @@ struct ArchivedChatsView: View {
     /// people's stories live in the Stories tab's Hidden Stories list now, which is also where they
     /// are unhidden. Kept as an empty list so the strip and everything keyed to it stand down.
     private var archivedStories: [StoryGroup] { [] }
-    private var storyCardW: CGFloat { (AppWindow.bounds.width - 24 - 30) / 4 }
+    /// ⛔ FROM THE PAGE'S OWN WIDTH ON A WIDE WINDOW. There this page sits in the list column, a
+    /// third of the window or less, and four cards sized off the whole window ran off its edge.
+    /// Narrow (every iPhone) reads the window exactly as before, measured width or not.
+    private var storyCardW: CGFloat {
+        let w = (wideLayout && pageWidth > 0) ? pageWidth : AppWindow.bounds.width
+        return (w - 24 - 30) / 4
+    }
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    /// The same test as `ChatsView.wide`: this page is in the list column only then.
+    private var wideLayout: Bool { hSizeClass == .regular && Flags.splitViewEnabled }
+    /// This page's width, measured; read only while `wideLayout`.
+    @State private var pageWidth: CGFloat = 0
 
     /// The archived row's long-press menu. Deliberately short: this is a drawer you visit to take
     /// something OUT of, so the actions are the ones that belong to that, and every one of them is
@@ -4332,7 +4385,16 @@ struct ArchivedChatsView: View {
     var body: some View {
         // Pushed: no stack of its own, and no ChatTarget destination — the parent owns both. See the
         // note on `pushed`.
-        if pushed { content } else { NavigationStack(path: $path) { content } }
+        if pushed { measuredContent } else { NavigationStack(path: $path) { measuredContent } }
+    }
+
+    /// `content` plus its width, which `storyCardW` reads on a wide window.
+    private var measuredContent: some View {
+        content
+            // Written only while wide, so a narrow page never re-renders for it.
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { w in
+                if wideLayout { pageWidth = w }
+            }
     }
 
     private var content: some View {
@@ -4639,7 +4701,7 @@ struct ArchivedChatsView: View {
                    isPresented: Binding(get: { pendingDelete.map { !$0.isGroup } ?? false },
                                         set: { if !$0 { pendingDelete = nil } })) {
                 Button("Delete Chat", role: .destructive) {
-                    if let c = pendingDelete { Task { await ChatService.deleteForMe(c.id) } }
+                    if let c = pendingDelete { onChatsGone?([c.id]); Task { await ChatService.deleteForMe(c.id) } }
                     pendingDelete = nil
                 }
                 Button("Cancel", role: .cancel) { pendingDelete = nil }
@@ -4709,6 +4771,7 @@ struct ArchivedChatsView: View {
     }
     private func deleteSelected() {
         let ids = selection
+        onChatsGone?(Array(ids))
         Task { await ChatService.deleteChats(ids) }
         exitSelect()
     }

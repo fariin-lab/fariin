@@ -3790,8 +3790,17 @@ enum MessageRowLayout {
             guard let w = m.pixelWidth, let h = m.pixelHeight, w > 0, h > 0 else { return 1 }
             return min(max(CGFloat(w / h), 0.8), 2.5)
         }()
-        return CGSize(width: width.rounded(), height: (width / aspect).rounded())
+        // ⛔ CAPPED FOR A WIDE PANE (2026-11-17). An iPad's chat pane gave a portrait photo
+        // 1.25 × a ~650 pt width, taller than the pane itself. The box now stops at
+        // `wideMediaMaxWidth` across and `wideMediaMaxHeight` down, keeping its shape. Every iPhone
+        // held upright is under both (its column is at most ~396 pt, so ~495 pt tall) and is unchanged.
+        var w = min(width, wideMediaMaxWidth)
+        var h = w / aspect
+        if h > wideMediaMaxHeight { h = wideMediaMaxHeight; w = h * aspect }
+        return CGSize(width: w.rounded(), height: h.rounded())
     }
+    static let wideMediaMaxWidth: CGFloat = 600
+    static let wideMediaMaxHeight: CGFloat = 560
 
     /// The box for whichever kind this is.
     static func mediaBox(_ m: BubbleBody.MediaBody, maxBubbleWidth: CGFloat) -> CGSize {
