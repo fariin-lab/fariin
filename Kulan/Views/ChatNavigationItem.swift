@@ -399,3 +399,19 @@ extension EnvironmentValues {
         set { self[InSplitDetailKey.self] = newValue }
     }
 }
+
+/// The right-hand pane's own "close this chat" (`ChatsView.splitDetail`). A chat at the root of that
+/// pane has nothing to pop back to, so `dismiss()` does nothing there; a screen that closes its chat
+/// (a declined request, say) asks this first. It answers true when it emptied the pane, which it
+/// only does for the chat the pane is showing (by cid). Nil everywhere else, which is every iPhone,
+/// so the caller falls back to `dismiss()` exactly as before.
+private struct CloseSplitDetailKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Bool)? = nil
+}
+
+extension EnvironmentValues {
+    var closeSplitDetail: ((String) -> Bool)? {
+        get { self[CloseSplitDetailKey.self] }
+        set { self[CloseSplitDetailKey.self] = newValue }
+    }
+}

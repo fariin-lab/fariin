@@ -3313,6 +3313,13 @@ struct ChatsView: View {
             if let t = selectedChat {
                 splitChat(t)
                     .environment(\.inSplitDetail, true)
+                    // A chat that closes itself (a declined request) empties the pane, since there is
+                    // nothing under it for `dismiss()` to pop back to. Only for the chat shown here.
+                    .environment(\.closeSplitDetail, { id in
+                        guard selectedChat?.id == id else { return false }
+                        selectedChat = nil
+                        return true
+                    })
             } else {
                 Text("Select a chat")
                     .font(.body)

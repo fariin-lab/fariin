@@ -658,6 +658,14 @@ struct ThreadView: View {
     @Environment(\.inSplitDetail) private var inSplitDetail
     private var hidesBackInChat: Bool { selecting || inSplitDetail }
     private var tabBarInChat: Visibility { inSplitDetail ? Visibility.automatic : Visibility.hidden }
+    /// The pane's own close (`closeSplitDetail`); nil on every iPhone.
+    @Environment(\.closeSplitDetail) private var closeSplitDetail
+    /// Close this chat. In the right-hand pane of a wide window the chat is the root of its stack, so
+    /// `dismiss()` would do nothing: the pane is emptied instead. Everywhere else, `dismiss()` as before.
+    private func closeChat() {
+        if inSplitDetail, let close = closeSplitDetail, close(cid) { return }
+        dismiss()
+    }
     @AppStorage("typingIndicators") private var typingPref = true
     @AppStorage("shareLastSeen") private var lastSeenPref = true
 
@@ -11284,7 +11292,7 @@ struct ThreadView: View {
             HStack(spacing: 10) {
                 Button {
                     let id = cid
-                    dismiss()
+                    closeChat()
                     Task { try? await MessageRequests.decline(id) }
                 } label: {
                     Text("Delete").font(.body.weight(.semibold))
@@ -11329,7 +11337,7 @@ struct ThreadView: View {
                         // answer, so offline the thread never closed. The batch is queued locally
                         // at once and lands on reconnect; the unstructured Task outlives the view.
                         let id = cid
-                        dismiss()
+                        closeChat()
                         Task { try? await MessageRequests.decline(id) }
                     } label: {
                         Text("Delete").font(.body.weight(.semibold))
