@@ -56,7 +56,7 @@ enum CallPipMorph {
     }
 
     private static var keyWindow: UIWindow? {
-        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        AppWindow.keyWindow
     }
 
     private static func topPresented(_ window: UIWindow) -> UIViewController? {

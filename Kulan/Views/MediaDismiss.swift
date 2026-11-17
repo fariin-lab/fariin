@@ -99,8 +99,7 @@ struct MediaDismissHost: UIViewRepresentable {
     @MainActor
     static func scheduleOrphanSweep() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            guard let win = UIApplication.shared.connectedScenes
-                .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
+            guard let win = AppWindow.keyWindow else { return }
             Coordinator.sweepOrphanedFlights(in: win)
         }
     }

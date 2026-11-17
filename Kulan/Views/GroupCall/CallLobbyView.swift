@@ -502,6 +502,11 @@ private struct LobbyPreviewLayer: UIViewRepresentable {
     final class PreviewView: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
         var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+        /// Upright in any window turn (iPad, a turned iPhone screen); 90 on an upright iPhone.
+        private lazy var rotation = PreviewRotation(layer: previewLayer)
+        func syncRotation() { rotation.sync(in: self) }
+        override func didMoveToWindow() { super.didMoveToWindow(); syncRotation() }
+        override func layoutSubviews() { super.layoutSubviews(); syncRotation() }
     }
 
     func makeUIView(context: Context) -> PreviewView {
@@ -512,5 +517,6 @@ private struct LobbyPreviewLayer: UIViewRepresentable {
         return v
     }
 
-    func updateUIView(_ v: PreviewView, context: Context) {}
+    // The session gets its camera off the main thread, maybe after the first layout: ask again.
+    func updateUIView(_ v: PreviewView, context: Context) { v.syncRotation() }
 }

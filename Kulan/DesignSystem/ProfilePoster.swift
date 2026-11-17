@@ -308,9 +308,7 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
         // FIRST-FRAME SEEDS from the window, corrected by measurement a frame later. Starting both
         // at zero would draw one frame of nothing at the top of a pushed screen, which is the kind
         // of flash this page has been burned by before.
-        let win = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
-            .max(by: { $0.bounds.width < $1.bounds.width })
+        let win = AppWindow.keyWindow
         // `width` is the CONTENT width this header is handed, which is the screen less the page's
         // inset on both sides — `photoSide` adds the bleed back to reach the screen edges.
         _width = State(initialValue: (win?.bounds.width ?? 393) - edgeBleed * 2)
@@ -342,7 +340,18 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
 
     /// And TALLER than it is wide, so one picture can be the background for the whole header —
     /// behind the name and behind the buttons — instead of handing over to a copy of itself.
-    private var photoHeight: CGFloat { photoSide * PosterGeometry.aspect }
+    private var photoHeight: CGFloat { heroSide * PosterGeometry.aspect }
+
+    /// The photo's square point: where the name rides and how tall the reserved slot is. The width
+    /// on an upright iPhone. When the window is wider than tall (an iPad, a phone held sideways), or
+    /// this page is a column narrower than the window, it is capped at 60% of the window's height,
+    /// or the name and the buttons were pushed below the screen; the photograph still spans the full
+    /// width and is cropped to the shorter frame.
+    private var heroSide: CGFloat {
+        let win = AppWindow.size
+        guard win.width > win.height || photoSide < win.width - 1 else { return photoSide }
+        return min(photoSide, win.height * 0.6)
+    }
 
     // `initial` is gone with the letter placeholder (2026-09-16, "make one type"). The no-bitmap
     // state draws `AvatarPalette`'s silhouette now, the same one `AvatarView` draws, so the rule it
@@ -387,7 +396,7 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
     /// content is proposed an unspecified height and a ratio has nothing to divide in that case.
     private var photoSpacer: some View {
         Color.clear
-            .frame(height: photoSide)          // square: as tall as the page is wide
+            .frame(height: heroSide)           // square: as tall as the page is wide (capped, see heroSide)
             .padding(.top, -contentTop)        // …less the strip that lives behind the bars
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
@@ -403,8 +412,8 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
                 if bleedUnderBars, !topLocked, r.minY > 0 { contentTop = r.minY; topLocked = true }
                 // The photo's full square in global coords — wider than this box by the bleed on
                 // each side, and its bottom edge is this box's bottom.
-                onPhotoRect(CGRect(x: r.minX - edgeBleed, y: r.maxY - photoSide,
-                                   width: photoSide, height: photoSide))
+                onPhotoRect(CGRect(x: r.minX - edgeBleed, y: r.maxY - heroSide,
+                                   width: photoSide, height: heroSide))
             }
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(scrollSpace)).minY } action: { v in
                 // Positive only while the scroll rubber-bands. Written only on a change (owner
@@ -471,7 +480,7 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
                 AvatarPalette.placeholderFill
                     .overlay {
                         Image(systemName: AvatarPalette.placeholderSymbol)
-                            .font(.system(size: photoSide * 0.34, weight: .medium))
+                            .font(.system(size: heroSide * 0.34, weight: .medium))
                             .foregroundStyle(.white.opacity(0.92))
                             // It sits where a face would, not in the middle of a frame whose lower
                             // third is behind the name.
@@ -485,7 +494,7 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
         // in a colour and the eye finds the line where it quit — reported twice. Blurring means the
         // bottom of the photo IS the background: same colours, same place, without the detail. It
         // begins at the top of the name, where the owner drew the line.
-        .posterFadeBlur(startFraction: PosterGeometry.blurStart(width: photoSide), radius: 40)
+        .posterFadeBlur(startFraction: PosterGeometry.blurStart(width: heroSide), radius: 40)
         // IT ARRIVES AT THE PAGE COLOUR. It used to fade to TRANSPARENT and let the page show
         // through, and a linear alpha ramp has a visible end — the eye finds the point where the
         // change stops, which is the line he could still feel. Painting the page's own colour over
@@ -506,7 +515,7 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
         // "must work with light and dark photos" for free, in both colour schemes.
         .overlay(
             LinearGradient(stops: {
-                let s = PosterGeometry.blurStart(width: photoSide)
+                let s = PosterGeometry.blurStart(width: heroSide)
                 let end = s + max(0.0001, 1 - s) * 0.97
                 var stops: [Gradient.Stop] = []
                 for i in 0...12 {

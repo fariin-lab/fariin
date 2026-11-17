@@ -809,8 +809,7 @@ struct AttachRecentsStrip: View {
     // Limited Photos access: let the user extend the shared selection in place (the manage flow),
     // then reload so the new items appear immediately.
     private func presentLimitedPicker() {
-        var top = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.rootViewController
+        var top = AppWindow.rootViewController
         while let p = top?.presentedViewController { top = p }
         guard let top else { return }
         PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top) { _ in

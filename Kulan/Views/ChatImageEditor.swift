@@ -103,8 +103,7 @@ struct ChatImageEditor: View {
     /// lifts off it, so it is the SAME arithmetic as `canvasArea` + `canvasView`: the safe-area box,
     /// minus the bottom tools and the 12pt gap, top-anchored, the photo aspect-fit inside.
     static func restRect(_ image: CGSize, chromeH: CGFloat? = nil) -> CGRect? {
-        guard let window = UIApplication.shared.connectedScenes
-            .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return nil }
+        guard let window = AppWindow.keyWindow else { return nil }
         let inset = window.safeAreaInsets, b = window.bounds
         let width = b.width - inset.left - inset.right
         let height = max(0, b.height - inset.top - inset.bottom - topChromeH - (chromeH ?? lastChromeH) - photoToolsGap)
