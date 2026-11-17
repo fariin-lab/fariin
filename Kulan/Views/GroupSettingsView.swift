@@ -1852,7 +1852,7 @@ final class HeldConversation { var conv: Conversation? }
 /// removals from the lists said nothing).
 @MainActor enum ToastNotice {
     static func show(_ text: String) {
-        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
+        guard let window = AppWindow.keyWindow
         else { return }
         let label = PaddedToastLabel()
         label.text = text

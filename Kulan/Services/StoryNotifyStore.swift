@@ -145,7 +145,7 @@ private struct StoryNotifyBar: View {
     /// semibold, on a dark blur. Bottom-anchored `margin` above the bottom inset, which in the story
     /// viewer is the message bar: 12 above it.
     private static var bottomInset: CGFloat {
-        let w = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        let w = AppWindow.keyWindow
         return max(10, w?.safeAreaInsets.bottom ?? 0)
     }
 

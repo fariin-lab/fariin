@@ -115,8 +115,7 @@ struct AddToGroupView: View {
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Add", style: .default) { _ in add(to: g) })
-        var top = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.rootViewController
+        var top = AppWindow.rootViewController
         while let presented = top?.presentedViewController { top = presented }
         top?.present(alert, animated: true)
     }

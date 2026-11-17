@@ -38,12 +38,18 @@ enum InviteShare {
     /// channel's invite has always gone through `InviteActivityItem` (plain text to the app, the
     /// logo only in the sheet's header), so both doors use that now.
     @MainActor static func present() {
-        var top = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.rootViewController
+        var top = AppWindow.rootViewController
         while let p = top?.presentedViewController { top = p }
         guard let top else { return }
         let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
-        vc.popoverPresentationController?.sourceView = top.view
+        // iPad shows the sheet as a popover. The callers hand no control to point at, so it sits in
+        // the middle of the screen with no arrow (without a rect it hung off the top-left corner).
+        // iPhone ignores all of this: the sheet comes up from the bottom as before.
+        if let pop = vc.popoverPresentationController {
+            pop.sourceView = top.view
+            pop.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+            pop.permittedArrowDirections = []
+        }
         top.present(vc, animated: true)
     }
 }
