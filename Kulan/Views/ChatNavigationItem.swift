@@ -233,7 +233,15 @@ struct ChatNavigationItem: UIViewRepresentable {
             guard !removed else { return }
             // The OWNING (pushed) controller, not navigationController.topViewController — during a
             // push that is still the previous screen, and the title would land after the transition.
-            guard let vc = marker.owningViewController else { return }
+            guard let found = marker.owningViewController else { return }
+            // ⛔ THE RIGHT-HAND PANE'S HEADER WAS WRITTEN TO A CONTROLLER NO BAR READS (owner
+            // 2026-11-17, Pro Max sideways: an empty blurred bar over the open chat). There the
+            // chat carries `.inspector` (the profile side panel), and SwiftUI hosts the content in
+            // a child controller under the one the navigation controller shows. The marker's first
+            // controller is that child, so its navigationItem took the title and the call buttons
+            // and nothing ever drew them. The pane climbs to the controller the visible navigation
+            // controller actually holds. Off the pane the found controller is used exactly as before.
+            let vc = hidesBackAlways ? Self.barOwner(from: found) : found
             if target !== vc {
                 observations.forEach { $0.invalidate() }
                 observations = []
@@ -258,6 +266,19 @@ struct ChatNavigationItem: UIViewRepresentable {
                     self?.scheduleAssert(); self?.scheduleTitleRelayout()
                 },
             ]
+        }
+
+        /// The controller whose navigationItem a bar actually shows: the child, on the way up from
+        /// `vc`, that sits directly in the first navigation controller with its bar showing. A
+        /// navigation controller with a hidden bar (a container's own wrapper) is climbed past.
+        /// `vc` itself when there is none, so nothing is ever worse than before.
+        static func barOwner(from vc: UIViewController) -> UIViewController {
+            var child = vc
+            while let up = child.parent {
+                if let nav = up as? UINavigationController, !nav.isNavigationBarHidden { return child }
+                child = up
+            }
+            return vc
         }
 
         /// The one place that writes. Each property is set only when it differs, so a re-assert that
