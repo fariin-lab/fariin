@@ -9967,7 +9967,7 @@ struct ThreadView: View {
             // call instantly. Native centered alert → Call / Cancel. A LIVE row (ringing/ongoing)
             // offers no call-back — that call is still happening.
             .onTapGesture { if !ringing, !ongoing { pendingCallBack = video ? .video : .voice } }
-            .frame(maxWidth: AppWindow.bounds.width * 0.7, alignment: mine ? .trailing : .leading)
+            .modifier(CallRowWidthCap(fromRow: inSplitDetail, alignment: mine ? .trailing : .leading))
             if !mine { Spacer(minLength: 60) }
         }
     }
@@ -15832,5 +15832,18 @@ private struct SplitInfoPanel: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// The call row's 70% cap. On a wide window's right-hand pane it is 70% of the LIST's width (the row
+/// the list lays out, `rowWidth`), since the window there is the list column plus this pane. Off
+/// the pane (`fromRow` false, every iPhone) it is the window's width exactly as before.
+private struct CallRowWidthCap: ViewModifier {
+    let fromRow: Bool
+    let alignment: Alignment
+    @Environment(\.rowWidth) private var rowWidth
+    func body(content: Content) -> some View {
+        let base = (fromRow && rowWidth > 0) ? rowWidth : AppWindow.bounds.width
+        return content.frame(maxWidth: base * 0.7, alignment: alignment)
     }
 }
