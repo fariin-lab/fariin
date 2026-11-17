@@ -1998,12 +1998,15 @@ extension ChatComposerView: UITextViewDelegate {
             self?.askLink(range)
         }
         let format = UIMenu(title: "Format", image: UIImage(systemName: "textformat"), children: [bold, link])
-        // On the menu's first page, where Look Up was (owner 2026-11-07: it only showed after the ">"
-        // arrow): in front of Look Up, else after Cut/Copy/Paste, else first.
+        // Right after Cut / Copy / Paste, where "Replace…" sat (owner 2026-11-17, screenshot with
+        // Replace ringed: Format takes that spot, Replace moves one along). Before that it went in
+        // front of Look Up (owner 2026-11-07: it only showed after the ">" arrow). No edit group:
+        // in front of Replace or Look Up, else first.
         var items = suggestedActions
-        let lookUp = items.firstIndex { ($0 as? UIMenu)?.identifier == .lookup }
         let afterEdit = items.firstIndex { ($0 as? UIMenu)?.identifier == .standardEdit }.map { $0 + 1 }
-        items.insert(format, at: min(lookUp ?? afterEdit ?? 0, items.count))
+        let replace = items.firstIndex { ($0 as? UIMenu)?.identifier == .replace }
+        let lookUp = items.firstIndex { ($0 as? UIMenu)?.identifier == .lookup }
+        items.insert(format, at: min(afterEdit ?? replace ?? lookUp ?? 0, items.count))
         return UIMenu(children: items)
     }
 
