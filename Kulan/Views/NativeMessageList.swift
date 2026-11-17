@@ -1031,6 +1031,8 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     // instance, which can't switch renderers.
     private var configuredRoutes: [String: Bool] = [:]
     private var doubleTapGesture: UITapGestureRecognizer!
+    /// A trackpad or mouse right click on a bubble opens the long-press menu. Touches never fire it.
+    private var secondaryClick: UITapGestureRecognizer!
     private var bubbleTapStamp: UITapGestureRecognizer!
     /// When a call card last opened the lobby (`rowCellDidTapCallJoin`'s debounce).
     private var lastCallJoinAt: CFTimeInterval = 0
@@ -1388,6 +1390,9 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         // is never hijacked, and it coexists with the scroll pan.
         swipePan = UIPanGestureRecognizer(target: self, action: #selector(handleSwipePan(_:)))
         swipePan.delegate = self
+        // A two-finger trackpad swipe arrives as a scroll, not a touch; letting the continuous kind
+        // in makes swipe-to-reply work there too. Touches are unaffected.
+        swipePan.allowedScrollTypesMask = .continuous
         collectionView.addGestureRecognizer(swipePan)
 
         // Double-tap quick-react for UIKit-routed rows (the SwiftUI rows carry their own gesture).
@@ -1424,6 +1429,12 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         customPress.minimumPressDuration = 0.2
         customPress.delegate = self
         collectionView.addGestureRecognizer(customPress)
+
+        // Right click (trackpad or mouse): the same menu, opened at once with no squeeze, since there
+        // is no finger to hold. `buttonMaskRequired = .secondary` means a touch can never trigger it.
+        secondaryClick = UITapGestureRecognizer(target: self, action: #selector(handleSecondaryClick(_:)))
+        secondaryClick.buttonMaskRequired = .secondary
+        collectionView.addGestureRecognizer(secondaryClick)
 
         // Off-screen sizer, in the hierarchy (0-alpha) so it inherits traits for accurate measurement.
         // CRITICAL: it must NOT reserve safe area. It's a child of this controller, and the list runs
@@ -6933,6 +6944,23 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             }
         default: break
         }
+    }
+
+    /// A right click opens the long-press menu straight away, as a press lifted over nothing leaves
+    /// it: up, waiting for the next click on a row or an emoji.
+    @objc private func handleSecondaryClick(_ g: UITapGestureRecognizer) {
+        guard g.state == .ended, activeMenu == nil else { return }
+        let loc = g.location(in: collectionView)
+        guard let ip = collectionView.indexPathForItem(at: loc),
+              let id = dataSource.itemIdentifier(for: ip),
+              let src = bubbleSource(at: ip, id: id) else { return }
+        let actions = customMenuActions(id)
+        guard !actions.isEmpty else { return }
+        MessagePressStamp.last = Date()   // the click is not a tap on the list (see `handleCustomPress`)
+        // No land gate here: `presentCustomMenu` raises `contextMenuVisible`, which holds lands
+        // for as long as the menu is up.
+        presentCustomMenu(id: id, actions: actions, src: src)
+        activeMenu?.overlay.fingerCancelled()
     }
 
     /// the reference app's two-beat open: the press has already ripened (0.2s), now the bubble squeezes to 0.95
