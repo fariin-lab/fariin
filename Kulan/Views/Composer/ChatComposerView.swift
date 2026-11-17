@@ -501,6 +501,13 @@ final class ChatComposerView: UIView {
         }
         // Pasted bold stays bold (owner 2026-11-11).
         textView.onPasteBold = { [weak self] text, bold, links in self?.pasteBold(text, bold, links) ?? false }
+        // A hardware keyboard's Return sends, through the send button's own action, whenever that
+        // button is showing. Otherwise the key falls through and types a new line as before.
+        textView.onHardwareSend = { [weak self] in
+            guard let self, self.targetAlpha(for: self.sendButton) > 0, self.sendButton.isEnabled else { return false }
+            self.sendButton.sendActions(for: .touchUpInside)
+            return true
+        }
         // ⛔ DIMMER THAN THE MIC, AND ONLY THIS ONE (owner 2026-08-22: "GIF icon make it low
         // brightness but don't touch the voice recording icon"). The mic is the button people
         // reach for without looking; the stickers are a browse.
@@ -2372,6 +2379,52 @@ final class ComposerTextView: UITextView {
         if let imgs = pastedImages, onPasteImages?(imgs) == true { return }
         if let rich = TextFormat.pastedBold(), onPasteBold?(rich.text, rich.bold, rich.links) == true { return }
         super.paste(sender)
+    }
+
+    // MARK: Hardware keyboard
+
+    /// Sends what is in the field; false when there is nothing to send, and the key then types a
+    /// new line as it always has.
+    var onHardwareSend: (() -> Bool)?
+    /// Return presses this view consumed, so their release is not handed on either.
+    private var consumedPresses = Set<UIPress>()
+
+    /// ⛔ HARDWARE KEYS ONLY. The on-screen keyboard's Return arrives through `insertText` and never
+    /// produces a `UIPress`, so with it Return keeps inserting a new line exactly as before.
+    /// Return or Cmd+Return sends; Shift+Return or Option+Return inserts a new line; anything while
+    /// a composition (marked text) is open belongs to the input method.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard presses.count == 1, let press = presses.first, let key = press.key,
+              key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter,
+              markedTextRange == nil else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+        let mods = key.modifierFlags.intersection([.shift, .alternate, .command, .control])
+        if mods == [.shift] || mods == [.alternate] {
+            insertText("\n")
+            consumedPresses.insert(press)
+            return
+        }
+        if mods.isEmpty || mods == [.command], onHardwareSend?() == true {
+            consumedPresses.insert(press)
+            return
+        }
+        super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let mine = presses.intersection(consumedPresses)
+        consumedPresses.subtract(mine)
+        let rest = presses.subtracting(mine)
+        if !rest.isEmpty { super.pressesEnded(rest, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let mine = presses.intersection(consumedPresses)
+        consumedPresses.subtract(mine)
+        let rest = presses.subtracting(mine)
+        if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
     }
 
     override func layoutSubviews() {
