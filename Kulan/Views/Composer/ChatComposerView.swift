@@ -1699,6 +1699,22 @@ extension ChatComposerView: UITextViewDelegate {
                 ? storage.attribute(.composerLink, at: range.location, effectiveRange: nil) as? String : nil
             if before != nil, before != after { resetTypingAttributes() }
         }
+        // Not inside a link: the link's blue never carries on by itself (owner 2026-11-17 again: the
+        // sent text was right, only the field kept painting the next words blue). Only the colour and
+        // the link mark go; bold stays as it was.
+        let inside: Bool = {
+            guard range.location > 0, range.location <= tv.textStorage.length else { return false }
+            let s = tv.textStorage
+            let b = s.attribute(.composerLink, at: range.location - 1, effectiveRange: nil) as? String
+            let a = range.location < s.length ? s.attribute(.composerLink, at: range.location, effectiveRange: nil) as? String : nil
+            return b != nil && b == a
+        }()
+        if !inside {
+            var ta = tv.typingAttributes
+            ta[.composerLink] = nil
+            ta[.foregroundColor] = tv.textColor ?? UIColor.label
+            tv.typingAttributes = ta
+        }
         let ns = tv.text as NSString
         let room = Limits.messageMaxChars - (ns.length - range.length)
         guard room > 0 else { return false }
