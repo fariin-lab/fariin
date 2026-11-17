@@ -3579,6 +3579,9 @@ struct ChatsView: View {
             // Except a chat opened from Explore (owner 2026-11-11): Explore closes it itself and stays,
             // so the stack is left as it is (Explore on top). Opened anywhere else: the chat list.
             .onChange(of: LeaveGroupUndo.shared.hiddenIds) { old, new in
+                // Wide: the left chat is in the right-hand pane, and `chatsRoot` empties that. The
+                // list column holds pages (Archive, Requests, Explore), not the chat, so it stays.
+                guard !wide else { return }
                 let gone = new.subtracting(old)
                 guard !gone.isEmpty, !path.isEmpty else { return }
                 if let at = exploreAt, path.count == at + 1,
