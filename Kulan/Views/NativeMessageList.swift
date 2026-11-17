@@ -5980,7 +5980,16 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             // "Is the keyboard up" is the band, not the safe area: the list ignores the keyboard's
             // safe area (ThreadView's `.ignoresSafeArea(.keyboard)`), so the old `safeAreaInsets
             // .bottom > 100` test could never be true and the keyboard stayed up through the pop.
-            if keyboardIsUp { view.window?.endEditing(true) }
+            //
+            // ⛔ NO LONGER CLOSED HERE — owner 2026-11-17, build 1212 watchdog kill (0x8BADF00D,
+            // 10 s): the main thread was inside this endEditing, from this very callback
+            // (symbolicated: popGestureChanged -> ComposerTextView.resignFirstResponder -> keyboard
+            // tracking -> hosting-view layout), with the chat open, the network off and the
+            // keyboard up. Tearing the keyboard down from inside the pop's first gesture event, while
+            // the interactive transition is starting, is what hung. The keyboard now stays with the
+            // chat during the swipe and goes when the chat leaves the window, as UIKit does by
+            // itself; a cancelled swipe simply keeps it.
+            break
         case .ended, .cancelled, .failed:
             // ⛔ ONE RUNLOOP LATER, OR IT DOES NOTHING. `updateInsets` refuses to run while the pop
             // recogniser is in any state but `.possible` or `.failed` — the reference's own rule —
