@@ -720,6 +720,13 @@ final class ChannelFollows {
                 let c = Conversation(id: cid, data: data)
                 self.docs[cid] = c
                 self.rawDocs[cid] = data
+                // The store of a closed channel catches up from its change counter, so a post the
+                // owner deleted is already gone when the channel opens (owner 2026-11-17). The
+                // cache's copy of the counter can be old: only the server's answer is used.
+                if !snap.metadata.isFromCache {
+                    let seq = (data["chSeq"] as? NSNumber)?.intValue
+                    Task { @MainActor in ChannelCatchUp.note(cid: cid, chSeq: seq) }
+                }
                 // ⛔ THE CHANNEL'S WALLPAPER REACHES ITS FOLLOWERS (owner 2026-11-03: "when I set a
                 // wallpaper users can't see it"). Shared wallpapers were only read off the chat
                 // list's own feed, and a follower is not in `users`, so a followed channel arrives
