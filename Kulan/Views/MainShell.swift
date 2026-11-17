@@ -1773,6 +1773,13 @@ struct ChatsView: View {
         path.append(t)
         lastPushedChat = PushedChat(target: t, depth: depth)
     }
+    /// Wide only: a chat that leaves the list (deleted for me, archived, left) leaves the right-hand
+    /// pane too, as it would be popped off the stack narrow. Narrow does nothing here: the chat was
+    /// never in a pane, and a list action cannot reach a chat that is covering the list.
+    private func closeIfOpen<S: Sequence>(_ ids: S) where S.Element == String {
+        guard wide, let s = selectedChat, ids.contains(s.id) else { return }
+        selectedChat = nil
+    }
     // Header fade: hide the nav-bar icons while a chat is pushed so they
     // don't float statically over the screen during the interactive swipe-back. Driven by
     // navigation depth — a non-empty path (which holds through the ENTIRE drag) keeps them
@@ -2475,6 +2482,7 @@ struct ChatsView: View {
             Task { await ChatService.setPinned(conv.id, !pinned) }
         })
         out.append(UIAction(title: "Archive", image: ChatListIcon.asset("ic_archive")) { _ in
+            closeIfOpen([conv.id])
             Task { await Self.archive(conv.id) }
         })
         // ⛔ SELECT FROM THE LONG PRESS — owner, 2026-11-09. The long press already opens this menu
@@ -2495,6 +2503,7 @@ struct ChatsView: View {
     // Batch ops run the per-chat writes CONCURRENTLY (was sequential = N round-trips in series).
     private func archiveSelected() {
         let ids = selection
+        closeIfOpen(ids)
         Task {
             let refused = await withTaskGroup(of: Bool.self, returning: Int.self) { g in
                 for id in ids { g.addTask { await ChatService.setArchived(id, true) } }
@@ -2558,6 +2567,7 @@ struct ChatsView: View {
     }
     private func deleteSelected() {
         let ids = selection
+        closeIfOpen(ids)
         Task { await ChatService.deleteChats(ids) }
         exitSelect()
     }
@@ -2681,7 +2691,7 @@ struct ChatsView: View {
             onTogglePin: { conv in
                 Task { await ChatService.setPinned(conv.id, !conv.isPinned(me)) }
             },
-            onArchive: { conv in Task { await Self.archive(conv.id) } },
+            onArchive: { conv in closeIfOpen([conv.id]); Task { await Self.archive(conv.id) } },
             // Delete raises the screen's own alert rather than acting — the swipe is the question,
             // not the answer. Mute acts at once (Always); the table only calls it for an unmuted chat.
             onDelete: { pendingDelete = $0 },
@@ -3637,7 +3647,8 @@ struct ChatsView: View {
             // The three pages behind the filter menu name the phone's appearance for their bar
             // (`barFollowsPhone`): owner, 2026-09-28, all three came up with a dark bar in light mode.
             .navigationDestination(for: ArchiveRoute.self) { _ in
-                ArchivedChatsView(pushed: true, onOpenChat: { t in openChat(t) })
+                ArchivedChatsView(pushed: true, onOpenChat: { t in openChat(t) },
+                                  onChatsGone: { ids in closeIfOpen(ids) })
                     .barFollowsPhone()
             }
             // MESSAGE REQUESTS rides that same path, for the same reason (owner, 2026-09-09). A chat
@@ -3723,7 +3734,7 @@ struct ChatsView: View {
                    isPresented: Binding(get: { pendingDelete.map { !$0.isGroup } ?? false },
                                         set: { if !$0 { pendingDelete = nil } })) {
                 Button("Delete Chat", role: .destructive) {
-                    if let c = pendingDelete { Task { await ChatService.deleteForMe(c.id) } }
+                    if let c = pendingDelete { closeIfOpen([c.id]); Task { await ChatService.deleteForMe(c.id) } }
                     pendingDelete = nil
                 }
                 Button("Cancel", role: .cancel) { pendingDelete = nil }
@@ -3937,14 +3948,19 @@ struct ArchivedChatsView: View {
     /// answers. So a pushed archive hands the tap up to its parent instead.
     var pushed = false
     var onOpenChat: ((ChatTarget) -> Void)? = nil
+    /// Chats this page removed from the list (deleted, left), so a wide window's right-hand pane can
+    /// let go of one it shows. Nil everywhere narrow-only.
+    var onChatsGone: (([String]) -> Void)? = nil
     /// ⚠️ SPELLED OUT, because the synthesised one cannot be called from here. Every other stored
     /// property below is `private`, so the memberwise initializer is synthesised private too — and
     /// `private` reaches this type and its own extensions, NOT the view next door that presents it,
     /// even in the same file. Without this, `ArchivedChatsView(pushed:)` resolves to the no-argument
     /// init and the compiler says the call takes no arguments.
-    init(pushed: Bool = false, onOpenChat: ((ChatTarget) -> Void)? = nil) {
+    init(pushed: Bool = false, onOpenChat: ((ChatTarget) -> Void)? = nil,
+         onChatsGone: (([String]) -> Void)? = nil) {
         self.pushed = pushed
         self.onOpenChat = onOpenChat
+        self.onChatsGone = onChatsGone
     }
     private var repo = ConversationsRepository.shared
     private var storiesRepo = StoriesRepository.shared   // archived (hidden) stories appear at the top
@@ -4639,7 +4655,7 @@ struct ArchivedChatsView: View {
                    isPresented: Binding(get: { pendingDelete.map { !$0.isGroup } ?? false },
                                         set: { if !$0 { pendingDelete = nil } })) {
                 Button("Delete Chat", role: .destructive) {
-                    if let c = pendingDelete { Task { await ChatService.deleteForMe(c.id) } }
+                    if let c = pendingDelete { onChatsGone?([c.id]); Task { await ChatService.deleteForMe(c.id) } }
                     pendingDelete = nil
                 }
                 Button("Cancel", role: .cancel) { pendingDelete = nil }
@@ -4709,6 +4725,7 @@ struct ArchivedChatsView: View {
     }
     private func deleteSelected() {
         let ids = selection
+        onChatsGone?(Array(ids))
         Task { await ChatService.deleteChats(ids) }
         exitSelect()
     }
