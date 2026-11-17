@@ -1387,7 +1387,11 @@ final class ChatComposerView: UIView {
     }
 
     private var maxTextHeight: CGFloat {
-        ceil(CGFloat(M.maxLines) * M.fieldFont.lineHeight + M.fieldInsets.top + M.fieldInsets.bottom)
+        let lines = ceil(CGFloat(M.maxLines) * M.fieldFont.lineHeight + M.fieldInsets.top + M.fieldInsets.bottom)
+        // A short window (a phone on its side): the field stops growing at about a quarter of the
+        // window and scrolls from there, so the chat above keeps room. Upright windows never get here.
+        guard let windowHeight = window?.bounds.height, windowHeight < 500 else { return lines }
+        return max(M.button, min(lines, floor(windowHeight * 0.25)))
     }
 
     private func fieldHeight(textWidth: CGFloat) -> CGFloat {
