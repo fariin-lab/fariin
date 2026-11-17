@@ -90,7 +90,7 @@ enum SettingsIndex {
         }
         card(devices, "ic_linked_devices", "devices sessions linked signed in log out sign out") { DevicesView() }
         card(notifications, "ic_notifications", "notifications push alerts sound vibrate preview") { NotificationsSettingsView() }
-        card(appearance, "paintbrush", system: true, "appearance theme dark mode light mode night colors look") {
+        card(appearance, "ic_appearance", "appearance theme dark mode light mode night colors look") {
             AppearanceSettingsView()
         }
         card(chats, "ic_settings_chats", "chats messages save to photos camera roll history") { ChatsSettingsView() }

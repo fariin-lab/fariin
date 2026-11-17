@@ -274,7 +274,7 @@ struct SettingsView: View {
                         SettingsRowLabel("Notifications", "ic_notifications")
                     }
                     pageLink(.appearance) {
-                        SettingsRowLabel("Appearance", system: "paintbrush")
+                        SettingsRowLabel("Appearance", "ic_appearance")
                     }
                     // NO App Icon row here: it lives inside Appearance, and one door is enough (user
                     // 2026-07-29, after seeing both). Two rows leading to the same page reads as a
