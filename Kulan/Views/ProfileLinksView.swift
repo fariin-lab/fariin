@@ -343,17 +343,19 @@ struct ProfileLinkChips: View {
                         // circles): equal-width pills, a glyph, the TITLE bold, then " - site" in a
                         // lighter weight and colour, one line, cut with "…". Two links share the row
                         // half and half; one link sits centred at its own width.
-                        HStack(spacing: 7) {
+                        // ⛔ SMALLER AGAIN — owner 2026-11-17, reference photo of a small pill under the
+                        // name: 24pt tall, 13pt type, 11pt glyph (measured off his screenshot).
+                        HStack(spacing: 5) {
                             Image(systemName: "link")
-                                .font(.system(size: 13, weight: .semibold))
-                            (Text(link.title).font(.system(size: 15, weight: .semibold))
-                             + Text(Self.siteSuffix(link)).font(.system(size: 15, weight: .regular))
+                                .font(.system(size: 11, weight: .semibold))
+                            (Text(link.title).font(.system(size: 13, weight: .semibold))
+                             + Text(Self.siteSuffix(link)).font(.system(size: 13, weight: .regular))
                                 .foregroundColor((tint == nil ? Color.primary : Color.white).opacity(0.6)))
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
-                        .padding(.horizontal, 14)
-                        .frame(height: 34)
+                        .padding(.horizontal, 11)
+                        .frame(height: 24)
                         .frame(maxWidth: links.count > 1 ? .infinity : nil)
                         // ⛔ THE PALETTE TINT IS OFF — owner, 2026-09-16, TWO reports in one sitting
                         // that are the same fill seen against two backgrounds. Over his snow photo
