@@ -33,6 +33,9 @@ enum StickerPanelHeight {
             // A panel's own show also posts this; only a real keyboard (taller than a bar) counts,
             // and our panel reports the same height it was given, so it cannot drift.
             guard f.height > 170 else { return }
+            // A floating or split iPad keyboard does not reach the bottom edge and is not the height
+            // the panel replaces. A phone keyboard is always docked, so nothing changes there.
+            guard f.maxY >= AppWindow.bounds.maxY - 1 else { return }
             if windowIsShort { lastShortKeyboard = f.height } else { lastKeyboard = f.height }
         }
     }
