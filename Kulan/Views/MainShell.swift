@@ -3363,17 +3363,24 @@ struct ChatsView: View {
 
     /// ⛔ FOLDING KEEPS THE OPEN CHAT ON SCREEN (owner 2026-11-16). Folding (wide → narrow): the
     /// right-hand chat is pushed on the list's stack, on top of whatever page the list was on.
-    /// Unfolding (narrow → wide): the chat `openChat` pushed moves to the right-hand pane, but only
-    /// when it is still the top of the stack; anything pushed over it (a profile) or a chat opened
-    /// by another door leaves the stack as it is. No animation either way: it is the same chat.
+    /// Unfolding (narrow → wide): the chat `openChat` (or a notification) pushed moves to the
+    /// right-hand pane, and whatever was pushed over it (a profile) comes off with it; a chat opened
+    /// by a door that keeps no note stays where it is. No animation either way: it is the same chat.
+    /// The chat view is rebuilt in its new column either way (a different container), so anything
+    /// held only in that view's memory (a half-picked attachment) does not survive the turn; the
+    /// typed draft is kept by `Drafts`.
     private func wideChanged(_ isWide: Bool) {
         var tx = Transaction()
         tx.disablesAnimations = true
         if isWide {
-            guard let l = lastPushedChat, !path.isEmpty, l.depth == path.count else { return }
+            // ⛔ THE CHAT MOVES EVEN WITH A PAGE OVER IT (2026-11-17: turning a Plus or Pro Max
+            // iPhone sideways with a profile open over the chat left the chat squeezed into the
+            // list column). The chat and anything pushed over it come off the list's stack and the
+            // chat alone goes to the right-hand pane; the pages over it are the one loss.
+            guard let l = lastPushedChat, l.depth >= 1, path.count >= l.depth else { return }
             lastPushedChat = nil
             withTransaction(tx) {
-                path.removeLast()
+                path.removeLast(path.count - l.depth + 1)
                 selectedChat = l.target
             }
         } else {
