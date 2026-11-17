@@ -1,4 +1,5 @@
 import UIKit
+import Observation
 
 /// The app is portrait. The one exception is the call screen while it shows the other person's
 /// shared screen full size: then the phone may turn to landscape, and the moment that ends (their
@@ -95,9 +96,38 @@ enum OrientationLock {
             // UIKit's own passing layers (a hold menu's preview, the edit menu): never a reason to
             // turn the app upright under a finger.
             if String(describing: type(of: vc)).hasPrefix("_UI") { return false }
+            // The system camera is full screen whatever style it was presented with (`.automatic`
+            // resolves to full screen for it), and it is built upright.
+            if hasCamera(vc) { return true }
+            // Menu-like panels drawn over the whole window (the attach sheet, the story tray) are
+            // `.overFullScreen` only so they can draw their own sheet; they turn with the app.
+            if vc is TurnsWithApp { return false }
             switch vc.modalPresentationStyle {
             case .pageSheet, .formSheet, .popover, .automatic: return false
             default: return true
+            }
+        }
+    }
+
+    /// `vc` is, or holds as a child (a SwiftUI cover wraps it), the system camera picker.
+    private static func hasCamera(_ vc: UIViewController, depth: Int = 0) -> Bool {
+        if let picker = vc as? UIImagePickerController { return picker.sourceType == .camera }
+        guard depth < 3 else { return false }
+        return vc.children.contains { hasCamera($0, depth: depth + 1) }
+    }
+
+    /// The remote switch can be turned off while the app is open (ConfigClient applies it live):
+    /// ask again then, so a sideways list turns upright at once instead of at the next presentation.
+    private static func watchSwitch() {
+        withObservationTracking {
+            _ = LiveFeatures.shared.config["phoneLandscape"]
+            _ = LiveFeatures.shared.values["phoneLandscape"]
+        } onChange: {
+            Task { @MainActor in
+                watchSwitch()   // one-shot tracking: re-arm first
+                // A screen that asked for landscape (call, video) keeps its own rule.
+                guard mask == .portrait, !portraitHeld else { return }
+                refreshScenes(requesting: base(for: currentWindow()))
             }
         }
     }
@@ -108,6 +138,7 @@ enum OrientationLock {
     static func installPresentationWatch() {
         guard UIDevice.current.userInterfaceIdiom == .phone, !watchInstalled else { return }
         watchInstalled = true
+        watchSwitch()
         swap(#selector(UIViewController.present(_:animated:completion:)),
              #selector(UIViewController.kulan_orientationPresent(_:animated:completion:)))
         swap(#selector(UIViewController.dismiss(animated:completion:)),
@@ -217,14 +248,28 @@ enum OrientationLock {
     }
 }
 
+/// A controller presented `.overFullScreen` only to draw its own menu-like panel: it does not turn
+/// the app upright the way a real full-screen cover does.
+protocol TurnsWithApp: AnyObject {}
+extension AttachSheetController: TurnsWithApp {}
+extension StoryTrayContainerVC: TurnsWithApp {}
+
 extension UIViewController {
     @objc func kulan_orientationPresent(_ vc: UIViewController, animated: Bool, completion: (() -> Void)?) {
+        // Asked once per present: right away when the presentation has started (so a cover turns
+        // the app upright before it slides in), else when it finishes (a present UIKit queued
+        // behind another transition). Asking at both points sent a second geometry request while
+        // the first rotation was still running.
+        var asked = false
         // After the swap this calls UIKit's own present.
         kulan_orientationPresent(vc, animated: animated) {
             completion?()
+            if !asked { asked = true; OrientationLock.presentationChanged() }
+        }
+        if !asked, vc.presentingViewController != nil {
+            asked = true
             OrientationLock.presentationChanged()
         }
-        OrientationLock.presentationChanged()
     }
 
     @objc func kulan_orientationDismiss(animated: Bool, completion: (() -> Void)?) {
