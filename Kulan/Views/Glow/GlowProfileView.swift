@@ -84,10 +84,10 @@ struct GlowProfileView: View {
 
     /// The circle's diameter, measured off his own screenshot of the circle state: 430px across a
     /// 924px-wide shot of the screen.
-    private static var circleDiameter: CGFloat { photoHeight * 0.465 }
+    private var circleDiameter: CGFloat { photoHeight * 0.465 }
 
     /// The header's height while it is a circle: the bar, the circle, and the gap to the name.
-    private static var circleSlotHeight: CGFloat { barBottom + circleDiameter + 16 }
+    private var circleSlotHeight: CGFloat { Self.barBottom + circleDiameter + 16 }
 
     /// ⛔ THE REFERENCE APP'S OWN TWO NUMBERS, READ OUT OF THEIR SOURCE — owner, 2026-09-23: study
     /// their profile behaviour and reproduce its scroll logic, threshold and gesture handling
@@ -125,7 +125,20 @@ struct GlowProfileView: View {
     /// The photograph's height. Named because three things now measure against it — the header's
     /// own frame, the name that tucks up into its fade, and the bar's material — and a stray copy
     /// of the number is how those three drift apart.
-    private static var photoHeight: CGFloat { AppWindow.bounds.width }
+    ///
+    /// The page's own width (a column on an iPad or a phone held sideways), not the window's. When
+    /// the window is wider than tall, or the page is narrower than the window, the square is capped
+    /// at 60% of the window's height so the name and the buttons are not pushed off the screen;
+    /// the photograph fills the shorter frame. An upright iPhone: the page is the window, a square
+    /// as before.
+    private var photoHeight: CGFloat {
+        let win = AppWindow.size
+        let w = pageWidth ?? win.width
+        guard win.width > win.height || w < win.width - 1 else { return w }
+        return min(w, win.height * 0.6)
+    }
+    /// The page's measured width; nil until the first layout (the window's width stands in).
+    @State private var pageWidth: CGFloat?
 
     /// ⛔ THE HERO IS ONLY BIG WHEN THERE IS A PHOTOGRAPH TO BE BIG — owner, 2026-09-11, with the
     /// page screenshotted: "my profile, when I am not using a profile photo it is showing big size,
@@ -164,7 +177,7 @@ struct GlowProfileView: View {
     /// The header's real height, whichever of the two it is.
     private var heroHeight: CGFloat {
         guard hasHeroPhoto else { return Self.letterHeroHeight }
-        return heroCircle ? Self.circleSlotHeight : Self.photoHeight
+        return heroCircle ? circleSlotHeight : photoHeight
     }
 
     /// ⚠️ THE BAR'S SCHEME IS PINNED, AND ON iOS 26 IT IS `.light` — the same switch, and the same
@@ -189,6 +202,9 @@ struct GlowProfileView: View {
     var body: some View {
         ZStack {
             pageColor.ignoresSafeArea()
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+                    if w > 0, w != pageWidth { pageWidth = w }
+                }
             ScrollView {
                 VStack(spacing: 0) {
                     header
@@ -349,7 +365,7 @@ struct GlowProfileView: View {
                 //
                 // Not while it is a circle: pulling down there is what unfolds it.
                 let stretch = heroCircle ? 0 : max(0, geo.frame(in: .named("profileScroll")).minY)
-                let d = Self.circleDiameter
+                let d = circleDiameter
                 Group {
                     if let url = profile?.photoUrl ?? initialPhoto, !url.isEmpty {
                         StoryImage(url: url)
