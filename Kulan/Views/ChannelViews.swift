@@ -759,6 +759,8 @@ struct ChannelFollowersView: View {
     @State private var shareText: String?
     /// The person whose profile a row tap opens (owner 2026-11-09: tapping a follower did nothing).
     @State private var profileOf: Follower?
+    /// The small person sheet a row tap opens first (owner 2026-11-17); its View Profile sets `profileOf`.
+    @State private var peekOf: Follower?
     /// May I add people: the owner, or an admin holding "Add users" (the server's own test).
     private var mayInvite: Bool { conv?.adminCan(AuthService.shared.uid ?? "", .inviteUsers) == true }
     /// ⛔ THE ADMINS ARE ON THE LIST AND IN ITS COUNT (owner 2026-10-29: the page said "3 Followers",
@@ -820,7 +822,8 @@ struct ChannelFollowersView: View {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         guard uid != AuthService.shared.uid else { return }
-                        profileOf = Follower(uid: uid, name: conv?.names[uid] ?? "", photoUrl: conv?.photos[uid])
+                        peekOf = Follower(uid: uid, name: conv?.names[uid] ?? "", photoUrl: conv?.photos[uid],
+                                          username: adminHandles[uid] ?? "")
                     }
                 }
                 ForEach(followerRows) { f in
@@ -835,7 +838,7 @@ struct ChannelFollowersView: View {
                         Spacer(minLength: 0)
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { if f.uid != AuthService.shared.uid { profileOf = f } }
+                    .onTapGesture { if f.uid != AuthService.shared.uid { peekOf = f } }
                     // Only an admin who may remove people (the server now asks for `banUsers`,
                     // 2026-10-29 review fix); others see the list without the swipe.
                     .swipeActions(edge: .trailing) {
@@ -882,6 +885,12 @@ struct ChannelFollowersView: View {
         .navigationDestination(item: $profileOf) { f in
             ContactInfoView(cid: ChatService.convId(AuthService.shared.uid ?? "", f.uid), name: f.name,
                             photoUrl: f.photoUrl, source: .member)
+        }
+        .sheet(item: $peekOf) { f in
+            PersonPeekSheet(uid: f.uid, name: f.name, photoUrl: f.photoUrl, username: f.username) {
+                // After the sheet has gone, so the push is not lost under its dismissal.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { profileOf = f }
+            }
         }
         .refreshable { rows = []; more = true; await load() }
         .task { if rows.isEmpty { await load() } }
