@@ -3922,8 +3922,11 @@ struct ChatsView: View {
         let name = conv?.displayName(me) ?? router.pendingChatName ?? "Chat"
         let photo = conv?.displayPhoto(me) ?? router.pendingChatPhoto
         if wide {
-            // Two panes: the chat goes in the right-hand pane; the list column keeps its pages.
+            // Two panes: the chat goes in the right-hand pane; the list column keeps its pages,
+            // except the public group's visitor page that just asked for its chat (Join, Open):
+            // that one is done, so it comes off the list column, as narrow swaps it for the chat.
             selectedChat = ChatTarget(id: cid, name: name, photo: photo)
+            if replaceTop, !path.isEmpty { path.removeLast() }
         } else if replaceTop, !path.isEmpty {
             // Audit N3: the public group's page is swapped for its chat; the pages under it stay.
             var p = path
