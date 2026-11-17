@@ -2055,6 +2055,7 @@ struct ContactInfoView: View {
         let text = Color.white
         _ = pageInk
         return VStack(spacing: 3) {
+          VStack(spacing: 3) {
             // The poster header draws the same name as the classic hero, so it carries the same
             // mark. Two headers with one of them missing a badge is how a verified account looks
             // unverified to half the people who open it.
@@ -2075,9 +2076,13 @@ struct ContactInfoView: View {
                     .padding(.top, 2)
                     .transition(.opacity)
             }
+          }
+          // The text's shadow stays on the words only (owner 2026-11-17: "the buttons have no shadow
+          // but the link card does"). It used to sit on this whole stack, so the link pill under
+          // the bio got it too.
+          .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
             ProfileLinkChips(links: links, tint: linkTint)
         }
-        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
         .frame(maxWidth: .infinity)
         .background {
             LinearGradient(stops: [
