@@ -16,7 +16,13 @@ import UIKit
 /// until a keyboard has been seen.
 enum StickerPanelHeight {
     private static var lastKeyboard: CGFloat = 0
+    /// The keyboard seen while the window was short (a phone on its side), kept apart so a sideways
+    /// height never sizes the upright panel and an upright one never sizes the sideways panel.
+    private static var lastShortKeyboard: CGFloat = 0
     private static var observer: NSObjectProtocol?
+
+    /// A short window: a phone held sideways. Upright phones and iPads are never this short.
+    private static var windowIsShort: Bool { AppWindow.bounds.height < 500 }
 
     /// Starts listening once; every later call is free.
     static func start() {
@@ -26,11 +32,19 @@ enum StickerPanelHeight {
             guard let f = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             // A panel's own show also posts this; only a real keyboard (taller than a bar) counts,
             // and our panel reports the same height it was given, so it cannot drift.
-            if f.height > 170 { lastKeyboard = f.height }
+            guard f.height > 170 else { return }
+            if windowIsShort { lastShortKeyboard = f.height } else { lastKeyboard = f.height }
         }
     }
 
     static var current: CGFloat {
+        if windowIsShort {
+            // Sideways the panel never takes more than about 45% of the window, so the chat and the
+            // composer keep room above it.
+            let cap = (AppWindow.bounds.height * 0.45).rounded()
+            let seen = lastShortKeyboard > 170 ? lastShortKeyboard : 200
+            return min(seen, cap)
+        }
         if lastKeyboard > 170 { return lastKeyboard }
         let screen = AppWindow.bounds.size
         let longSide = max(screen.width, screen.height)
