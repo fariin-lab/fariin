@@ -205,6 +205,19 @@ struct ChannelHistory<Post: ChannelHistoryPost>: Codable {
         return r
     }
 
+    /// The newest page's first SERVER answer on this open (2026-11-17, Android 63ca6ee0; the owner's
+    /// "believe" chat kept a forward the server no longer had, with no change record to remove it):
+    /// a held post inside the page's span whose id the server did not send is gone. A short page is
+    /// the whole chat, so every held post is checked. `pageIds` must be EVERY doc the server sent,
+    /// my unconfirmed writes included, or an edit of mine in flight would read as missing.
+    @discardableResult
+    mutating func dropMissingFromHead(pageIds: Set<String>, oldest: Date?, short: Bool, now: Date) -> [Post] {
+        let lo: Date = short ? .distantPast : (oldest ?? .distantFuture)
+        let gone = posts.values.filter { !pageIds.contains($0.id) && $0.createdAt > lo }
+        for p in gone { remove(p.id, chg: nil, now: now) }
+        return gone
+    }
+
     /// `createdAt` lies inside a range already read.
     func isKnown(_ createdAt: Date) -> Bool {
         ranges.contains { $0.lo < createdAt && createdAt <= $0.hi }

@@ -351,6 +351,8 @@ final class ThreadRepository {
     @ObservationIgnored private var chChgToken = 0
     @ObservationIgnored private var chGoneToken = 0
     @ObservationIgnored private var chHeadToken = 0
+    /// The head token whose first server answer already checked the saved rows (`dropMissingFromHead`).
+    @ObservationIgnored private var chHeadVerifiedToken = -1
     /// The next server answer of the `chg` listener is its first since a fresh attach.
     @ObservationIgnored private var chFirstServer = true
     @ObservationIgnored private var chTooLongRunning = false
@@ -3251,12 +3253,29 @@ extension ThreadRepository {
             .limit(to: 10)
             .addSnapshotListener { [weak self] snap, _ in
                 guard let self, token == self.chHeadToken, let snap else { return }
+                // The first SERVER answer of this attach also checks the saved rows (see
+                // `dropMissingFromHead`). Every doc counts for that, unconfirmed ones included.
+                let verify = !snap.metadata.isFromCache && self.chHeadVerifiedToken != token
+                if verify { self.chHeadVerifiedToken = token }
+                let allIds = Set(snap.documents.map(\.documentID))
+                let oldest = snap.documents.compactMap { ($0.get("createdAt") as? Timestamp)?.dateValue() }.min()
+                let short = snap.documents.count < 10
                 // Not my unconfirmed writes: the pending row shows the send, and a write the server
                 // refuses must not stay in the store.
                 let docs = snap.documents.filter { !$0.metadata.hasPendingWrites }
                 self.chDecode(docs) { [weak self] built, sigs in
                     guard let self, token == self.chHeadToken, let box = self.chBox else { return }
-                    let n = self.chApply(docs, built: built, sigs: sigs, box: box)
+                    var n = self.chApply(docs, built: built, sigs: sigs, box: box)
+                    if verify {
+                        let gone = box.history.dropMissingFromHead(pageIds: allIds, oldest: oldest,
+                                                                   short: short, now: Date())
+                        if !gone.isEmpty {
+                            n.removed += gone.count
+                            self.chLog("SYNC# head dropped \(gone.count) cid=\(self.cid.suffix(5))")
+                            self.chMirrorAll()
+                            box.scheduleSave()
+                        }
+                    }
                     guard n.added + n.edited + n.removed > 0 else { return }
                     self.finishChannelCommit(reason: self.sawServerWindow ? .live : .initial)
                 }
