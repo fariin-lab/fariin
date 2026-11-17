@@ -282,7 +282,15 @@ private struct LinkChipGlass: ViewModifier {
     let tint: Color?
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let tint {
+        if #available(iOS 27.0, *) {
+            // ⛔ EXACTLY THE CIRCLES' GLASS ON iOS 27 — owner, 2026-11-17, pill ringed: "use exactly
+            // the liquid glass and colour the call, video, mute buttons use". On 27 the circles are
+            // plain interactive glass that takes its colour from the photo behind it
+            // (`PosterGlassSchemeFix`), so the pill is the same call in a capsule. The flat fill
+            // below stays for iOS 26 only, where tinted glass at this size drew the shadow he
+            // removed on 2026-09-27.
+            content.liquidGlass(Capsule(), interactive: true)
+        } else if let tint {
             // ⛔ NO SHADOW ON A COLOURED PROFILE — owner, 2026-09-27, the pills ringed over a
             // coloured profile: "the link badge has a shadow, remove it, make it like the buttons".
             // A small TINTED glass capsule draws its own drop shadow on iOS 26 (the 70pt circles
