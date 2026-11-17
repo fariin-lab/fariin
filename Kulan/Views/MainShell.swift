@@ -4013,7 +4013,18 @@ struct ArchivedChatsView: View {
     /// people's stories live in the Stories tab's Hidden Stories list now, which is also where they
     /// are unhidden. Kept as an empty list so the strip and everything keyed to it stand down.
     private var archivedStories: [StoryGroup] { [] }
-    private var storyCardW: CGFloat { (AppWindow.bounds.width - 24 - 30) / 4 }
+    /// ⛔ FROM THE PAGE'S OWN WIDTH ON A WIDE WINDOW. There this page sits in the list column, a
+    /// third of the window or less, and four cards sized off the whole window ran off its edge.
+    /// Narrow (every iPhone) reads the window exactly as before, measured width or not.
+    private var storyCardW: CGFloat {
+        let w = (wideLayout && pageWidth > 0) ? pageWidth : AppWindow.bounds.width
+        return (w - 24 - 30) / 4
+    }
+    @Environment(\.horizontalSizeClass) private var hSizeClass
+    /// The same test as `ChatsView.wide`: this page is in the list column only then.
+    private var wideLayout: Bool { hSizeClass == .regular && Flags.splitViewEnabled }
+    /// This page's width, measured; read only while `wideLayout`.
+    @State private var pageWidth: CGFloat = 0
 
     /// The archived row's long-press menu. Deliberately short: this is a drawer you visit to take
     /// something OUT of, so the actions are the ones that belong to that, and every one of them is
@@ -4367,7 +4378,16 @@ struct ArchivedChatsView: View {
     var body: some View {
         // Pushed: no stack of its own, and no ChatTarget destination — the parent owns both. See the
         // note on `pushed`.
-        if pushed { content } else { NavigationStack(path: $path) { content } }
+        if pushed { measuredContent } else { NavigationStack(path: $path) { measuredContent } }
+    }
+
+    /// `content` plus its width, which `storyCardW` reads on a wide window.
+    private var measuredContent: some View {
+        content
+            // Written only while wide, so a narrow page never re-renders for it.
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { w in
+                if wideLayout { pageWidth = w }
+            }
     }
 
     private var content: some View {
