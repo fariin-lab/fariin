@@ -5006,6 +5006,14 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     /// panel swapped for the keyboard, or a quick close and reopen) and must not drop the bar.
     private var keysAnnouncedUp = false
 
+    /// The keys are docked when their end frame reaches the bottom edge of the screen (the same test
+    /// `FloatingCardShell` uses). A floating, undocked or split iPad keyboard ends above it, or reports
+    /// an empty frame, and so is treated as down. A hardware keyboard's shortcut bar is docked.
+    private func keyboardFrameIsDocked(_ end: CGRect) -> Bool {
+        let bottom = view.window?.screen.bounds.maxY ?? end.maxY
+        return end.height > 0 && end.maxY >= bottom - 1
+    }
+
     @objc private func keyboardWillChangeFrame(_ note: Notification) { rideKeyboard(note, hiding: false) }
     @objc private func keyboardWillHideNote(_ note: Notification) { rideKeyboard(note, hiding: true) }
 
@@ -5021,7 +5029,9 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         // never exceeds the resting strip.
         let local = view.convert(end, from: nil)
         let overlap = max(0, view.bounds.maxY - local.minY)
-        let up = !(hiding || overlap <= restSafeBottom + 0.5)
+        // An iPad floating, undocked or split keyboard is not docked to the bottom edge and covers
+        // nothing the bar must clear: it reads as keys down. A phone keyboard is always docked.
+        let up = !(hiding || !keyboardFrameIsDocked(end) || overlap <= restSafeBottom + 0.5)
         keysAnnouncedUp = up
         // ⛔ A KEYBOARD THAT LEAVES BECAUSE THE APP IS LEAVING IS NOT A KEYBOARD BEING DISMISSED —
         // his report, 2026-08-27: switch to another app with the keys up, come back, and the bar is
@@ -5171,6 +5181,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         if sheetCoversChat, !composerHoldsKeys { return }
         // Only with this view at rest in the window (the same test `adoptSystemKeyboardGuide` uses).
         guard view.convert(view.bounds, to: nil).maxY <= win.bounds.maxY + 1 else { return }
+        guard keyboardFrameIsDocked(end) else { return }   // floating iPad keys: nothing to correct to
         let local = view.convert(end, from: nil)
         let truth = max(0, view.bounds.maxY - local.minY)
         guard truth > restSafeBottom + 0.5 else { return }
