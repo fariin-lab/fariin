@@ -622,6 +622,8 @@ struct QRScanner: UIViewControllerRepresentable {
         var lastResetToken = 0
         private let session = AVCaptureSession()
         private var preview: AVCaptureVideoPreviewLayer?
+        /// Upright in any window turn (iPad, a turned iPhone screen); 90 on an upright iPhone.
+        private var rotation: PreviewRotation?
 
         override func viewDidLoad() {
             super.viewDidLoad()
@@ -641,10 +643,15 @@ struct QRScanner: UIViewControllerRepresentable {
             p.frame = view.bounds
             view.layer.addSublayer(p)
             preview = p
+            rotation = PreviewRotation(layer: p)
             DispatchQueue.global(qos: .userInitiated).async { self.session.startRunning() }
         }
 
-        override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); preview?.frame = view.bounds }
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            preview?.frame = view.bounds
+            rotation?.sync(in: view)
+        }
         override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); session.stopRunning() }
 
         private var didFind = false   // fire once — not on every camera frame (was spamming findByHandle ~30fps)

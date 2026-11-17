@@ -373,7 +373,10 @@ final class StoryCamera: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             self.attachAudioIfNeeded()   // no-op after the first time; the prompt path only
             self.setTorch(self.flashOn)  // VIDEO'S FLASH IS THE TORCH, and it was never switched on
             if let conn = self.movieOutput.connection(with: .video) {
-                if conn.isVideoRotationAngleSupported(90) { conn.videoRotationAngle = 90 }
+                // The angle the preview shows (PreviewRotation): 90 on an upright iPhone, as it
+                // always was; an iPad held sideways records sideways, as its preview shows.
+                let angle = PreviewRotation.captureAngle(for: self.session)
+                if conn.isVideoRotationAngleSupported(angle) { conn.videoRotationAngle = angle }
                 // The selfie camera shows you mirrored, so a video that is NOT mirrored looks like
                 // somebody else the moment it plays back.
                 if self.position == .front, conn.isVideoMirroringSupported { conn.isVideoMirrored = true }
@@ -652,7 +655,9 @@ final class StoryCamera: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
         // torch, in `setTorch`, and it is the half that was missing.
         if output.supportedFlashModes.contains(.on) { settings.flashMode = flashOn ? .on : .off }
         if let conn = output.connection(with: .video) {
-            if conn.isVideoRotationAngleSupported(90) { conn.videoRotationAngle = 90 }   // portrait
+            // As the preview shows it (PreviewRotation): 90, portrait, on an upright iPhone.
+            let angle = PreviewRotation.captureAngle(for: session)
+            if conn.isVideoRotationAngleSupported(angle) { conn.videoRotationAngle = angle }
             // ⚠️ THE SAME MIRROR THE VIDEO HALF HAS ALWAYS SET, AND THE STILL WAS THE ONE THING IN
             // THE WHOLE FLOW WITHOUT IT. The preview layer mirrors the front camera by itself and
             // `startRecording` mirrors the movie connection on purpose, so a tapped photo came out
@@ -819,6 +824,7 @@ struct CameraPreview: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: PreviewView, context: Context) {
+        uiView.syncRotation()   // after a lens flip the preview has a new connection
         context.coordinator.onTap = onTapToFocus
         context.coordinator.onDouble = onDoubleTap
     }
@@ -842,6 +848,11 @@ struct CameraPreview: UIViewRepresentable {
     final class PreviewView: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
         override var layer: AVCaptureVideoPreviewLayer { super.layer as! AVCaptureVideoPreviewLayer }
+        /// Upright in any window turn (iPad, a turned iPhone screen); 90 on an upright iPhone.
+        private lazy var rotation = PreviewRotation(layer: layer)
+        func syncRotation() { rotation.sync(in: self) }
+        override func didMoveToWindow() { super.didMoveToWindow(); syncRotation() }
+        override func layoutSubviews() { super.layoutSubviews(); syncRotation() }
     }
 }
 
