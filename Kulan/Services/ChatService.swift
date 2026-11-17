@@ -3484,7 +3484,7 @@ enum ChatService {
             let items = indexed.map(\.1)
             guard !items.isEmpty else { throw ForwardError.sourceUnavailable }
             try await sendMixedAlbum(cid: targetCid, items: items, caption: m.text, clientId: clientId, forwarded: forwarded,
-                                     quality: .high)   // as the single photo above
+                                     quality: .high, quote: quoteKept)   // as the single photo above
         } else if m.isAudio {
             guard let s = m.audioUrl, let url = URL(string: s), let meta = m.enc,
                   let (cipher, _) = try? await MediaSession.shared.data(from: url),
