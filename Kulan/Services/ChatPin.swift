@@ -297,7 +297,9 @@ enum ChatPin {
             // 2026-09-24 fix-all #214: the SDK's own deadline is 70s, so an offline verify spun for
             // over a minute. A shorter one ends in `deadlineExceeded`, which `sentence` already turns
             // into "Try again in a moment."
-            if let timeout { callable.timeoutInterval = timeout }
+            // 2026-11-17 (owner, Remove Chat Key spinning): every call is capped now, 15 s unless
+            // the caller asks for less; the SDK default of 70 s is a stuck-looking spinner.
+            callable.timeoutInterval = timeout ?? 15
             let result = try await callable.call(data)
             return result.data as? [String: Any] ?? [:]
         } catch {
