@@ -2573,7 +2573,9 @@ struct GroupMemberSheet: View {
         busy = true
         Task {
             do {
-                try await op()
+                // Capped (loading audit 2026-11-17): offline a Firestore write never completes, so
+                // the button spun forever. Refused at once offline, reported after the cap.
+                try await GroupSettingWrite.confirmed(op)
                 await MainActor.run { busy = false; dismiss() }
             } catch {
                 let msg = error.localizedDescription

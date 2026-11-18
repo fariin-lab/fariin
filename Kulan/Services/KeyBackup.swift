@@ -136,13 +136,17 @@ enum KeyBackup {
 
     /// Locks this phone's key with `pin` and saves it (a new salt every time, so Change PIN is a save).
     static func save(pin: String) async throws {
-        // The server takes only a key the account has published; make sure ours is out first.
+        let salt = sodium.randomBytes.buf(length: 16) ?? []
+        guard salt.count == 16 else { throw Failure.other("Couldn't lock the key on this phone.") }
+        // The PIN key (a few hundred ms of Argon2id) is worked out WHILE the public key goes out
+        // (loading audit 2026-11-17): neither needs the other. The server takes only a key the
+        // account has published, so that one is still finished before the save call below.
+        async let derived = derive(pin: pin, salt: salt, ops: opsLimit, mem: memLimit)
         await Crypto.shared.publishPublicKey()
         guard let id = await Crypto.shared.identityForBackup() else {
             throw Failure.other("Your chat key isn't ready yet. Try again in a moment.")
         }
-        let salt = sodium.randomBytes.buf(length: 16) ?? []
-        guard salt.count == 16, let keys = await derive(pin: pin, salt: salt, ops: opsLimit, mem: memLimit) else {
+        guard let keys = await derived else {
             throw Failure.other("Couldn't lock the key on this phone.")
         }
         let plain: [String: Any] = ["v": 1,

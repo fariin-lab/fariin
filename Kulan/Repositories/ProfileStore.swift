@@ -507,10 +507,58 @@ final class ProfileStore {
         me = fresh ?? me
     }
 
-    func updateProfile(name: String, handle: String, about: String = "") async throws {
+    /// Set when a profile save that finished behind a closed sheet was not taken by the server. The
+    /// Settings page shows it, the way it shows `photoError`.
+    var profileSaveError: String?
+
+    /// `finishInBackground` (loading audit 2026-11-17): only the username claim can be refused, so
+    /// only it is awaited. The name and bio go on screen at once and the user-document write, the
+    /// conversation fan-out and the read-back run behind the closed sheet. Onboarding keeps the
+    /// awaited path because its next step needs the document to exist.
+    func updateProfile(name: String, handle: String, about: String = "",
+                       finishInBackground: Bool = false) async throws {
         guard let uid = Auth.auth().currentUser?.uid else { return }
         let h = handle.trimmingCharacters(in: .whitespaces)
         let n = name.trimmingCharacters(in: .whitespaces)
+        if finishInBackground {
+            var claimedBG = false
+            if h != (me?.handle ?? ""), !h.isEmpty {
+                try await ChatService.claimHandle(h)
+                claimedBG = true
+            }
+            var fields: [String: Any] = ["name": n]
+            let bio = about.trimmingCharacters(in: .whitespacesAndNewlines)
+            if me != nil { fields["about"] = bio }
+            let previous = me
+            await MainActor.run {
+                self.profileSaveError = nil
+                self.me?.name = n
+                if self.me != nil { self.me?.about = bio }
+                if claimedBG { self.me?.handle = h }
+            }
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.db.collection("users").document(uid).setData(fields, merge: true)
+                    await self.fanOutName(uid: uid, name: n)
+                    let fresh = await self.fetch(uid)
+                    await MainActor.run {
+                        guard Auth.auth().currentUser?.uid == uid else { return }
+                        self.me = fresh ?? self.me
+                    }
+                } catch {
+                    let fresh = await self.fetch(uid)
+                    await MainActor.run {
+                        guard Auth.auth().currentUser?.uid == uid else { return }
+                        var back = previous
+                        if claimedBG { back?.handle = h }   // the username did change: keep showing it
+                        self.me = fresh ?? back
+                        self.profileSaveError = "Your profile could not be saved. \(error.localizedDescription)"
+                    }
+                }
+            }
+            return
+        }
         // THE HANDLE IS NOT WRITTEN HERE ANY MORE. Uniqueness is decided by one transaction on the
         // server (`claimUsername`), and a direct write from the client would walk straight around it
         // — which is the exact race the username system exists to close. Name and bio are ours to
@@ -540,6 +588,13 @@ final class ProfileStore {
         // (Firestore's batch cap) the commit threw and Save reported a failure for a name that had
         // in fact changed. 450 per batch, like `clearMyMessages`; a failed chunk leaves a stale copy
         // in those chats, not a wrong profile.
+        await fanOutName(uid: uid, name: n)
+
+        me = await fetch(uid) ?? me   // nil on a failed read must not blank `me` — see refreshMe
+    }
+
+    /// The names-map copy chat lists read. Best effort, 450 per batch (see `updateProfile`).
+    private func fanOutName(uid: String, name n: String) async {
         if let snap = try? await db.collection("conversations")
             .whereField("users", arrayContains: uid).getDocuments() {
             let docs = snap.documents
@@ -551,8 +606,6 @@ final class ProfileStore {
                 try? await batch.commit()
             }
         }
-
-        me = await fetch(uid) ?? me   // nil on a failed read must not blank `me` — see refreshMe
     }
 
     /// ⛔ THE PROFILE'S LINKS, WRITTEN ON THEIR OWN — owner, 2026-09-11. Separate from

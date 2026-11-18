@@ -225,6 +225,8 @@ struct GroupLinkEditPage: View {
 
     private func save() {
         guard !saving else { return }
+        // Refused at once offline (loading audit 2026-11-17), as the sign-in code screen does.
+        guard NetworkState.shared.isOnline else { saveError = "No internet connection. Try again."; return }
         saving = true
         let f = fields()
         Task {
@@ -245,6 +247,7 @@ struct GroupLinkEditPage: View {
 
     private func revoke() {
         guard let link, !saving else { return }
+        guard NetworkState.shared.isOnline else { saveError = "No internet connection. Try again."; return }
         saving = true
         Task {
             do {

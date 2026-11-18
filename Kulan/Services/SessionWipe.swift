@@ -24,7 +24,7 @@ enum SessionWipe {
     }
 
     /// What every sign-out does while it still has auth: stop pushes and call rings, drop this phone's
-    /// row in Devices, go offline, end any call. ⛔ BOUNDED, 20 s (bug search 2026-11-01): Firestore
+    /// row in Devices, go offline, end any call. ⛔ BOUNDED, now about 3 s (bug search 2026-11-01, was 20 s): Firestore
     /// writes never finish offline, so Log Out sat on "Signing Out..." for ever and the only way out
     /// was to kill the app, still signed in. A tighter limit would drop these on a weak signal; with
     /// no signal they cannot run at all, and the account still leaves this phone.
@@ -47,16 +47,24 @@ enum SessionWipe {
             }
             let stillOurs = { !Task.isCancelled && Auth.auth().currentUser?.uid == uid }
             guard stillOurs() else { return }
-            await Push.unregister(onlyFor: uid)
-            guard stillOurs() else { DiagLog.add("sign-out cleanup: account changed, stopped"); return }
-            await DeviceRegistry.shared.removeThisDevice(onlyFor: uid)
-            guard stillOurs() else { DiagLog.add("sign-out cleanup: account changed, stopped"); return }
-            await PresenceService.set(online: false, onlyFor: uid)
-            guard stillOurs() else { DiagLog.add("sign-out cleanup: account changed, stopped"); return }
-            await endCallsBeforeSignOut()   // audit M-015: before signOut the rules still allow the end write
+            // In parallel (loading audit 2026-11-17): the four steps touch different documents and
+            // none needs another's answer, so the wait is the slowest one, not the sum. Each step
+            // still checks the uid itself (`onlyFor`).
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await Push.unregister(onlyFor: uid) }
+                group.addTask { await DeviceRegistry.shared.removeThisDevice(onlyFor: uid) }
+                group.addTask { await PresenceService.set(online: false, onlyFor: uid) }
+                // audit M-015: before signOut the rules still allow the end write. It ends the
+                // calls at once and then waits up to about 3 s for the writes on its own.
+                group.addTask { await endCallsBeforeSignOut() }
+                await group.waitForAll()
+            }
+            if !stillOurs() { DiagLog.add("sign-out cleanup: account changed or capped") }
         }
+        // ⛔ About 3 s, not 20 (loading audit 2026-11-17): with the steps in parallel a working
+        // connection finishes well inside this; a dead one could not run them at any length.
         let cap = Task {
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
             guard !Task.isCancelled else { return }
             steps.cancel()
             done.yield(); done.finish()
@@ -389,6 +397,11 @@ enum SessionWipe {
         // Per-chat sounds are keyed by cid, so they have to be swept by prefix.
         // Where each chat's history starts (ThreadRepository, 2026-11-08), per account.
         for k in d.dictionaryRepresentation().keys where k.hasPrefix("thread.wholeFrom.") { d.removeObject(forKey: k) }
+        // Last two-step and channel API key status per account / channel (2026-11-17).
+        for k in d.dictionaryRepresentation().keys
+        where k.hasPrefix(TwoStepStatusCache.prefix) || k.hasPrefix(ChannelApiKeyStatusCache.prefix) {
+            d.removeObject(forKey: k)
+        }
         ThreadRepository.forgetWholeFrom()
         for k in d.dictionaryRepresentation().keys where k.hasPrefix("sound_") {
             d.removeObject(forKey: k)

@@ -390,7 +390,10 @@ final class CallLinkService {
     func rename(_ link: some CallLinkRef, to name: String) async throws {
         guard let key = link.linkKey else { throw NSError(domain: "CallLink", code: 2) }
         let clean = CallLinkDefaults.clamp(name.trimmingCharacters(in: .whitespacesAndNewlines))
-        _ = try await functions.httpsCallable("updateCallLink").call([
+        // Capped at 15 s (loading audit 2026-11-17), not the SDK's 70: the Save spinner waits on it.
+        let callable = functions.httpsCallable("updateCallLink")
+        callable.timeoutInterval = 15
+        _ = try await callable.call([
             "roomId": link.roomId,
             "encName": key.encryptName(clean),
         ])

@@ -1110,11 +1110,18 @@ enum ChatService {
                                   rights: [String] = Conversation.Right.defaults.map(\.rawValue)) async throws {
         let convRef = db.collection("conversations").document(cid)
         // groupAdminsMax (owner 2026-11-13, same words as Android). The owner is not counted.
-        if let snap = try? await convRef.getDocument(),
-           let admins = snap.data()?["admins"] as? [String] {
-            let owner = snap.data()?["createdBy"] as? String
+        // Counted from the group already on the phone (loading audit 2026-11-17: the extra read
+        // was a round trip before every promote); read from the server only when it is not there.
+        let conv = await MainActor.run { ConversationsRepository.shared.conversations.first { $0.id == cid } }
+        if Limits.groupAdmins > 0 {
+            var admins: [String]? = conv?.admins
+            var owner: String? = conv?.createdBy
+            if admins == nil, let snap = try? await convRef.getDocument() {
+                admins = snap.data()?["admins"] as? [String]
+                owner = snap.data()?["createdBy"] as? String
+            }
             // 0 = no limit (owner 2026-11-13: keep today's behaviour unless the Controls page sets one).
-            if Limits.groupAdmins > 0, !admins.contains(promoted),
+            if let admins, !admins.contains(promoted),
                admins.filter({ $0 != owner }).count >= Limits.groupAdmins {
                 let noun = Conversation.Right.isChannel(cid) ? "channel" : "group"
                 throw LimitReached(message: "A \(noun) can have at most \(Limits.groupAdmins) admins.")
@@ -1130,7 +1137,6 @@ enum ChatService {
         // re-apply a stale "forever" restriction. Only someone who may lift restrictions writes
         // these (the rules want Remove members for them); for anyone else they stay, harmlessly,
         // since admins are exempt (audit 2026-10-20: a delegated admin's promote was refused).
-        let conv = await MainActor.run { ConversationsRepository.shared.conversations.first { $0.id == cid } }
         let me = uid
         if conv?.isOwner(me) == true || conv?.adminCan(me, .banUsers) == true {
             data["restrictedFlags.\(promoted)"] = FieldValue.delete()

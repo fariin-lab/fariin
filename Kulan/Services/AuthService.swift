@@ -549,6 +549,11 @@ final class AuthService: NSObject {
             // Apple and Google prove the address before handing it over, so asking those people for
             // a code is an errand for nothing.
             guard Set(user.providerData.map(\.providerID)) == ["password"] else { return false }
+            // Asked right after a sign-in, whose user record the SDK has just read from the server:
+            // a "verified" there is current, so the extra reload round trip is skipped (loading
+            // audit 2026-11-17). Only an unverified answer is read again, in case the address was
+            // proved since.
+            if user.isEmailVerified { return false }
             try? await user.reload()
             guard let fresh = Auth.auth().currentUser else { return false }
             return !fresh.isEmailVerified

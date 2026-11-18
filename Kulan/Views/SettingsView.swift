@@ -532,11 +532,11 @@ struct SettingsView: View {
             // the sheet: the sheet has already closed by the time an upload can fail. The old picture
             // is back before this appears, which is why it says what happened rather than asking for
             // anything.
-            .alert("Photo wasn't changed",
-                   isPresented: Binding(get: { profile.photoError != nil },
-                                        set: { if !$0 { profile.photoError = nil } })) {
+            .alert(profile.photoError != nil ? "Photo wasn't changed" : "Profile wasn't saved",
+                   isPresented: Binding(get: { profile.photoError != nil || profile.profileSaveError != nil },
+                                        set: { if !$0 { profile.photoError = nil; profile.profileSaveError = nil } })) {
                 Button("OK", role: .cancel) {}
-            } message: { Text(profile.photoError ?? "") }
+            } message: { Text(profile.photoError ?? profile.profileSaveError ?? "") }
     }
 
     // Centered profile header (mockup style): big avatar, name, @handle. Tap to edit.
@@ -2508,8 +2508,11 @@ struct EditProfileView: View {
         // that into a sentence instead of a name that silently reverts. A failed CHECK (offline, old
         // server) does not block the save: the guard is still there behind it.
         if hasUnsavedText, n != (profile.me?.name ?? "") {
-            if let r = try? await Functions.functions(region: "me-central1")
-                .httpsCallable("checkDisplayName").call(["name": n]),
+            // Capped at 5 s (loading audit 2026-11-17): a slow check counts as passed, as a failed
+            // one already does, because the server guard still stands behind it.
+            let check = Functions.functions(region: "me-central1").httpsCallable("checkDisplayName")
+            check.timeoutInterval = 5
+            if let r = try? await check.call(["name": n]),
                let d = r.data as? [String: Any], (d["ok"] as? Bool) == false {
                 error = (d["message"] as? String) ?? "That name can\u{2019}t be used."
                 saving = false
@@ -2527,7 +2530,12 @@ struct EditProfileView: View {
             // the sheet closes on top of it.
             // Tidied again on the way out, not only as you type: a bio saved before this rule
             // existed still holds its blank lines, and this is the pass that cleans it.
-            if hasUnsavedText { try await profile.updateProfile(name: n, handle: h, about: Self.tidyBio(about)) }
+            // Only the username claim is awaited; the document write and the chat-list fan-out
+            // finish behind the closed sheet and report through `profile.profileSaveError`.
+            if hasUnsavedText {
+                try await profile.updateProfile(name: n, handle: h, about: Self.tidyBio(about),
+                                                finishInBackground: true)
+            }
             applyPendingPhoto()
             dismiss()
         } catch {
