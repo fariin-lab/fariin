@@ -1745,6 +1745,7 @@ extension ChatComposerView: UITextViewDelegate {
     }
 
     func textViewDidChange(_ tv: UITextView) {
+        unpaintStrayLinkBlue(tv)
         textView.refreshPlaceholder()
         noteFormat()
         actions.textChanged(tv.text)
@@ -2139,6 +2140,38 @@ extension ChatComposerView: UITextViewDelegate {
 
     /// Linked words in the field: the app's link blue.
     private var linkColor: UIColor { .systemBlue }
+
+    /// ⛔ THE BLUE BELONGS TO THE LINK MARK, NOTHING ELSE (owner 2026-11-18, third report, build
+    /// 1221 with both 11-17 fixes in): UIKit can still give the characters typed after a link the
+    /// link's colour (it copies the previous character's attributes after our typing-attribute reset
+    /// ran), without the link mark itself, so the sent text was right and only the field was blue.
+    /// After every change, any blue run that carries no link mark goes back to the text colour.
+    /// Skipped while the keyboard holds marked text (CJK input) so its underline is left alone.
+    private func unpaintStrayLinkBlue(_ tv: UITextView) {
+        guard tv.markedTextRange == nil else { return }
+        let storage = tv.textStorage
+        guard storage.length > 0 else { return }
+        let blue = linkColor
+        let plain = tv.textColor ?? UIColor.label
+        var stray: [NSRange] = []
+        storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, r, _ in
+            if attrs[.composerLink] == nil, let c = attrs[.foregroundColor] as? UIColor, c == blue {
+                stray.append(r)
+            }
+        }
+        if !stray.isEmpty {
+            storage.beginEditing()
+            for r in stray { storage.addAttribute(.foregroundColor, value: plain, range: r) }
+            storage.endEditing()
+        }
+        // The next character too: a caret outside a link types in the plain colour.
+        if tv.typingAttributes[.composerLink] == nil,
+           let c = tv.typingAttributes[.foregroundColor] as? UIColor, c == blue {
+            var ta = tv.typingAttributes
+            ta[.foregroundColor] = plain
+            tv.typingAttributes = ta
+        }
+    }
 
     /// The links in the field now.
     fileprivate func currentLinks() -> [TextLink] {
