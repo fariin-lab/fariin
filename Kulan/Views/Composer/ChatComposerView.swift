@@ -1708,7 +1708,30 @@ extension ChatComposerView: UITextViewDelegate {
             let before = storage.attribute(.composerLink, at: range.location - 1, effectiveRange: nil) as? String
             let after = range.location < storage.length
                 ? storage.attribute(.composerLink, at: range.location, effectiveRange: nil) as? String : nil
-            if before != nil, before != after { resetTypingAttributes() }
+            if before != nil, before != after {
+                resetTypingAttributes()
+                // ⛔ WE PUT THE CHARACTERS IN OURSELVES (owner 2026-11-18, fourth report: Format >
+                // Link on typed words, then Space, and every word after it joined the link). UIKit
+                // re-reads the attributes of the character before the caret AFTER this hook, so a
+                // reset here did not hold, and the new text got the link mark itself, not only its
+                // blue. Inserted here as plain text, the next character's neighbour is plain and
+                // ordinary typing carries on outside the link. Only this one boundary keystroke
+                // takes this path; marked (CJK) text never comes through here.
+                let incoming = text as NSString
+                let room = Limits.messageMaxChars - storage.length
+                if tv.markedTextRange == nil, incoming.length <= room {
+                    var plain = tv.typingAttributes
+                    plain[.composerLink] = nil
+                    plain[.foregroundColor] = tv.textColor ?? UIColor.label
+                    storage.beginEditing()
+                    storage.replaceCharacters(in: range, with: NSAttributedString(string: text, attributes: plain))
+                    storage.endEditing()
+                    tv.selectedRange = NSRange(location: range.location + incoming.length, length: 0)
+                    tv.typingAttributes = plain
+                    textViewDidChange(tv)
+                    return false
+                }
+            }
         }
         // Not inside a link: the link's blue never carries on by itself (owner 2026-11-17 again: the
         // sent text was right, only the field kept painting the next words blue). Only the colour and
