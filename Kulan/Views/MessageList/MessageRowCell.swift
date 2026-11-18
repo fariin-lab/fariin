@@ -60,6 +60,8 @@ final class MessageRowCell: UICollectionViewCell {
     weak var delegate: MessageRowCellDelegate?
     private(set) var rowId: String?
     private(set) var model: MessageRowModel?
+    /// The chat this row was drawn for (set by `configure`).
+    private(set) var cid: String?
 
     /// The box the list controller lifts for the long-press menu, hit-tests for the double tap, and
     /// translates for the reply swipe. A notice or a call row hands over its own box, not a hidden
@@ -293,6 +295,7 @@ final class MessageRowCell: UICollectionViewCell {
         if case .bubble(let b) = plan.body { ReactDiag.drawn(m.id, chips: b.reactions.count) }
         rowId = m.id
         model = m
+        self.cid = cid
         rowView.isHidden = false   // undo `blank()`
         rowView.frame = CGRect(origin: .zero, size: CGSize(width: plan.width, height: plan.height))
 
@@ -784,6 +787,12 @@ final class MessageRowCell: UICollectionViewCell {
             }
             if let run = rowView.linkRun(at: p) {
                 guard run.hidden else { delegate?.rowCell(self, didTapLink: run.url); return }
+                // A post in a channel the admin panel trusts (owner 2026-11-18) opens straight away.
+                // Only a post IN that channel, and not one forwarded into it from elsewhere.
+                if let cid, !b.forwarded, LiveFeatures.shared.trustedLinkChannels.contains(cid) {
+                    delegate?.rowCell(self, didTapLink: run.url)
+                    return
+                }
                 // Words linked to an address they do not show (Format > Link, owner 2026-11-16):
                 // the address first, the reference app's way, so a link cannot pass for another site.
                 guard let top = WebLink.topViewController() else { return }

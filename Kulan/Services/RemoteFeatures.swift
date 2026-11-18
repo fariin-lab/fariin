@@ -72,6 +72,10 @@ final class RemoteFeatures {
                 // values only, so a malformed entry can never reach UserDefaults.
                 let cards = ChatCard.parse(snap.data()?["chatCards"])
                 UserDefaults.standard.set(cards.map(\.stored), forKey: ChatCard.storeKey)
+                // Channels whose hidden-address links open without the "Open This Link?" question
+                // (owner 2026-11-18, admin panel). Channel ids only; anything else is dropped.
+                let trusted = Set(((snap.data()?["trustedLinkChannels"] as? [Any]) ?? []).compactMap { $0 as? String })
+                UserDefaults.standard.set(Array(trusted), forKey: "remoteFeatures.trustedLinkChannels.v1")
                 DispatchQueue.main.async {
                     LiveFeatures.shared.values = out
                     LiveFeatures.shared.memberCloud = cloud
@@ -81,6 +85,7 @@ final class RemoteFeatures {
                     if LiveFeatures.shared.wallpapersHidden != wpHidden { LiveFeatures.shared.wallpapersHidden = wpHidden }
                     if LiveFeatures.shared.bubblesHidden != bsHidden { LiveFeatures.shared.bubblesHidden = bsHidden }
                     if LiveFeatures.shared.chatCards != cards { LiveFeatures.shared.chatCards = cards }
+                    if LiveFeatures.shared.trustedLinkChannels != trusted { LiveFeatures.shared.trustedLinkChannels = trusted }
                 }
             }
     }
@@ -125,6 +130,9 @@ final class RemoteFeatures {
     var bubblesHidden: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "remoteFeatures.bubblesHidden.v1") ?? [])
     /// The panel's chat list cards (owner 2026-11-13), in the panel's order; see `ChatCard`.
     var chatCards: [ChatCard] = ChatCard.parse(UserDefaults.standard.array(forKey: ChatCard.storeKey))
+    /// Channels the panel trusts (owner 2026-11-18): a hidden-address link in a post of one of these
+    /// opens without the "Open This Link?" question. Every other chat keeps the question.
+    var trustedLinkChannels: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "remoteFeatures.trustedLinkChannels.v1") ?? [])
     /// The live switches as getAppConfig resolved them for this account (2026-11-13 flags); set by
     /// ConfigClient. Read through `bool(_:)`, which falls back to `values` (config/features).
     var config: [String: Bool] = ConfigClient.shared.liveBools()
