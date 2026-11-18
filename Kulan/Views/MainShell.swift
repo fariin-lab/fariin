@@ -1263,7 +1263,9 @@ struct CallsView: View {
             .connectionTitle(suppressed: selecting)   // 2026-09-24 fix-all #173
             .task { await repo.load() }
             // Load the list, then make the next "Create a Call Link" ahead of the tap (owner, 2026-10-06).
-            .task { await linkService.load(); linkService.prepare() }
+            // 2026-11-17 (owner: a tap right after opening Calls still spun): the link is made ahead
+            // AT ONCE, beside the list load, not after it.
+            .task { linkService.prepare(); await linkService.load() }
             .refreshable { await repo.load(force: true); await linkService.load() }
             // ⛔ AFTER `.refreshable`, NOT BEFORE IT (owner 2026-10-28: pulling the call's people
             // sheet down to close it showed a refresh spinner). A cover attached inside the refresh

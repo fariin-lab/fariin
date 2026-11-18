@@ -308,7 +308,13 @@ final class CallLinkService {
         // Both writes now happen only while the generation is the one the request started under.
         let gen = generation
         preparing = Task { @MainActor [weak self] in
-            let d = try? await self?.makeOnServer()
+            var d = try? await self?.makeOnServer()
+            // One more try after a failure (a cold function start or a blip), so the tap still
+            // finds a link waiting.
+            if d == nil, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                d = try? await self?.makeOnServer()
+            }
             guard let self, self.generation == gen else { return nil }
             self.preparing = nil
             if self.prepared == nil { self.prepared = d }
