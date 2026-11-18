@@ -5431,6 +5431,11 @@ struct ChatRow: View, Equatable {
             // (once per launch); the line stays empty for the moment that takes.
             Color.clear.frame(height: 1)
                 .onAppear { ChatService.repairBlankSummary(conv.id) }
+        } else if conv.lastMessageCipher.isEmpty, conv.isChannel || conv.isGroup {
+            // "Say hello" is a 1:1's invitation (owner 2026-11-17: a new channel read "Say hello").
+            // An empty group or channel says what it is instead.
+            Text(conv.isChannel ? "Channel created" : "Group created")
+                .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
         } else if conv.lastMessageCipher.isEmpty {
             previewRow("hand.wave.fill", "Say hello")
         } else if decodedLast == Self.olderNotOnThisDevice {
