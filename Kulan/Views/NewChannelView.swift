@@ -352,9 +352,11 @@ struct NewChannelView: View {
                 // too long; they went one after the other). The link is made BEFORE the Channel Type
                 // page opens, which shows it (and its approval switch). One retry; the page can still
                 // make one if both fail.
-                async let described: Void = Self.describe(cid, desc)
-                async let linked: Void = Self.makeLink(cid)
-                _ = await (described, linked)
+                // 2026-11-17 (owner: Next spun): the description is a plain write, applied on this phone
+                // at once, so Next no longer waits for the server to confirm it (offline it never
+                // would). Only the link, which the next page shows, is waited for.
+                Task { await Self.describe(cid, desc) }
+                await Self.makeLink(cid)
                 creating = false
                 // Step 3 REPLACES this page: Back can never make a second channel.
                 if embedded { embeddedTypeCid = cid } else { path = [.type(cid)] }
