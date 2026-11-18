@@ -136,7 +136,28 @@ import FirebaseFirestore
     /// go of them off-main and attach again on the fresh one for the same uid. The sets stay on
     /// screen (not a sign-out). Added once, on the first `attach`.
     private var swapObserver: NSObjectProtocol?
+    private var networkObserver: NSObjectProtocol?
+
+    /// Loading audit 2026-11-17: a listener that errored is finished for good (Firestore does not
+    /// retry it), so `hasFailed` held the profile's Glow button dimmed until relaunch. Attach again
+    /// for the same uid; called on a tap of the dimmed button and when the network comes back.
+    func retryIfFailed() {
+        guard hasFailed, !uid.isEmpty else { return }
+        FirestoreHub.drop([glowersListener, glowingListener])
+        glowersListener = nil
+        glowingListener = nil
+        glowersFailed = false; glowingFailed = false
+        hasFailed = false
+        attach(uid)
+    }
+
     private func watchSwaps() {
+        if networkObserver == nil {
+            networkObserver = NotificationCenter.default.addObserver(
+                forName: .networkCameBack, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.retryIfFailed() }
+            }
+        }
         guard swapObserver == nil else { return }
         swapObserver = NotificationCenter.default.addObserver(
             forName: FirestoreHub.swapped, object: nil, queue: .main) { [weak self] _ in

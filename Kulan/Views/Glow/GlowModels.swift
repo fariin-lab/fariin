@@ -93,7 +93,25 @@ struct PostedStory: Identifiable, Equatable, Codable {
             return
         }
         guard !uids.isEmpty else { state = .loaded([]); return }
-        state = .loading
+        // Loading audit 2026-11-17: the people this phone already knows are drawn at once (this run's
+        // memory, then the on-disk copies, both local), and the server refreshes them behind. The
+        // spinner is only for a list with nobody known yet.
+        func row(_ i: Int, _ p: UserProfile) -> GlowPerson {
+            GlowPerson(id: uids[i], name: p.name, handle: p.handle,
+                       photoUrl: p.photoUrl, at: dates[uids[i]] ?? .distantPast)
+        }
+        var known = [GlowPerson?](repeating: nil, count: uids.count)
+        for (i, uid) in uids.enumerated() { if let p = ProfileStore.shared.known(uid) { known[i] = row(i, p) } }
+        if known.contains(where: { $0 == nil }) {
+            await withTaskGroup(of: (Int, UserProfile?).self) { group in
+                for (i, uid) in uids.enumerated() where known[i] == nil {
+                    group.addTask { (i, await ProfileStore.shared.cachedPeer(uid)) }
+                }
+                for await (i, p) in group { if let p { known[i] = row(i, p) } }
+            }
+        }
+        let firstRows = known.compactMap { $0 }
+        if firstRows.isEmpty { state = .loading } else { state = .loaded(firstRows) }
         // ⛔ ALL AT ONCE, NOT ONE AFTER ANOTHER — owner, 2026-09-11, reporting the Glowers picker
         // still spinning after the empty-key fix. That fix was real and was not this.
         //
@@ -114,10 +132,11 @@ struct PostedStory: Identifiable, Equatable, Codable {
             }
             for await (i, p) in group {
                 guard let p else { continue }
-                resolved[i] = GlowPerson(id: uids[i], name: p.name, handle: p.handle,
-                                         photoUrl: p.photoUrl, at: dates[uids[i]] ?? .distantPast)
+                resolved[i] = row(i, p)
             }
         }
+        // A row drawn from the phone's copy stays when the server could not be reached for it.
+        for i in resolved.indices where resolved[i] == nil { resolved[i] = known[i] }
         let out = resolved.compactMap { $0 }
         let anyFailed = out.count < uids.count
         // ⚠️ A PARTIAL ANSWER IS STILL AN ANSWER. One profile that will not load — a deleted
@@ -510,17 +529,25 @@ enum GlowStoriesCache {
             // the one case the page's skeleton is for.
             state = .loading
         }
-        var cards: [GlowStoryCard] = []
-        for uid in uids {
-            guard let p = await ProfileStore.shared.fetch(uid) else { continue }
-            let one = PostedStoriesLoader()
-            await one.load(uid: uid)
-            // Newest first is the order `PostedStoriesLoader` already returns.
-            guard let newest = one.state.value?.first else { continue }
-            cards.append(GlowStoryCard(
-                person: GlowPerson(id: uid, name: p.name, handle: p.handle, photoUrl: p.photoUrl),
-                story: newest))
+        // Loading audit 2026-11-17: every person at once, not one after another (the wait is the
+        // slowest one, not the sum). Each answer carries its slot, so the order stays `uids`'.
+        var slots = [GlowStoryCard?](repeating: nil, count: uids.count)
+        await withTaskGroup(of: (Int, GlowStoryCard?).self) { group in
+            for (i, uid) in uids.enumerated() {
+                group.addTask { @MainActor in
+                    guard let p = await ProfileStore.shared.fetch(uid) else { return (i, nil) }
+                    let one = PostedStoriesLoader()
+                    await one.load(uid: uid)
+                    // Newest first is the order `PostedStoriesLoader` already returns.
+                    guard let newest = one.state.value?.first else { return (i, nil) }
+                    return (i, GlowStoryCard(
+                        person: GlowPerson(id: uid, name: p.name, handle: p.handle, photoUrl: p.photoUrl),
+                        story: newest))
+                }
+            }
+            for await (i, card) in group { slots[i] = card }
         }
+        let cards = slots.compactMap { $0 }
         // ⚠️ ONLY WHEN IT ACTUALLY CHANGED — "only update the UI when new data is available". These
         // are `Equatable` all the way down, so an unchanged answer is one comparison rather than a
         // republish, and the grid does not rebuild its cards for a fetch that found nothing new.
@@ -572,13 +599,21 @@ struct GlowEvent: Identifiable, Equatable {
 @MainActor @Observable final class GlowEventsLoader {
     private(set) var state: GlowLoad<[GlowEvent]> = .loading
     private var loading = false
+    /// Loading audit 2026-11-17: the last list this run built, by account, so the page reopens on it
+    /// at once and refreshes behind instead of a spinner on every open.
+    private static var last: (uid: String, events: [GlowEvent])?
 
     func load() async {
         guard !loading else { return }
         loading = true
         defer { loading = false }
-        state = .loading
         if GlowDemo.isOn { state = .loaded(GlowDemo.events); return }
+        let owner = AuthService.shared.uid ?? ""
+        if let last = Self.last, last.uid == owner, !owner.isEmpty {
+            if state.value == nil { state = .loaded(last.events) }
+        } else if state.value == nil {
+            state = .loading
+        }
 
         var out: [GlowEvent] = []
 
@@ -600,8 +635,17 @@ struct GlowEvent: Identifiable, Equatable {
         if !me.isEmpty {
             let mine = PostedStoriesLoader()
             await mine.load(uid: me)
-            for story in mine.state.value ?? [] {
-                guard let viewers = await StoriesService.shared.fetchViewers(storyId: story.id)
+            // All stories' viewers at once (loading audit 2026-11-17), kept in the stories' order.
+            let stories = mine.state.value ?? []
+            var lists = [[StoryViewerInfo]?](repeating: nil, count: stories.count)
+            await withTaskGroup(of: (Int, [StoryViewerInfo]?).self) { group in
+                for (i, story) in stories.enumerated() {
+                    group.addTask { @MainActor in (i, await StoriesService.shared.fetchViewers(storyId: story.id)) }
+                }
+                for await (i, v) in group { lists[i] = v }
+            }
+            for (i, story) in stories.enumerated() {
+                guard let viewers = lists[i]
                 else { continue }   // nil = a failed read, not an empty one
                 for v in viewers where !(v.reaction ?? "").isEmpty {
                     out.append(GlowEvent(
@@ -633,7 +677,9 @@ struct GlowEvent: Identifiable, Equatable {
             }
         }
 
-        state = .loaded(out.sorted { $0.at > $1.at })
+        let events = out.sorted { $0.at > $1.at }
+        if state.value != events { state = .loaded(events) }
+        if !me.isEmpty, AuthService.shared.uid == me { Self.last = (me, events) }
     }
 }
 

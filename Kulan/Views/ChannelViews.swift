@@ -728,7 +728,16 @@ struct ChannelFollowersView: View {
     init(cid: String, count: Int) {
         self.cid = cid
         _count = State(initialValue: count)
+        if let kept = Self.keptFirstPage[Self.keptKey(cid)] {
+            _rows = State(initialValue: kept.rows)
+            _more = State(initialValue: kept.more)
+        }
     }
+
+    /// Loading audit 2026-11-17: the last first page this run loaded, per account and channel, so the
+    /// page reopens on its rows at once and the server's page replaces them behind (`refreshFirstPage`).
+    @MainActor private static var keptFirstPage: [String: (rows: [Follower], more: Bool)] = [:]
+    private static func keptKey(_ cid: String) -> String { (AuthService.shared.uid ?? "") + "|" + cid }
 
     struct Follower: Identifiable, Hashable {
         let uid: String; let name: String; let photoUrl: String?
@@ -782,9 +791,16 @@ struct ChannelFollowersView: View {
     @State private var adminHandles: [String: String] = [:]
     private func loadAdminHandles() async {
         var found: [String: String] = [:]
-        for uid in admins {
-            if let p = await ProfileStore.shared.cachedPeer(uid), !p.handle.isEmpty { found[uid] = p.handle; continue }
-            if let p = await ProfileStore.shared.fetch(uid), !p.handle.isEmpty { found[uid] = p.handle }
+        // Every admin at once (loading audit 2026-11-17), not one after another.
+        await withTaskGroup(of: (String, String?).self) { group in
+            for uid in admins {
+                group.addTask {
+                    if let p = await ProfileStore.shared.cachedPeer(uid), !p.handle.isEmpty { return (uid, p.handle) }
+                    if let p = await ProfileStore.shared.fetch(uid), !p.handle.isEmpty { return (uid, p.handle) }
+                    return (uid, nil)
+                }
+            }
+            for await (uid, handle) in group { if let handle { found[uid] = handle } }
         }
         adminHandles = found
     }
@@ -902,7 +918,7 @@ struct ChannelFollowersView: View {
                              photoHint: f.photoUrl)
         }
         .refreshable { rows = []; more = true; await load() }
-        .task { if rows.isEmpty { await load() } }
+        .task { if rows.isEmpty { await load() } else { await refreshFirstPage() } }
         // The words come from `confirmBan`, set when the alert opens and never cleared (owner
         // 2026-10-30): `confirm` goes nil as the alert closes, and the text flipped during the fade.
         .alert(confirmBan ? "Remove and ban?" : "Remove follower?",
@@ -915,6 +931,7 @@ struct ChannelFollowersView: View {
                     do {
                         try await ChannelService.removeFollower(cid: cid, uid: f.uid, ban: ban)
                         rows.removeAll { $0.uid == f.uid }
+                        Self.keptFirstPage[Self.keptKey(cid)]?.rows.removeAll { $0.uid == f.uid }
                         removed += 1
                     } catch { ToastNotice.show(error.localizedDescription) }
                 }
@@ -985,13 +1002,28 @@ struct ChannelFollowersView: View {
         // ⛔ ALWAYS ASK THE SERVER (owner 2026-10-30): the stored count lags about a minute, so a
         // "0" skip hid the first followers and made pull-to-refresh do nothing.
         loading = true; failed = false
+        let first = rows.isEmpty
         do {
             let page = try await ChannelService.followers(cid: cid, after: rows.last?.uid)
             let seen = Set(rows.map(\.uid))
             rows += page.rows.filter { !seen.contains($0.uid) }
             more = page.more
+            if first { Self.keptFirstPage[Self.keptKey(cid)] = page }
         } catch { failed = true }
         loading = false
+    }
+
+    /// The kept first page is on screen: the server's first page replaces it, quietly. A failure
+    /// keeps the kept rows (pull to refresh still says when it cannot load).
+    private func refreshFirstPage() async {
+        guard !loading else { return }
+        let before = rows
+        guard let page = try? await ChannelService.followers(cid: cid, after: nil) else { return }
+        // A next page, a pull to refresh or a remove landed meanwhile: that answer stands.
+        guard !loading, rows == before else { return }
+        if rows != page.rows { rows = page.rows }
+        more = page.more
+        Self.keptFirstPage[Self.keptKey(cid)] = page
     }
 }
 

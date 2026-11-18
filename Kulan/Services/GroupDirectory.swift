@@ -127,6 +127,25 @@ struct PublicGroupMember: Equatable, Identifiable {
     }
 }
 
+// Loading audit 2026-11-17: the same keys `init?(_:)` reads, for `GroupDirectory.PreviewDisk`.
+extension PublicGroupPreview {
+    var diskRow: [String: Any] {
+        var d: [String: Any] = [
+            "cid": cid, "username": username, "title": title, "description": description,
+            "memberCount": memberCount, "followerCount": followerCount, "isMember": isMember,
+            "needsApproval": needsApproval, "requested": requested, "verified": verified,
+            "label": label, "channel": isChannel, "createdAt": createdAt,
+            "members": members.map { m -> [String: Any] in
+                var r: [String: Any] = ["uid": m.uid, "name": m.name, "role": m.role]
+                if let ph = m.photoUrl { r["photoUrl"] = ph }
+                return r
+            },
+        ]
+        if let photoUrl { d["photoUrl"] = photoUrl }
+        return d
+    }
+}
+
 /// The line under the Public Link field while a name is typed.
 enum GroupNameCheck: Equatable {
     case idle, checking, available, taken, tooShort
@@ -383,8 +402,71 @@ enum GroupNameCheck: Equatable {
     // the peer, so the chat opens on what is known and fills in behind. Ours: every answer is kept
     // (by cid and by @name), search warms the first few public hits, and the page asks both
     // questions at once.
-    @MainActor private static var previews: [String: PublicGroupPreview] = [:]
+    @MainActor private static var previews: [String: PublicGroupPreview] {
+        get { PreviewDisk.syncAccount(&previewStore); return previewStore }
+        set { previewStore = newValue }
+    }
+    @MainActor private static var previewStore: [String: PublicGroupPreview] = [:]
     @MainActor private static var peeks: [String: Bool] = [:]
+
+    /// Loading audit 2026-11-17: the kept previews also live in a small per-account file in Caches,
+    /// so a cold launch opens a public page from what it saw last (no skeleton) and asks behind.
+    /// The newest `PreviewDisk.cap` only. Wiped by `SessionWipe` (every account's files).
+    @MainActor enum PreviewDisk {
+        static let cap = 200
+        private static var memoryFor = ""
+        private static var saveTask: Task<Void, Never>?
+        private static var uid: String { AuthService.shared.uid ?? "" }
+
+        private static func file(_ uid: String) -> URL? {
+            guard !uid.isEmpty, let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            else { return nil }
+            return dir.appendingPathComponent("groupprev-\(uid).json")
+        }
+
+        /// Memory belongs to the signed-in account; the first ask after launch (or a switch) reads its file.
+        static func syncAccount(_ store: inout [String: PublicGroupPreview]) {
+            let now = uid
+            guard now != memoryFor else { return }
+            memoryFor = now
+            store = [:]
+            guard let u = file(now), let d = try? Data(contentsOf: u),
+                  let rows = (try? JSONSerialization.jsonObject(with: d)) as? [[String: Any]] else { return }
+            for row in rows {
+                guard let p = PublicGroupPreview(row) else { continue }
+                store["c:" + p.cid] = p
+                if !p.username.isEmpty { store["n:" + p.username.lowercased()] = p }
+            }
+        }
+
+        /// Written a moment after the last change, off the main thread.
+        static func scheduleSave(_ store: [String: PublicGroupPreview], newest at: [String: Date]) {
+            let owner = uid
+            guard let u = file(owner) else { return }
+            saveTask?.cancel()
+            saveTask = Task {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, memoryFor == owner else { return }
+                let rows: [[String: Any]] = store.filter { $0.key.hasPrefix("c:") }.map(\.value)
+                    .sorted { (at[$0.cid] ?? .distantPast) > (at[$1.cid] ?? .distantPast) }
+                    .prefix(cap).map { $0.diskRow }
+                guard let data = try? JSONSerialization.data(withJSONObject: rows) else { return }
+                Task.detached(priority: .utility) { try? data.write(to: u, options: .atomic) }
+            }
+        }
+
+        /// Sign-out / account deletion: memory and every account's files.
+        static func wipe() {
+            saveTask?.cancel(); saveTask = nil
+            memoryFor = ""
+            GroupDirectory.previewStore = [:]
+            let fm = FileManager.default
+            if let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask).first,
+               let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for f in files where f.lastPathComponent.hasPrefix("groupprev-") { try? fm.removeItem(at: f) }
+            }
+        }
+    }
 
     @MainActor static func cachedPreview(name: String?, cid: String?) -> PublicGroupPreview? {
         if let cid, let p = previews["c:" + cid] { return p }
@@ -407,6 +489,7 @@ enum GroupNameCheck: Equatable {
         previews["c:" + p.cid] = p
         if p.isChannel { ChannelCountBias.noteKnown(p.cid, followers: p.followerCount) }
         if !p.username.isEmpty { previews["n:" + p.username.lowercased()] = p }
+        PreviewDisk.scheduleSave(previewStore, newest: previewAt)
     }
 
     /// After I leave (owner 2026-10-25: "when I leave I can't join again"): the kept preview still
@@ -416,6 +499,7 @@ enum GroupNameCheck: Equatable {
         if let p = previews["c:" + cid], !p.username.isEmpty { previews["n:" + p.username.lowercased()] = nil }
         previews["c:" + cid] = nil
         peeks[cid] = nil
+        PreviewDisk.scheduleSave(previewStore, newest: previewAt)
     }
 
     /// Fetched ahead (search results, Recent), so a tap opens with nothing left to wait for.
