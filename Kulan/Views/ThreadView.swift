@@ -6781,11 +6781,14 @@ struct ThreadView: View {
             && !repo.noForwarding   // Disable Sharing (2026-10-03), from this chat's own listener
     }
 
-    /// Forward itself: also not a message that carries a quote (audit Q3). Its quote id is spent and
-    /// tied to this message, so the copy lost the quote, and a quote with no words went as nothing,
-    /// silently. Quote (of a channel post) still follows `canForward`.
+    /// Forward itself. A message carrying a quote card forwards with that card since 2026-11-17
+    /// (`forwardMessageBody` keeps a real quote id), so it gets Forward again (owner 2026-11-18:
+    /// channel posts that quote had lost it). A quote id that is not a real one would be dropped
+    /// on the copy, so those stay without Forward, as before (audit Q3).
     private func canForwardCopy(_ m: Message) -> Bool {
-        canForward(m) && m.quoteId == nil
+        guard canForward(m) else { return false }
+        guard let q = m.quoteId else { return true }
+        return QuoteStore.isQid(q)
     }
 
     /// Disable Sharing › No Saving: no Copy, no Save, no Share in this chat (owner, 2026-10-03).
