@@ -65,13 +65,23 @@ struct PublicGroupSheet: View {
         self.pushed = pushed
         self.openInStack = openInStack
         // Only for a group I am NOT in: a member's page swaps itself for the chat (`openChat`).
-        if let p = GroupDirectory.cachedPreview(name: target.name, cid: target.cid), !p.isMember,
-           let readable = GroupDirectory.cachedPeek(p.cid) {
+        if let p = GroupDirectory.cachedPreview(name: target.name, cid: target.cid), !p.isMember {
             _preview = State(initialValue: p)
-            _guest = State(initialValue: PublicGroupGuest(p, readable: readable))
-            if readable { Self.prefetchMedia(p.cid) }
+            if let readable = GroupDirectory.cachedPeek(p.cid) {
+                _guest = State(initialValue: PublicGroupGuest(p, readable: readable))
+                if readable { Self.prefetchMedia(p.cid) }
+            } else {
+                // Loading audit 2026-11-17: the preview is known but not yet whether its messages can
+                // be read. Its chat with Join at the foot is drawn now, from the cached preview, in
+                // place of the skeleton; `load` swaps in the readable chat if the peek says yes.
+                _guest = State(initialValue: PublicGroupGuest(p, readable: false))
+                _provisionalGuest = State(initialValue: true)
+            }
         }
     }
+
+    /// The guest chat in `init` was drawn before the peek answered (see there).
+    @State private var provisionalGuest = false
 
     /// The info page's media, fetched as the guest chat opens so the page has it on its first frame.
     static func prefetchMedia(_ cid: String) {
@@ -297,7 +307,9 @@ struct PublicGroupSheet: View {
         // Both questions at once when the group is known by id (a search row); by @name the
         // second needs the first's answer.
         async let answerTask = GroupDirectory.preview(name: target.name, cid: target.cid)
-        async let earlyPeek = Self.peek(target.cid)
+        // By @name the cached preview already knows the id: the peek starts now, not after the answer.
+        let peekCid = target.cid ?? preview?.cid
+        async let earlyPeek = Self.peek(peekCid)
         let answer = await answerTask
         // Closed while it loaded: nothing opens behind the user's back (audit 2026-10-20).
         guard !Task.isCancelled else { return }
@@ -314,14 +326,17 @@ struct PublicGroupSheet: View {
             // left for a group that could not be found or loaded. An open guest chat stays as it is.
             // One that arrives now waits for the push to end, so the chat's navigation item is never
             // installed mid-transition (see `init`).
-            if guest == nil {
+            if guest == nil || (provisionalGuest && readable) {
                 await afterPush()
                 guard !Task.isCancelled else { return }
-                if guest == nil {
+                if guest == nil || (provisionalGuest && readable && guest?.joined != true) {
+                    let refusal = guest?.refusal
                     guest = PublicGroupGuest(p, readable: readable)
+                    guest?.refusal = refusal
                     if readable { Self.prefetchMedia(p.cid) }
                 }
             }
+            provisionalGuest = false
             preview = p
         case .refused(let why):
             // Known from the cache, the server now says no (banned, closed): the page or the guest
