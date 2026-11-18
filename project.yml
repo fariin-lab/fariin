@@ -115,6 +115,16 @@ targets:
             icon-emerald:  { CFBundleIconFiles: [icon-emerald] }
             icon-crimson:  { CFBundleIconFiles: [icon-crimson] }
             icon-sand:     { CFBundleIconFiles: [icon-sand] }
+        # iPad (2026-11-17, Apple's ITMS-90892 on every upload since the app runs on iPad): the same
+        # icons, 152 px files named <name>@2x~ipad.png beside the iPhone ones.
+        CFBundleIcons~ipad:
+          CFBundleAlternateIcons:
+            icon-bubble-blue: { CFBundleIconFiles: [icon-bubble-blue] }
+            icon-graphite: { CFBundleIconFiles: [icon-graphite] }
+            icon-indigo: { CFBundleIconFiles: [icon-indigo] }
+            icon-emerald: { CFBundleIconFiles: [icon-emerald] }
+            icon-crimson: { CFBundleIconFiles: [icon-crimson] }
+            icon-sand: { CFBundleIconFiles: [icon-sand] }
         # Export compliance: 2026-07-24 the account owner made the determination that Kulan
         # QUALIFIES FOR THE STANDARD EXEMPTION (uses standard, publicly-available crypto —
         # libsodium — and is offered as a mass-market app; France distribution = No). That was
