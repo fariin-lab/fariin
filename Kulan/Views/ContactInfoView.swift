@@ -2264,8 +2264,12 @@ struct ContactInfoView: View {
 
     @ViewBuilder private var glowActionButton: some View {
         if !glowRelationshipKnown {
+            // A failed load is asked again on a tap (loading audit 2026-11-17); it stays dimmed and
+            // does nothing else until the relationship is known.
             PosterActionIcon(icon: GlowStyle.icon, onPhoto: hasPhotoHeader, label: "Glow")
                 .opacity(0.35)
+                .contentShape(Rectangle())
+                .onTapGesture { if glow.hasFailed { glow.retryIfFailed() } }
                 .accessibilityLabel("Glow Story")
                 .accessibilityHint("Loading")
         } else if glow.isGlowing(otherUid) {
