@@ -74,6 +74,8 @@ struct ChatSearchView: View {
     @State private var corpus: [SearchableMessage] = []   // loaded once; filtered in memory
     @State private var loadingCorpus = false
     @State private var loadTask: Task<Void, Never>?
+    /// The full load runs behind a kept corpus (loading audit 2026-11-17); the per-chat refresh waits.
+    @State private var fullLoadRunning = false
     // 2026-09-24 decision D1: the corpus follows the chats while this screen is open, the way
     // ThreadView's in-chat search re-runs on itemsVersion. `corpusStamps` is what each chat looked
     // like when its messages were indexed; a chat whose stamp moves (new message, edit or delete of
@@ -211,13 +213,32 @@ struct ChatSearchView: View {
             searchFocused = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { searchFocused = true }
             loadTask?.cancel()
+            // Loading audit 2026-11-17: reopened, the last index this account built is searched at
+            // once; the full load below still runs and replaces it.
+            if corpus.isEmpty, !me.isEmpty, let kept = MessageSearch.kept, kept.uid == me {
+                // Only what the chats still show: a chat cleared or gone since is cut here too, and a
+                // blocked one waits for the full load (its cutoff is per author).
+                var floor: [String: Double] = [:]
+                for c in MessageSearch.searchableConversations(me: me) where !c.isBlockedByMe(me) {
+                    floor[c.id] = c.clearedAt[me] ?? 0
+                }
+                corpus = kept.corpus.filter { m in
+                    guard let f = floor[m.cid] else { return false }
+                    return m.date.timeIntervalSince1970 * 1000 > f
+                }
+                cappedChats = kept.capped
+            }
             loadingCorpus = corpus.isEmpty
+            fullLoadRunning = true
             let stamps = liveStamps   // decision D1: what the chats looked like when this load began
+            let owner = me
             loadTask = Task {
-                let loaded = await MessageSearch.loadCorpus(me: me)
+                let loaded = await MessageSearch.loadCorpus(me: owner)
                 if Task.isCancelled { return }
                 await MainActor.run {
                     corpus = loaded.messages; cappedChats = loaded.capped; loadingCorpus = false
+                    fullLoadRunning = false
+                    if AuthService.shared.uid == owner { MessageSearch.kept = (owner, corpus, cappedChats) }
                     var s = stamps
                     for cid in loaded.failed { s[cid] = nil }   // failed chats count as changed: retried below
                     corpusStamps = s
@@ -237,6 +258,7 @@ struct ChatSearchView: View {
         .onDisappear {
             // Cancel background work so it doesn't linger after navigating away.
             loadTask?.cancel();   loadTask   = nil
+            fullLoadRunning = false
             handleTask?.cancel(); handleTask = nil
             refreshTask?.cancel(); refreshTask = nil
         }
@@ -264,7 +286,7 @@ struct ChatSearchView: View {
     /// Re-index only the chats whose stamp moved, drop chats that left scope. Debounced so a burst
     /// of messages in a busy group costs one fetch, not one per message.
     private func refreshCorpus() {
-        guard !loadingCorpus else { return }   // the first load calls this again when it lands
+        guard !loadingCorpus, !fullLoadRunning else { return }   // the first load calls this again when it lands
         refreshTask?.cancel()
         refreshTask = Task {
             try? await Task.sleep(nanoseconds: 800_000_000)
@@ -284,6 +306,7 @@ struct ChatSearchView: View {
                 cappedChats = cappedChats.subtracting(drop).union(loaded.capped)
                 for cid in gone { corpusStamps[cid] = nil }
                 for cid in reloaded { corpusStamps[cid] = live[cid] }
+                if !me.isEmpty { MessageSearch.kept = (me, corpus, cappedChats) }
             }
         }
     }
@@ -374,6 +397,10 @@ struct SearchCorpus {
 enum MessageSearch {
     private static let perChatLimit = 250
 
+    /// Loading audit 2026-11-17: the last global-search index, for this run only and for one
+    /// account, so reopening search finds at once. Decrypted text: cleared by `SessionWipe`.
+    @MainActor static var kept: (uid: String, corpus: [SearchableMessage], capped: Set<String>)?
+
     /// The chats the global search covers. One definition, shared with ChatSearchView's change
     /// detection (2026-09-24 decision D1), so both agree on what is in scope.
     static func searchableConversations(me: String) -> [Conversation] {
@@ -407,7 +434,10 @@ enum MessageSearch {
                     let isGroup = c.isGroup
                     if isGroup {
                         let authors = Set(snap.documents.compactMap { $0.data()["authorId"] as? String })
-                        for a in authors where a != me { _ = await Crypto.shared.preloadKey(a) }
+                        // All authors' keys at once (loading audit 2026-11-17), not one after another.
+                        await withTaskGroup(of: Void.self) { keys in
+                            for a in authors where a != me { keys.addTask { _ = await Crypto.shared.preloadKey(a) } }
+                        }
                     } else {
                         _ = await Crypto.shared.preloadKey(c.otherUid(me))
                     }

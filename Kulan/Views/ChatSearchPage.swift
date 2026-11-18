@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Observation
 import FirebaseFirestore
 
 // ⛔ THE CHAT LIST'S SEARCH IS ITS OWN PAGE NOW — owner, 2026-09-09, with a screenshot of ours:
@@ -720,6 +721,14 @@ struct ChatSearchPage: View {
                 dismissSearch()
                 return
             }
+            // This run's copy of the profile opens on the tap itself (loading audit 2026-11-17).
+            if let u = ProfileStore.shared.known(e.key) {
+                recents.record(person: u, me: me)
+                onOpenPerson(u)
+                dismissSearch()
+                return
+            }
+            guard RecentOpening.shared.uid != e.key else { return }
             Task {
                 if let u = await ProfileStore.shared.cachedPeer(e.key) {
                     await MainActor.run {
@@ -729,7 +738,11 @@ struct ChatSearchPage: View {
                     }
                     return
                 }
-                if let u = await ProfileStore.shared.fetch(e.key) {
+                // Only the server is left: the row says it is working while it asks.
+                await MainActor.run { RecentOpening.shared.uid = e.key }
+                let fetched = await ProfileStore.shared.fetch(e.key)
+                await MainActor.run { if RecentOpening.shared.uid == e.key { RecentOpening.shared.uid = nil } }
+                if let u = fetched {
                     await MainActor.run {
                         recents.record(person: u, me: me)
                         onOpenPerson(u)
@@ -869,12 +882,23 @@ private struct RecentPersonRow: View {
 
     var body: some View {
         RecentRow(name: title.isEmpty ? handle : title, photo: photo, uid: uid, line: nil)
+            .overlay(alignment: .trailing) {
+                if RecentOpening.shared.uid == uid { ProgressView().padding(.trailing, 16) }
+            }
     }
 
     private var photo: String? {
         ProfilePhotoIndex.header(uid: uid, fallbackPhoto: nil, fallbackPoster: nil,
                                  iAmContact: PrivacyPrefs.mayViewPhotoOf(uid)).photoUrl
     }
+}
+
+/// The Recent person whose profile is being fetched from the server after a tap: their row shows a
+/// small spinner until it opens or fails (loading audit 2026-11-17: the tap gave no sign at all).
+/// Observed by the row itself, since the results table does not rebuild cells for screen state.
+@MainActor @Observable final class RecentOpening {
+    static let shared = RecentOpening()
+    var uid: String?
 }
 
 /// One Recent row: face, name, and one grey line under it. A group passes its member count; a

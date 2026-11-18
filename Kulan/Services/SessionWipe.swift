@@ -178,6 +178,9 @@ enum SessionWipe {
         // and clearing it is also what puts the first-run skeleton back for whoever signs in next.
         GlowStoriesCache.clear()
         ExploreCache.wipe()   // 2026-11-11: Explore's kept channel and group lists, every account's
+        OfficialViewersCache.clear()   // 2026-11-17: official story viewers (staff-only list)
+        MessageSearch.kept = nil   // 2026-11-17: the global search's kept index (decrypted text)
+        GroupDirectory.PreviewDisk.wipe()   // 2026-11-17: kept public group pages (member/requested are mine)
         QuotesCache.shared.wipe()   // 2026-11-15: the Quotes sheet's kept first pages
         ThreadMessageCache.shared.removeAll()   // decrypted messages
         ChannelHistoryStore.shared.removeAll()   // 2026-11-09: channel stores (decrypted posts), memory + disk

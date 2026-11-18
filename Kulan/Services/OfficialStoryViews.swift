@@ -383,22 +383,46 @@ final class OfficialViewersPanelController: UIViewController {
     }
 
     private func load() {
-        panel.isLoading = true
+        // Loading audit 2026-11-17: the list this run last read for the story goes up at once and the
+        // server's answer replaces it; the skeleton is only for a first open.
+        let kept = OfficialViewersCache.get(rawId)
+        if let kept {
+            handles = kept.handles
+            panel.isLoading = false
+            panel.viewers = kept.viewers
+        } else {
+            panel.isLoading = true
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 let s = try await OfficialStoryViews.fetch(rawId: rawId)
                 panel.isLoading = false
                 handles = Dictionary(s.viewers.map { ($0.id, $0.handle) }, uniquingKeysWith: { a, _ in a })
-                panel.viewers = s.viewers.map {
+                let viewers = s.viewers.map {
                     StoryViewerInfo(id: $0.id, name: $0.name.isEmpty ? "@\($0.handle)" : $0.name,
                                     photoUrl: $0.photoUrl.isEmpty ? nil : $0.photoUrl,
                                     viewedAt: $0.at, reaction: nil)
                 }
+                panel.viewers = viewers
+                OfficialViewersCache.put(rawId, viewers: viewers, handles: handles)
             } catch {
                 panel.isLoading = false
-                panel.loadFailed = true
+                // A kept list stays on screen; only a first open with nothing says it failed.
+                if kept == nil { panel.loadFailed = true }
             }
         }
     }
+}
+
+/// The official story viewers panel's last answer per story, memory only, for this run (loading
+/// audit 2026-11-17), the same idea as `StoryViewerListCache`. Staff-only data: `SessionWipe` clears it.
+@MainActor enum OfficialViewersCache {
+    private static var store: [String: (viewers: [StoryViewerInfo], handles: [String: String])] = [:]
+    static func get(_ rawId: String) -> (viewers: [StoryViewerInfo], handles: [String: String])? { store[rawId] }
+    static func put(_ rawId: String, viewers: [StoryViewerInfo], handles: [String: String]) {
+        if store.count > 50 { store.removeAll() }
+        store[rawId] = (viewers, handles)
+    }
+    static func clear() { store.removeAll() }
 }

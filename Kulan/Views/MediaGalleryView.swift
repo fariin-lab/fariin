@@ -193,6 +193,18 @@ struct MediaGalleryView: View {
             _all = State(initialValue: shown)
             _loaded = State(initialValue: true)
             _derived = State(initialValue: Self.makeDerived(shown, filter: .all, cid: cid))
+        } else if let local = ThreadMessageCache.shared.memoryMessages(for: cid) {
+            // Loading audit 2026-11-17: no gallery kept yet, but the chat's messages are in memory
+            // (it was just open). Drawn from them, newest first like `galleryContent`, the way the
+            // profile's media strip is; the server's answer replaces them in `.task`.
+            let shown = local.reversed().filter { !Self.isGone($0) && !$0.predatesThisDevice }
+            let d = Self.makeDerived(Array(shown), filter: .all, cid: cid)
+            if d.allMediaItems.count + d.gifItems.count + d.voiceItems.count
+                + d.fileItems.count + d.linkItems.count > 0 {
+                _all = State(initialValue: Array(shown))
+                _loaded = State(initialValue: true)
+                _derived = State(initialValue: d)
+            }
         }
     }
 
