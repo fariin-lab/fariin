@@ -4295,7 +4295,10 @@ enum ChatService {
                               // 2026-11-06 check: a quote, and the bubble style, go with the content
                               // (the rule refuses a tombstone that keeps `quote`, and a deleted bubble
                               // must not keep its style).
-                              "quote", "bs", "bsd"] {
+                              "quote", "bs", "bsd",
+                              // 2026-11-17 (live rule 8ff71e23 allows them): bold spans, the file's
+                              // first home and its sealed name are content too.
+                              "fmt", "origin", "fileNameEnc", "fwdChannel"] {
                         strip[k] = FieldValue.delete()
                     }
                     // Bold spans go too; only when present, so rules without `fmt` still pass.
