@@ -10,6 +10,11 @@ on:
         description: "Build machine (default macos-15 = Xcode 26.x; macos-26 for the iOS 27 SDK / iPhone Duo)"
         required: false
         default: macos-15
+      sim_app:
+        description: "Also keep the simulator app (Kulan.app, zipped) as a 3-day download, for the cloud simulator"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -82,4 +87,20 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -skipPackagePluginValidation \
             -skipMacroValidation \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Zip the simulator app
+        if: ${{ inputs.sim_app }}
+        run: |
+          cd build/Build/Products/Debug-iphonesimulator
+          ditto -c -k --keepParent Kulan.app "$GITHUB_WORKSPACE/Kulan-sim.zip"
+          ls -lh "$GITHUB_WORKSPACE/Kulan-sim.zip"
+
+      - name: Keep the simulator app
+        if: ${{ inputs.sim_app }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kulan-sim
+          path: Kulan-sim.zip
+          retention-days: 3
