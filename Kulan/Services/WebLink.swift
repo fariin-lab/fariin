@@ -22,7 +22,10 @@ enum WebLink {
         // YouTube app automatically, the browser if he does not have it", as the reference app does).
         // `.universalLinksOnly` asks iOS to hand the link to the app that claims it and reports whether
         // one did; only when none did does it open here in the in-app browser, as every other page does.
-        if isYouTube(url) {
+        // Owner 2026-11-18: the same for the social apps people put on their profile (X, Snapchat,
+        // Instagram, TikTok, Facebook, Threads and the two messenger short links), from a profile pill
+        // or a chat: their own app when it is installed, the in-app browser only when it is not.
+        if isYouTube(url) || isSocialApp(url) {
             UIApplication.shared.open(url, options: [.universalLinksOnly: true]) { opened in
                 if !opened { Task { @MainActor in presentSheet(url, onClose: onClose) } }
                 else { onClose?() }
@@ -30,6 +33,17 @@ enum WebLink {
             return
         }
         presentSheet(url, onClose: onClose)
+    }
+
+    /// Sites whose app claims its links (universal links). Host match is exact or a subdomain.
+    private static let socialHosts: [String] = [
+        "x.com", "twitter.com", "snapchat.com", "instagram.com", "tiktok.com",
+        "facebook.com", "fb.com", "threads.net", "threads.com", "t.me", "wa.me",
+    ]
+
+    private static func isSocialApp(_ url: URL) -> Bool {
+        guard let h = url.host?.lowercased() else { return false }
+        return socialHosts.contains { h == $0 || h.hasSuffix("." + $0) }
     }
 
     private static func isYouTube(_ url: URL) -> Bool {
