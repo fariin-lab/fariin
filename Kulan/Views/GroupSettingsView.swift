@@ -1075,11 +1075,18 @@ struct AddAdminPage: View {
             do {
                 // Once promoted, a retry only saves the tag (audit 2026-10-20: a failed tag left
                 // the button live and a second tap promoted, and posted the notice, again).
+                // Capped like every group setting: offline is refused at once, never an endless spinner.
                 if !already {
-                    try await ChatService.promoteGroupAdmin(cid: cid, uid: uid, name: name, rights: list)
+                    try await GroupSettingWrite.confirmed {
+                        try await ChatService.promoteGroupAdmin(cid: cid, uid: uid, name: name, rights: list)
+                    }
                     await MainActor.run { promoted = true }
                 }
-                if !words.isEmpty { try await ChatService.setRole(cid: cid, uid: uid, text: words, emoji: nil, color: tint) }
+                if !words.isEmpty {
+                    try await GroupSettingWrite.confirmed {
+                        try await ChatService.setRole(cid: cid, uid: uid, text: words, emoji: nil, color: tint)
+                    }
+                }
                 await MainActor.run { busy = false; onDone() }
             } catch {
                 let msg = error.localizedDescription
@@ -1377,7 +1384,12 @@ struct GroupMembersListView: View {
 struct GroupRequestsView: View {
     let cid: String
     private var repo = ConversationsRepository.shared
-    init(cid: String) { self.cid = cid }
+    /// The last links answer on the phone is drawn at once (loading audit 2026-11-17), as
+    /// `GroupLinksPage` does; the server copy replaces it behind.
+    init(cid: String) {
+        self.cid = cid
+        _links = State(initialValue: GroupLinksCache.list(cid))
+    }
 
     @State private var joinReqs: [JoinRequest] = []
     @State private var busyReqs = Set<String>()   // one tap per person while it is answered
@@ -1406,6 +1418,7 @@ struct GroupRequestsView: View {
     // two ways to bring more people (the link, Add Members).
     @State private var tab = 0
     @State private var links: GroupLinkList?
+    @State private var linksFailed = false
     @State private var showAdd = false
     private var me: String { AuthService.shared.uid ?? "" }
     // A member an admin kept from adding sees no Add (audit 2026-10-20; the rules refuse it).
@@ -1436,14 +1449,17 @@ struct GroupRequestsView: View {
             reqListener = GroupInviteService.joinRequests(cid: cid) { takeRequests($0) }
         }
         .task { await loadShareCode() }
-        .task { links = try? await GroupInviteService.listLinks(cid: cid) }
+        .task {
+            do { links = try await GroupInviteService.listLinks(cid: cid); linksFailed = false }
+            catch { if links == nil { linksFailed = true } }   // say so, never an endless spinner
+        }
         .sheet(isPresented: $showAdd) { AddMembersSheet(cid: cid, existing: Set(conv?.users ?? [])) }
         // Again after the link sheet closes: it may have reset or turned off the link.
         .sheet(isPresented: $showInvite, onDismiss: {
             Task {
                 await loadShareCode()
                 // The link page may have turned approval on or off: the line below says which.
-                if let fresh = try? await GroupInviteService.listLinks(cid: cid) { links = fresh }
+                if let fresh = try? await GroupInviteService.listLinks(cid: cid) { links = fresh; linksFailed = false }
             }
         }) {
             InviteLinkSheet(cid: cid, groupTitle: conv?.title ?? "Group", groupPhoto: conv?.avatarUrl,
@@ -1522,7 +1538,11 @@ struct GroupRequestsView: View {
 
     @ViewBuilder private var invitesSections: some View {
         let active = ([links?.primary].compactMap { $0 } + (links?.links ?? [])).filter { $0.state() == .active }
-        if links == nil {
+        if links == nil, linksFailed {
+            Section {
+                Text("Could not load the invite links. Check your connection and try again.").foregroundStyle(.secondary)
+            }
+        } else if links == nil {
             Section { ProgressView().frame(maxWidth: .infinity) }
         } else if active.isEmpty {
             Section {
@@ -1826,16 +1846,31 @@ struct EditGroupView: View {
         saving = true; error = nil
         Task {
             do {
+                // The text is what the server can refuse (rights, rules), so it is awaited, but
+                // through `GroupSettingWrite.confirmed`: refused at once offline, capped otherwise,
+                // never a spinner that waits for a write completion that cannot fire.
                 if newName != oldName {
-                    try await ChatService.renameGroup(cid: cid, title: newName)
+                    try await GroupSettingWrite.confirmed { try await ChatService.renameGroup(cid: cid, title: newName) }
                     await MainActor.run { savedName = newName }
                 }
                 if newDesc != oldDesc {
-                    try await ChatService.setGroupDescription(cid: cid, text: newDesc)
+                    try await GroupSettingWrite.confirmed { try await ChatService.setGroupDescription(cid: cid, text: newDesc) }
                     await MainActor.run { savedDesc = newDesc }
                 }
-                if let photo { _ = try await ChatService.uploadGroupAvatar(cid: cid, data: photo) }
-                else if removePhoto, !(photoUrl ?? "").isEmpty { try await ChatService.removeGroupAvatar(cid: cid) }
+                // The photo goes up behind the closed sheet (loading audit 2026-11-17), as the
+                // profile photo does. A failure is said in a toast over the app.
+                let dropPhoto = photo == nil && removePhoto && !(photoUrl ?? "").isEmpty
+                let groupId = cid
+                if photo != nil || dropPhoto {
+                    Task {
+                        do {
+                            if let photo { _ = try await ChatService.uploadGroupAvatar(cid: groupId, data: photo) }
+                            else { try await ChatService.removeGroupAvatar(cid: groupId) }
+                        } catch {
+                            await MainActor.run { ToastNotice.show("The photo could not be changed. Try again.") }
+                        }
+                    }
+                }
                 await MainActor.run { saving = false; dismiss() }
             } catch {
                 let msg = error.localizedDescription

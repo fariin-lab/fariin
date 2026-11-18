@@ -628,6 +628,9 @@ struct CallLinkNameEditor: View {
 
     private func save() {
         guard !saving, trimmed != initial else { return }
+        // Refused at once offline (loading audit 2026-11-17), as the sign-in code screen does,
+        // instead of a spinner waiting for a call that cannot go out.
+        guard NetworkState.shared.isOnline else { failed = true; return }
         saving = true
         let name = trimmed
         Task { @MainActor in

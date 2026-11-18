@@ -112,7 +112,10 @@ enum GroupInviteService {
     // MARK: Links (all on the server, 2026-10-19 step 4)
 
     private static func call(_ name: String, _ args: [String: Any]) async throws -> [String: Any] {
-        let res = try await fns.httpsCallable(name).call(args)
+        // Capped at 15 s (loading audit 2026-11-17), not the SDK's 70: link pages wait on these.
+        let callable = fns.httpsCallable(name)
+        callable.timeoutInterval = 15
+        let res = try await callable.call(args)
         return res.data as? [String: Any] ?? [:]
     }
 
