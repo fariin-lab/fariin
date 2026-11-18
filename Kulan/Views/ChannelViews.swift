@@ -759,7 +759,7 @@ struct ChannelFollowersView: View {
     @State private var shareText: String?
     /// The person whose profile a row tap opens (owner 2026-11-09: tapping a follower did nothing).
     @State private var profileOf: Follower?
-    /// The small person sheet a row tap opens first (owner 2026-11-17); its View Profile sets `profileOf`.
+    /// The member card a row tap opens first (owner 2026-11-17); its Open Profile sets `profileOf`.
     @State private var peekOf: Follower?
     /// May I add people: the owner, or an admin holding "Add users" (the server's own test).
     private var mayInvite: Bool { conv?.adminCan(AuthService.shared.uid ?? "", .inviteUsers) == true }
@@ -886,11 +886,16 @@ struct ChannelFollowersView: View {
             ContactInfoView(cid: ChatService.convId(AuthService.shared.uid ?? "", f.uid), name: f.name,
                             photoUrl: f.photoUrl, source: .member)
         }
+        // The group member card, as is (owner 2026-11-17: the same card a group member opens, not a
+        // new design). No admin actions here: a follower is managed by the row's swipe.
         .sheet(item: $peekOf) { f in
-            PersonPeekSheet(uid: f.uid, name: f.name, photoUrl: f.photoUrl, username: f.username) {
-                // After the sheet has gone, so the push is not lost under its dismissal.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { profileOf = f }
-            }
+            GroupMemberSheet(cid: cid, member: GroupInfoView.MemberAction(id: f.uid, name: f.name, isAdmin: false),
+                             iAmAdmin: false, ownerUid: conv?.createdBy ?? "",
+                             onInfo: { _ in
+                                 // After the card has gone, so the push is not lost under its dismissal.
+                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { profileOf = f }
+                             },
+                             photoHint: f.photoUrl)
         }
         .refreshable { rows = []; more = true; await load() }
         .task { if rows.isEmpty { await load() } }
