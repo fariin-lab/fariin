@@ -55,6 +55,9 @@ struct NewGroupView: View {
     @State private var selected: [String: Person] = [:]   // uid -> person
     @State private var order: [String] = []                // tap order, for the faces and the list
     @State private var creating = false
+    /// The "at most N owned" answer, asked when the page opens (2026-11-17, owner: Create spun while
+    /// the check started cold on the tap). New Channel does the same (`earlyCheck`).
+    @State private var earlyCheck: Task<[String: Any]?, Never>?
     // The group's member switches, chosen before it exists (owner 2026-10-19). The same four the
     // group's own Permissions page holds, with the same defaults; written into the new group itself.
     @State private var membersCanSend = true
@@ -345,6 +348,14 @@ struct NewGroupView: View {
             try? await Task.sleep(for: .milliseconds(600))
             if !Task.isCancelled { nameFocused = true }
         }
+        .task {
+            if earlyCheck == nil {
+                earlyCheck = Task {
+                    let r = try? await Functions.functions(region: "me-central1").httpsCallable("groupCreateCheck").call()
+                    return r?.data as? [String: Any]
+                }
+            }
+        }
         // A taken photo goes through the same circle cropper as a chosen one.
         .fullScreenCover(isPresented: $showCamera, onDismiss: {
             if let ui = pickedImage { pickedImage = nil; cropItem = GroupCropItem(image: ui) }
@@ -486,8 +497,15 @@ struct NewGroupView: View {
             // ⛔ AT MOST N GROUPS OWNED (owner 2026-10-20: 10, set from the admin panel). Asked of the
             // server, which counts them; a check that cannot be answered lets the create go, and the
             // server's own check on the new group still holds the line.
-            if let r = try? await Functions.functions(region: "me-central1").httpsCallable("groupCreateCheck").call(),
-               let d = r.data as? [String: Any], d["ok"] as? Bool == false {
+            // The answer asked when the page opened; a fresh ask, capped at 5 s, only when there is none.
+            var answer = await earlyCheck?.value
+            await MainActor.run { earlyCheck = nil }   // used once: a later try asks again
+            if answer == nil {
+                let check = Functions.functions(region: "me-central1").httpsCallable("groupCreateCheck")
+                check.timeoutInterval = 5
+                answer = (try? await check.call())?.data as? [String: Any]
+            }
+            if let d = answer, d["ok"] as? Bool == false {
                 let max = (d["max"] as? Int) ?? AppLimits.shared.groupsOwnedMax
                 await MainActor.run {
                     self.error = "You can own up to \(max) groups. Delete one, or make someone else its owner, to create a new one."
