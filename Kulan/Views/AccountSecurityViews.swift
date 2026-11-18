@@ -50,9 +50,10 @@ enum AccountCall {
     @discardableResult
     static func run(_ name: String, _ payload: [String: Any] = [:]) async throws -> [String: Any] {
         do {
-            let result = try await Functions.functions(region: "me-central1")
-                .httpsCallable(name)
-                .call(payload)
+            // 20 s, not the SDK's 70 s (2026-11-17 loading audit): long enough for a mail to go out.
+            let callable = Functions.functions(region: "me-central1").httpsCallable(name)
+            callable.timeoutInterval = 20
+            let result = try await callable.call(payload)
             if securityChanging.contains(name) { SecurityCheckup.settingChanged() }
             return result.data as? [String: Any] ?? [:]
         } catch {

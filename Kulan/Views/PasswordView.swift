@@ -73,6 +73,9 @@ struct PasswordView: View {
     @State private var resetCodeOpen = false
     @State private var resetAddress = ""
     @State private var busy = false
+    /// "Forgot password?" sending its code: its own spinner, on the link (2026-11-17, owner: the
+    /// Save button spun while the code went out).
+    @State private var sendingReset = false
     /// Set when a save was stopped for a fresh sign-in; the sign-in's success finishes that save.
     @State private var saveAfterReauth = false
     @Environment(\.colorScheme) private var scheme   // 2026-09-24 fix-all #204: Apple button style
@@ -161,12 +164,15 @@ struct PasswordView: View {
             if !isFirstPassword {
                 Section {
                     Button { Task { await forgot() } } label: {
-                        Text("Forgot password?").underline()
-                            .font(.body)
-                            .foregroundStyle(.primary)
+                        HStack(spacing: 8) {
+                            Text("Forgot password?").underline()
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                            if sendingReset { BusyArc.small(.secondary) }
+                        }
                     }
                     .buttonStyle(.plain)
-                    .disabled(busy)
+                    .disabled(busy || sendingReset)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                 }
@@ -255,9 +261,9 @@ struct PasswordView: View {
             error = "No internet connection. Check your connection and try again."
             return
         }
-        busy = true
+        sendingReset = true
         error = nil
-        defer { busy = false }
+        defer { sendingReset = false }
         do {
             let reply = try await AccountCall.run("startPasswordReset")
             // The server says where it actually sent it (masked); that is the address to name.
