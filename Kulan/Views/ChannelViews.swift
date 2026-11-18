@@ -394,6 +394,9 @@ struct DiscoverChannelsView: View {
         }
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         .listRowSeparator(.hidden)
+        // A row on screen asks for its visitor page ahead (2026-11-17 loading audit: a tap showed the
+        // skeleton every time; search rows already did this).
+        .onAppear { if !inGroup(g.cid) { GroupDirectory.warm(cid: g.cid) } }
     }
 
     /// Join with motion (owner 2026-11-11, `ExploreJoinPill`): spinner while the server works, then
@@ -484,6 +487,7 @@ struct DiscoverChannelsView: View {
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         // No lines between rows (owner 2026-11-10).
         .listRowSeparator(.hidden)
+        .onAppear { if !isMine(c.cid) { GroupDirectory.warm(cid: c.cid) } }   // as `groupRow`
     }
 
     /// Followed, or one of its admins (owner 2026-10-31: tapping his own Fariin News here went to the
@@ -1791,6 +1795,8 @@ struct ChannelAdminPicker: View {
     @State private var rows: [ChannelFollowersView.Follower] = []
     @State private var more = true
     @State private var loading = false
+    /// "No followers yet" only after the first answer, never on the first frame (2026-11-17 audit).
+    @State private var loadedOnce = false
     @State private var failed = false
     @State private var query = ""
     @State private var asking: ChannelFollowersView.Follower?
@@ -1815,7 +1821,7 @@ struct ChannelAdminPicker: View {
                         }
                         .accessibilityHidden(true)
                     }
-                } else if shown.isEmpty && !loading {
+                } else if shown.isEmpty && !loading && loadedOnce {
                     Text(failed ? "Couldn't load followers. Check your connection and try again."
                          : query.isEmpty ? "No followers yet. Only a follower of the channel can become an admin."
                          : "No follower by that name.")
@@ -1864,7 +1870,7 @@ struct ChannelAdminPicker: View {
     private func load() async {
         guard more, !loading else { return }
         loading = true
-        defer { loading = false }
+        defer { loading = false; loadedOnce = true }
         do {
             let page = try await ChannelService.followers(cid: cid, after: rows.last?.uid)
             let have = Set(rows.map(\.uid))

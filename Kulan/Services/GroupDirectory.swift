@@ -439,7 +439,10 @@ enum GroupNameCheck: Equatable {
         if let cid, KulanApp.safeSegment(cid) { args["cid"] = cid }
         guard !args.isEmpty else { return .refused("This is private now. Ask one of its admins for an invite link.") }
         do {
-            let res = try await fns.httpsCallable("publicGroupPreview").call(args)
+            // 8 s like the other directory calls (2026-11-17 audit: the default ~70 s held the skeleton).
+            let callable = fns.httpsCallable("publicGroupPreview")
+            callable.timeoutInterval = 8
+            let res = try await callable.call(args)
             guard let p = PublicGroupPreview(res.data as? [String: Any] ?? [:]) else {
                 return .refused("This is private now. Ask one of its admins for an invite link.")
             }

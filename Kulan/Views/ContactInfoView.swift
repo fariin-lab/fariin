@@ -2437,6 +2437,16 @@ struct ContactInfoView: View {
             loaded = true
             return
         }
+        // The media strip from this chat's messages already in memory, BEFORE any network read
+        // (2026-11-17 loading audit: it waited behind three round trips). The fuller pass below
+        // replaces it the same way as before.
+        if !cid.isEmpty, media.isEmpty, let local = ThreadMessageCache.shared.messages(for: cid) {
+            let localMedia = local
+                .filter { ($0.isImage || $0.isVideo || $0.isAlbum) && !$0.predatesThisDevice }
+                .reversed()
+                .flatMap { $0.expandedGalleryItems(cid: cid) }
+            if !localMedia.isEmpty { media = Array(localMedia) }
+        }
         // Paint from Firestore's LOCAL cache first (no network): for anyone we've opened before, the
         // @handle and bio are there on the first frame, so the page doesn't shift when the server
         // fetch lands. The fetch below still runs and corrects anything stale.
