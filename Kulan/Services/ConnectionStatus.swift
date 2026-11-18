@@ -559,13 +559,33 @@ struct ConnectionTitleLabel: View {
         return (shift, half * 2)
     }
 
+    // ⛔ NEVER LET THE MEASUREMENT CHANGE THE SIZE (2026-11-18, owner's offline freeze, build 1221,
+    // two 0x8BADF00D watchdog kills with the main thread in bar layout). The 11-14 version put the
+    // measured width on the label itself, so the label resized, the bar re-laid its principal slot,
+    // the slot moved, the label measured again, and so on forever while offline. Now the slot's size
+    // comes from a hidden copy of the text only; the visible label sits in an overlay (no layout
+    // effect) and only its offset and clamp follow the measurement. Measured x/width are rounded
+    // and y is dropped, so sub-point jitter and large-title scrolling cannot re-trigger it either.
     var body: some View {
         let p = placement
-        label
-            .frame(maxWidth: p.width)
-            .offset(x: p.shift)
+        Text(text)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.leading, 19)   // the arc (13) + spacing (6), so the slot asks for the same room
+            .hidden()
             .frame(maxWidth: .infinity)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { slot = $0 }
+            .overlay {
+                label
+                    .frame(maxWidth: p.width)
+                    .offset(x: p.shift)
+            }
+            .onGeometryChange(for: CGRect.self) { proxy in
+                let r = proxy.frame(in: .global)
+                return CGRect(x: r.minX.rounded(), y: 0, width: r.width.rounded(), height: 0)
+            } action: { new in
+                if new != slot { slot = new }
+            }
     }
 
     private var label: some View {
