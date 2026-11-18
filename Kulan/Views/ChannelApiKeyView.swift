@@ -27,8 +27,39 @@ enum ChannelApiKey {
     }
 }
 
+/// The last key status per channel (loading audit 2026-11-17): the page draws it at once and asks
+/// again behind. Never the key itself, only whether one exists and its last 4 characters. Swept by
+/// prefix in `SessionWipe.wipeAccountPrefs`.
+enum ChannelApiKeyStatusCache {
+    static let prefix = "channelApiKeyStatus."
+
+    static func read(_ cid: String) -> (hasKey: Bool, hint: String?, createdAt: Date?)? {
+        guard let d = UserDefaults.standard.dictionary(forKey: prefix + cid),
+              let has = d["hasKey"] as? Bool else { return nil }
+        let at = (d["createdAt"] as? Double).map { Date(timeIntervalSince1970: $0) }
+        return (has, d["hint"] as? String, at)
+    }
+
+    static func write(_ cid: String, hasKey: Bool, hint: String?, createdAt: Date?) {
+        var d: [String: Any] = ["hasKey": hasKey]
+        if let hint { d["hint"] = hint }
+        if let createdAt { d["createdAt"] = createdAt.timeIntervalSince1970 }
+        UserDefaults.standard.set(d, forKey: prefix + cid)
+    }
+}
+
 struct ChannelApiKeyView: View {
     let cid: String
+
+    init(cid: String) {
+        self.cid = cid
+        if let c = ChannelApiKeyStatusCache.read(cid) {
+            _hasKey = State(initialValue: c.hasKey)
+            _hint = State(initialValue: c.hint)
+            _createdAt = State(initialValue: c.createdAt)
+            _loading = State(initialValue: false)
+        }
+    }
 
     @State private var loading = true
     @State private var hasKey = false
@@ -251,8 +282,10 @@ struct ChannelApiKeyView: View {
             hasKey = d["hasKey"] as? Bool ?? false
             hint = d["hint"] as? String
             createdAt = (d["createdAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+            ChannelApiKeyStatusCache.write(cid, hasKey: hasKey, hint: hint, createdAt: createdAt)
         } catch {
-            self.error = error.localizedDescription
+            // A failed quiet refresh over a cached status keeps the page as it is.
+            if loading { self.error = error.localizedDescription }
         }
         loading = false
     }
@@ -276,6 +309,7 @@ struct ChannelApiKeyView: View {
                         hint = nil
                         createdAt = nil
                     }
+                    ChannelApiKeyStatusCache.write(cid, hasKey: hasKey, hint: hint, createdAt: createdAt)
                     busy = false
                     running = nil
                     done += 1

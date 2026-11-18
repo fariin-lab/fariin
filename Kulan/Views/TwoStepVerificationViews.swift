@@ -11,6 +11,26 @@ import FirebaseAuth
 // signs in with Apple, Google or a password — so repeating their sentence would describe a flow that
 // does not exist here. The shape of the screen is theirs; the sentence is ours and is true.
 
+/// The last status the server gave, per account (loading audit 2026-11-17), so the page draws it at
+/// once and asks again quietly. Keyed by uid; swept by prefix in `SessionWipe.wipeAccountPrefs`.
+enum TwoStepStatusCache {
+    static let prefix = "twoStepStatus."
+    struct Status { var enabled: Bool; var hint: String; var recovery: String }
+
+    static func read() -> Status? {
+        guard let uid = Auth.auth().currentUser?.uid,
+              let d = UserDefaults.standard.dictionary(forKey: prefix + uid),
+              let on = d["enabled"] as? Bool else { return nil }
+        return Status(enabled: on, hint: d["hint"] as? String ?? "", recovery: d["recovery"] as? String ?? "")
+    }
+
+    static func write(_ s: Status) {
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        UserDefaults.standard.set(["enabled": s.enabled, "hint": s.hint, "recovery": s.recovery],
+                                  forKey: prefix + uid)
+    }
+}
+
 /// The page behind the Account row: an explanation and one action until it is on, a list once it is.
 struct TwoStepVerificationView: View {
     @State private var enabled = false
@@ -22,6 +42,17 @@ struct TwoStepVerificationView: View {
     @State private var confirmingOff = false
     /// True once the server has answered at least once; until then `enabled` means nothing.
     @State private var loadedOnce = false
+
+    /// The last known answer is shown at once; the spinner is only for the first answer ever.
+    init() {
+        if let c = TwoStepStatusCache.read() {
+            _enabled = State(initialValue: c.enabled)
+            _hint = State(initialValue: c.hint)
+            _maskedRecovery = State(initialValue: c.recovery)
+            _loading = State(initialValue: false)
+            _loadedOnce = State(initialValue: true)
+        }
+    }
 
     var body: some View {
         Group {
@@ -138,7 +169,8 @@ struct TwoStepVerificationView: View {
     }
 
     private func load() async {
-        loading = true
+        // Quiet once there is an answer on screen (cached or earlier): no spinner over it.
+        if !loadedOnce { loading = true }
         defer { loading = false }
         do {
             let d = try await AccountCall.run("twoStepStatus")
@@ -147,6 +179,7 @@ struct TwoStepVerificationView: View {
             maskedRecovery = d["recoveryEmail"] as? String ?? ""
             loadedOnce = true
             error = nil
+            TwoStepStatusCache.write(.init(enabled: enabled, hint: hint, recovery: maskedRecovery))
         } catch {
             self.error = error.localizedDescription
         }
