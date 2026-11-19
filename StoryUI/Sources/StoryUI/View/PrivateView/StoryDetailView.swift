@@ -1987,7 +1987,9 @@ private extension StoryDetailView {
                     if phase == .holding, !isHolding { isHolding = true }
                 case .idle:
                     // A pinch still under way keeps its own pause (see `pinching`).
-                    guard !pinching else { return }
+                    // `StoryPager.pinchActive` too: it flips at once, `pinching` a run-loop turn
+                    // later, so a hold cancelled by a landing pinch would otherwise resume a frame.
+                    guard !pinching, !StoryPager.pinchActive else { return }
                     // The finger has gone, but the APP may have gone too — see the `scenePhase`
                     // handler. A release that resumes while backgrounded plays a story nobody can
                     // see; `.active` owns that resume and hands it back itself. `isHolding` still
