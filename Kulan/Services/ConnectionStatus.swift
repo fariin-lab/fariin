@@ -544,13 +544,48 @@ final class ConnectionStatus {
 // between them and sits ~26 pt left of the screen's middle. The label now measures its slot and
 // shifts itself to the screen's centre, and narrows (the text shrinks) so the shift never runs
 // it into the right-hand buttons. On a symmetric bar the shift is zero.
+/// Where the header's left button ends and its right buttons begin, in window points (owner
+/// 2026-11-19: "put the text in the centre between the left and right buttons"). Written by those
+/// buttons' own geometry; the label never changes them, so there is no layout loop.
+@Observable @MainActor final class HeaderEdges {
+    var leadingMaxX: CGFloat = 0
+    var trailingMinX: CGFloat = 0
+    var known: Bool { leadingMaxX > 0 && trailingMinX > leadingMaxX }
+}
+
+extension View {
+    /// Reports this header button's edge into `edges` (`.leading`: its right edge; `.trailing`: its left).
+    func headerEdge(_ edges: HeaderEdges, leading: Bool) -> some View {
+        onGeometryChange(for: CGFloat.self) { proxy in
+            let r = proxy.frame(in: .global)
+            return (leading ? r.maxX : r.minX).rounded()
+        } action: { x in
+            if leading { if edges.leadingMaxX != x { edges.leadingMaxX = x } }
+            else if edges.trailingMinX != x { edges.trailingMinX = x }
+        }
+    }
+}
+
 struct ConnectionTitleLabel: View {
     let text: String
+    /// The Chats header's buttons, when it reports them: the label centres between them.
+    var edges: HeaderEdges? = nil
     @State private var slot: CGRect = .zero
+
+    /// The reference app's title: 17 pt semibold (`.headline`), its spinner beside it.
+    private static let font = Font.headline
 
     /// How far right the label moves, and how wide it may be once it has moved.
     private var placement: (shift: CGFloat, width: CGFloat?) {
         guard slot.width > 0 else { return (0, nil) }
+        // ⛔ BETWEEN THE BUTTONS (owner 2026-11-19, the Chats header with one button on the left and
+        // two on the right: the words sat to the left). The middle of the gap between the left
+        // button and the right ones, and the whole gap (less 8 pt each side) to fit in.
+        if let e = edges, e.known {
+            let mid = (e.leadingMaxX + e.trailingMinX) / 2
+            let room = e.trailingMinX - e.leadingMaxX - 16
+            if room > 40 { return ((mid - slot.midX).rounded(), room) }
+        }
         let mid = AppWindow.bounds.width / 2
         let shift = mid - slot.midX
         // Room either side of the screen's centre inside the slot; the label gets twice the smaller.
@@ -558,7 +593,7 @@ struct ConnectionTitleLabel: View {
         // ⛔ NEVER SQUEEZED TO ONE LETTER (owner 2026-11-19, "W…" offline with three buttons on the
         // right). Centring on the screen is a nicety: when the room it leaves cannot hold the words
         // even at the smallest scale, the label stays in its slot and takes all of it instead.
-        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .headline).pointSize, weight: .semibold)
         let need = (text as NSString).size(withAttributes: [.font: font]).width * 0.7 + 19
         guard half > 0, half * 2 >= need else { return (0, nil) }
         return (shift, half * 2)
@@ -574,10 +609,10 @@ struct ConnectionTitleLabel: View {
     var body: some View {
         let p = placement
         Text(text)
-            .font(.subheadline.weight(.semibold))
+            .font(Self.font)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
-            .padding(.leading, 19)   // the arc (13) + spacing (6), so the slot asks for the same room
+            .padding(.leading, 21)   // the arc (15) + spacing (6), so the slot asks for the same room
             .hidden()
             .frame(maxWidth: .infinity)
             .overlay {
@@ -596,9 +631,9 @@ struct ConnectionTitleLabel: View {
     private var label: some View {
         HStack(spacing: 6) {
             // owner 2026-10-27: our own turning arc instead of the system's ticking spinner.
-            BusyArc(size: 13, lineWidth: 2.1, color: .secondary)
+            BusyArc(size: 15, lineWidth: 2.2, color: .secondary)
             Text(text)
-                .font(.subheadline.weight(.semibold))
+                .font(Self.font)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 // Never cut to "Waiting for netwo…" (owner 2026-10-28): shrink a little to fit the

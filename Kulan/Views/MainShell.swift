@@ -1790,6 +1790,8 @@ struct ChatsView: View {
     // navigation depth — a non-empty path (which holds through the ENTIRE drag) keeps them
     // hidden; they fade back only when the list is fully back (path empty again on commit).
     @State private var showHeaderIcons = true
+    /// The header buttons' edges, so "Waiting for network" centres between them (owner 2026-11-19).
+    @State private var headerEdges = HeaderEdges()
 
     // Drops the toolbar icons to opacity 0 the instant we leave the list and fades them
     // back when it re-appears — without this SwiftUI keeps them pinned over the transition.
@@ -2361,7 +2363,7 @@ struct ChatsView: View {
             // sometimes empty would take the Chats title away for the ordinary case. Present only
             // while `label` is non-nil, the normal header is untouched code.
             if let status = connection.state.label {
-                ToolbarItem(placement: .principal) { ConnectionTitleLabel(text: status) }
+                ToolbarItem(placement: .principal) { ConnectionTitleLabel(text: status, edges: headerEdges) }
             } else if let filterName = chatFilterName {
                 // The filter in use, under the title (owner 2026-10-31): "Chats / Unread".
                 ToolbarItem(placement: .principal) {
@@ -2379,10 +2381,12 @@ struct ChatsView: View {
             // Left: the filter menu's glass circle (owner 2026-11-09, where "Edit" stood).
             ToolbarItem(placement: .topBarLeading) {
                 avatarMenu.tint(.primary).modifier(SwipeFade(on: showHeaderIcons))
+                    .headerEdge(headerEdges, leading: true)
             }
             // Two buttons, not one shared capsule (owner 2026-10-25): a fixed spacer splits the glass.
             ToolbarItem(placement: .topBarTrailing) {
                 exploreButton.tint(.primary).modifier(SwipeFade(on: showHeaderIcons))
+                    .headerEdge(headerEdges, leading: false)
             }
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
             ToolbarItem(placement: .topBarTrailing) {
