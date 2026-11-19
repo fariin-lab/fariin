@@ -197,8 +197,9 @@ enum BubbleText {
         //    clear space of its own (alignmentRectInsets); centring the whole image put the eye off;
         //  · fixed gaps instead of spaces: eye→count 3pt, count→time 6pt (one space and two spaces
         //    of this font were 3.7 and 6.7pt and looked uneven).
+        // Owner 2026-11-19: the filled eye, not the outline.
         if let v = m.views,
-           let eye = UIImage(systemName: "eye",
+           let eye = UIImage(systemName: "eye.fill",
                              withConfiguration: UIImage.SymbolConfiguration(
                                 pointSize: (BubbleMetrics.metaFont.pointSize * 0.86).rounded(), weight: .regular)) {
             let font = BubbleMetrics.metaFont
