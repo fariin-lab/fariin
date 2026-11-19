@@ -68,6 +68,25 @@ struct NewBadgePill: View {
 // Parent settings — profile cell on top, then grouped rows that push to dedicated
 // sub-screens (the standard settings structure), built our way with native List.
 struct SettingsView: View {
+    /// FARIIN NEWS OPENS AT ONCE (owner 2026-11-19: "it shows loading every time; the reference app
+    /// opens the channel straight away"). The row went by the @fariin NAME, so every tap asked the
+    /// server who that is and drew the visitor page's grey bars meanwhile. The channel is looked up
+    /// on this phone first (my chat list, the channels I follow) and its chat opens like any chat;
+    /// its id is kept, so even a phone that does not follow it skips the name lookup next time.
+    @MainActor static func openFariinNews() {
+        let key = "settings.fariinNews.cid"
+        let lists = ConversationsRepository.shared.conversations + ChannelFollows.shared.conversations
+        if let c = lists.first(where: { $0.isChannel && $0.publicName.lowercased() == OfficialChannel.handle }) {
+            UserDefaults.standard.set(c.id, forKey: key)
+            GroupDirectory.openChat(c.id, title: c.title, photo: c.avatarUrl, push: true)
+            return
+        }
+        let cid = UserDefaults.standard.string(forKey: key)
+            ?? GroupDirectory.cachedPreview(name: OfficialChannel.handle, cid: nil)?.cid
+        if let cid { UserDefaults.standard.set(cid, forKey: key) }
+        GroupDirectory.open(cid: cid, name: OfficialChannel.handle, push: true)
+    }
+
     var onSignOut: () -> Void
     var asTab = false   // true when shown as a bottom tab (no "Done" — nothing to dismiss)
     init(onSignOut: @escaping () -> Void, asTab: Bool = false) {
@@ -416,7 +435,7 @@ struct SettingsView: View {
                     // FARIIN NEWS, owner 2026-11-19: the Safety row here gave way to the official
                     // @fariin channel (Safety Tips still lives in Privacy & Security). The same door
                     // as an @fariin link: the channel's chat when followed, else its public page.
-                    Button { GroupDirectory.open(cid: nil, name: "fariin", push: true) } label: {
+                    Button { Self.openFariinNews() } label: {
                         SettingsRowLabel("Fariin News", system: "newspaper")
                     }
                     .tint(.primary)
