@@ -8551,7 +8551,7 @@ struct ThreadView: View {
             let whole = text as NSString
             var cursor = 0
             for (i, part) in parts.enumerated() {
-                let found = whole.range(of: part, range: NSRange(location: cursor, length: whole.length - cursor))
+                let found = whole.range(of: part, options: [], range: NSRange(location: cursor, length: whole.length - cursor))
                 if found.location != NSNotFound {
                     cursor = NSMaxRange(found)
                     let lo = found.location, hi = NSMaxRange(found)
@@ -8855,7 +8855,7 @@ struct ThreadView: View {
     private func sendQuote(_ q: QuoteDraft, text: String, composerCleared: Bool = false,
                            format: (bold: [NSRange], links: [TextLink])? = nil) {
         // The words' bold and links, read before the field clears (2026-11-19 review: dropped here).
-        let format = format ?? (ComposerFormat.bold(for: input), ComposerFormat.links(for: input))
+        let format: (bold: [NSRange], links: [TextLink]) = format ?? (bold: ComposerFormat.bold(for: input), links: ComposerFormat.links(for: input))
         if q.qid.isEmpty, !q.token.isEmpty {
             // The composer clears NOW (2026-11-06 audit: a second tap while the quote was still being
             // made sent it twice, and words typed meanwhile were wiped); a refusal puts both back.

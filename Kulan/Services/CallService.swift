@@ -5889,7 +5889,7 @@ final class CallService: NSObject {
             // 2026-11-19 (owner: "the caller cancels and a second call comes"): the caller may have
             // given up while this ring was being checked (screening, the profile read); that call is
             // over on this phone, and is never rung after the fact.
-            if finishedCallIds.contains(doc.documentID) || PushManager.wasCancelled(doc.documentID) {
+            if finishedCallIds.contains(doc.documentID) || AppDelegate.wasCancelled(doc.documentID) {
                 gatingIncoming.remove(doc.documentID)
                 return
             }
