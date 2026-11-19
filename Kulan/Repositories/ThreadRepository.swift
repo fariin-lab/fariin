@@ -542,6 +542,22 @@ final class ThreadRepository {
 
     /// The set `quoteOriginalDeleted` reads, from the whole window (tombstones a group drops from
     /// `items` included), a delete still on its way, and the reads by id below.
+    /// Every quoted channel post in the window, asked from the server in one call as the messages
+    /// land (2026-11-19, `QuoteStore.prefetch`), not row by row as each one is drawn. Only sent
+    /// messages: a pending row's id is not a host the server knows.
+    private func prefetchQuoteCards() {
+        var list: [(qid: String, cid: String, mid: String)] = []
+        for m in items where m.sendState == nil && !m.deleted {
+            if let q = m.quoteId, QuoteStore.isQid(q) { list.append((qid: q, cid: cid, mid: m.id)) }
+        }
+        guard !list.isEmpty else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { QuoteStore.shared.prefetch(list) }
+        } else {
+            Task { @MainActor in QuoteStore.shared.prefetch(list) }
+        }
+    }
+
     private func refreshQuotedDeleted() {
         var gone = Set<String>()
         for m in items {
@@ -927,6 +943,7 @@ final class ThreadRepository {
         indexById = Dictionary(items.enumerated().map { ($0.element.rowId, $0.offset) },
                                uniquingKeysWith: { a, _ in a })
         refreshQuotedDeleted()
+        prefetchQuoteCards()
         itemsVersion += 1
         checkQuotedOriginals()
     }

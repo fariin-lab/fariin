@@ -50,7 +50,11 @@ enum WireBody {
         put("stickerId", m.stickerId)
         put("emoji", m.stickerEmoji)
         if let a = m.stickerAnimated { w["animated"] = a }
-        if let q = m.quoteId { w["quote"] = ["qid": q] }
+        if let q = m.quoteId {
+            var qd: [String: Any] = m.quoteSnap?.wire ?? [:]   // the card's copy rides along (2026-11-19)
+            qd["qid"] = q
+            w["quote"] = qd
+        }
         if let s = m.storyMention { w["storyMention"] = ["id": s.id, "thumb": s.thumbUrl] }
 
         // Media
@@ -166,7 +170,10 @@ enum WireBody {
         m.stickerId = str("stickerId")
         m.stickerEmoji = str("emoji")
         m.stickerAnimated = w["animated"] as? Bool
-        if let q = (w["quote"] as? [String: Any])?["qid"] as? String, QuoteStore.isQid(q) { m.quoteId = q }
+        if let qd = w["quote"] as? [String: Any], let q = qd["qid"] as? String, QuoteStore.isQid(q) {
+            m.quoteId = q
+            m.quoteSnap = QuoteCard(embedded: qd)
+        }
         if let s = w["storyMention"] as? [String: Any], let sid = s["id"] as? String, !sid.isEmpty {
             m.storyMention = StoryMentionRef(id: sid, thumbUrl: s["thumb"] as? String ?? "")
         }

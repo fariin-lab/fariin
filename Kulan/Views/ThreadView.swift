@@ -4416,7 +4416,8 @@ struct ThreadView: View {
                     if lp.url.contains("fariin.com") { linkTok += ":" + LiveGroupCard.token(lp.url) }
                 }
                 // A quoted channel post draws the server's answer (QuoteStore), so that is its token.
-                if let q = m.quoteId { linkTok += ":Q" + QuoteStore.shared.token(q) }
+                // Before that answer, the copy the message carries (2026-11-19) draws it.
+                if let q = m.quoteId { linkTok += ":Q" + QuoteStore.shared.token(q) + (m.quoteSnap != nil ? "s" : "") }
                 // A quoted original found deleted turns the quote's words into "This message was
                 // deleted" (audit H5), and nothing else on this row moves when that happens.
                 if let r = m.replyTo, !r.isStatus, repo.quoteOriginalDeleted(r.id) { linkTok += ":QD" }

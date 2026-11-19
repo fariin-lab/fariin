@@ -554,6 +554,10 @@ struct Message: Identifiable, Equatable, Codable {
     /// message, `quote: { qid }`. What the card shows is asked from the server (`QuoteStore`), which
     /// checks every time that the reader may see the source channel.
     var quoteId: String? = nil
+    /// The copy of the quoted card the message itself carries (2026-11-19, `QuoteCard.wire`): drawn
+    /// until this phone has the server's own answer for `quoteId`, which always wins. nil from older
+    /// builds and from phones that write `{ qid }` alone.
+    var quoteSnap: QuoteCard? = nil
     /// The sender's bubble style (owner 2026-11-06, `BubbleStyles`): a plain id, nil = the normal bubble.
     var bubbleStyle: String? = nil
     /// The sender chose the style's decorations too (`bsd`, owner 2026-11-06, `BubbleDecorSets`).
@@ -717,6 +721,7 @@ struct Message: Identifiable, Equatable, Codable {
         m.forwarded = false
         m.forwardSource = nil
         m.quoteId = nil
+        m.quoteSnap = nil
         m.bubbleStyle = nil
         m.bubbleDecor = false
         m.boldSpans = nil
@@ -958,6 +963,7 @@ struct Message: Identifiable, Equatable, Codable {
         case createdAt, width, blurhash, thumb, height
         case callerUid, callOutcome, callVideo, callDuration, callJoinedUids, callRungUids
         case quoteId, bubbleStyle, bubbleDecor, boldSpans, linkSpans
+        case quoteSnap   // 2026-11-19: the quoted card's copy from the message (optional, older caches decode)
         case origin   // owner 2026-11-15: the media cache key by file (`MediaOrigin`)
         case originSize   // bug 4 2026-11-15: that file's byte count, the reuse check
         case countsStore   // a channel post's views, reactions and quotes (owner 2026-11-06)
@@ -1081,7 +1087,10 @@ struct Message: Identifiable, Equatable, Codable {
                 self.forwardSource = ForwardSource(map: d)
             }
         }
-        if let q = (data["quote"] as? [String: Any])?["qid"] as? String, QuoteStore.isQid(q) { self.quoteId = q }
+        if let qd = data["quote"] as? [String: Any], let q = qd["qid"] as? String, QuoteStore.isQid(q) {
+            self.quoteId = q
+            self.quoteSnap = QuoteCard(embedded: qd)   // nil when the message carries no copy
+        }
         if let bs = data["bs"] as? String, !bs.isEmpty, bs.count <= 32 { self.bubbleStyle = bs }
         self.bubbleDecor = data["bsd"] as? Bool ?? false
         // Bold spans, opened like the text when sealed; checked against the text's length.
