@@ -287,8 +287,11 @@ struct StoryEditorView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var caption = ""
-    /// The story's lifetime in hours (owner 2026-10-31), 24 unless picked in the caption bar.
-    @State private var storyHours: Double = 24
+    /// The story's lifetime in hours (owner 2026-10-31): the panel's `storyExpiryHours` for everyone,
+    /// and a Fariin Plus account with `storyExpiry` on may pick 6, 12, 24 or 48 in the caption bar.
+    @State private var storyHours: Double = Double(Limits.storyExpiryHours)
+    /// Fariin Plus `storyExpiry` (contract v1). Off for every account that may not see Plus.
+    private var canPickStoryHours: Bool { PlusStore.shared.state("storyExpiry") == .on }
     @State private var drawing = PKDrawing()
     /// ⛔ WHICH LAYER IS ON TOP, AND IT IS WHICHEVER WAS TOUCHED LAST (owner, 2026-08-21: "when i use
     /// pen then i try to use Aa the text are entering UNDER pen … always the one is the last one
@@ -1810,7 +1813,9 @@ struct StoryEditorView: View {
             // flows get the same compact fitted sheet.
             ShareStorySheet(image: s.data, caption: s.caption, video: s.video, extras: pendingExtras,
                             stickers: s.stickers, byteLimit: s.byteLimit,
-                            expiryHours: storyHours,
+                            // Without Plus the pick is never sent: the panel's value goes, and the
+                            // server (plusStoryLifetime) sets any other lifetime back to it.
+                            expiryHours: canPickStoryHours ? storyHours : Double(Limits.storyExpiryHours),
                             // The shape he left it in decides the credit: a card carries the
                             // author on the picture, full screen carries it in the header.
                             repostOf: repostOf.map { r in
@@ -2644,7 +2649,8 @@ struct StoryEditorView: View {
                     // shape, so the whole bar turned into the menu. Laid over the bar from outside,
                     // the menu grows from the ring alone and the bar stays.
                     .overlay(alignment: .bottomTrailing) {
-                        if AdminStore.shared.isAdmin && !captionFocused {
+                        // Fariin Plus only (2026-11-19): app admins had it from 2026-10-31 to now.
+                        if canPickStoryHours && !captionFocused {
                             storyLifetimeMenu.padding(.trailing, 4)
                         }
                     }
@@ -2798,7 +2804,8 @@ struct StoryEditorView: View {
 
     /// ⛔ HOW LONG THE STORY STAYS UP (owner 2026-10-31, the reference app's picture): a small
     /// dashed ring with the hours inside at the caption bar's end; a tap lists 6, 12, 24 and 48 hours,
-    /// 24 unless chosen. The pick rides to the share sheet and into the post's `expiresAt`.
+    /// the panel's value unless chosen. Fariin Plus only (`canPickStoryHours`). The pick rides to the
+    /// share sheet and into the post's `expiresAt`; the server keeps it only for Plus.
     private var storyLifetimeMenu: some View {
         Menu {
             // The question as the menu's own heading, over the four lifetimes (owner 2026-10-31).

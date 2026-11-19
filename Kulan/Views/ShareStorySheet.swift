@@ -192,8 +192,9 @@ struct ShareStorySheet: View {
     /// The first item's JPEG byte budget as the editor encoded it (`StoryPhoto.postCardBudget` for a
     /// post card's story, else `budget`), handed to the post so the service never re-encodes it.
     var byteLimit: Int = StoryPhoto.budget
-    /// How long the story stays up, picked in the editor's caption bar (owner 2026-10-31).
-    var expiryHours: Double = 24
+    /// How long the story stays up: the panel's `storyExpiryHours`, or a Fariin Plus pick from the
+    /// editor's caption bar (owner 2026-10-31, Plus 2026-11-19).
+    var expiryHours: Double = Double(Limits.storyExpiryHours)
     /// ⚠️ THE STORY WHOSE AUDIENCE IS BEING CHANGED — set only by the "Edit viewers" door on a
     /// story that is already up, and nil for every post.
     ///
