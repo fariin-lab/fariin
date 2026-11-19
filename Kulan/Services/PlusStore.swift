@@ -31,6 +31,8 @@ final class PlusStore {
     private(set) var features: [String: State] = [:]
     /// How many chats may be pinned.
     private(set) var pinnedChats: Int?
+    /// Gift lengths in months the panel offers (plusConfig giftMonths), smallest first.
+    private(set) var giftMonths: [Int] = []
     /// Uids known to have Plus, from `plusBadges`.
     private(set) var badges: Set<String> = []
 
@@ -97,6 +99,7 @@ final class PlusStore {
         if until != nil { until = nil }
         if !features.isEmpty { features = [:] }
         if pinnedChats != nil { pinnedChats = nil }
+        if !giftMonths.isEmpty { giftMonths = [] }
         clearBadges()
     }
 
@@ -121,6 +124,41 @@ final class PlusStore {
         guard visible, !uid.isEmpty, features["badge"] != nil, features["badge"] != .off else { return false }
         if !asked.contains(uid) { want(uid) }
         return badges.contains(uid)
+    }
+
+    // MARK: - Gifts
+
+    /// The "Gift Fariin Plus" row and menu item: only while Plus is visible, gifts are not "off",
+    /// and the panel offers at least one length. Never on your own profile (the caller checks).
+    var giftsShown: Bool {
+        visible && state("gifts") != .off && !giftMonths.isEmpty
+    }
+
+    enum GiftError: Error {
+        /// The server's own plain words (refused for a reason the person can act on).
+        case refused(String)
+        /// Offline, a server error, or gifts gone for this account: nothing to explain.
+        case failed
+    }
+
+    /// `plusGift({to, months})`. The server checks everything again (allowed, gifts on, months in the
+    /// list, the recipient may see Plus, blocks, the daily limit); this only carries its answer.
+    func gift(to: String, months: Int) async throws {
+        do {
+            _ = try await Functions.functions(region: "me-central1")
+                .httpsCallable("plusGift").call(["to": to, "months": months])
+        } catch let e as NSError where e.domain == FunctionsErrorDomain {
+            // Refusals carry `details.code`; the hidden answer (not allowed / gifts off) carries none.
+            let details = e.userInfo[FunctionsErrorDetailsKey] as? [String: Any]
+            if details?["code"] is String, !e.localizedDescription.isEmpty {
+                throw GiftError.refused(e.localizedDescription)
+            }
+            throw GiftError.failed
+        } catch {
+            throw GiftError.failed
+        }
+        // Their badge: asked again the next time their name is drawn.
+        asked.remove(to)
     }
 
     // MARK: - plusState
@@ -218,8 +256,13 @@ final class PlusStore {
         }
         let limits = reply["limits"] as? [String: Any]
         let pins = (limits?["pinnedChats"] as? NSNumber)?.intValue
+        let months = ((reply["giftMonths"] as? [Any]) ?? [])
+            .compactMap { ($0 as? NSNumber)?.intValue }
+            .filter { $0 >= 1 && $0 <= 36 }
+        let gifts = Array(Set(months)).sorted()
 
         serverPlus = plus
+        if giftMonths != gifts { giftMonths = gifts }
         let newUntil = untilMs.map { Date(timeIntervalSince1970: $0 / 1000) }
         if until != newUntil { until = newUntil }
         refreshPlus()

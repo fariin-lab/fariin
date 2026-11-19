@@ -187,6 +187,7 @@ struct ContactInfoView: View {
     @State private var showPinPrompt = false
     @State private var showPinEntry = false
     @State private var showShare = false
+    @State private var showGift = false   // Fariin Plus gift sheet (see `showsGift`)
     /// What the share sheet said it did, shown briefly after it closes. Empty = nothing to say.
     @State private var shareToast = ""
     @State private var shareToastShown = false
@@ -433,6 +434,13 @@ struct ContactInfoView: View {
 
     /// Am I looking at my own profile as somebody else would see it?
     private var isPreview: Bool { previewUid != nil }
+    /// "Gift Fariin Plus" (feature `gifts`, owner 2026-11-19): the row and the ••• item. Only while
+    /// Plus is visible to this account and gifts are not "off"; never on my own profile, a preview,
+    /// or someone I have blocked. The server checks it all again (and whether they may get Plus).
+    private var showsGift: Bool {
+        !isSelf && !isPreview && !blocked && cid.contains("_") && !otherUid.isEmpty
+            && otherUid != AuthService.shared.uid && PlusStore.shared.giftsShown
+    }
     /// An open 1:1 with them — the app's one meaning of "friend" (spec §3).
     private var isFriend: Bool { MessageRequests.isFriend(otherUid) }
 
@@ -563,6 +571,8 @@ struct ContactInfoView: View {
         }
         if source == .calls, lastCall != nil { callLogCard }
         notesCard.padding(.top, 8)   // between the tiles and the settings card (owner's screenshot)
+        // Fariin Plus gift (approved look "12 GIFT"): its own card under the person's details.
+        if showsGift { giftCard.padding(.top, 8) }
         if !isSelf { settingsCard.padding(.top, 8).allowsHitTesting(!isPreview) }
         // Reserved on the FIRST frame from the remembered count, so the page never shifts when the
         // real media arrives. No media ever sent → mediaHint is 0 and nothing is drawn, ever.
@@ -784,6 +794,10 @@ struct ContactInfoView: View {
         // "Share Profile", not "Share Contact" — what it sends is a Fariin profile link, and there is no
         // contact card behind it (no phone book, no numbers).
         Button { showShare = true } label: { Label { Text("Share Profile") } icon: { Image("ic_link_share").renderingMode(.template) } }
+        // Fariin Plus gift: the second door to the profile's gift row, same rule (`showsGift`).
+        if showsGift {
+            Button { showGift = true } label: { Label { Text("Gift Fariin Plus") } icon: { Image("ic_gift").renderingMode(.template) } }
+        }
         // ⛔ EXPORT CHAT — 2026-09-25. Messages left "Your Account Data" (see `DataExport`) and are
         // saved one conversation at a time from here, the way large messengers do it. Only where a
         // real chat exists: not your own profile, not a profile with no conversation behind it.
@@ -1322,6 +1336,10 @@ struct ContactInfoView: View {
             .sheet(isPresented: $showShare) {
                 SendContactSheet(contactText: shareText, onSent: { flashShareToast($0) })
             }
+            .sheet(isPresented: $showGift) {
+                PlusGiftView(uid: otherUid, name: shownName, photoUrl: gatedPhotoUrl)
+                    .presentationDetents([.medium, .large])
+            }
             // Export Chat: the decrypted text is deleted the moment the share sheet closes.
             .sheet(item: $chatExportFile, onDismiss: { DataExport.cleanup() }) { f in
                 ActivityView(items: [f.url])
@@ -1591,6 +1609,12 @@ struct ContactInfoView: View {
     }
 
     // Profile settings rows (standard order): Disappearing Messages, Sounds & Notifications,
+    /// One row in the Plus colour, no chevron (it opens a sheet, not a page). See `showsGift`.
+    private var giftCard: some View {
+        infoRow("Gift Fariin Plus", "ic_gift", tint: PlusBadgeStyle.color, chevron: false) { showGift = true }
+            .profileSurface(plain: cardColor)
+    }
+
     // Verify Encryption. Wallpaper / Share / Clear / Report / Block now live in the "…" menu.
     private var settingsCard: some View {
         VStack(spacing: 0) {
