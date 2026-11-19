@@ -47,6 +47,9 @@ struct ChatComposerState: Equatable {
     var channelSilent: Bool? = nil
     /// A channel admin may hold Post to schedule the text for later (2026-10-28).
     var canSchedule = false
+    /// Hold Send for an effect (Fariin Plus `sendEffects`, owner 2026-11-19). `.none` everywhere
+    /// Plus is hidden or the feature is off, in channels, on a knock and while editing.
+    var sendEffects: SendEffectsOffer = .none
     /// The selection menu offers Format > Bold (channels 2026-11-07, every chat 2026-11-11).
     var canFormat = false
     /// Reply / edit / link cards stacked above the field, in this order. Empty while recording.
@@ -281,6 +284,10 @@ struct ChatComposerActions {
     var toggleChannelSilent: () -> Void = {}
     /// Hold Post > Schedule Post (a channel admin, with text written).
     var schedulePost: () -> Void = {}
+    /// Hold Send > an effect (Fariin Plus `sendEffects`): the text goes out carrying it.
+    var sendWithEffect: (SendEffect) -> Void = { _ in }
+    /// Hold Send > Send with Effect while the feature is locked: the Fariin Plus page.
+    var openPlus: () -> Void = {}
     var seekPreview: (Double) -> Void = { _ in }
     var toggleVoiceOnce: () -> Void = {}
     /// The chat's box for what changes faster than the chat should redraw (perf audit T1/T3/T6).

@@ -57,6 +57,8 @@ enum SendQueue {
         /// The quoted channel post's id (audit Q10: a resend killed mid-way came back without its
         /// quote, and a quote with no words as nothing). nil on entries from older builds.
         var quote: String? = nil
+        /// The send effect picked by holding Send (owner 2026-11-19, `SendEffect`); nil = none.
+        var fx: String? = nil
     }
 
     /// Where the composer parks a link card's image for this send (see `Entry.previewUrl`).
@@ -192,7 +194,7 @@ enum SendQueue {
     static func add(clientId: String, cid: String, text: String, mentions: [String], reply: ReplyRef?, ts: Double,
                     preview: (url: String, title: String, desc: String)? = nil,
                     style: BubbleStyles.Snapshot? = nil, bold: [[Int]]? = nil, quote: String? = nil,
-                    links: [TextLink]? = nil) {
+                    links: [TextLink]? = nil, fx: String? = nil) {
         lock.lock(); defer { lock.unlock() }
         var map = load()
         var e = Entry(clientId: clientId, cid: cid, text: text, mentions: mentions,
@@ -204,6 +206,7 @@ enum SendQueue {
         e.bold = bold
         e.links = links
         e.quote = quote
+        e.fx = fx
         map[clientId] = e
         save(map)
     }
@@ -316,7 +319,7 @@ enum SendQueue {
                                                    clientId: e.clientId, group: nil, mentions: e.mentions,
                                                    preview: await outgoingPreview(for: e), quote: e.quote,
                                                    style: e.style, bold: TextFormat.ranges(e.bold),
-                                                   links: e.links ?? [])
+                                                   links: e.links ?? [], fx: e.fx)
                 }
                 remove(clientId: e.clientId)
             } catch {

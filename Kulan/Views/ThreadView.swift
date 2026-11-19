@@ -108,6 +108,10 @@ struct ThreadView: View {
     @State private var mentionToken: String?
     /// Hold Post > Schedule Post in a channel (2026-10-28).
     @State private var showSchedulePost = false
+    /// Hold Send > Send with Effect while sendEffects is locked: the Fariin Plus page (2026-11-19).
+    @State private var showPlusPage = false
+    /// Ids of new messages with a send effect that landed out of view (owner 2026-11-19).
+    @State private var fxWaiting: [String] = []
     // Inserted "@name" -> the uids picked under it, in pick order (groups). A list: two members
     // with the same name kept only the last pick, so "@Ahmed" twice pinged the second one twice
     // and the first never (audit 2026-10-20).
@@ -788,6 +792,10 @@ struct ThreadView: View {
             }
             // Followed or joined from the visitor's chat: this same screen carries on (see `becameMember`).
             .onChange(of: guest == nil) { _, member in if member && !preview { becameMember() } }
+            // Hold Send > Send with Effect while sendEffects is locked (owner 2026-11-19).
+            .sheet(isPresented: $showPlusPage) {
+                NavigationStack { PlusView(asSheet: true) }
+            }
             .sheet(isPresented: $showSchedulePost) {
                 SchedulePostSheet(text: input) { date in
                     let words = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1185,6 +1193,15 @@ struct ThreadView: View {
                 let fresh = repo.items.filter { $0.createdAt > newestBefore }
                 guard !fresh.isEmpty else { return }
                 let incoming = fresh.filter { $0.authorId != me }
+                // Send effects (owner 2026-11-19): played when the new message is in view, so one
+                // that lands while I read history or the app is away waits for the bottom / return.
+                if incoming.contains(where: { $0.fx != nil }) {
+                    if isAtBottom && UIApplication.shared.applicationState == .active {
+                        considerEffects(incoming)
+                    } else {
+                        fxWaiting.append(contentsOf: incoming.filter { $0.fx != nil }.map { $0.id })
+                    }
+                }
                 // My own send ALWAYS glides to the newest message — even when I was reading history.
                 // sendState != nil = the OPTIMISTIC insert (the actual send action). The server echo
                 // arrives with a slightly different timestamp and must not re-trigger the glide if the
@@ -1249,6 +1266,7 @@ struct ThreadView: View {
                 if atBottom, reactionJumpId != nil {
                     withAnimation(.easeInOut(duration: 0.2)) { reactionJumpId = nil }
                 }
+                if atBottom { flushWaitingEffects() }
             }
             // (Removed, audit: the typing auto-scroll "revealed" an in-list typing bubble that does
             // not exist — typing lives in the HEADER only — and the loose 44pt at-bottom test yanked
@@ -2983,6 +3001,7 @@ struct ThreadView: View {
                 beginPreview()
             }
             guard !quiet, isAtBottom, !repo.iBlocked, AppRouter.shared.activeChatId == cid else { return }
+            flushWaitingEffects()   // an effect that arrived while the app was away (owner 2026-11-19)
             if chatCovered { armCoveredRead(); return }   // owner audit 2026-10-06 chat #13
             ChatService.markReadThrottled(cid)
             Task { await ChatService.resetUnread(cid) }
@@ -8569,7 +8588,9 @@ struct ThreadView: View {
         return made.qid
     }
 
-    private func send() {
+    /// `effect`: picked by holding Send (Fariin Plus sendEffects, owner 2026-11-19). It rides a text
+    /// that goes as one bubble; a long text split in parts, a quote or a forward goes without it.
+    private func send(effect: SendEffect? = nil) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         // A staged forward goes first, words (if any) after it as their own message (owner 2026-11-15).
         if let f = stagedForward, f.cid == cid, editingMessage == nil {
@@ -8720,7 +8741,10 @@ struct ThreadView: View {
         outgoing.bubbleDecor = style.decor
         outgoing.boldSpans = TextFormat.spans(bold)
         outgoing.linkSpans = links.isEmpty ? nil : links
+        outgoing.fx = effect?.rawValue
         repo.addPending(outgoing)
+        // The sender sees it once, now (owner 2026-11-19). Receivers play it after the server says so.
+        if let effect { SendEffects.play(effect) }
         // 2026-10-23: the card is attached after the text lands; my bubble keeps it meanwhile.
         if let pendingPreview { repo.showLocalCard(clientId: clientId, card: pendingPreview) }
         broadcastTyping(false)   // serialized with any in-flight typing write (no stuck "typing…")
@@ -8739,7 +8763,8 @@ struct ThreadView: View {
         }
         Task {
             await deliver(text: text, reply: reply, clientId: clientId, mentions: mentions, draft: draft,
-                          lateCard: lateCard, tapTs: tapTs, turn: turn, style: style, bold: bold, links: links)
+                          lateCard: lateCard, tapTs: tapTs, turn: turn, style: style, bold: bold, links: links,
+                          fx: effect?.rawValue)
         }
     }
 
@@ -9770,7 +9795,7 @@ struct ThreadView: View {
                          lateCard: Task<LinkPreviewService.LinkDraft?, Never>? = nil,
                          tapTs: Double? = nil, turn: ChatService.SendTurn? = nil,
                          style: BubbleStyles.Snapshot? = nil, bold: [NSRange]? = nil,
-                         links: [TextLink]? = nil, quote: String? = nil) async {
+                         links: [TextLink]? = nil, quote: String? = nil, fx: String? = nil) async {
         // owner audit 2026-10-06 chat #24: a place in the send line taken at the tap is given back on
         // EVERY way out of here (the early return below included), or the next send would wait on it.
         defer { turn?.finish() }
@@ -9788,6 +9813,7 @@ struct ThreadView: View {
         let links = links ?? prior?.links ?? []
         // The quote too (audit Q10): the reopen drain passes none, and must not send it bare.
         let quote = quote ?? prior?.quote
+        let fx = fx ?? prior?.fx   // a Retry keeps the effect it was written with (owner 2026-11-19)
         var storedPreview: (url: String, title: String, desc: String)?
         if let d = draft {
             storedPreview = (url: d.url.absoluteString, title: d.title, desc: d.desc)
@@ -9798,7 +9824,7 @@ struct ThreadView: View {
         if draft == nil, let p = prior { priorPreview = await SendQueue.outgoingPreview(for: p) }
         SendQueue.add(clientId: clientId, cid: cid, text: text, mentions: mentions, reply: reply,
                       ts: Date().timeIntervalSince1970, preview: storedPreview, style: style,
-                      bold: TextFormat.spans(bold), quote: quote, links: links.isEmpty ? nil : links)
+                      bold: TextFormat.spans(bold), quote: quote, links: links.isEmpty ? nil : links, fx: fx)
         // Already on its way (an offline send suspends, it does not fail): a Retry tap or a reopen
         // drain must not start a second copy (2026-09-24 audit, see `SendQueue.beginSending`). The
         // bubble stays; the original's echo or failure settles it.
@@ -9826,7 +9852,7 @@ struct ThreadView: View {
             try await ChatService.sendText(cid: cid, text: text, replyTo: reply, clientId: clientId,
                                            group: isGroup ? groupMembers : nil, mentions: mentions,
                                            preview: nil, tapTs: tapTs, turn: turn, quote: quote,
-                                           style: style, bold: bold, links: links)
+                                           style: style, bold: bold, links: links, fx: fx)
             SendQueue.remove(clientId: clientId)   // landed → no re-drive needed
             let members = isGroup ? groupMembers : nil
             let convId = cid
@@ -10207,12 +10233,34 @@ struct ThreadView: View {
         guard !settled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             settled = true
+            // Send effects (owner 2026-11-19): the unread block the chat opened on is new to me.
+            if unreadOnOpen > 0 {
+                let rows = repo.items.filter { !$0.isSystem && $0.pinNotice == nil }
+                considerEffects(Array(rows.suffix(min(unreadOnOpen, 20))))
+            }
             // 2026-09-24 fix-all #75: the badge counted only live arrivals, so a chat that opened
             // (or was restored) above the bottom with unread waiting showed a bare arrow. Seed it
             // from the thread's real unread count, like the reference app; reaching the bottom
             // zeroes it through the same isAtBottom path as live arrivals.
             if !isAtBottom, unreadOnOpen > 0 { newWhileAway = max(newWhileAway, unreadOnOpen) }
         }
+    }
+
+    /// SEND EFFECTS (Fariin Plus sendEffects, owner 2026-11-19): new messages now on screen. Those
+    /// carrying an effect are checked with the server and the newest confirmed one plays once, only
+    /// while this chat is still the one in front (`SendEffects.consider`).
+    private func considerEffects(_ msgs: [Message]) {
+        guard !quiet, !preview, msgs.contains(where: { $0.fx != nil && $0.authorId != me }) else { return }
+        let chat = cid
+        SendEffects.consider(cid: chat, messages: msgs, me: me) { AppRouter.shared.activeChatId == chat }
+    }
+
+    /// Effects that arrived out of view (`fxWaiting`), now that the newest rows are in view.
+    private func flushWaitingEffects() {
+        guard !fxWaiting.isEmpty else { return }
+        let ids = Set(fxWaiting)
+        fxWaiting = []
+        considerEffects(repo.items.filter { ids.contains($0.id) })
     }
 
     /// The server window may never land (offline), and a tapped notification's message may be gone
@@ -12013,6 +12061,16 @@ struct ThreadView: View {
             s.channelSilent = nil
             s.canSchedule = false
         }
+        // Hold Send for an effect (Fariin Plus sendEffects, owner 2026-11-19): 1:1 chats and groups
+        // only, never a channel, the one message to a stranger, a quote or a staged forward. Plus
+        // hidden or the feature off: nothing, the button is as it always was.
+        let fxState = PlusStore.shared.state("sendEffects")
+        if fxState == .off || conversation?.isChannel == true || requestStance == .firstMessage
+            || quoting != nil || stagedForward?.cid == cid || DemoMode.isDemoConversation(cid) {
+            s.sendEffects = .none
+        } else {
+            s.sendEffects = fxState == .on ? .on : .locked
+        }
         // Bold everywhere a person writes (owner 2026-11-11): channels, groups and 1:1 chats. Not
         // in a channel I only follow, where there is no composer to write in.
         s.canFormat = conversation?.isChannel != true || conversation?.users.contains(me) == true
@@ -12241,6 +12299,8 @@ struct ThreadView: View {
         a.togglePreview = { togglePreview() }
         a.pauseOrResumeRecording = { if reviewingNote { resumeRecording() } else { beginPreview() } }
         a.schedulePost = { showSchedulePost = true }
+        a.sendWithEffect = { effect in if editingMessage == nil { send(effect: effect) } }
+        a.openPlus = { inputFocused = false; showPlusPage = true }
         a.toggleChannelSilent = {
             let on = !ChannelPosting.shared.isSilent(cid)
             ChannelPosting.shared.setSilent(cid, on)

@@ -173,6 +173,7 @@ enum SessionWipe {
         ConfigClient.shared.stop()     // per-account cache stays on disk; live values back to defaults
         PlusStore.shared.stop()        // Fariin Plus: state and badges are this account's only
         PlusRewatch.clear()            // story rewatch numbers: this account's stories only
+        SendEffects.reset()            // which message effects this account has already seen
         // The story audiences are a list of the last person's friends by name, mirrored to disk so
         // the share sheet can open instantly. Left behind, the next account's Share Story sheet
         // would open holding a stranger's custom lists.
