@@ -168,6 +168,9 @@ final class ChatComposerView: UIView {
     private var stickerSlotEmpty = false
     /// The channel bell is in the field (a channel admin), so the text leaves it a slot.
     private var bellSlot = false
+    /// What holding Send opens now: nothing, Schedule Post, the send effects, or the locked row.
+    private enum SendMenuKind { case none, schedule, effects, effectsLocked }
+    private var sendMenuKind: SendMenuKind = .none
     /// ⛔ THE CAMERA LIVES IN THE FIELD — owner 2026-10-15: "remove Camera from the attach sheet,
     /// show the camera in the input bar". Beside the GIF, the same dimmed ink, shown when the GIF is.
     /// His own camera drawing (owner 2026-10-15, SVG), drawn like the GIF icon beside it.
@@ -1123,12 +1126,36 @@ final class ChatComposerView: UIView {
         // Hold Post to schedule it (a channel admin with words written; 2026-10-28). A tap still
         // sends: a UIButton's menu opens on a long press while it is not the primary action.
         let schedules = Flags.schedulePosts && s.canSchedule && s.hasText && !s.editing && !s.recordLocked
-        if schedules != (sendButton.menu != nil) {
-            sendButton.menu = schedules ? UIMenu(children: [
-                UIAction(title: "Schedule Post", image: UIImage(systemName: "calendar.badge.clock")) { [weak self] _ in
-                    self?.actions.schedulePost()
-                },
-            ]) : nil
+        // Hold Send for an effect (Fariin Plus sendEffects, owner 2026-11-19), the same way: the
+        // system's own menu (liquid glass) with the four effects, or while the feature is locked one
+        // row that opens the Fariin Plus page. Never offered where Plus is hidden (`.none`).
+        let effects: SendEffectsOffer = (!schedules && s.hasText && !s.editing && !s.recordLocked) ? s.sendEffects : .none
+        let menuKind: SendMenuKind = schedules ? .schedule : effects == .on ? .effects : effects == .locked ? .effectsLocked : .none
+        if menuKind != sendMenuKind {
+            sendMenuKind = menuKind
+            switch menuKind {
+            case .none:
+                sendButton.menu = nil
+            case .schedule:
+                sendButton.menu = UIMenu(children: [
+                    UIAction(title: "Schedule Post", image: UIImage(systemName: "calendar.badge.clock")) { [weak self] _ in
+                        self?.actions.schedulePost()
+                    },
+                ])
+            case .effects:
+                sendButton.menu = UIMenu(title: "Send with Effect", children: SendEffect.allCases.map { effect in
+                    UIAction(title: effect.title, image: UIImage(systemName: effect.symbol)) { [weak self] _ in
+                        self?.actions.sendWithEffect(effect)
+                    }
+                })
+            case .effectsLocked:
+                sendButton.menu = UIMenu(children: [
+                    UIAction(title: "Send with Effect", subtitle: "Fariin Plus",
+                             image: UIImage(systemName: "sparkles")) { [weak self] _ in
+                        self?.actions.openPlus()
+                    },
+                ])
+            }
             sendButton.showsMenuAsPrimaryAction = false
         }
         // The mic sits ABOVE the pill now, so it must go when the locked strip takes the pill (the "1"

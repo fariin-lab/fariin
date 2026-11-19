@@ -1394,7 +1394,7 @@ enum ChatService {
                          tapTs: Double? = nil, turn: SendTurn? = nil,
                          storyMention: StoryMentionRef? = nil,
                          quote: String? = nil, style taken: BubbleStyles.Snapshot? = nil,
-                         bold: [NSRange] = [], links: [TextLink] = []) async throws {
+                         bold: [NSRange] = [], links: [TextLink] = [], fx: String? = nil) async throws {
         // owner audit 2026-10-06 chat #24: stamped and queued BEFORE the first await. `clientTs` used
         // to be read after encryption and the server reads, so of two quick sends whichever cleared
         // those awaits first took the earlier stamp, and nothing kept their writes in tap order.
@@ -1417,7 +1417,7 @@ enum ChatService {
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
         if let members {
             try await sendGroupText(cid: cid, members: members, text: t, replyTo: replyTo, clientId: clientId, mentions: mentions, preview: preview, forwarded: forwarded,
-                                    clientTs: clientTs, turn: turn, quote: quote, style: style, bold: bold, links: links)
+                                    clientTs: clientTs, turn: turn, quote: quote, style: style, bold: bold, links: links, fx: fx)
             return
         }
 
@@ -1565,6 +1565,9 @@ enum ChatService {
             if style.decor { msg["bsd"] = true }
         }
         if let fmt { msg["fmt"] = fmt }   // bold spans, sealed (owner 2026-11-11)
+        // A send effect (Fariin Plus sendEffects, owner 2026-11-19), in the clear like `bs`: only a
+        // receiver whose `plusEffects` answer names this message plays it (`SendEffects`).
+        if let fx, SendEffect(rawValue: fx) != nil { msg["fx"] = fx }
         // 2026-09-24 feature-audit: a knock carries no link card. The rules take a request's one
         // message as plain short text and refuse `linkPreview` on it, so the card turned every first
         // message holding a link into a send that failed on every Resend. Stripped here rather than
@@ -1688,7 +1691,7 @@ enum ChatService {
                                       preview: OutgoingLinkPreview? = nil, forwarded: Bool = false,
                                       clientTs: Double, turn: SendTurn, quote: String? = nil,
                                       style: BubbleStyles.Snapshot, bold: [NSRange] = [],
-                                      links: [TextLink] = []) async throws {
+                                      links: [TextLink] = [], fx: String? = nil) async throws {
         let cipher = try await Crypto.shared.sealForGroup(t, members: members, cid: cid)
         let fmt = try await sealedFormat(bold, links: links, text: t, members: members, cid: cid)
         let summary = t.isEmpty && quote != nil ? try await Crypto.shared.sealForGroup("Quoted post", members: members, cid: cid)
@@ -1724,6 +1727,7 @@ enum ChatService {
             if style.decor { msg["bsd"] = true }
         }
         if let fmt { msg["fmt"] = fmt }   // bold spans (owner 2026-11-07)
+        if let fx, SendEffect(rawValue: fx) != nil { msg["fx"] = fx }   // a send effect (owner 2026-11-19, `SendEffects`)
         // 2026-09-24 decision D-composer-3: a poll says in the clear only whether it takes one answer
         // or several, so the rules can hold a single-answer vote to one option. The question and the
         // options stay sealed in `text`.

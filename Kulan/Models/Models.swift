@@ -562,6 +562,9 @@ struct Message: Identifiable, Equatable, Codable {
     var bubbleStyle: String? = nil
     /// The sender chose the style's decorations too (`bsd`, owner 2026-11-06, `BubbleDecorSets`).
     var bubbleDecor: Bool = false
+    /// The send effect the author picked (`fx`, Fariin Plus sendEffects, owner 2026-11-19): one of
+    /// `SendEffect`'s ids, nil = none. Played only after the server confirms it (`SendEffects`).
+    var fx: String? = nil
     /// Bold spans in the text, [location, length] in UTF-16 units (`fmt`, channel posts owner
     /// 2026-11-07, every chat 2026-11-11). Nil = plain.
     var boldSpans: [[Int]]? = nil
@@ -724,6 +727,7 @@ struct Message: Identifiable, Equatable, Codable {
         m.quoteSnap = nil
         m.bubbleStyle = nil
         m.bubbleDecor = false
+        m.fx = nil
         m.boldSpans = nil
         m.linkSpans = nil
         m.localImageData = nil; m.localAudioData = nil; m.localFile = false; m.localMediaURL = nil
@@ -963,6 +967,7 @@ struct Message: Identifiable, Equatable, Codable {
         case createdAt, width, blurhash, thumb, height
         case callerUid, callOutcome, callVideo, callDuration, callJoinedUids, callRungUids
         case quoteId, bubbleStyle, bubbleDecor, boldSpans, linkSpans
+        case fx   // 2026-11-19 send effects (optional, older caches decode)
         case quoteSnap   // 2026-11-19: the quoted card's copy from the message (optional, older caches decode)
         case origin   // owner 2026-11-15: the media cache key by file (`MediaOrigin`)
         case originSize   // bug 4 2026-11-15: that file's byte count, the reuse check
@@ -1093,6 +1098,8 @@ struct Message: Identifiable, Equatable, Codable {
         }
         if let bs = data["bs"] as? String, !bs.isEmpty, bs.count <= 32 { self.bubbleStyle = bs }
         self.bubbleDecor = data["bsd"] as? Bool ?? false
+        // A send effect (owner 2026-11-19): only a known id, never on a deleted message.
+        if let f = data["fx"] as? String, SendEffect(rawValue: f) != nil, (data["deleted"] as? Bool) != true { self.fx = f }
         // Bold spans, opened like the text when sealed; checked against the text's length.
         // In a 1:1 only a sealed one over sealed text (owner 2026-11-11, the hardening above).
         if let raw = data["fmt"] as? String, !raw.isEmpty,
