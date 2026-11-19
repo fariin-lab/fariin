@@ -384,7 +384,8 @@ struct ChatHeaderModel: Equatable {
     }
 
     /// The Fariin Plus star, flat in the Plus colour so the bar cannot recolour it (see `flat`).
-    static func plusMark() -> UIImage? { PlusBadgeStyle.flatImage(side: 15) }
+    /// Drawn at the verified mark's measure (`15 * VerifiedMark.scale`, see `verifiedMark`).
+    static func plusMark() -> UIImage? { PlusBadgeStyle.flatImage(side: 15 * VerifiedMark.scale) }
 
     /// The official channel's tick: the SAME badge as everybody's since 2026-10-13 (owner: two sizes
     /// and two blues side by side). Kept as its own name so the call sites read as they did.

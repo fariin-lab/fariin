@@ -22,6 +22,8 @@ final class PlusStore {
     enum State: String { case off, locked, on }
 
     private(set) var visible = false
+    /// The server said yes AND `until` (when set) is still ahead. Worked out here, not taken as
+    /// sent, so Plus that runs out while the phone is offline stops showing Active on time.
     private(set) var isPlus = false
     /// When Plus ends; nil when there is none.
     private(set) var until: Date?
@@ -33,8 +35,19 @@ final class PlusStore {
     private(set) var badges: Set<String> = []
 
     @ObservationIgnored private var uid: String?
-    @ObservationIgnored private var fetchSeq = 0
+    /// Bumped only when the account changes: an answer asked for under another account is dropped.
+    @ObservationIgnored private var accountSeq = 0
+    /// Every ask gets the next number; `appliedSeq` is the newest one whose answer was used, so an
+    /// older answer never overwrites a newer one, and a failed ask never throws away a good answer.
+    @ObservationIgnored private var requestSeq = 0
+    @ObservationIgnored private var appliedSeq = 0
+    /// The last time the server gave an answer (yes, no, or a "not for you" error).
     @ObservationIgnored private var lastFetchAt: Date?
+    /// The last time an ask went out, answered or not.
+    @ObservationIgnored private var lastAskAt: Date?
+    /// The server's own isPlus, before `until` is checked against the clock.
+    @ObservationIgnored private var serverPlus = false
+    @ObservationIgnored private var expiryTask: Task<Void, Never>?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var ticker: Task<Void, Never>?
     /// Uids already asked about (or waiting to be), so a row that redraws does not ask again.
@@ -49,11 +62,15 @@ final class PlusStore {
 
     /// With the account's other listeners (RootView). A different account starts from nothing.
     func start(uid: String) {
-        guard !uid.isEmpty else { return }
-        if self.uid != uid { clear() }
+        // No account: the same as signing out.
+        guard !uid.isEmpty else { stop(); return }
+        let same = self.uid == uid
+        if !same { clear() }
         self.uid = uid
         watchApp()
         startTicker()
+        // Started again for the same account a moment ago: that ask is enough.
+        if same, let at = lastAskAt, Date().timeIntervalSince(at) < 60 { return }
         fetch()
     }
 
@@ -65,13 +82,21 @@ final class PlusStore {
     }
 
     private func clear() {
-        fetchSeq += 1
+        accountSeq += 1
         lastFetchAt = nil
-        visible = false
-        isPlus = false
-        until = nil
-        features = [:]
-        pinnedChats = nil
+        lastAskAt = nil
+        hide()
+    }
+
+    /// Plus does not exist on this phone: the state a `visible: false` answer leaves.
+    private func hide() {
+        expiryTask?.cancel(); expiryTask = nil
+        serverPlus = false
+        if visible { visible = false }
+        if isPlus { isPlus = false }
+        if until != nil { until = nil }
+        if !features.isEmpty { features = [:] }
+        if pinnedChats != nil { pinnedChats = nil }
         clearBadges()
     }
 
@@ -106,6 +131,8 @@ final class PlusStore {
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.uid != nil else { return }
+                // A sleeping timer may have missed `until` while the app was away.
+                self.refreshPlus()
                 self.fetch()
             }
         })
@@ -125,38 +152,60 @@ final class PlusStore {
         }
     }
 
+    /// Error codes that mean "Plus is not for this account" and count as a `visible: false` answer.
+    private static let hidingCodes: Set<Int> = [
+        FunctionsErrorCode.permissionDenied.rawValue,
+        FunctionsErrorCode.unauthenticated.rawValue,
+        FunctionsErrorCode.notFound.rawValue,
+        FunctionsErrorCode.unimplemented.rawValue,
+    ]
+
+    /// How long a good answer stands while every later ask fails (offline, server trouble).
+    private static let staleAfter: TimeInterval = 1800
+
     private func fetch() {
         guard let uid else { return }
-        fetchSeq += 1
-        let mine = fetchSeq
+        requestSeq += 1
+        let mine = requestSeq
+        let account = accountSeq
+        lastAskAt = Date()
         Task { @MainActor [weak self] in
             var reply: [String: Any]?
+            var notForUs = false
             do {
                 let r = try await Functions.functions(region: "me-central1").httpsCallable("plusState").call([String: Any]())
                 reply = r.data as? [String: Any]
+            } catch let e as NSError where e.domain == FunctionsErrorDomain
+                                        && PlusStore.hidingCodes.contains(e.code) {
+                notForUs = true
             } catch {
                 reply = nil
             }
-            // An older ask, or another account by now: drop it.
-            guard let self, mine == self.fetchSeq, self.uid == uid else { return }
-            // No answer (offline, an error): keep what we have.
-            guard let reply else { return }
-            self.lastFetchAt = Date()
-            self.apply(reply)
+            // Another account by now: drop it.
+            guard let self, account == self.accountSeq, self.uid == uid else { return }
+            // A newer ask has already been answered: this one is older news.
+            guard mine > self.appliedSeq else { return }
+            if let reply {
+                self.appliedSeq = mine
+                self.lastFetchAt = Date()
+                self.apply(reply)
+            } else if notForUs {
+                self.appliedSeq = mine
+                self.lastFetchAt = Date()
+                self.hide()
+            } else if let at = self.lastFetchAt, Date().timeIntervalSince(at) < PlusStore.staleAfter {
+                // No answer (offline, a server error): keep what we have for now.
+            } else {
+                // No good answer for 30 minutes (or ever): do not keep showing Plus on old news.
+                self.hide()
+            }
         }
     }
 
     private func apply(_ reply: [String: Any]) {
         guard (reply["visible"] as? Bool) == true else {
             // Not allowed (or no longer): Plus does not exist on this phone.
-            if visible || !features.isEmpty || !badges.isEmpty {
-                visible = false
-                isPlus = false
-                until = nil
-                features = [:]
-                pinnedChats = nil
-            }
-            clearBadges()
+            hide()
             return
         }
         let plus = (reply["isPlus"] as? Bool) ?? false
@@ -170,9 +219,10 @@ final class PlusStore {
         let limits = reply["limits"] as? [String: Any]
         let pins = (limits?["pinnedChats"] as? NSNumber)?.intValue
 
-        if isPlus != plus { isPlus = plus }
+        serverPlus = plus
         let newUntil = untilMs.map { Date(timeIntervalSince1970: $0 / 1000) }
         if until != newUntil { until = newUntil }
+        refreshPlus()
         if features != feats { features = feats }
         if pinnedChats != pins { pinnedChats = pins }
         if !visible { visible = true }
@@ -187,6 +237,28 @@ final class PlusStore {
             asked = []
             badgesAskedAt = Date()
         }
+    }
+
+    /// `isPlus` from the server's answer and the clock: false once `until` has passed. While Plus
+    /// is still running, a timer wakes at `until` (re-armed at most every 30 days) to turn it off;
+    /// coming back to the app checks again in case the timer slept through it.
+    private func refreshPlus() {
+        expiryTask?.cancel(); expiryTask = nil
+        var now = serverPlus
+        if now, let until {
+            let left = until.timeIntervalSinceNow
+            if left <= 0 {
+                now = false
+            } else {
+                let wait = min(left, 30 * 86_400) + 0.5
+                expiryTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    guard !Task.isCancelled, let self else { return }
+                    self.refreshPlus()
+                }
+            }
+        }
+        if isPlus != now { isPlus = now }
     }
 
     // MARK: - plusBadges
@@ -221,12 +293,13 @@ final class PlusStore {
                     reply = nil
                 }
                 guard let self, self.uid == me, self.visible else { return }
-                guard let reply else {
-                    // Failed: let a later draw ask again.
+                // Failed (offline, `unavailable` from the server, a reply without a list): the
+                // badges already known stay as they are, and a later draw asks again.
+                guard let list = reply?["plus"] as? [String] else {
                     for u in chunk { self.asked.remove(u) }
                     return
                 }
-                let yes = Set((reply["plus"] as? [String]) ?? [])
+                let yes = Set(list)
                 var next = self.badges
                 for u in chunk {
                     if yes.contains(u) { next.insert(u) } else { next.remove(u) }
@@ -272,14 +345,17 @@ struct PlusBadge: View {
 
     var body: some View {
         if PlusStore.shared.showsBadge(uid) {
-            PlusBadgeImage(size: size)
+            // The verified mark's measure: the picture at `VerifiedMark.scale` of the slot, the
+            // slot itself `size`, so the star and the tick beside it read as one size.
+            PlusBadgeImage(size: size * VerifiedMark.scale)
+                .frame(width: size, height: size)
                 .accessibilityLabel("Fariin Plus")
                 .accessibilityAddTraits(opensPage ? .isButton : [])
                 .contentShape(Rectangle())
                 .onTapGesture { if opensPage { showingPage = true } }
                 .allowsHitTesting(opensPage)
                 .sheet(isPresented: $showingPage) {
-                    NavigationStack { PlusView() }
+                    NavigationStack { PlusView(asSheet: true) }
                 }
         }
     }

@@ -165,7 +165,11 @@ struct SettingsView: View {
                 } else if let p = widePage {
                     withTransaction(tx) { widePage = nil }
                     // After the narrow stack is on screen, or the push has nothing to land in.
-                    DispatchQueue.main.async { withTransaction(tx) { narrowRestore = p } }
+                    // Only a page whose row still exists (Plus hidden, a role taken back: no push).
+                    DispatchQueue.main.async {
+                        guard rowExists(p) else { return }
+                        withTransaction(tx) { narrowRestore = p }
+                    }
                 }
             }
             // A row that goes away (an admin role taken back, a switch turned off) takes its page

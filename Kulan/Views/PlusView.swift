@@ -9,28 +9,39 @@ import SwiftUI
 
 struct PlusView: View {
     private var store = PlusStore.shared
+    /// Opened as a sheet (a tap on a profile's badge): a Done button closes it. Pushed from
+    /// Settings it is false and the normal back button does the job.
+    private let asSheet: Bool
     @Environment(\.dismiss) private var dismiss
+
+    init(asSheet: Bool = false) {
+        self.asSheet = asSheet
+    }
 
     /// The contract's fixed feature list, in its order, in plain words.
     private struct Feature: Identifiable {
         let id: String
+        /// An asset name from the app's own icons, or an SF Symbol name when `system`.
         let icon: String
+        var system = false
         let title: String
     }
 
+    /// The app's own icons where it has one (drawn like `SettingsRowLabel`); SF Symbols only for
+    /// the features it has no icon for.
     private static let all: [Feature] = [
-        .init(id: "badge", icon: "star", title: "Plus badge next to your name"),
-        .init(id: "storyExpiry", icon: "clock", title: "Choose how long a story stays"),
-        .init(id: "appIcons", icon: "app.badge", title: "Custom app icons"),
-        .init(id: "morePins", icon: "pin", title: "More pinned chats"),
-        .init(id: "profileVisitors", icon: "eye", title: "See who visited your profile"),
-        .init(id: "animatedAvatar", icon: "person.crop.circle", title: "Animated profile pictures"),
-        .init(id: "storyRewatch", icon: "arrow.clockwise", title: "See when someone watches your story again"),
-        .init(id: "bubbleStyles", icon: "bubble.left", title: "Exclusive chat bubble styles"),
-        .init(id: "sharedWallpaper", icon: "photo", title: "Chat wallpaper both sides see"),
-        .init(id: "sendEffects", icon: "sparkles", title: "Message send effects"),
-        .init(id: "chatKey", icon: "key", title: "Your own chat key"),
-        .init(id: "gifts", icon: "gift", title: "Gift Fariin Plus"),
+        .init(id: "badge", icon: "ic_plus_badge", title: "Plus badge next to your name"),
+        .init(id: "storyExpiry", icon: "ic_clock_outline", title: "Choose how long a story stays"),
+        .init(id: "appIcons", icon: "app.badge", system: true, title: "Custom app icons"),
+        .init(id: "morePins", icon: "ic_pin_menu", title: "More pinned chats"),
+        .init(id: "profileVisitors", icon: "ic_views", title: "See who visited your profile"),
+        .init(id: "animatedAvatar", icon: "person.crop.circle", system: true, title: "Animated profile pictures"),
+        .init(id: "storyRewatch", icon: "arrow.clockwise", system: true, title: "See when someone watches your story again"),
+        .init(id: "bubbleStyles", icon: "ic_chat_outline", title: "Exclusive chat bubble styles"),
+        .init(id: "sharedWallpaper", icon: "ic_wallpaper", title: "Chat wallpaper both sides see"),
+        .init(id: "sendEffects", icon: "sparkles", system: true, title: "Message send effects"),
+        .init(id: "chatKey", icon: "ic_chat_key", title: "Your own chat key"),
+        .init(id: "gifts", icon: "gift", system: true, title: "Gift Fariin Plus"),
     ]
 
     private var shown: [Feature] {
@@ -63,6 +74,13 @@ struct PlusView: View {
         }
         .navigationTitle("Fariin Plus")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if asSheet {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
         // Plus went away for this account while the page was open: so does the page.
         .onChange(of: store.visible) { _, isVisible in
             if !isVisible { dismiss() }
@@ -74,7 +92,7 @@ struct PlusView: View {
             PlusBadgeImage(size: 72)
                 .padding(.top, 12)
             Text("Fariin Plus")
-                .font(.system(size: 28, weight: .bold))
+                .font(.title.bold())
             Text(statusLine)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -92,14 +110,12 @@ struct PlusView: View {
         return store.isPlus ? "Active" : "Not active"
     }
 
-    /// The Settings row's look: a 20pt outline glyph in a 24pt slot, 16pt to the text.
+    /// The Settings row's look (`SettingsRowLabel`): the icon in a 24pt slot, 16pt to the text.
     private func row(_ f: Feature) -> some View {
         let on = store.state(f.id) == .on
         return HStack(spacing: 16) {
-            Image(systemName: f.icon)
-                .font(.system(size: 20))
-                .frame(width: 24)
-                .foregroundStyle(.primary)
+            icon(f)
+                .frame(width: 24, height: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(f.title).font(.body)
                     .fixedSize(horizontal: false, vertical: true)
@@ -121,5 +137,20 @@ struct PlusView: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+    }
+
+    /// Drawn the way `SettingsRowLabel` draws its icons; the badge row's star in the Plus colour.
+    @ViewBuilder private func icon(_ f: Feature) -> some View {
+        if f.system {
+            Image(systemName: f.icon)
+                .font(.system(size: 20))
+                .foregroundStyle(.primary)
+        } else if f.id == "badge" {
+            Image(f.icon).renderingMode(.template).resizable().scaledToFit()
+                .foregroundStyle(PlusBadgeStyle.color)
+        } else {
+            Image(f.icon).renderingMode(.template).resizable().scaledToFit()
+                .foregroundStyle(.primary)
+        }
     }
 }
