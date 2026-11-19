@@ -420,6 +420,7 @@ struct ThreadView: View {
     /// recording. Theirs keeps the same window under its own named constant.
     @State private var lastSendAt = Date.distantPast
     @State private var infoTarget: MessageRef?     // group message → "read by" info sheet (id only, see pollResultsFor)
+    @State private var statsTarget: MessageRef?    // channel post → Message Statistics (owner and admins)
     @State private var nativeScrollTarget: String? // UIKit list: rowId to scroll into view (reply/search jump)
     // Keyboard is native (safeAreaBar + .always). But because the list is full-bleed UNDER the composer, the
     // composer's own inset isn't folded — so we measure the bar height and feed it as extra bottom clearance
@@ -2376,6 +2377,7 @@ struct ThreadView: View {
         .sheet(isPresented: $showGroupAdd) {
             AddMembersSheet(cid: cid, existing: Set(groupMembers))
         }
+        .sheet(item: $statsTarget) { ref in PostStatsView(cid: cid, mid: ref.id) }
         .sheet(item: $infoTarget) { ref in
             if let m = repo.items.first(where: { $0.id == ref.id }) {
                 MessageInfoView(message: m, members: groupMembers.filter { $0 != me },
@@ -5075,6 +5077,12 @@ struct ThreadView: View {
                 reportSheet = ReportTarget(kind: .message, cid: cid, mid: m.id, personUid: m.authorId,
                                            name: who, messageText: m.text.isEmpty ? nil : m.text, muteCid: cid)
             })
+        }
+        // MESSAGE STATISTICS (owner 2026-11-19): a channel post's views, shares and reactions, for
+        // the channel's owner and admins, just above Delete (groups:postStats checks it again).
+        if let conv = conversation, conv.isChannel, conv.isOwner(me) || conv.admins.contains(me),
+           delivered, !m.isSystem, m.pinNotice == nil {
+            out.append(CMAction(title: "View Statistics", icon: "chart.bar") { statsTarget = MessageRef(id: m.id) })
         }
         out.append(contentsOf: deleteOrTimerRow(m))
         return out

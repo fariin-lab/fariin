@@ -672,8 +672,12 @@ extension Notification.Name {
             }
         }
 
+        // MESSAGE STATISTICS (owner 2026-11-19): a channel post's forwards are told to the server
+        // (groups:notePostShare), since the forwarded copy is sealed and it sees no share otherwise.
+        let srcIsChannel = !isShare && srcConv?.isChannel == true
         Task {
             var anyFailed = false
+            var landed: [String: [String]] = [:]   // post id -> chats it reached
             // A shared link carries its card, as a pasted one does (owner 2026-10-19: Share Group
             // arrived as a bare link). Looked up once for every chat, the way Send Contact does it.
             var sharePreview: ChatService.OutgoingLinkPreview?
@@ -710,9 +714,11 @@ extension Notification.Name {
                             guard let task else { throw CancellationError() }
                             try await task.value
                             await MainActor.run { MediaSend.shared.finish(clientId) }
+                            if srcIsChannel { landed[m.id, default: []].append(cid) }
                         } else {
                             try await ChatService.forwardMessage(m, from: src, to: cid, clientId: nil,
                                                                  source: sources[m.id])
+                            if srcIsChannel { landed[m.id, default: []].append(cid) }
                         }
                     }
                     catch {
@@ -746,6 +752,7 @@ extension Notification.Name {
                     catch { anyFailed = true }
                 }
             }
+            for (mid, chats) in landed { PostStats.noteShare(cid: src, mid: mid, to: chats) }
             if anyFailed { await MainActor.run { failed() } }
         }
     }
