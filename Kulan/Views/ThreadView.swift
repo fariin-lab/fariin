@@ -2689,8 +2689,20 @@ struct ThreadView: View {
         .fullScreenCover(isPresented: $showGroupCall) { GroupCallView() }
         .task(id: groupCallActive && !notAMember && !preview) { await followGroupCallPeople() }
         // A group I just chose to leave closes this chat too, not only the info page (owner 2026-10-25).
+        // ⛔ INFO PAGE FIRST, THEN THE CHAT (owner 2026-11-19: Explore > channel > its page > Leave
+        // Channel left him on the channel's page). SwiftUI ignores a pop of this chat while its info
+        // page is pushed on top, so the info page closes first and the chat a moment later.
         .onChange(of: LeaveGroupUndo.shared.hiddenIds.contains(cid)) { _, hidden in
-            if hidden { dismiss() }
+            guard hidden else { return }
+            if showContactInfo {
+                showContactInfo = false
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    dismiss()
+                }
+            } else {
+                dismiss()
+            }
         }
         .modifier(MessageActionDialogs(cid: cid, title: title, me: me,
                                        pendingDelete: $pendingDelete,

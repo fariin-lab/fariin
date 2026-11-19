@@ -328,8 +328,13 @@ struct DiscoverChannelsView: View {
                 justJoined.subtract(gone)
                 justFollowed.subtract(gone)
                 guard let open = openFollowed?.id ?? openVisitor?.cid, gone.contains(open) else { return }
-                openFollowed = nil
-                openVisitor = nil
+                // After the chat has closed its own info page (ThreadView, 0.45 s): clearing these
+                // while that page is still on top is ignored by SwiftUI and left him on it (11-19).
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    if openFollowed?.id == open { openFollowed = nil }
+                    if openVisitor?.cid == open { openVisitor = nil }
+                }
             }
     }
 

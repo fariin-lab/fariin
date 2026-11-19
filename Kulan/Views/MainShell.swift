@@ -3733,6 +3733,9 @@ struct ChatsView: View {
                 DiscoverChannelsView(onOpen: { cid, handle in
                     path.append(PublicGroupTarget(cid: cid, name: handle))
                 }, opensInPlace: true, embedded: true)
+                // A channel left from Explore shows its Undo here, where it was followed (owner
+                // 2026-11-19), not only on the chat list under it. Same bar, same state.
+                .overlay(alignment: .bottom) { leaveUndoBar }
             }
             .sheet(isPresented: $showNew) {
                 NewChatView(onOpenPublic: { t in
