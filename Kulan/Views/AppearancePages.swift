@@ -888,9 +888,40 @@ enum RetiredAppIcons {
     }
 }
 
+/// FARIIN PLUS ICONS (feature `appIcons`, 2026-11-19). Five icons that only Plus may use. The gate is
+/// PlusStore's answer from the server, never anything kept on this phone.
+enum PlusAppIcons {
+    /// In picker order, with the names people see.
+    static let all: [(name: String, label: String)] = [
+        ("icon-plus-black", "Plus Black"), ("icon-plus-blue", "Plus Blue"),
+        ("icon-blush", "Blush"), ("icon-lavender", "Lavender"), ("icon-peach", "Peach"),
+    ]
+    static let names: Set<String> = Set(all.map { $0.name })
+    /// The two that carry the Plus star on their tile.
+    static let starred: Set<String> = ["icon-plus-black", "icon-plus-blue"]
+
+    /// Plus ended (or the feature was switched off): someone still on a Plus icon goes back to the
+    /// default. Called by PlusStore only after a real server answer, never on offline guesses, so a
+    /// phone without signal keeps its icon. Once reset there is nothing left to do on later answers.
+    /// iOS refuses an icon change while the app is not active; the next answer tries again.
+    @MainActor static func enforce() {
+        guard UIApplication.shared.applicationState == .active,
+              let current = UIApplication.shared.alternateIconName, names.contains(current),
+              PlusStore.shared.state("appIcons") != .on else { return }
+        UIApplication.shared.setAlternateIconName(nil)
+    }
+}
+
 struct AppIconPage: View {
     @State private var current = UIApplication.shared.alternateIconName
     @State private var iconError: String?
+    @State private var showingPlus = false
+    private var store = PlusStore.shared
+
+    /// The Plus section exists only while Plus is visible and the server has not switched the
+    /// feature off. "locked" shows it, but a tap opens the Plus page instead of changing the icon.
+    private var plusShown: Bool { store.visible && store.state("appIcons") != .off }
+    private var plusUnlocked: Bool { store.state("appIcons") == .on }
 
     /// One mark, several grounds. `nil` is the primary (black, since 2026-10-15) bubble from the asset catalog; the rest are
     /// the same bubble composited onto a flat colour. The old tri-arrow icons (Blue/Ivory/Chrome) were
@@ -908,46 +939,83 @@ struct AppIconPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                LazyVGrid(columns: cols, spacing: 18) {
-                    ForEach(icons, id: \.label) { icon in
-                        Button { choose(icon.name) } label: {
-                            VStack(spacing: 6) {
-                                iconImage(icon.name)
-                                    .frame(width: 64, height: 64)
-                                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                            .strokeBorder(current == icon.name ? Color.fariinAction : Color.primary.opacity(0.1),
-                                                          lineWidth: current == icon.name ? 2.5 : 1)
-                                    )
-                                Text(icon.label).font(.caption)
-                                    .foregroundStyle(current == icon.name ? Color.fariinAction : .secondary)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(18)
-                .frame(maxWidth: .infinity)
-                .background(Color(.secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                grid(icons.map { (name: $0.name, label: $0.label, starred: false) }) { choose($0) }
 
                 Text("The icon changes on your Home Screen, in notifications and in the App Library.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
+
+                if plusShown {
+                    Text("Fariin Plus")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .textCase(.uppercase)
+                        .padding(.horizontal, 4)
+                        .padding(.top, 14)
+                    grid(PlusAppIcons.all.map { (name: Optional($0.name), label: $0.label,
+                                                 starred: PlusAppIcons.starred.contains($0.name)) }) { name in
+                        // Locked (allowed, no Plus): the Plus page, not a change.
+                        guard plusUnlocked else { showingPlus = true; return }
+                        choose(name)
+                    }
+                    if !plusUnlocked {
+                        Text("These icons come with Fariin Plus.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                    }
+                }
             }
             .padding(16)
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("App Icon")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingPlus) {
+            NavigationStack { PlusView(asSheet: true) }
+        }
         .alert("Couldn't change the icon",
                isPresented: Binding(get: { iconError != nil }, set: { if !$0 { iconError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(iconError ?? "")
         }
+    }
+
+    /// One card of icon tiles, 4 across; the current icon is ringed. `starred` tiles carry the Plus star.
+    private func grid(_ items: [(name: String?, label: String, starred: Bool)],
+                      tap: @escaping (String?) -> Void) -> some View {
+        LazyVGrid(columns: cols, spacing: 18) {
+            ForEach(items, id: \.label) { icon in
+                Button { tap(icon.name) } label: {
+                    VStack(spacing: 6) {
+                        iconImage(icon.name)
+                            .frame(width: 64, height: 64)
+                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                    .strokeBorder(current == icon.name ? Color.fariinAction : Color.primary.opacity(0.1),
+                                                  lineWidth: current == icon.name ? 2.5 : 1)
+                            )
+                            .overlay(alignment: .topTrailing) {
+                                if icon.starred {
+                                    PlusBadgeImage(size: 14)
+                                        .padding(4)
+                                        .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
+                                        .offset(x: 7, y: -7)
+                                }
+                            }
+                        Text(icon.label).font(.caption)
+                            .foregroundStyle(current == icon.name ? Color.fariinAction : .secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(icon.starred ? "\(icon.label), Fariin Plus" : icon.label)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     @ViewBuilder private func iconImage(_ name: String?) -> some View {

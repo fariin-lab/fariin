@@ -227,10 +227,13 @@ final class PlusStore {
                 self.appliedSeq = mine
                 self.lastFetchAt = Date()
                 self.apply(reply)
+                // A real answer: a Plus icon kept after Plus ended goes back to the default.
+                PlusAppIcons.enforce()
             } else if notForUs {
                 self.appliedSeq = mine
                 self.lastFetchAt = Date()
                 self.hide()
+                PlusAppIcons.enforce()
             } else if let at = self.lastFetchAt, Date().timeIntervalSince(at) < PlusStore.staleAfter {
                 // No answer (offline, a server error): keep what we have for now.
             } else {
