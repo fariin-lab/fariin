@@ -5096,7 +5096,12 @@ enum ChatService {
         if value {
             let full: Bool = await MainActor.run {
                 let me = uid
-                let max = AppLimits.shared.pinnedChatsMax
+                // Fariin Plus morePins (2026-11-19): only an account allowed to see Plus, with the
+                // feature on, gets the Plus number (never below the panel's). Everyone else as before.
+                // The server (functions-admin pinLimitGuard) takes back a pin past the same limit.
+                let plus = PlusStore.shared
+                let plusPins = plus.visible && plus.state("morePins") == .on ? (plus.pinnedChats ?? 0) : 0
+                let max = Swift.max(AppLimits.shared.pinnedChatsMax, plusPins)
                 // ⛔ ONLY THE PINS HE CAN SEE, AND AN UNPIN COUNTS AT ONCE — owner 2026-10-21: "I
                 // unpinned one, it still says up to 3". Archived, cleared and request chats keep their
                 // pin flag but are not in the Pinned section, and an unpin only reached this list when
@@ -5115,8 +5120,10 @@ enum ChatService {
                     + (OfficialChannelStore.shared.state.pinned && OfficialChannelStore.shared.listEntry != nil
                        && !OfficialChannel.isOfficial(cid) ? 1 : 0)
                 guard pinned >= max else { return false }
+                // Only someone who may see Plus and lacks it is told Plus pins more; nobody else.
+                let more = plus.visible && plus.state("morePins") == .locked ? " Fariin Plus lets you pin more." : ""
                 let alert = UIAlertController(title: nil,
-                                              message: "You can pin up to \(max) chats. Unpin one to pin this chat.",
+                                              message: "You can pin up to \(max) chats. Unpin one to pin this chat.\(more)",
                                               preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "OK", style: .cancel))
                 WebLink.topViewController()?.present(alert, animated: true)
