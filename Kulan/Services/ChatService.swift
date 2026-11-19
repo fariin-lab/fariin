@@ -1558,8 +1558,8 @@ enum ChatService {
         // A story mention card (`Message.storyMention`, owner 2026-10-16). 1:1 only, like replies.
         if let storyMention { msg["storyMention"] = ["id": storyMention.id, "thumb": storyMention.thumbUrl] }
         // A quoted channel post: the server snapshot's id (owner 2026-11-06, `QuoteStore`), and the
-        // card's copy so it draws at once on every phone (2026-11-19, `QuoteStore.wire`).
-        if let quote { msg["quote"] = await QuoteStore.wire(quote) }
+        // card's copy where messages go in the clear (2026-11-19, `quoteWire`; a 1:1 never does).
+        if let quote { msg["quote"] = await quoteWire(quote, cid: cid) }
         if let bs = style.id {   // my bubble style (owner 2026-11-06), as taken when written
             msg["bs"] = bs
             if style.decor { msg["bsd"] = true }
@@ -1649,6 +1649,15 @@ enum ChatService {
         return listed
     }
 
+    /// The `quote` map for a message into `cid` (2026-11-19). The card's copy (`QuoteCard.wire`) only
+    /// where messages go in the clear: a channel or a group that stopped end-to-end encryption
+    /// (`groupIsPlain`, the same answer that decides whether the text is sealed). A 1:1 and a group
+    /// still sealed get `{ qid }` alone, so no quoted words sit unsealed in an encrypted chat.
+    static func quoteWire(_ qid: String, cid: String) async -> [String: Any] {
+        let plain = await groupIsPlain(cid)
+        return await QuoteStore.wire(qid, withCopy: plain)
+    }
+
     /// Drop the reused list when this device changes membership itself.
     static func forgetSealMembers(_ cid: String) {
         _ = sealMembersLock.withLock { sealMembersConfirmed.removeValue(forKey: cid) }
@@ -1709,7 +1718,7 @@ enum ChatService {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
         }
-        if let quote { msg["quote"] = await QuoteStore.wire(quote) }   // a quoted channel post (owner 2026-11-06) + its card's copy (2026-11-19)
+        if let quote { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-06) + its card's copy (2026-11-19)
         if let bs = style.id {   // my bubble style (owner 2026-11-06), as taken when written
             msg["bs"] = bs
             if style.decor { msg["bsd"] = true }
@@ -2239,7 +2248,7 @@ enum ChatService {
         }
         if let blurSealed, !blurSealed.isEmpty { imgMsg["blurhash"] = blurSealed }
         if let thumbSealed, !thumbSealed.isEmpty { imgMsg["thumb"] = thumbSealed }
-        if let quote, QuoteStore.isQid(quote) { imgMsg["quote"] = await QuoteStore.wire(quote) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
+        if let quote, QuoteStore.isQid(quote) { imgMsg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
         batch.setData(imgMsg, forDocument: msgRef)
         // A VIEW-ONCE photo publishes NO thumbnail to the conversation doc (audit): lastImageUrl +
         // lastImageEnc are a decryptable copy both sides keep forever.
@@ -2408,7 +2417,7 @@ enum ChatService {
         // The LAST moment Cancel can win. Without this, a Cancel that lands while the caption is
         // being sealed still commits, and the album he cancelled appears a minute later anyway.
         try Task.checkCancellation()
-        if let quote, QuoteStore.isQid(quote) { msg["quote"] = await QuoteStore.wire(quote) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
+        if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": items.count == 1 ? "📷 Photo" : "📷 \(items.count) Photos", "lastSender": uid,
@@ -2630,7 +2639,7 @@ enum ChatService {
         }
         // The LAST moment Cancel can win — same line, same reason as sendAlbum's.
         try Task.checkCancellation()
-        if let quote, QuoteStore.isQid(quote) { msg["quote"] = await QuoteStore.wire(quote) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
+        if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
         batch.setData(msg, forDocument: msgRef)
         // Chat-list preview: describe the mix (counts reflect what actually shipped, X'd tiles out).
         let preview: String = {
@@ -2839,7 +2848,7 @@ enum ChatService {
         }
 
         let batch = db.batch()
-        if let quote, QuoteStore.isQid(quote) { msg["quote"] = await QuoteStore.wire(quote) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
+        if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
@@ -3021,7 +3030,7 @@ enum ChatService {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
         }
-        if let quote, QuoteStore.isQid(quote) { msg["quote"] = await QuoteStore.wire(quote) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
+        if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
@@ -3726,7 +3735,7 @@ enum ChatService {
             if carriesCaption, !caption.isEmpty { msg["text"] = (await seal(caption)) ?? "" }
             if carriesCaption, let bh = m.blurhash, !bh.isEmpty, let s = await seal(bh), !s.isEmpty { msg["blurhash"] = s }
             if carriesCaption, let th = m.thumb, !th.isEmpty, let s = await seal(th), !s.isEmpty { msg["thumb"] = s }
-            if let q = m.quoteId, QuoteStore.isQid(q) { msg["quote"] = await QuoteStore.wire(q) }   // the quoted card goes along (+ its copy, 2026-11-19)
+            if let q = m.quoteId, QuoteStore.isQid(q) { msg["quote"] = await quoteWire(q, cid: targetCid) }   // the quoted card goes along (+ its copy, 2026-11-19)
 
             if m.isAlbum {
                 var out: [[String: Any]] = []

@@ -54,6 +54,8 @@ struct QuoteCard: Equatable, Codable {
     // `quote` map, beside `qid`:
     //   quote: { qid, state: "ok", cid, mid, title, photoUrl, username, text (<= 300 chars, a poll
     //            marker whole), kind, image, images (<= 4) }
+    // Only in a chat whose messages go in the clear (a channel, a group that stopped end-to-end
+    // encryption); a 1:1 or a still-sealed group writes `{ qid }` alone (`ChatService.quoteWire`).
     // Every key but `qid` is optional: older builds and other phones write `{ qid }` alone. A phone
     // with no server answer yet draws this copy at once; the server is still asked, and its answer
     // (deleted, private, gone) always wins once it lands. Anyone can write anything here, so the
@@ -294,9 +296,10 @@ struct QuoteCard: Equatable, Codable {
     /// The `quote` map a message is written with: `qid`, and the copy of the card this phone holds
     /// (`QuoteCard.wire`, 2026-11-19) so the readers' phones draw it without waiting for the server.
     /// Only a card this phone got from the server (the `createQuote` answer, or `getQuotes`); never
-    /// the copy another message carried.
-    static func wire(_ qid: String) -> [String: Any] {
-        var w: [String: Any] = shared.cards[qid]?.wire ?? [:]
+    /// the copy another message carried. `withCopy` false (an end-to-end encrypted chat, see
+    /// `ChatService.quoteWire`): `{ qid }` alone, as before.
+    static func wire(_ qid: String, withCopy: Bool) -> [String: Any] {
+        var w: [String: Any] = withCopy ? (shared.cards[qid]?.wire ?? [:]) : [:]
         w["qid"] = qid
         return w
     }
