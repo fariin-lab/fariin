@@ -369,11 +369,13 @@ struct StoryDetailView: View {
     /// file has been trying to manufacture for three attempts.
     @GestureState private var pressPhase: PressPhase = .idle
     /// ⛔ PINCH TO ZOOM — owner 2026-11-19, the reference app's viewer: two fingers zoom the photo
-    /// or clip, the story holds still meanwhile, and letting go springs it back by itself. A
-    /// `@GestureState`, so the reset to 1 is guaranteed however the gesture ends (lifted, cancelled,
-    /// stolen by the pager), and it carries its own spring.
-    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.35, dampingFraction: 0.82)))
-    private var pinchScale: CGFloat = 1
+    /// or clip, the story holds still meanwhile, and letting go springs it back by itself.
+    ///
+    /// The zoom itself is UIKit now (`StoryPinchZoom`, on the pager), and it scales this whole page
+    /// as one body. This page only does the reference app's other half: from the pinch's start to
+    /// its end it hides the chrome and pauses the item. True for the gesture's whole lifetime, not
+    /// "scale is not 1": that flipped back and forth as the fingers crossed the starting distance.
+    @State private var pinching = false
 
     /// The index is RIGHT BEFORE THE FIRST FRAME, not corrected after it. `timerProgress` started
     /// at 0 and the jump to the first unseen item lived in `.onAppear` — so the first body
@@ -643,13 +645,13 @@ struct StoryDetailView: View {
                             // what cuts the blur backdrop's spill.
                             .clipShape(RoundedRectangle(cornerRadius: flightMaskOn ? 0 : cardRadius,
                                                         style: .continuous))
-                            // Pinch to zoom (see `pinchScale`): only ever bigger, never smaller.
-                            // ⛔ AFTER THE CARD'S CLIP, NOT BEFORE IT (owner 2026-11-19: "make the zoom
-                            // full screen like the reference app"). Scaled inside the clip, the picture
-                            // grew within the card and was cut at its edges; scaled here, the card itself
-                            // grows over the whole screen, above the bar under it.
-                            .scaleEffect(max(1, pinchScale))
-                            .zIndex(pinchScale > 1 ? 10 : 0)
+                            // ⛔ NO `.scaleEffect` HERE ANY MORE — owner 2026-11-19, build 1228: "when
+                            // i zoom i see lines". Scaling the card alone left every overlay below
+                            // (scrims, caption, link areas) and the reply bar's black footer at the
+                            // resting card, so their fixed edges cut lines across the zoomed picture.
+                            // The pinch now scales the WHOLE PAGE in UIKit (`StoryPinchZoom`), card
+                            // and overlays together, the way the reference app transforms its card
+                            // and controls as one. See `pinching`.
                             .overlay(
                                 tapStory()
                                     .offset(
@@ -672,9 +674,11 @@ struct StoryDetailView: View {
                             // LINK AND LOCATION STICKERS. Under the caption and under the header, so
                             // neither can be blocked by one; over the picture, which is where the
                             // sticker it belongs to is already drawn. See `tapAreas`.
-                            .overlay(tapAreas(story))
+                            .overlay(tapAreas(story).opacity(pinching ? 0 : 1))   // link bubble too
+                            // Gone while pinching, as the reference app hides its caption (`hideUI`).
                             .overlay(captionView(story.caption, plain: story.config.storyType == .plain())
                                         .modifier(SheetPullFade())
+                                        .opacity(pinching ? 0 : 1)
                                         .clipShape(RoundedRectangle(cornerRadius: flightMaskOn ? 0 : cardRadius,
                                                                     style: .continuous)),
                                      alignment: .bottom)
@@ -682,7 +686,8 @@ struct StoryDetailView: View {
                             // Fades with the chrome (it's part of the chrome look) — the PHOTO must stay
                             // pixel-stable when the viewers sheet opens, so the scrim can't linger under
                             // a scrimless morph card (that brightness step read as a flash).
-                            .overlay(topScrim.opacity(chromeHidden ? 0 : 1)
+                            // And while pinching: the reference app drops its top gradient to 0 then.
+                            .overlay(topScrim.opacity((chromeHidden || pinching) ? 0 : 1)
                                         .animation(.linear(duration: 0.18), value: chromeHidden)
                                         .clipShape(RoundedRectangle(cornerRadius: flightMaskOn ? 0 : cardRadius,
                                                                     style: .continuous)),
@@ -757,6 +762,9 @@ struct StoryDetailView: View {
                                 // it was not wrong, it was unwanted.
                                 .opacity(flightActive ? 0 : 1)
                                 .animation(.easeOut(duration: 0.15), value: flightActive)
+                                // Gone while pinching too: the zoomed page would carry it over the
+                                // picture. The reference app hides its footer panel then.
+                                .opacity(pinching ? 0 : 1)
                                 // ⛔ AND IT GOES GRADUALLY ON A PULL-UP (owner 2026-08-22: "when I
                                 // start to scroll up, View and delete button is hidden one time…
                                 // make it hide step by step"). It was leaving on a boolean, and a
@@ -814,8 +822,12 @@ struct StoryDetailView: View {
                     // black footer BELOW the card, not over the photo, so dimming the photo's bottom
                     // was pointless and just darkened captionless photos.)
                     // Reply bar floats at the bottom OVER the photo (no black background row anymore).
+                    // Both leave while pinching (the reference app hides its input panel then). The
+                    // reply bar's solid black footer is what cut straight across the zoomed picture.
                     VStack(spacing: 0) { Spacer(); messageView(with: index) }
+                        .opacity(pinching ? 0 : 1)
                     getEmojiView(story: story)
+                        .opacity(pinching ? 0 : 1)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -1889,10 +1901,11 @@ private extension StoryDetailView {
                 Rectangle()
                     .fill(.black.opacity(0.01))
                     .frame(width: geo.size.width / 3)   // left third = back (smaller back zone)
-                    .onTapGesture { tapPreviousStory() }
+                    // A finger lifting at the end of a pinch is not a tap (see `StoryPinchZoom`).
+                    .onTapGesture { if !StoryPinchZoom.suppressesTaps { tapPreviousStory() } }
                 Rectangle()
                     .fill(.black.opacity(0.01))
-                    .onTapGesture { tapNextStory() }     // right two-thirds = next
+                    .onTapGesture { if !StoryPinchZoom.suppressesTaps { tapNextStory() } }   // right two-thirds = next
             }
             // ⚠️ ONE GESTURE, AND IT STAYS ALIVE UNTIL THE FINGER LEAVES. Read this before moving
             // anything — this area has swung four times now. [[kulan-story-hold-pause-instant]].
@@ -1911,19 +1924,28 @@ private extension StoryDetailView {
             // scroll view see the same touches, and the long press still fails at
             // `maximumDistance: 10`, so a real swipe cancels the hold exactly as it should.
             .simultaneousGesture(holdGesture)
-            .simultaneousGesture(
-                MagnificationGesture()
-                    .updating($pinchScale) { value, state, _ in state = min(max(value, 1), 4) }
-            )
-            // The pinch holds the story like a hold does (chrome away, clock and clip paused), and
-            // the release lets it go unless a finger is still holding it.
-            .onChange(of: pinchScale != 1) { pinching in
-                StoryPager.pinchActive = pinching   // no page turn while zoomed
-                if pinching {
-                    // Like the reference app (owner 2026-11-19, "make it like it"): the pinch hides
-                    // the story's chrome but does not pause its clock by itself.
+            // The pinch (`StoryPinchZoom`, UIKit, on the pager) holds the story like a hold does:
+            // chrome away, clock AND clip paused, and the release lets it go unless a finger is
+            // still holding it.
+            //
+            // ⚠️ IT PAUSES. c40850453 said "the pinch no longer pauses the story clock, like the
+            // reference app", and the reference says the opposite: its `itemProgressMode()` returns
+            // `.pause` whenever `pinchState != nil`, which stops the photo timer and pauses the
+            // video on its frame. Not pausing let a photo run out and turn to the next story
+            // under the fingers.
+            .onReceive(NotificationCenter.default.publisher(for: StoryPinchZoom.note)) { note in
+                let active = (note.object as? Bool) ?? false
+                if active {
+                    // Only the page being looked at; the neighbours hear the same post.
+                    guard viewModel.currentStoryUser == model.id, !pinching else { return }
+                    pinching = true
                     if !isHolding { isHolding = true }
-                } else if pressPhase == .idle {
+                    if !isPaused { isPaused = true; syncVideoMode() }
+                } else {
+                    guard pinching else { return }
+                    // The chrome comes back on the same short spring the zoom springs back on.
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { pinching = false }
+                    guard pressPhase == .idle else { return }
                     isHolding = false
                     guard !scenePaused, !keyboardManager.isKeyboardOpen else { return }
                     if isPaused { isPaused = false; syncVideoMode() }
@@ -1947,8 +1969,8 @@ private extension StoryDetailView {
                     // pause is instant, the fade is not. Two clocks on purpose.
                     if phase == .holding, !isHolding { isHolding = true }
                 case .idle:
-                    // A pinch still under way keeps its own pause (see `pinchScale`).
-                    guard pinchScale == 1 else { return }
+                    // A pinch still under way keeps its own pause (see `pinching`).
+                    guard !pinching else { return }
                     // The finger has gone, but the APP may have gone too — see the `scenePhase`
                     // handler. A release that resumes while backgrounded plays a story nobody can
                     // see; `.active` owns that resume and hands it back itself. `isHolding` still

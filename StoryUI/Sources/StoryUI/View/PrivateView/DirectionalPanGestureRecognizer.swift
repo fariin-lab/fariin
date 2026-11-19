@@ -28,11 +28,24 @@ final class DirectionalPanGestureRecognizer: UIPanGestureRecognizer {
     init(direction: PanDirection, target: AnyObject, action: Selector) {
         self.direction = direction
         super.init(target: target, action: action)
+        // ⛔ ONE FINGER — owner 2026-11-19, "this zoom has more bugs". A pinch whose lower finger
+        // drifted down (or upper finger up) moved the touches' centroid far enough to start the
+        // close or the viewers sheet, and this pan then cancelled the page's touches and ended the
+        // zoom. Two fingers are a pinch (`StoryPinchZoom`), never a close or a pull-up.
+        maximumNumberOfTouches = 1
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
-        startPoint = touches.first?.location(in: view)
+        // A second finger before this pan has won means a pinch: step aside for it.
+        let down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? 0
+        if state == .possible, down > 1 || StoryPager.pinchActive {
+            state = .failed
+            return
+        }
+        // FROM THE FIRST FINGER ONLY. This used to be overwritten by every later touch, so a second
+        // finger moved the start point the direction gate measures from.
+        if startPoint == nil { startPoint = touches.first?.location(in: view) }
     }
 
     override func reset() {
@@ -46,6 +59,7 @@ final class DirectionalPanGestureRecognizer: UIPanGestureRecognizer {
         // delta made the decision depend on micro-jitter: a slow drag sneaked in off a noisy
         // sample while one big clean first sample from a fast flick failed the pan instantly
         // ("fast swipe-down never closes"). Cumulative + threshold is stable at every speed.
+        if state == .possible, StoryPager.pinchActive { state = .failed; return }   // see init
         if state == .possible, let touch = touches.first {
             let loc = touch.location(in: view)
             let start = startPoint ?? loc
