@@ -1068,17 +1068,21 @@ struct GroupInfoView: View {
 
     /// Clear Messages: the server deletes them all (ChatService.clearGroupMessages, which also empties
     /// the open chat on this phone). The row says "Clearing…" until it answers; a refusal is said.
+    /// ⛔ EMPTY AT THE TAP (owner 2026-11-19: "Clearing…" sat on the row; the reference app shows the
+    /// chat empty at once). This phone hides everything up to now and drops its copies straight
+    /// away, the toast says it, and the server deletes behind. A refusal is still said.
     private func clearAllMessages() {
         guard iAmOwner, !clearingAll else { return }
         clearingAll = true
         let channel = isChannel
+        let cid = cid
+        ThreadRepository.clearedForMe(cid, atMillis: Date().timeIntervalSince1970 * 1000)
+        ThreadRepository.clearedOnServer(cid)
+        ToastNotice.show(channel ? "All posts were cleared." : "All messages were cleared.")
         Task {
             do {
                 try await ChatService.clearGroupMessages(cid: cid)
-                await MainActor.run {
-                    clearingAll = false
-                    ToastNotice.show(channel ? "All posts were cleared." : "All messages were cleared.")
-                }
+                await MainActor.run { clearingAll = false }
             } catch {
                 let msg = error.localizedDescription
                 await MainActor.run { clearingAll = false; actionError = msg }
@@ -1267,7 +1271,7 @@ struct GroupInfoView: View {
                     }
                     // Clear Messages (owner 2026-11-08): the owner only, not other admins. Every
                     // message or post goes for everyone; the group or channel itself stays.
-                    ProfileInfoRow(title: clearingAll ? "Clearing…" : "Clear Messages",
+                    ProfileInfoRow(title: "Clear Messages",   // never "Clearing…": empty at the tap
                                    icon: "eraser", tint: Self.exitRed, chevron: false) {
                         if !clearingAll { confirmClearAll = true }
                     }
