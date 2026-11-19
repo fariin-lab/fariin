@@ -74,17 +74,44 @@ struct SettingsView: View {
     /// on this phone first (my chat list, the channels I follow) and its chat opens like any chat;
     /// its id is kept, so even a phone that does not follow it skips the name lookup next time.
     @MainActor static func openFariinNews() {
+        switch fariinNewsDoor() {
+        case .chat(let t): GroupDirectory.openChat(t.id, title: t.name, photo: t.photo, push: true)
+        case .page(let p): GroupDirectory.open(cid: p.cid, name: p.name, push: true)
+        }
+    }
+
+    /// Where Fariin News leads: its chat (followed, or a member per the warmed preview) or its
+    /// public page. Only looks things up on this phone; nothing is opened here.
+    enum FariinNewsDoor { case chat(ChatTarget), page(PublicGroupTarget) }
+    @MainActor static func fariinNewsDoor() -> FariinNewsDoor {
         let key = "settings.fariinNews.cid"
         let lists = ConversationsRepository.shared.conversations + ChannelFollows.shared.conversations
         if let c = lists.first(where: { $0.isChannel && $0.publicName.lowercased() == OfficialChannel.handle }) {
             UserDefaults.standard.set(c.id, forKey: key)
-            GroupDirectory.openChat(c.id, title: c.title, photo: c.avatarUrl, push: true)
-            return
+            return .chat(ChatTarget(id: c.id, name: c.title, photo: c.avatarUrl))
         }
         let cid = UserDefaults.standard.string(forKey: key)
             ?? GroupDirectory.cachedPreview(name: OfficialChannel.handle, cid: nil)?.cid
         if let cid { UserDefaults.standard.set(cid, forKey: key) }
-        GroupDirectory.open(cid: cid, name: OfficialChannel.handle, push: true)
+        if let cid, let p = GroupDirectory.cachedPreview(name: OfficialChannel.handle, cid: cid), p.isMember {
+            return .chat(ChatTarget(id: cid, name: p.title, photo: p.photoUrl))
+        }
+        return .page(PublicGroupTarget(cid: cid, name: OfficialChannel.handle))
+    }
+
+    /// ⛔ FARIIN NEWS SLIDES IN OVER SETTINGS (owner 2026-11-19: "it opens the chat list first, then
+    /// the channel; open the channel directly"). The router door hands the chat to the Chats tab,
+    /// which switches tabs and shows the chat list before the push. In the Settings tab on a phone
+    /// the channel is pushed on Settings' own stack instead, Back returns to Settings, as the
+    /// reference app does. The sheet and the two-column layout keep the router door.
+    @State private var newsChat: ChatTarget?
+    @State private var newsPage: PublicGroupTarget?
+    @MainActor private func tapFariinNews() {
+        guard asTab, !wide, Flags.groupsEnabled else { Self.openFariinNews(); return }
+        switch Self.fariinNewsDoor() {
+        case .chat(let t): newsChat = t
+        case .page(let p): newsPage = p
+        }
     }
 
     var onSignOut: () -> Void
@@ -178,6 +205,14 @@ struct SettingsView: View {
                     .navigationDestination(item: $narrowRestore) { p in
                         settingsPageView(p).toolbar(.hidden, for: .tabBar)
                             .onAppear { narrowPage = p }
+                    }
+                    .navigationDestination(item: $newsChat) { t in
+                        ThreadView(cid: t.id, title: t.name, photoUrl: t.photo)
+                            .toolbar(.hidden, for: .tabBar)
+                    }
+                    .navigationDestination(item: $newsPage) { t in
+                        PublicGroupSheet(target: t, pushed: true)
+                            .toolbar(.hidden, for: .tabBar)
                     }
             }
         }
@@ -435,7 +470,7 @@ struct SettingsView: View {
                     // FARIIN NEWS, owner 2026-11-19: the Safety row here gave way to the official
                     // @fariin channel (Safety Tips still lives in Privacy & Security). The same door
                     // as an @fariin link: the channel's chat when followed, else its public page.
-                    Button { Self.openFariinNews() } label: {
+                    Button { tapFariinNews() } label: {
                         SettingsRowLabel("Fariin News", system: "newspaper")
                     }
                     .tint(.primary)
