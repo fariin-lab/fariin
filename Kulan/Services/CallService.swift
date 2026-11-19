@@ -5886,6 +5886,13 @@ final class CallService: NSObject {
     private func ringFromListener(_ doc: QueryDocumentSnapshot, data d: [String: Any], caller: String,
                                   profile: UserProfile?) {
         do {
+            // 2026-11-19 (owner: "the caller cancels and a second call comes"): the caller may have
+            // given up while this ring was being checked (screening, the profile read); that call is
+            // over on this phone, and is never rung after the fact.
+            if finishedCallIds.contains(doc.documentID) || PushManager.wasCancelled(doc.documentID) {
+                gatingIncoming.remove(doc.documentID)
+                return
+            }
             // THE BUSY DECISION, TAKEN AGAIN NOW (owner audit 2026-10-06 #11). It was made
             // only before this async read; a call I started, a push that rang, or a group
             // call I joined while it was reading left this doc to fall through the idle

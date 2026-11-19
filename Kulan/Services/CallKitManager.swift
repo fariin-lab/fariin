@@ -158,6 +158,7 @@ final class CallKitManager: NSObject {
     @discardableResult
     func startOutgoing(name: String, video: Bool = false, peerUid: String? = nil,
                        onRefused: (() -> Void)? = nil) -> UUID {
+        if let h = heldRing { releaseHeldRing(callId: h.callId) }   // a held ring never sits under a new call
         let uuid = UUID()
         activeUUID = uuid
         activeCallId = nil
@@ -260,6 +261,8 @@ final class CallKitManager: NSObject {
     /// transient call and ends it at once (`reportAndDiscard`); the listener keeps the silent return.
     func reportIncoming(callId: String, name: String, video: Bool = false,
                         callerUid: String? = nil, fromPush: Bool = false, completion: (() -> Void)? = nil) {
+        // Another call's held ring goes first (2026-11-19), so the new one is not "call waiting".
+        if let h = heldRing, h.callId != callId { releaseHeldRing(callId: h.callId) }
         if activeCallId == callId, let ringing = activeUUID {
             // Owner, 2026-11-08 ("the call ends, but another incoming call keeps appearing"): the
             // push for a call the listener already rang was reported under a NEW UUID, so iOS put a
@@ -430,19 +433,29 @@ final class CallKitManager: NSObject {
     /// ring push that trails its cancel lands on the same one and shows nothing either.
     func discardPush(callId: String, completion: @escaping () -> Void) {
         let uuid: UUID
-        if let known = knownUUID(for: callId) {
+        if let held = heldRing, held.callId == callId {
+            uuid = held.uuid   // still live in CallKit: "already exists", nothing new is shown
+        } else if let known = knownUUID(for: callId) {
             uuid = known
         } else {
             uuid = UUID()
             rememberUUID(uuid, for: callId)
         }
-        reportGroupDiscard(uuid: uuid, completion: completion)
+        reportGroupDiscard(uuid: uuid) { [weak self] in
+            self?.releaseHeldRing(callId: callId)
+            completion()
+        }
     }
 
     /// A ring push for a call that already rang here and is over (the listener rang it, then it
     /// ended, then APNs delivered the push). True when it was reported under that call's old UUID;
     /// false when this phone never reported the call, and the caller rings it as before.
     func discardLateRing(callId: String, completion: @escaping () -> Void) -> Bool {
+        // A ring push for the held ring lands on it (still live) and changes nothing.
+        if let held = heldRing, held.callId == callId {
+            reportGroupDiscard(uuid: held.uuid, completion: completion)
+            return true
+        }
         guard activeCallId != callId, let old = reportedUUIDs[callId],
               Date().timeIntervalSince(old.at) < 300 else { return false }
         reportGroupDiscard(uuid: old.uuid, completion: completion)
@@ -611,9 +624,48 @@ final class CallKitManager: NSObject {
     /// `declinedElsewhere`: round 2 (V3 N2), a ring declined on my other phone, from a cancel push.
     enum EndKind { case remote, unanswered, answeredElsewhere, declinedElsewhere, failed }
 
+    // ── THE CANCEL PUSH NEEDS A LIVE CALL TO LAND ON (owner 2026-11-19, "the caller cancels and a
+    // second call comes") ─────────────────────────────────────────────────────────────────────────
+    // The phone's listener saw the caller give up and ended the system call; a second later the
+    // server's cancel VoIP push arrived. iOS demands a CallKit report for every VoIP push, and a
+    // report under an ENDED call's UUID is taken as a brand-new incoming call (device logs from
+    // builds 1204 and 1212: every `callcancel` push logged "discard err=-1", accepted as new, while
+    // a push that met a live call logged err=2, "already exists"). So an unanswered ring the
+    // caller gave up on is held up to `cancelHold` seconds for its cancel push: the push then lands
+    // on the still-live call (nothing new is shown) and ends it. No push in time: ended anyway.
+    private var heldRing: (uuid: UUID, callId: String)?
+    private var cancelPushSeen: [String: Date] = [:]
+    private static let cancelHold: TimeInterval = 4
+
+    /// Called first thing for a cancel push: a ring ended after this need not wait for it.
+    func noteCancelPush(callId: String) {
+        let now = Date()
+        cancelPushSeen = cancelPushSeen.filter { now.timeIntervalSince($0.value) < 300 }
+        cancelPushSeen[callId] = now
+    }
+
+    /// The held ring for this call ends now (its cancel push has been reported onto it).
+    private func releaseHeldRing(callId: String) {
+        guard let h = heldRing, h.callId == callId else { return }
+        heldRing = nil
+        provider.reportCall(with: h.uuid, endedAt: nil, reason: .unanswered)
+    }
+
     /// Remote hung up / call failed — clear the system UI without a user action.
     func reportEnded(_ kind: EndKind = .remote) {
         RingVibration.stop()   // the caller gave up, or another phone answered (owner 2026-10-24)
+        if kind == .unanswered, let uuid = activeUUID, let callId = activeCallId,
+           cancelPushSeen[callId] == nil {
+            // Held for the cancel push (see above). The app's side is already over: the handles
+            // go now, so a new call rings normally and an Answer on this one fails.
+            if let old = heldRing { provider.reportCall(with: old.uuid, endedAt: nil, reason: .unanswered) }
+            heldRing = (uuid, callId)
+            activeUUID = nil; activeCallId = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.cancelHold) { [weak self] in
+                self?.releaseHeldRing(callId: callId)
+            }
+            return
+        }
         let reason: CXCallEndedReason
         switch kind {
         case .remote:            reason = .remoteEnded
@@ -747,6 +799,7 @@ extension CallKitManager: CXProviderDelegate {
         // must not end the live call (owner audit 2026-10-06, CallKit section).
         // Audit M-116, 2026-10-07: and with no call of ours at all, an unknown UUID no longer ends
         // whatever 1:1 call is current; it is acknowledged and nothing else happens.
+        if let h = heldRing, h.uuid == action.callUUID { heldRing = nil }   // Decline on a held ring
         guard let live = activeUUID, live == action.callUUID else { action.fulfill(); return }
         CallService.shared.endFromCallKit()   // CallKit already ending -> don't double-report
         activeUUID = nil; activeCallId = nil
