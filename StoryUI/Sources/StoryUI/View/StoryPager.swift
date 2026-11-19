@@ -138,6 +138,13 @@ struct StoryPager: UIViewControllerRepresentable {
     /// owns it. Cleared on dismantle with the other flags.
     static weak var liveCoordinator: Coordinator?
 
+    /// ⛔ NO PAGE TURN WHILE A STORY IS PINCH-ZOOMED (owner 2026-11-19: zooming also turned the cube
+    /// to the next story). Set by `StoryDetailView` while two fingers zoom; the swipe is off for as
+    /// long as it is true, and a turn already started is cancelled (disabling a pan ends it).
+    static var pinchActive = false {
+        didSet { if pinchActive != oldValue { liveCoordinator?.neutralizePagerScrollIfHostOwnsSwipe() } }
+    }
+
     func makeUIViewController(context: Context) -> StoryPagerHostVC {
         StoryPager.dismissActive = false   // fresh viewer never inherits a stale flag
         StoryPager.personTurnActive = false
@@ -539,7 +546,7 @@ struct StoryPager: UIViewControllerRepresentable {
             guard let pager else { return }
             let sheetUp = StoryCardMorph.shared.sheetFraction > 0.001
             let single = parent.viewModel.stories.count <= 1
-            pager.swipeEnabled = !single && !sheetUp
+            pager.swipeEnabled = !single && !sheetUp && !StoryPager.pinchActive
         }
 
         /// ⛔ THE TAP'S OWN WAY IN, AND IT EXISTS PURELY TO REVERSE AN ORDER.

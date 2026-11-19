@@ -524,8 +524,6 @@ struct StoryDetailView: View {
                                    height: cardHeight(width: proxy.size.width,
                                                       containerH: proxy.size.height,
                                                       footerH: footerH))
-                            // Pinch to zoom (see `pinchScale`): only ever bigger, never smaller.
-                            .scaleEffect(max(1, pinchScale))
                             // THE STORY STEPS BACK WHILE YOU TYPE. His report, with a reference
                             // screenshot beside ours: opening the reply keyboard left our picture at
                             // full brightness, so the thing you are reading and the thing you are
@@ -645,6 +643,13 @@ struct StoryDetailView: View {
                             // what cuts the blur backdrop's spill.
                             .clipShape(RoundedRectangle(cornerRadius: flightMaskOn ? 0 : cardRadius,
                                                         style: .continuous))
+                            // Pinch to zoom (see `pinchScale`): only ever bigger, never smaller.
+                            // ⛔ AFTER THE CARD'S CLIP, NOT BEFORE IT (owner 2026-11-19: "make the zoom
+                            // full screen like the reference app"). Scaled inside the clip, the picture
+                            // grew within the card and was cut at its edges; scaled here, the card itself
+                            // grows over the whole screen, above the bar under it.
+                            .scaleEffect(max(1, pinchScale))
+                            .zIndex(pinchScale > 1 ? 10 : 0)
                             .overlay(
                                 tapStory()
                                     .offset(
@@ -1913,6 +1918,7 @@ private extension StoryDetailView {
             // The pinch holds the story like a hold does (chrome away, clock and clip paused), and
             // the release lets it go unless a finger is still holding it.
             .onChange(of: pinchScale != 1) { pinching in
+                StoryPager.pinchActive = pinching   // no page turn while zoomed
                 if pinching {
                     if !isPaused { isPaused = true; syncVideoMode() }
                     if !isHolding { isHolding = true }

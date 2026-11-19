@@ -124,6 +124,8 @@ final class StoryCubePagerVC: UIViewController {
         // The turn is ours, but the page must still see the touch: cancelling touches in the view
         // would swallow the press-to-pause the story relies on.
         p.cancelsTouchesInView = false
+        // One finger turns the page; two are a pinch-zoom (owner 2026-11-19), never a turn.
+        p.maximumNumberOfTouches = 1
         return p
     }()
 
