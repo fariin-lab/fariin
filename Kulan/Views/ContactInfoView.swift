@@ -1148,7 +1148,12 @@ struct ContactInfoView: View {
         // the page's own `\.colorScheme` is still dark, which is the rule that matters.
         .toolbarColorScheme(barColorScheme, for: .navigationBar)
         // Insights › Profile views: one view for them, at most once a day per person.
-        .onAppear { ProfileViews.record(otherUid) }
+        // Fariin Plus profile visitors: tells the server, which keeps it only for an account that may
+        // see Plus. Silent, nothing on screen; a person only (a 1:1 pair id), never my own page or a preview.
+        .onAppear {
+            ProfileViews.record(otherUid)
+            if !isSelf && !isPreview && cid.contains("_") { PlusVisitors.record(otherUid) }
+        }
         .task {
             // ⛔ NO CONVERSATION, NO SHARED MEDIA. In preview there is no chat between me and myself,
             // and every one of these reads builds a Firestore path out of `cid` — which throws an
