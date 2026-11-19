@@ -1967,6 +1967,7 @@ struct ContactInfoView: View {
                 Text(shownName).font(.title.weight(.bold))
                     .holdToCopy(shownName)   // owner 2026-11-11: hold to copy, a glass "Copy" pill
                 VerifiedMark(uid: otherUid, size: 20, explains: true)
+                PlusBadge(uid: otherUid, size: 20, opensPage: true)   // Fariin Plus, after the tick
             }
             // Always reserve the @handle line (a space when it hasn't loaded yet) so the
             // async profile fetch fills it in WITHOUT pushing the action tiles down — that
@@ -2083,6 +2084,7 @@ struct ContactInfoView: View {
                     .lineLimit(2).multilineTextAlignment(.center)
                     .holdToCopy(shownName)
                 VerifiedMark(uid: otherUid, size: 20, explains: true)
+                PlusBadge(uid: otherUid, size: 20, opensPage: true)   // Fariin Plus, after the tick
             }
             Text(handle.isEmpty ? " " : "@\(handle)")
                 .font(.body).foregroundStyle(text.opacity(0.82))   // owner 2026-10-10: one size
