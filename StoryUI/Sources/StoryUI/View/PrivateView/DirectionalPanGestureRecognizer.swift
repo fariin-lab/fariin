@@ -24,6 +24,9 @@ final class DirectionalPanGestureRecognizer: UIPanGestureRecognizer {
 
     let direction: PanDirection
     private var startPoint: CGPoint?
+    /// A second finger landed (or a pinch is under way) before this pan won: it stands aside until
+    /// every finger has lifted. See `touchesBegan`.
+    private var standingAside = false
 
     init(direction: PanDirection, target: AnyObject, action: Selector) {
         self.direction = direction
@@ -38,9 +41,17 @@ final class DirectionalPanGestureRecognizer: UIPanGestureRecognizer {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
         // A second finger before this pan has won means a pinch: step aside for it.
+        //
+        // ⚠️ ASIDE, NOT FAILED. The system zoom-transition dismiss pan up the presentation chain
+        // waits for our down pan to FAIL (`subordinateSystemPans`, the build-220 wrong-story flash
+        // and stuck close). Failing here on the second finger let that system pan loose in the
+        // middle of a pinch, so a pinch drifting downward could start Apple's close. So the pan
+        // stays `.possible` and simply stops looking at movement (`touchesMoved`); it fails on its
+        // own when the last finger lifts, which is when the system pan may have the touch again.
+        // `maximumNumberOfTouches = 1` already keeps it from beginning on two fingers.
         let down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? 0
         if state == .possible, down > 1 || StoryPager.pinchActive {
-            state = .failed
+            standingAside = true
             return
         }
         // FROM THE FIRST FINGER ONLY. This used to be overwritten by every later touch, so a second
@@ -51,6 +62,7 @@ final class DirectionalPanGestureRecognizer: UIPanGestureRecognizer {
     override func reset() {
         super.reset()
         startPoint = nil
+        standingAside = false
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -59,7 +71,9 @@ final class DirectionalPanGestureRecognizer: UIPanGestureRecognizer {
         // delta made the decision depend on micro-jitter: a slow drag sneaked in off a noisy
         // sample while one big clean first sample from a fast flick failed the pan instantly
         // ("fast swipe-down never closes"). Cumulative + threshold is stable at every speed.
-        if state == .possible, StoryPager.pinchActive { state = .failed; return }   // see init
+        // Standing aside for a pinch (see `touchesBegan`): no direction gate and no `super`, so the
+        // pan cannot begin, but it is not failed either until every finger is up.
+        if state == .possible, standingAside || StoryPager.pinchActive { standingAside = true; return }
         if state == .possible, let touch = touches.first {
             let loc = touch.location(in: view)
             let start = startPoint ?? loc

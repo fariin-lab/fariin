@@ -83,7 +83,7 @@ final class StoryPinchZoom: NSObject, UIGestureRecognizerDelegate {
             offset = .zero
             touchCount = g.numberOfTouches
             StoryPager.pinchActive = true   // no page turn while zoomed (see `StoryPager`)
-            NotificationCenter.default.post(name: Self.note, object: true)
+            Self.post(true)
             apply(scale: max(1, g.scale))
         case .changed:
             guard let v = zoomed else { return }
@@ -120,11 +120,25 @@ final class StoryPinchZoom: NSObject, UIGestureRecognizerDelegate {
         CATransaction.commit()
     }
 
+    /// Tells the page, ON THE NEXT RUN-LOOP TURN rather than inside the recogniser's callback. The
+    /// page flips three @State values and re-renders the whole hosted story on this post, and
+    /// `StoryDetailView`'s note on `hostPause` records iOS cancelling a pan that re-rendered the
+    /// story from inside its own `.began`. Whether a pinch on the pager's view is hit the same way
+    /// is unconfirmed; deferring costs one frame of chrome and keeps the gesture out of it. Both
+    /// edges go through the main queue, so they arrive in order (a fast pinch cannot leave the page
+    /// thinking it is still zoomed). `pinchActive` stays synchronous: the pans and the tap zones
+    /// read it on the very next touch.
+    private static func post(_ active: Bool) {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: StoryPinchZoom.note, object: active)
+        }
+    }
+
     /// No zoom stays after the fingers lift, in the reference app or here: spring back to 1.
     private func finish() {
         StoryPager.pinchActive = false
         Self.lastEnded = CACurrentMediaTime()
-        NotificationCenter.default.post(name: Self.note, object: false)
+        Self.post(false)
         initialLocation = nil
         guard let v = zoomed else { return }
         zoomed = nil
@@ -171,8 +185,14 @@ final class StoryPinchZoom: NSObject, UIGestureRecognizerDelegate {
     /// Beside the page's own SwiftUI gestures (hold-to-pause and the tap zones), never instead of
     /// them: if they could block the pinch, a pinch would depend on where the fingers landed again.
     /// The down and up pans refuse a second finger themselves (`DirectionalPanGestureRecognizer`).
+    ///
+    /// ⚠️ ONLY THE STORY'S OWN RECOGNISERS — the ones on the view this pinch sits on and below it.
+    /// Anything further up (the system zoom-transition dismiss on the presentation chain, a host's
+    /// own gestures) gets UIKit's default exclusivity, which is all the reference app's pinch ever
+    /// has: once the pinch begins they cannot take the touch, and one that already began keeps it.
     func gestureRecognizer(_ g: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        true
+        guard let host = g.view, let otherView = other.view else { return false }
+        return otherView.isDescendant(of: host)
     }
 }

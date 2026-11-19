@@ -702,7 +702,9 @@ struct StoryDetailView: View {
                                     // engaged (host posts storyChromeHidden). ONLY these overlays
                                     // animate — the story image itself must never fade, flash, or
                                     // re-render (user spec).
-                                    .opacity((isHolding || chromeHidden) ? 0 : 1)
+                                    // While pinching the header decides part by part instead (see
+                                    // `getUserInfoAndProgressBar`): a video keeps its bars there.
+                                    .opacity(((isHolding && !pinching) || chromeHidden) ? 0 : 1)
                                     .animation(.linear(duration: 0.2), value: isHolding)
                                     .animation(.linear(duration: 0.18), value: chromeHidden),
                                 alignment: .top
@@ -1340,6 +1342,10 @@ private extension StoryDetailView {
         let canPassOn = getStoryOrNil(with: index)?.canPassOn ?? false
         let name = model.user.name
         let image = model.user.image
+        // While pinching, the reference app hides its controls but keeps the progress strip on a
+        // video (`hideUI && !isVideo`), and the strip zooms with the rest. Same here: the name row
+        // goes, the bars stay for a clip and go for a photo.
+        let isVideo = getStoryOrNil(with: index)?.config.mediaType == .video
         VStack {
             HStack(spacing: Constant.progressBarSpacing) {
                 // The bars observe the clock themselves; the page depends on `clockVersion` only.
@@ -1358,6 +1364,7 @@ private extension StoryDetailView {
             // INSIDE the story. The reference app's sit about 7 below its card's top edge.
             .padding(.top, 8)
             .padding(.bottom, 8)
+            .opacity((pinching && !isVideo) ? 0 : 1)
             UserView(
                 image: image,
                 name: name,
@@ -1375,6 +1382,7 @@ private extension StoryDetailView {
                 videoStoryId: getStoryOrNil(with: index).flatMap { $0.config.mediaType == .video ? $0.id : nil },
                 isPresented: $isPresented
             )
+            .opacity(pinching ? 0 : 1)
         }
     }
     
@@ -1938,8 +1946,17 @@ private extension StoryDetailView {
                 if active {
                     // Only the page being looked at; the neighbours hear the same post.
                     guard viewModel.currentStoryUser == model.id, !pinching else { return }
-                    pinching = true
-                    if !isHolding { isHolding = true }
+                    // ALL AT ONCE, NO FADE IN. The reference app applies `hideUI` on the same frame
+                    // for every control (`.immediate`). Caption, scrims and bars already went
+                    // instantly; the header rode `isHolding`'s 0.2s fade, so it sat zoomed with the
+                    // picture for a moment at the start of every pinch. `disablesAnimations`
+                    // switches the `.animation(_:value:)` modifiers off for this one change.
+                    var instant = Transaction()
+                    instant.disablesAnimations = true
+                    withTransaction(instant) {
+                        pinching = true
+                        if !isHolding { isHolding = true }
+                    }
                     if !isPaused { isPaused = true; syncVideoMode() }
                 } else {
                     guard pinching else { return }
