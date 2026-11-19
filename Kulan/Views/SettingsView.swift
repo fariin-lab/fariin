@@ -94,7 +94,12 @@ struct SettingsView: View {
 
     /// Where Fariin News leads: its chat (followed, or a member per the warmed preview) or its
     /// public page. Only looks things up on this phone; nothing is opened here.
-    enum FariinNewsDoor { case chat(ChatTarget), page(PublicGroupTarget) }
+    enum FariinNewsDoor: Hashable, Identifiable {
+        case chat(ChatTarget), page(PublicGroupTarget)
+        var id: String {
+            switch self { case .chat(let t): return "c|" + t.id; case .page(let p): return "p|" + p.id }
+        }
+    }
     @MainActor static func fariinNewsDoor() -> FariinNewsDoor {
         let key = "settings.fariinNews.cid"
         let lists = ConversationsRepository.shared.conversations + ChannelFollows.shared.conversations
@@ -116,14 +121,12 @@ struct SettingsView: View {
     /// which switches tabs and shows the chat list before the push. In the Settings tab on a phone
     /// the channel is pushed on Settings' own stack instead, Back returns to Settings, as the
     /// reference app does. The sheet and the two-column layout keep the router door.
-    @State private var newsChat: ChatTarget?
-    @State private var newsPage: PublicGroupTarget?
+    /// One destination for both, so Follow on the public page swaps it for the chat in place
+    /// (Back still returns to Settings) instead of the router sending the chat to the Chats tab.
+    @State private var newsDoor: FariinNewsDoor?
     @MainActor private func tapFariinNews() {
         guard asTab, !wide, Flags.groupsEnabled else { Self.openFariinNews(); return }
-        switch Self.fariinNewsDoor() {
-        case .chat(let t): newsChat = t
-        case .page(let p): newsPage = p
-        }
+        newsDoor = Self.fariinNewsDoor()
     }
 
     var onSignOut: () -> Void
@@ -222,13 +225,18 @@ struct SettingsView: View {
                         settingsPageView(p).toolbar(.hidden, for: .tabBar)
                             .onAppear { narrowPage = p }
                     }
-                    .navigationDestination(item: $newsChat) { t in
-                        ThreadView(cid: t.id, title: t.name, photoUrl: t.photo)
-                            .toolbar(.hidden, for: .tabBar)
-                    }
-                    .navigationDestination(item: $newsPage) { t in
-                        PublicGroupSheet(target: t, pushed: true)
-                            .toolbar(.hidden, for: .tabBar)
+                    .navigationDestination(item: $newsDoor) { d in
+                        Group {
+                            switch d {
+                            case .chat(let t):
+                                ThreadView(cid: t.id, title: t.name, photoUrl: t.photo).id(t.id)
+                            case .page(let t):
+                                PublicGroupSheet(target: t, pushed: true, openInStack: { chat in
+                                    newsDoor = .chat(chat)
+                                }).id(t.id)
+                            }
+                        }
+                        .toolbar(.hidden, for: .tabBar)
                     }
             }
         }
