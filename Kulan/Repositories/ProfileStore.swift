@@ -158,6 +158,10 @@ final class ProfileStore {
                 // And the saved-account card on the log-in page, so it shows the badge after sign-out.
                 Task { @MainActor in LastAccount.remember() }
             }
+            // Fariin Plus animatedAvatar: my own video, set or turned off by the server, shows at once.
+            if let snap, snap.exists, Auth.auth().currentUser?.uid == uid {
+                AvatarVideoIndex.record(uid: uid, raw: snap.data()?["avatarVideo"])
+            }
             // Same account still signed in: a late snapshot must not write one account's choices
             // into the next account's prefs.
             guard let snap, snap.exists, Auth.auth().currentUser?.uid == uid,
@@ -378,6 +382,8 @@ final class ProfileStore {
         // layout pass and cannot await anything. Every profile the app already reads warms it, so no
         // screen ever fetches to find out whether to draw one. See VerificationIndex.
         VerificationIndex.record(uid: p.id, verification: p.verification, fresh: fresh)
+        // Fariin Plus animatedAvatar: which big views may play a video for this person.
+        AvatarVideoIndex.record(uid: p.id, video: p.avatarVideo)
         return p
     }
 

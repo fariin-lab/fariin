@@ -672,6 +672,15 @@ struct SettingsView: View {
                        // a url whose file is gone, or has not loaded, is a non-empty string and a
                        // silhouette on screen. The viewer then opened on nothing.
                        onPhotoResolved: { meHasPhoto = $0 })
+                // Fariin Plus animatedAvatar: my own video, where I see my own big picture.
+                .overlay {
+                    if let me = profile.me, let video = AvatarVideoIndex.shared.playable(me.id) {
+                        AvatarVideoLayer(uid: me.id, video: video)
+                            .frame(width: 120, height: 120)
+                            .clipShape(Circle())
+                            .allowsHitTesting(false)
+                    }
+                }
                 // The morph's source rect, and the hidden-while-open swap, same as ContactInfoView's
                 // hero: the viewer flies out of this circle and back into it.
                 .background(GeometryReader { g in
@@ -2143,6 +2152,16 @@ struct EditProfileView: View {
     @State private var photoAction: ProfilePhotoAction?
     @State private var showPhotoPicker = false       // programmatic PhotosPicker present
     @State private var showCamera = false            // Apple's camera, for Take photo
+    // ── Fariin Plus animatedAvatar (owner 2026-11-19) ──
+    /// The finished clip (square, at most 10 s, no sound) held for Save like a picked photo. Its first
+    /// frame is `pendingPhoto`/`pendingPoster`, so the still goes the ordinary photo way.
+    @State private var pendingVideo: URL?
+    @State private var showVideoPicker = false
+    @State private var videoItem: PhotosPickerItem?
+    /// A picked video longer than 10 seconds, waiting for Apple's trimmer.
+    @State private var trimCandidate: TrimItem?
+    @State private var makingVideo = false
+    @State private var showPlusPage = false
     /// Is there a picture to remove: one you just picked, or a saved one you have not already asked
     /// to drop. Without the second half the X kept offering to remove a photo that was already gone.
     private var hasPictureToRemove: Bool {
@@ -2276,6 +2295,17 @@ struct EditProfileView: View {
                                     Image(uiImage: pendingPhoto).resizable().scaledToFill()
                                         .frame(width: 120, height: 120).clipShape(Circle())
                                 }
+                                // Fariin Plus animatedAvatar: the picked clip moving over its own
+                                // first frame, so you see what you are about to save.
+                                if let pendingVideo {
+                                    AvatarVideoLayer(file: pendingVideo)
+                                        .frame(width: 120, height: 120).clipShape(Circle())
+                                        .allowsHitTesting(false)
+                                }
+                                if makingVideo {
+                                    Circle().fill(.black.opacity(0.35)).frame(width: 120, height: 120)
+                                    ProgressView().tint(.white)
+                                }
                             }
                             .contentShape(Circle())
                         }
@@ -2302,6 +2332,12 @@ struct EditProfileView: View {
                         // cropped. Nothing uploads here any more, so there is nothing to guard: you
                         // can pick a different photo as many times as you like before pressing Save.
                         .disabled(saving)
+                        // Fariin Plus animatedAvatar. On this row, not on the section that already
+                        // carries the photo picker, so the two pickers never share one view.
+                        .photosPicker(isPresented: $showVideoPicker, selection: $videoItem, matching: .videos)
+                        .sheet(isPresented: $showPlusPage) {
+                            NavigationStack { PlusView(asSheet: true) }
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
@@ -2332,12 +2368,19 @@ struct EditProfileView: View {
                             pendingPhoto = img
                             pendingPoster = img
                             pendingRemove = false
+                            pendingVideo = nil
+                        // Fariin Plus animatedAvatar: on = the video picker, locked = the Plus page.
+                        // The server checks again when the clip is sent.
+                        case .video:
+                            if PlusStore.shared.state("animatedAvatar") == .on { showVideoPicker = true }
+                            else if PlusStore.shared.state("animatedAvatar") == .locked { showPlusPage = true }
                         }
                     }) {
                         ProfilePhotoSheet(name: editingName,
                                           photoUrl: pendingRemove ? nil : profile.me?.photoUrl,
                                           pendingImage: pendingPhoto,
                                           canRemove: hasPictureToRemove,
+                                          videoState: PlusStore.shared.state("animatedAvatar"),
                                           action: $photoAction)
                     }
                     .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
@@ -2543,8 +2586,41 @@ struct EditProfileView: View {
                                         pendingPhoto = avatar
                                         pendingPoster = poster
                                         pendingRemove = false
+                                        pendingVideo = nil
                                     },
                                     onCancel: { cropCandidate = nil })
+                    .ignoresSafeArea()
+            }
+            // Fariin Plus animatedAvatar: a picked video. Ten seconds or less is made into the clip
+            // straight away; anything longer goes to Apple's trimmer first.
+            .onChange(of: videoItem) { _, item in
+                guard let item else { return }
+                makingVideo = true
+                Task {
+                    let movie = try? await item.loadTransferable(type: PickedMovie.self)
+                    await MainActor.run { videoItem = nil }
+                    guard let movie else { await MainActor.run { makingVideo = false }; return }
+                    let seconds = await AvatarVideoMaker.duration(of: movie.url)
+                    if seconds > AvatarVideo.maxSeconds + 0.2,
+                       UIVideoEditorController.canEditVideo(atPath: movie.url.path) {
+                        await MainActor.run { makingVideo = false; trimCandidate = TrimItem(url: movie.url) }
+                    } else {
+                        await makeVideoClip(from: movie.url)
+                    }
+                }
+            }
+            .fullScreenCover(item: $trimCandidate) { t in
+                AvatarVideoTrimmer(url: t.url,
+                                   onDone: { trimmed in
+                                       trimCandidate = nil
+                                       makingVideo = true
+                                       try? FileManager.default.removeItem(at: t.url)
+                                       Task { await makeVideoClip(from: trimmed) }
+                                   },
+                                   onCancel: {
+                                       trimCandidate = nil
+                                       try? FileManager.default.removeItem(at: t.url)
+                                   })
                     .ignoresSafeArea()
             }
             .alert("Remove profile photo?", isPresented: $confirmRemovePhoto) {
@@ -2554,6 +2630,7 @@ struct EditProfileView: View {
                     pendingRemove = true
                     pendingPhoto = nil
                     pendingPoster = nil
+                    pendingVideo = nil
                 }
             } message: {
                 Text("Your initials will show instead. Nothing changes until you press Save.")
@@ -2588,15 +2665,48 @@ struct EditProfileView: View {
     }
 
     private func applyPendingPhoto() {
+        // Fariin Plus animatedAvatar: a video I have now belongs to the photo it was made with. A
+        // new photo or no photo takes it down (no Plus needed for that); a new clip replaces it.
+        let hadVideo = AvatarVideoIndex.shared.mine() != nil || profile.me?.avatarVideo != nil
         if pendingRemove {
             profile.removePhotoLocallyThenSync()
             pendingRemove = false
+            if hadVideo { AvatarVideoService.removeInBackground() }
             return
         }
         guard let img = pendingPhoto else { return }
         profile.setPhotoLocallyThenUpload(circle: img, poster: pendingPoster)
         pendingPhoto = nil
         pendingPoster = nil
+        if let clip = pendingVideo {
+            pendingVideo = nil
+            AvatarVideoService.publishInBackground(clip)
+        } else if hadVideo {
+            AvatarVideoService.removeInBackground()
+        }
+    }
+
+    /// Fariin Plus animatedAvatar: the picked (or trimmed) video made into the clip, held for Save.
+    /// Its first frame is the still, used for the circle and the header alike (already square).
+    private func makeVideoClip(from url: URL) async {
+        do {
+            let clip = try await AvatarVideoMaker.make(from: url)
+            await MainActor.run {
+                pendingPhoto = clip.still
+                pendingPoster = clip.still
+                pendingRemove = false
+                if let old = pendingVideo { try? FileManager.default.removeItem(at: old) }
+                pendingVideo = clip.file
+                makingVideo = false
+            }
+        } catch {
+            debugLog("avatar video make failed:", error)
+            await MainActor.run {
+                makingVideo = false
+                self.error = "This video can\u{2019}t be used. Try another one."
+            }
+        }
+        try? FileManager.default.removeItem(at: url)
     }
 
     private func save() async {
