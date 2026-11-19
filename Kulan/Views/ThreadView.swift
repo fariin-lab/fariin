@@ -5091,7 +5091,8 @@ struct ThreadView: View {
         // the channel's owner and admins, just above Delete (groups:postStats checks it again).
         if let conv = conversation, conv.isChannel, conv.isOwner(me) || conv.admins.contains(me),
            delivered, !m.isSystem, m.pinNotice == nil {
-            out.append(CMAction(title: "View Statistics", icon: "ic_statistics")   // his drawing, as on the channel page { statsTarget = MessageRef(id: m.id) })
+            // His drawing, as on the channel page's Statistics row.
+            out.append(CMAction(title: "View Statistics", icon: "ic_statistics") { statsTarget = MessageRef(id: m.id) })
         }
         out.append(contentsOf: deleteOrTimerRow(m))
         return out
