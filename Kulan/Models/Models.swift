@@ -2401,8 +2401,46 @@ final class Drafts {
     @ObservationIgnored private var lifecycleObservers: [NSObjectProtocol] = []
     private static let flushDelay: TimeInterval = 0.6
 
-    /// Kept for any reader of the whole map; observing it observes the flushes.
-    var map: [String: String] { _ = version; return live }
+    /// Kept for any reader of the whole map; observing it observes the flushes. Drafts only: a
+    /// draft's bold and links ride the same sealed store under keys of their own (see `setFormat`).
+    var map: [String: String] { _ = version; return live.filter { !$0.key.hasPrefix(Self.fmtPrefix) } }
+
+    // ── A draft's bold and links (2026-11-19 review: leaving a chat dropped them) ──────────────────
+    // Sealed with the draft words themselves, tied to the exact text they were made for.
+    private static let fmtPrefix = "\u{1}fmt:"
+
+    func setFormat(_ cid: String, text: String, bold: [NSRange], links: [TextLink]) {
+        let k = Self.fmtPrefix + cid
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var value: String?
+        if !t.isEmpty, !(bold.isEmpty && links.isEmpty) {
+            let obj: [String: Any] = ["t": t, "b": bold.map { [$0.location, $0.length] },
+                                      "l": links.map { [$0.location, $0.length, $0.url] as [Any] }]
+            value = (try? JSONSerialization.data(withJSONObject: obj)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        guard live[k] != value else { return }
+        if let value { live[k] = value } else { live.removeValue(forKey: k) }
+        dirty = true
+        scheduleFlush()
+    }
+
+    /// The draft's bold and links when they belong to `text`.
+    func format(_ cid: String, for text: String) -> (bold: [NSRange], links: [TextLink])? {
+        guard let raw = live[Self.fmtPrefix + cid], let d = raw.data(using: .utf8),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              (o["t"] as? String) == text.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        let n = (text as NSString).length
+        let bold = (o["b"] as? [[Int]] ?? []).compactMap { a -> NSRange? in
+            guard a.count == 2, a[0] >= 0, a[1] > 0, a[0] + a[1] <= n else { return nil }
+            return NSRange(location: a[0], length: a[1])
+        }
+        let links = (o["l"] as? [[Any]] ?? []).compactMap { a -> TextLink? in
+            guard a.count == 3, let loc = a[0] as? Int, let len = a[1] as? Int, let url = a[2] as? String,
+                  loc >= 0, len > 0, loc + len <= n, TextLink.cleanURL(url) != nil else { return nil }
+            return TextLink(location: loc, length: len, url: url)
+        }
+        return bold.isEmpty && links.isEmpty ? nil : (bold, links)
+    }
 
     private init() {
         live = Self.load()
@@ -2428,7 +2466,7 @@ final class Drafts {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard live[cid] ?? "" != t else { return }   // no-op → no observation churn per keystroke
         let wasEmpty = (live[cid] ?? "").isEmpty
-        if t.isEmpty { live.removeValue(forKey: cid) } else { live[cid] = t }
+        if t.isEmpty { live.removeValue(forKey: cid); live.removeValue(forKey: Self.fmtPrefix + cid) } else { live[cid] = t }
         dirty = true
         // A draft appearing or disappearing decides whether a chat row says "Draft" at all, so that
         // edge is flushed at once; edits inside an existing draft wait for the pause.

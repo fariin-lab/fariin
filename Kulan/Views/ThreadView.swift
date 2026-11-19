@@ -546,6 +546,13 @@ struct ThreadView: View {
     }
     @State private var typingBox = TypingBox()
 
+    /// The chat's draft back in the field, with its bold and links (2026-11-19 review).
+    private func restoreDraft() {
+        let t = Drafts.shared.text(cid)
+        if let f = Drafts.shared.format(cid, for: t) { ComposerFormat.setPrefill(t, bold: f.bold, links: f.links) }
+        setInputSilently(t)
+    }
+
     private func setInputSilently(_ s: String) {
         // Arm the skip ONLY when the assignment will actually fire an onChange — assigning the same
         // value fires nothing, and the stranded flag then swallowed the FIRST real keystroke's
@@ -2838,7 +2845,7 @@ struct ThreadView: View {
             // Restore an unsent draft (local-only). Never clobber text already being typed.
             // SILENTLY (audit M6): the programmatic set used to fire the typing broadcast — opening a
             // chat with a parked draft showed "typing…" to the other person with zero keystrokes.
-            if input.isEmpty { setInputSilently(Drafts.shared.text(cid)) }
+            if input.isEmpty { restoreDraft() }
             // Unread count from the cached conversation. It places the unread-divider marker AND, since
             // the 2026-07-13 landing change, the first open lands on that row (`initialScrollId`).
             unreadOnOpen = cachedConv?.unread(me) ?? 0
@@ -3069,6 +3076,7 @@ struct ThreadView: View {
         sendTick &+= 1   // as a text send: the list holds still while the bar shrinks
         lastSendAt = Date()
         let notes = text.isEmpty ? [] : Self.splitForBubbles(text)
+        let noteBold = ComposerFormat.bold(for: input), noteLinks = ComposerFormat.links(for: input)
         mentionMap = [:]
         input = ""
         // The composer's link card and reply card go with the Send, as a normal send clears them
@@ -3080,7 +3088,7 @@ struct ThreadView: View {
         typingSent = false
         withAnimation(.easeInOut(duration: 0.2)) { stagedForward = nil; replyingTo = nil }
         ForwardRun.start(messages: f.messages, sourceCid: f.sourceCid, targets: [cid], notes: notes,
-                         isShare: f.isShare,
+                         isShare: f.isShare, noteBold: noteBold, noteLinks: noteLinks,
                          onFailed: { showJumpToast("Couldn't forward some messages. Check your connection and try again.") })
     }
 
@@ -6567,7 +6575,7 @@ struct ThreadView: View {
         // ⛔ A STORY REACTION TAKES A REPLY NOW (owner 2026-11-15: "I can swipe but reply is not
         // working"). 2026-11-08 let the swipe through for story react-bar emoji, but this older
         // backstop still refused it, so the bubble moved and nothing was staged.
-        if editingMessage != nil { editingMessage = nil; setInputSilently(Drafts.shared.text(cid)) }
+        if editingMessage != nil { editingMessage = nil; restoreDraft() }
         withAnimation(.easeInOut(duration: 0.22)) { replyingTo = m }
         inputFocused = true   // replying = you're about to type → open the keyboard
     }
@@ -8389,7 +8397,13 @@ struct ThreadView: View {
         // NOT while inline-editing a sent message — that text is the message, not a draft.
         // owner audit 2026-10-06 chat #44: `set` is cheap now; sealing and the disk write are
         // coalesced inside Drafts and flushed on pause, on leaving and on backgrounding.
-        if editingMessage == nil { Drafts.shared.set(cid, v) }
+        if editingMessage == nil {
+            Drafts.shared.set(cid, v)
+            // Its bold and links too, once the field has noted them for these words.
+            if ComposerFormat.isNoted(v) {
+                Drafts.shared.setFormat(cid, text: v, bold: ComposerFormat.bold(for: v), links: ComposerFormat.links(for: v))
+            }
+        }
         linkDetectOnInput(old, v)
         typingOnInput(v)
     }
@@ -8776,6 +8790,9 @@ struct ThreadView: View {
     /// cannot be quoted (a private channel I am not in, a deleted post, Quotes off, no network) the
     /// words go as they are, with the channel's own card.
     private func sendPostLink(_ post: ChannelPostLink.Target, text: String) {
+        // Its bold and links go too (2026-11-19 review: this path sent the words plain).
+        let bold = ComposerFormat.bold(for: input)
+        let links = ComposerFormat.links(for: input)
         input = ""
         linkDetectTask?.cancel()
         linkDraft = nil
@@ -8798,6 +8815,8 @@ struct ThreadView: View {
         let style = BubbleStyles.snapshotForSending(cid: cid)
         bubble.bubbleStyle = style.id
         bubble.bubbleDecor = style.decor
+        bubble.boldSpans = TextFormat.spans(bold)
+        bubble.linkSpans = links.isEmpty ? nil : links
         repo.addPending(bubble)
         broadcastTyping(false)
         typingBox.typingRefresh?.invalidate(); typingBox.typingRefresh = nil
@@ -8820,7 +8839,7 @@ struct ThreadView: View {
             do {
                 try await ChatService.sendText(cid: cid, text: text, clientId: clientId, group: members,
                                                mentions: mentions, tapTs: tapTs, turn: turn, quote: qid,
-                                               style: style)
+                                               style: style, bold: bold, links: links)
             } catch {
                 repo.removePending(clientId: clientId)
                 if input.isEmpty { input = text }
@@ -8833,7 +8852,10 @@ struct ThreadView: View {
     /// card (the quote was seeded when it was made), then the message goes out carrying only the
     /// quote's id. A send that fails takes the bubble back and puts the quote and the words back in
     /// the composer, rather than leaving a Resend that would go without its quote.
-    private func sendQuote(_ q: QuoteDraft, text: String, composerCleared: Bool = false) {
+    private func sendQuote(_ q: QuoteDraft, text: String, composerCleared: Bool = false,
+                           format: (bold: [NSRange], links: [TextLink])? = nil) {
+        // The words' bold and links, read before the field clears (2026-11-19 review: dropped here).
+        let format = format ?? (ComposerFormat.bold(for: input), ComposerFormat.links(for: input))
         if q.qid.isEmpty, !q.token.isEmpty {
             // The composer clears NOW (2026-11-06 audit: a second tap while the quote was still being
             // made sent it twice, and words typed meanwhile were wiped); a refusal puts both back.
@@ -8860,7 +8882,7 @@ struct ThreadView: View {
                 var ready = q
                 ready.qid = made.qid
                 ready.card = made.card
-                sendQuote(ready, text: text, composerCleared: true)
+                sendQuote(ready, text: text, composerCleared: true, format: format)
             }
             return
         }
@@ -8883,6 +8905,8 @@ struct ThreadView: View {
         let style = BubbleStyles.snapshotForSending(cid: cid)   // taken once, the send carries the same
         bubble.bubbleStyle = style.id
         bubble.bubbleDecor = style.decor
+        bubble.boldSpans = TextFormat.spans(format.bold)
+        bubble.linkSpans = format.links.isEmpty ? nil : format.links
         repo.addPending(bubble)
         broadcastTyping(false)
         typingBox.typingRefresh?.invalidate(); typingBox.typingRefresh = nil
@@ -8891,7 +8915,7 @@ struct ThreadView: View {
             do {
                 try await ChatService.sendText(cid: cid, text: text, clientId: clientId, group: members,
                                                mentions: mentions, tapTs: tapTs, turn: turn, quote: q.qid,
-                                               style: style)
+                                               style: style, bold: format.bold, links: format.links)
             } catch {
                 await MainActor.run {
                     repo.removePending(clientId: clientId)
@@ -11666,7 +11690,7 @@ struct ThreadView: View {
     /// under it). Only the banner's X is a request to put the keys away; nothing else is.
     private func cancelEdit(keepKeyboard: Bool = false) {
         withAnimation(.easeInOut(duration: 0.2)) { editingMessage = nil }
-        setInputSilently(Drafts.shared.text(cid))   // bring back whatever was drafted before the edit began (no phantom typing)
+        restoreDraft()   // bring back whatever was drafted before the edit began (no phantom typing)
         if !keepKeyboard { inputFocused = false }
     }
 
@@ -11729,7 +11753,7 @@ struct ThreadView: View {
             }
         }
         withAnimation(.easeInOut(duration: 0.2)) { editingMessage = nil }
-        setInputSilently(Drafts.shared.text(cid))   // the pre-edit draft (if any) was never sent — restore it (no phantom typing)
+        restoreDraft()   // the pre-edit draft (if any) was never sent — restore it (no phantom typing)
         // ⛔ SAVE LEAVES THE KEYBOARD AS SEND DOES (owner 2026-11-15: "the keyboard closes by
         // itself" while editing a message or a photo/video caption). This line used to be
         // `inputFocused = false`, so every Save put the keys away. `send()` never touches the focus:

@@ -2145,6 +2145,11 @@ extension ChatComposerView: UITextViewDelegate {
               (storage.string as NSString).substring(with: range) == words else {
             backToField(range); return
         }
+        // Undo puts the words back as they were, links and colour included (2026-11-19 review: a
+        // link added or removed could not be undone, and a later undo could bring back stale spans).
+        let before = storage.attributedSubstring(from: range)
+        textView.undoManager?.registerUndo(withTarget: self) { me in me.restoreLinkAttributes(before, at: range) }
+        textView.undoManager?.setActionName(url == nil ? "Remove Link" : "Link")
         storage.beginEditing()
         storage.removeAttribute(.composerLink, range: range)
         storage.removeAttribute(.foregroundColor, range: range)
@@ -2157,6 +2162,24 @@ extension ChatComposerView: UITextViewDelegate {
         resetTypingAttributes()
         textViewDidChange(textView)   // the stored spans
         backToField(range)
+    }
+
+    /// Undo (and redo) of a Link or Remove Link: the attributes come back only if the words are
+    /// still the same ones, so an undo never paints another word.
+    private func restoreLinkAttributes(_ old: NSAttributedString, at range: NSRange) {
+        let storage = textView.textStorage
+        guard NSMaxRange(range) <= storage.length,
+              (storage.string as NSString).substring(with: range) == old.string else { return }
+        let now = storage.attributedSubstring(from: range)
+        textView.undoManager?.registerUndo(withTarget: self) { me in me.restoreLinkAttributes(now, at: range) }
+        storage.beginEditing()
+        storage.removeAttribute(.composerLink, range: range)
+        old.enumerateAttributes(in: NSRange(location: 0, length: old.length)) { attrs, r, _ in
+            storage.setAttributes(attrs, range: NSRange(location: range.location + r.location, length: r.length))
+        }
+        storage.endEditing()
+        resetTypingAttributes()
+        textViewDidChange(textView)
     }
 
     private func backToField(_ range: NSRange, keepSelection: Bool = false) {

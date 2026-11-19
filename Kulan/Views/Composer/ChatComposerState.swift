@@ -110,6 +110,9 @@ struct ChatComposerState: Equatable {
         self.links = links
     }
 
+    /// Whether the noted spans belong to `raw` (the field has caught up with it).
+    static func isNoted(_ raw: String) -> Bool { raw == text }
+
     /// Links for `raw` (the untrimmed field text), moved onto its trimmed form; a link the trim
     /// cut into keeps the part that is left (2026-11-19 review: it was dropped, while bold on the
     /// same words was kept).

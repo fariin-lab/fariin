@@ -582,7 +582,8 @@ extension Notification.Name {
 /// returns, so a caller that navigates afterwards lands on a chat that already shows them.
 @MainActor enum ForwardRun {
     static func start(messages: [Message], sourceCid: String, targets: Set<String>, notes: [String],
-                      isShare: Bool, onFailed: @escaping () -> Void) {
+                      isShare: Bool, noteBold: [NSRange] = [], noteLinks: [TextLink] = [],
+                      onFailed: @escaping () -> Void) {
         let me = AuthService.shared.uid ?? ""
         // Oldest first so forwarded messages land in the same order they were sent.
         let ordered = messages.sorted { $0.createdAt < $1.createdAt }
@@ -747,8 +748,11 @@ extension Notification.Name {
                     }
                 }
                 // Added text: its OWN message(s), right after the forwards, never glued to a caption.
+                // A one-bubble note keeps its bold and links (2026-11-19 review: they were dropped).
+                let keepFormat = notes.count == 1
                 for note in notes where !note.isEmpty {
-                    do { try await ChatService.sendText(cid: cid, text: note) }
+                    do { try await ChatService.sendText(cid: cid, text: note,
+                                                        bold: keepFormat ? noteBold : [], links: keepFormat ? noteLinks : []) }
                     catch { anyFailed = true }
                 }
             }
