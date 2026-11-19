@@ -54,8 +54,8 @@ struct PlusView: View {
               detail: "Set one wallpaper for a chat, and the other person sees it too."),
         .init(id: "sendEffects", icon: "sparkles", system: true, title: "Message send effects",
               detail: "Send a message with a short animation, like hearts or confetti."),
-        .init(id: "chatKey", icon: "ic_chat_key", title: "Your own chat key",
-              detail: "Create your own custom chat key."),
+        .init(id: "chatKey", icon: "ic_chat_key", title: "Choose your own chat key",
+              detail: "Plus members choose their own custom chat key."),
         .init(id: "gifts", icon: "gift", system: true, title: "Gift Fariin Plus",
               detail: "Give Fariin Plus to a friend from their profile."),
     ]
