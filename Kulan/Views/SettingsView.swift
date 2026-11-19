@@ -246,7 +246,7 @@ struct SettingsView: View {
     private func rowExists(_ page: SettingsWidePage) -> Bool {
         switch page {
         case .myProfile: return AppFeatures.myProfileCard
-        case .subscriptions: return DemoStoryMedia.isAvailable && profile.me?.handle.lowercased() == "v"
+        case .subscriptions: return false   // replaced by Fariin Plus (owner 2026-11-19)
         case .chatBackup: return ChatBackup.enabled
         case .plus: return PlusStore.shared.visible
         case .announcements: return admin.isAdmin && Flags.inAppAnnouncementAdmin
@@ -394,14 +394,13 @@ struct SettingsView: View {
                 } }   // hidden 2026-10-11 — see `AppFeatures.myProfileCard`
 
                 Section {
-                    // Subscriptions, first in this card, for @v alone while it is being built (owner
-                    // 2026-10-27). The page is a preview: nothing on it is sold or switched on yet.
-                    // Release audit L2: never in an App Store build either (`DemoStoryMedia.isAvailable`
-                    // is debug or TestFlight), so a paid-features page with no purchase cannot reach
-                    // the public even if the handle check ever lets someone through.
-                    if DemoStoryMedia.isAvailable, profile.me?.handle.lowercased() == "v" {
-                        pageLink(.subscriptions) {
-                            SettingsRowLabel("Subscriptions", system: "star.circle")
+                    // FARIIN PLUS, first in this card (owner 2026-11-19: one row, in the old
+                    // Subscriptions place; the 10-27 Subscriptions preview row is gone). Only for an
+                    // account the server lets see it (`PlusStore.visible`); for everyone else this row
+                    // does not exist.
+                    if PlusStore.shared.visible {
+                        pageLink(.plus) {
+                            SettingsPlusRowLabel()
                         }
                     }
                     // Account is data + session actions only — no profile fields here, they all
@@ -488,13 +487,6 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    // FARIIN PLUS (contract v1, 2026-11-19): only for an account the server lets see
-                    // it (`PlusStore.visible`); for everyone else this row does not exist.
-                    if PlusStore.shared.visible {
-                        pageLink(.plus) {
-                            SettingsPlusRowLabel()
-                        }
-                    }
                     // My QR Code lives in the top-left toolbar button — no duplicate row here.
                     // The system share sheet (see `InviteShare.present`): ShareLink's preview broke
                     // sharing into Messages and other messengers.
