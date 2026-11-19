@@ -173,6 +173,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         // The server's payload: {callId, kind: "callcancel", cancel: true, ...} (F6).
         if d["kind"] as? String == "callcancel" || Self.isCancelPush(d) {
             Self.noteCancelled(callId)
+            CallKitManager.shared.noteCancelPush(callId: callId)   // 2026-11-19: no hold for this one
             // Recents off, ended as answered elsewhere (audit 05 F1): the plain discard added a
             // "Call" row to the Phone app's Recents for every ring the caller gave up on.
             // Owner, 2026-11-08 ("the call ends, but another incoming call keeps appearing"): the
@@ -247,7 +248,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         cancelledCalls[callId] = now
     }
 
-    private static func wasCancelled(_ callId: String) -> Bool {
+    static func wasCancelled(_ callId: String) -> Bool {   // CallService reads it too (2026-11-19)
         guard let at = cancelledCalls[callId] else { return false }
         return Date().timeIntervalSince(at) < 300
     }

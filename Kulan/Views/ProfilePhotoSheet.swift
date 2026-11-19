@@ -36,6 +36,10 @@ enum ProfilePhotoAction {
     /// handles it in the `onDismiss` switch, so deleting it here would only push the edit into
     /// another file to buy nothing.
     case emoji(UIImage)
+    /// Fariin Plus `animatedAvatar` (owner 2026-11-19): a short video as the profile picture. Only
+    /// offered while Plus is visible to this account; the presenter opens the video picker when the
+    /// feature is on, the Fariin Plus page when it is locked.
+    case video
 }
 
 struct ProfilePhotoSheet: View {
@@ -46,6 +50,8 @@ struct ProfilePhotoSheet: View {
     /// A picked-but-not-yet-saved photo wins over the saved one, for the same reason.
     let pendingImage: UIImage?
     let canRemove: Bool
+    /// "Choose Video" (Fariin Plus): `.off` hides it, so an account Plus is not shown to never sees it.
+    var videoState: PlusStore.State = .off
     @Binding var action: ProfilePhotoAction?
 
     @Environment(\.dismiss) private var dismiss
@@ -177,6 +183,18 @@ struct ProfilePhotoSheet: View {
         Menu {
             Button { choose(.camera) } label: { Label("Camera", systemImage: "camera") }
             Button { choose(.library) } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
+            // Fariin Plus animatedAvatar: "Choose Video" with the small Plus line under it (the
+            // approved look). Locked opens the Plus page from the presenter, like Set for Both.
+            if videoState != .off {
+                Button { choose(.video) } label: {
+                    Label {
+                        Text("Choose Video")
+                        Text("Fariin Plus")
+                    } icon: {
+                        Image(systemName: "video")
+                    }
+                }
+            }
         } label: {
             Text("Add a Photo")
                 .font(.system(size: 17, weight: .semibold))

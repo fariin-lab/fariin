@@ -181,6 +181,9 @@ enum BubbleText {
         return short(Double(n) / 1_000_000_000, "B")
     }
 
+    /// Marks the views eye, so the photo pill knows its line carries one (`floatingMeta`).
+    static let viewsEyeKey = NSAttributedString.Key("kulan.viewsEye")
+
     static func meta(_ m: MetaChrome, isMe: Bool, color: UIColor, solidTicks: Bool = false) -> NSAttributedString {
         let s = NSMutableAttributedString()
         // A signed channel post: the admin's name first (Sign Posts), at most 24 characters.
@@ -197,8 +200,9 @@ enum BubbleText {
         //    clear space of its own (alignmentRectInsets); centring the whole image put the eye off;
         //  · fixed gaps instead of spaces: eye→count 3pt, count→time 6pt (one space and two spaces
         //    of this font were 3.7 and 6.7pt and looked uneven).
+        // Owner 2026-11-19: the filled eye, not the outline.
         if let v = m.views,
-           let eye = UIImage(systemName: "eye",
+           let eye = UIImage(systemName: "eye.fill",
                              withConfiguration: UIImage.SymbolConfiguration(
                                 pointSize: (BubbleMetrics.metaFont.pointSize * 0.86).rounded(), weight: .regular)) {
             let font = BubbleMetrics.metaFont
@@ -210,6 +214,7 @@ enum BubbleText {
                               width: eye.size.width, height: eye.size.height)
             let eyeStr = NSMutableAttributedString(attachment: a)
             eyeStr.addAttribute(.kern, value: 3, range: NSRange(location: 0, length: eyeStr.length))
+            eyeStr.addAttribute(viewsEyeKey, value: true, range: NSRange(location: 0, length: eyeStr.length))
             s.append(eyeStr)
             let count = NSMutableAttributedString(string: compactViews(v), attributes: [
                 .font: font, .foregroundColor: color])

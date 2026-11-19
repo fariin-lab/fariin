@@ -133,6 +133,8 @@ struct StoryStickerSheet: View {
     var onLink: (URL, String) -> Void
     var onPlace: (String, CLLocationCoordinate2D) -> Void
     var onTime: () -> Void
+    /// "Photo" (owner 2026-11-19): a picture from the library, placed on the story as a sticker.
+    var onPhoto: () -> Void = {}
 
     /// HOW THIS TRAY CLOSES ITSELF, handed in by whoever put it up.
     ///
@@ -291,6 +293,7 @@ struct StoryStickerSheet: View {
                 actionPill("mappin.and.ellipse", "Location", .red) { route.append(.place) }.newBadgeCorner("storyStickers.location")
                 actionPill("link", "Link", .blue) { route.append(.link) }.newBadgeCorner("storyStickers.link")
                 actionPill("clock", "Time", .orange) { close(); onTime() }.newBadgeCorner("storyStickers.time")
+                actionPill("photo.on.rectangle.angled", "Photo", .pink) { close(); onPhoto() }.newBadgeCorner("storyStickers.photo")
             }
         }
         .padding(.horizontal, 16)

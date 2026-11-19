@@ -289,6 +289,10 @@ public final class StoryCardMorph {
     /// `applyCore`.
     private var cardCornerRadius: CGFloat = 0
 
+    /// The story card's bottom edge in the pager's space at rest, or nil before a card has been
+    /// laid out. `StoryPinchZoom` refuses a pinch that starts below it, on the reply bar.
+    var storyCardMaxY: CGFloat? { cardHeight > 1 ? cardTop + cardHeight : nil }
+
     public func setCardMetrics(top: CGFloat, height: CGFloat, radius: CGFloat = 0) {
         // Ignore a card that has not been laid out yet rather than storing a degenerate one and
         // dividing by it on the next frame of a drag.

@@ -103,9 +103,8 @@ enum ChatPin {
 
     /// Set or change. Validated here too, so a malformed pin never costs a round trip.
     static func set(_ pin: String) async throws {
-        guard isValid(pin) else {
-            throw Failure(message: "A Chat Key is \(minDigits) to \(maxDigits) digits.")
-        }
+        // A key you choose yourself (the only caller): the server's own rules, checked here first.
+        if let problem = ownKeyProblem(pin) { throw Failure(message: problem) }
         // ⛔ NOT THE VERIFY SENTENCE — owner, 2026-09-11, with "Unable to verify Chat Key." under
         // his own Save button. That line is for typing somebody ELSE's pin, where nothing may be
         // revealed; saving my own has nothing to hide, and the phone should say what happened.
@@ -152,9 +151,38 @@ enum ChatPin {
         URLSession.shared.dataTask(with: req).resume()
     }
 
-    /// May this account choose its own digits? Fariin Plus (not sold yet) or Fariin staff, the same
-    /// test the server makes (`mayChooseOwn`). Until Plus exists this is staff only.
-    @MainActor static var mayChooseOwn: Bool { AdminStore.shared.isAdmin }
+    /// May this account choose its own digits? The Fariin Plus feature `chatKey` is "on" for it
+    /// (owner 2026-11-19), the same test the server's `setChatPin` makes from the Plus config. Only
+    /// accounts allowed to see Plus ever get anything but `.off` here.
+    @MainActor static var mayChooseOwn: Bool { PlusStore.shared.state("chatKey") == .on }
+    /// Is "Choose Your Own Key" shown at all? Only to accounts that may see Plus, with the feature
+    /// not switched off. Without Plus the row opens the Fariin Plus page.
+    @MainActor static var showsChooseOwn: Bool { PlusStore.shared.state("chatKey") != .off }
+
+    /// The rules for a key you choose yourself, the server's `ownKey.js` word for word: what
+    /// `verifyChatPin` takes (4 to 6 digits), not one digit repeated, not a straight run up or down.
+    /// Whether another account holds it only the server can say. nil = fine.
+    static func ownKeyProblem(_ pin: String) -> String? {
+        guard isValid(pin) else { return "A Chat Key is \(minDigits) to \(maxDigits) digits." }
+        if isRepeat(pin) { return "Choose a key that is not one digit repeated." }
+        if isRun(pin) { return "Choose a key that is not a run like 1234." }
+        return nil
+    }
+
+    /// "0000", "777777": one digit in every place.
+    static func isRepeat(_ pin: String) -> Bool {
+        guard let first = pin.first, pin.count > 1 else { return false }
+        return pin.allSatisfy { $0 == first }
+    }
+
+    /// "1234", "987654": every digit one up, or every digit one down, from the one before.
+    static func isRun(_ pin: String) -> Bool {
+        let d = pin.compactMap(\.wholeNumberValue)
+        guard d.count > 1, d.count == pin.count else { return false }
+        let step = d[1] - d[0]
+        guard step == 1 || step == -1 else { return false }
+        return zip(d, d.dropFirst()).allSatisfy { pair in pair.1 - pair.0 == step }
+    }
 
     static func remove() async throws {
         _ = try await call("setChatPin", ["pin": ""], onFailure: "Couldn’t remove your Chat Key. Try again.")
@@ -340,7 +368,12 @@ enum ChatPin {
         // `alreadyExists` (2026-10-27): "That Chat Key is taken" when choosing my own digits; it
         // is about MY choice, never about somebody else's key being right.
         case .resourceExhausted, .invalidArgument, .alreadyExists: return ns.localizedDescription
-        case .unavailable, .deadlineExceeded: return "Try again in a moment."
+        // Choosing my own key after Plus ended (owner 2026-11-19): the server says so with
+        // `details.code == "PLUS_REQUIRED"`, and only to accounts allowed to see Plus. Every other
+        // refusal with this code keeps the fallback.
+        case .permissionDenied:
+            let details = ns.userInfo["details"] as? [String: Any]
+            return (details?["code"] as? String) == "PLUS_REQUIRED" ? ns.localizedDescription : fallback
         default: return fallback
         }
     }

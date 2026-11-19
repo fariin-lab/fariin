@@ -80,11 +80,18 @@ struct WallpaperPickerSheet: View {
     /// chat that had no override, and losing the difference between "none set" and "set to this"
     /// (audit). Recorded here so the cancel path can restore the real state.
     private let hadOwnWallpaper: Bool
+    /// owner 2026-11-19, Fariin Plus `sharedWallpaper`: this one-to-one chat shows a wallpaper set
+    /// for BOTH people. Tiles preview in memory (as in a group); applying one's own, or Reset, means
+    /// "use my own" here (`WallpaperStore.useOwnWallpaper`); closing changes nothing.
+    private let pairPreview: Bool
+    /// The Fariin Plus page, from "Set for Both" when this account may see Plus but has no Plus.
+    @State private var showPlusPage = false
     init(cid: String, globalOnly: Bool = false, sharedGroup: Bool = false, channel: Bool = false) {
         self.cid = cid
         self.globalOnly = globalOnly
         self.sharedGroup = sharedGroup && !globalOnly
         self.channel = channel
+        self.pairPreview = !globalOnly && !sharedGroup && !channel && WallpaperStore.shared.pairApplying(cid) != nil
         self.hadOwnWallpaper = WallpaperStore.shared.hasOwnPick(for: cid)   // not the group's shared copy
         _chatStyleId = AppStorage(wrappedValue: "", BubbleStyles.chatKey(cid))
         let cur = WallpaperStore.shared.wallpaper(for: cid)
@@ -279,14 +286,28 @@ struct WallpaperPickerSheet: View {
                 .presentationDetents([.fraction(BubbleStylesPage.sheetFraction)])
                 .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $showPlusPage) {
+            NavigationStack { PlusView(asSheet: true) }
+        }
         // Selecting a wallpaper OR a colour LIVE-PREVIEWS it on the chat behind, but nothing is SAVED
         // until Apply. Closing without Apply reverts both to the originals.
-        .onAppear { if sharedGroup { store.beginGroupEdit(cid) } }
+        // A one-to-one chat showing a wallpaper set for both (`pairPreview`) previews the same way
+        // a group does: in memory, so trying tiles never writes the shared picture as this phone's own.
+        .onAppear { if sharedGroup || pairPreview { store.beginGroupEdit(cid) } }
         .onDisappear {
             // A group keeps nothing on the phone: the preview goes, Apply already published.
             if sharedGroup {
                 store.endGroupEdit(cid)
                 if !committed { colorStore.set(originalColor, for: cid) }
+                return
+            }
+            // The shared one-to-one wallpaper stays as it was unless a button below changed it.
+            if pairPreview {
+                store.endGroupEdit(cid)
+                if !committed {
+                    colorStore.set(originalColor, for: cid)
+                    if styleChanged { chatStyleId = originalStyleId }
+                }
                 return
             }
             if !committed {
@@ -448,7 +469,22 @@ struct WallpaperPickerSheet: View {
                 // wallpaper or chat color is set.
                 // ⛔ TWO RESETS, AS THE REFERENCE HAS — owner, 2026-09-27: "reset this chat's color,
                 // reset this chat's wallpaper". Same Reset capsule; it opens a menu now.
-                if hasCustom && !sharedGroup && !globalOnly {
+                if canRemoveForBoth {
+                    // owner 2026-11-19: the person who set a wallpaper for both may take it off for
+                    // both; Reset for Me is this chat's one Reset, as below.
+                    Menu {
+                        Button { resetChat() } label: { Label("Reset for Me", systemImage: "arrow.counterclockwise") }
+                        Button(role: .destructive) { removeForBoth() } label: {
+                            Label("Remove for Both", systemImage: "trash")
+                        }
+                    } label: {
+                        Text("Reset").font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
+                            .frame(height: 48).padding(.horizontal, 18)
+                            .liquidGlass(Capsule(), interactive: true)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                } else if hasCustom && !sharedGroup && !globalOnly {
                     // ⛔ ONE RESET IN A CHAT (owner 2026-11-07): the chat goes back to the app's
                     // default look in one tap, plain wallpaper, no picture style, default colour.
                     Button { resetChat() } label: {
@@ -560,11 +596,89 @@ struct WallpaperPickerSheet: View {
     /// Styles page's Reset. On the plain wallpaper the cleared colour draws the default blue.
     private func resetChat() {
         committed = true
+        // A wallpaper set for both: Reset is "my own, plain" here; theirs stays as they set it.
+        if pairPreview {
+            store.endGroupEdit(cid)
+            store.useOwnWallpaper(for: cid)
+        }
         store.set(.none, for: cid)
         BubbleStyles.resetLook(for: cid)
         selected = .none; selectedColor = nil
         original = .none; originalColor = nil
         colourTapped = false
+        dismiss()
+    }
+
+    // ── Set for Both (Fariin Plus sharedWallpaper, owner 2026-11-19) ──
+
+    /// A one-to-one chat with someone else, from inside the chat.
+    private var pairChat: Bool {
+        !globalOnly && !sharedGroup && !channel && SharedWallpaperService.isPairChat(cid)
+    }
+
+    /// What "Set for Both" is for this account: `.on` sets it, `.locked` opens the Fariin Plus page,
+    /// `.off` (Plus not visible to this account, or the feature off) shows today's one button.
+    private var bothState: PlusStore.State {
+        pairChat ? PlusStore.shared.state("sharedWallpaper") : .off
+    }
+
+    /// The two buttons replace "Apply Wallpaper" only when a new wallpaper is being tried. A colour
+    /// or bubble style alone is this phone's own and keeps the one button.
+    private var showsBothButtons: Bool {
+        bothState != .off && selected != original && selected != .none
+    }
+
+    /// The person who set the wallpaper both see may take it off for both.
+    private var canRemoveForBoth: Bool {
+        guard pairChat, let s = store.pairSharedInfo(cid) else { return false }
+        let me = ChatService.uid
+        return !me.isEmpty && s.by == me
+    }
+
+    /// Apply (or "Set for Me"): the tried wallpaper becomes this phone's own for this chat.
+    private func applyHere() {
+        committed = true                  // keep the live-previewed wallpaper + colour
+        // A colour-only change in a group sends nothing to the group.
+        if sharedGroup { if selected != original { store.publishGroupWallpaper(selected, for: cid) } }
+        else if pairPreview {
+            // Over a wallpaper set for both: a new pick is "use my own" from now on; a colour or
+            // style alone leaves the shared one showing.
+            store.endGroupEdit(cid)
+            if selected != original {
+                store.useOwnWallpaper(for: cid)
+                store.set(selected, for: cid)
+            }
+        }
+        // A style-only Apply must not turn an inherited wallpaper into this chat's own copy.
+        else if selected != original || hadOwnWallpaper { store.set(selected, for: cid) }
+        colorStore.set(selectedColor, for: cid)
+        clearStyleIfColourPicked()
+        dismiss()
+    }
+
+    /// "Set for Both": shown at once, sent to the server for both people. This phone's own pick is
+    /// left as it was before the sheet opened, so removing the shared one later brings it back.
+    private func setForBoth() {
+        guard bothState == .on else { showPlusPage = true; return }
+        committed = true
+        store.publishPairWallpaper(selected, for: cid, me: ChatService.uid)   // pending: drawn at once
+        if pairPreview { store.endGroupEdit(cid) }
+        else if hadOwnWallpaper { store.set(original, for: cid) }
+        else { store.clearOverride(for: cid) }
+        colorStore.set(selectedColor, for: cid)
+        clearStyleIfColourPicked()
+        dismiss()
+    }
+
+    /// "Remove for Both" (the setter): both phones go back to their own wallpaper.
+    private func removeForBoth() {
+        committed = true
+        if pairPreview { store.endGroupEdit(cid) }
+        else if hadOwnWallpaper { store.set(original, for: cid) }
+        else { store.clearOverride(for: cid) }
+        store.removePairWallpaper(for: cid)
+        colorStore.set(originalColor, for: cid)
+        if styleChanged { chatStyleId = originalStyleId }
         dismiss()
     }
 
@@ -600,18 +714,31 @@ struct WallpaperPickerSheet: View {
 
     @ViewBuilder private var bottomBar: some View {
         Group {
-            if hasPendingChange {
+            if hasPendingChange && showsBothButtons {
+                // owner 2026-11-19 (Fariin Plus sharedWallpaper): no switch; two buttons where Apply
+                // was. "Set for Me" is Apply; "Set for Both" gives the other person the same one.
+                HStack(spacing: 10) {
+                    Button { applyHere() } label: {
+                        Text("Set for Me")
+                            .fontWeight(.semibold).font(.system(size: 17))
+                            .foregroundStyle(Color.primary)
+                            .frame(maxWidth: .infinity).frame(height: 50)
+                            .liquidGlass(Capsule(), interactive: true)
+                    }
+                    Button { setForBoth() } label: {
+                        Text("Set for Both")
+                            .fontWeight(.semibold).font(.system(size: 17))
+                            .foregroundStyle(Color.white)
+                            .frame(maxWidth: .infinity).frame(height: 50)
+                            .liquidGlass(Capsule(), interactive: true, tint: Color(hex: 0x3DA1FD))
+                    }
+                }
+                .transition(.opacity)
+            } else if hasPendingChange {
                 VStack(spacing: 6) {
                     Button {
                         if globalOnly { applyForAllChats(); return }
-                        committed = true                  // keep the live-previewed wallpaper + colour
-                        // A colour-only change in a group sends nothing to the group.
-                        if sharedGroup { if selected != original { store.publishGroupWallpaper(selected, for: cid) } }
-                        // A style-only Apply must not turn an inherited wallpaper into this chat's own copy.
-                        else if selected != original || hadOwnWallpaper { store.set(selected, for: cid) }
-                        colorStore.set(selectedColor, for: cid)
-                        clearStyleIfColourPicked()
-                        dismiss()
+                        applyHere()
                     } label: {
                         Text(globalOnly ? "Apply For All Chats"
                              : (styleChanged && selected == original && selectedColor?.stored == originalColor?.stored

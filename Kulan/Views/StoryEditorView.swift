@@ -287,8 +287,11 @@ struct StoryEditorView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var caption = ""
-    /// The story's lifetime in hours (owner 2026-10-31), 24 unless picked in the caption bar.
-    @State private var storyHours: Double = 24
+    /// The story's lifetime in hours (owner 2026-10-31): the panel's `storyExpiryHours` for everyone,
+    /// and a Fariin Plus account with `storyExpiry` on may pick 6, 12, 24 or 48 in the caption bar.
+    @State private var storyHours: Double = Double(Limits.storyExpiryHours)
+    /// Fariin Plus `storyExpiry` (contract v1). Off for every account that may not see Plus.
+    private var canPickStoryHours: Bool { PlusStore.shared.state("storyExpiry") == .on }
     @State private var drawing = PKDrawing()
     /// ⛔ WHICH LAYER IS ON TOP, AND IT IS WHICHEVER WAS TOUCHED LAST (owner, 2026-08-21: "when i use
     /// pen then i try to use Aa the text are entering UNDER pen … always the one is the last one
@@ -849,6 +852,8 @@ struct StoryEditorView: View {
     private var isRepostPhotoCard: Bool { repostOf != nil && repostFullSource != nil && !repostFullScreen }
     @State private var index = 0
     @State private var showAddPicker = false
+    /// The sticker tray's Photo: a library picture placed as a sticker (owner 2026-11-19).
+    @State private var pickingPhotoSticker = false
 
     /// Everything a pick from OUR library grid needs to become an item. The same work the old
     /// PhotosPicker handler did, minus the transferable dance — the grid resolves the asset itself
@@ -1479,6 +1484,8 @@ struct StoryEditorView: View {
                 onLink: { url, name in addLinkSticker(url, name: name) },
                 onPlace: { name, coord in addPlaceSticker(name, coord) },
                 onTime: { addTimeSticker() },
+                // Photo (owner 2026-11-19): our own library picker, photos only, one pick.
+                onPhoto: { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { pickingPhotoSticker = true } },   // after the tray has slid away
                 // The tray has no system sheet to dismiss itself out of any more, so the close is
                 // handed in. Same slide-down whichever way it is asked for.
                 onClose: { StoryTrayPresenter.dismiss() })
@@ -1757,6 +1764,19 @@ struct StoryEditorView: View {
         // OUR OWN PICKER, images AND videos, always (owner 2026-08-05: "The + button should always
         // open our custom media picker… Never fall back to Apple's Photo Picker"). It stays open
         // while you tap — each pick lands in the strip behind it — and the X brings you back.
+        // PHOTO STICKER (owner 2026-11-19, the reference app's story Photo sticker): one picture
+        // from OUR picker (never Apple's, owner 2026-08-05), placed on the story as a sticker with
+        // rounded corners that moves, pinches and rotates like any other, and goes with the export.
+        .sheet(isPresented: $pickingPhotoSticker) {
+            StoryLibraryPicker(
+                onImage: { ui, _ in
+                    pickingPhotoSticker = false
+                    addPhotoSticker(ui)
+                },
+                onVideo: { _, _ in pickingPhotoSticker = false },
+                photosOnly: true,
+                pickLabel: "Add Sticker")
+        }
         .sheet(isPresented: $showAddPicker) {
             StoryLibraryPicker(
                 // BOTH KINDS CLOSE THE PICKER NOW (owner 2026-08-06: "I chose other image but photo
@@ -1793,7 +1813,9 @@ struct StoryEditorView: View {
             // flows get the same compact fitted sheet.
             ShareStorySheet(image: s.data, caption: s.caption, video: s.video, extras: pendingExtras,
                             stickers: s.stickers, byteLimit: s.byteLimit,
-                            expiryHours: storyHours,
+                            // Without Plus the pick is never sent: the panel's value goes, and the
+                            // server (plusStoryLifetime) sets any other lifetime back to it.
+                            expiryHours: canPickStoryHours ? storyHours : Double(Limits.storyExpiryHours),
                             // The shape he left it in decides the credit: a card carries the
                             // author on the picture, full screen carries it in the header.
                             repostOf: repostOf.map { r in
@@ -1975,7 +1997,9 @@ struct StoryEditorView: View {
                     sticker: $s,
                     canvasSize: canvasSize,
                     interactive: !isDrawing && editingID == nil,
-                    onTapChip: { cycleChipColour(s.id) },
+                    // A chip cycles its colour; the reposted post's card switches light / dark.
+                    onTapChip: { if s.id == postCardStickerID { togglePostCard() } else { cycleChipColour(s.id) } },
+                    tapsAsCard: s.id == postCardStickerID,
                     onDragChange: { live in
                         draggingID = s.id
                         Self.lastOverlayDrag = Date()
@@ -2625,7 +2649,8 @@ struct StoryEditorView: View {
                     // shape, so the whole bar turned into the menu. Laid over the bar from outside,
                     // the menu grows from the ring alone and the bar stays.
                     .overlay(alignment: .bottomTrailing) {
-                        if AdminStore.shared.isAdmin && !captionFocused {
+                        // Fariin Plus only (2026-11-19): app admins had it from 2026-10-31 to now.
+                        if canPickStoryHours && !captionFocused {
                             storyLifetimeMenu.padding(.trailing, 4)
                         }
                     }
@@ -2720,13 +2745,8 @@ struct StoryEditorView: View {
                 // `videoBurnIn`). Removing them would take away something that works.
                 HStack(spacing: barToolSpacing) {
                     capsuleTool("textformat", active: false) { addTextOverlay() }.newBadgeCorner("storyEditor.text")   // Aa — add text on either
-                    // Repost to Story only: the post card's day / night switch (`togglePostCard`).
-                    if postCard != nil, let id = postCardStickerID, stickers.contains(where: { $0.id == id }) {
-                        capsuleTool(postCardLight ? "moon" : "sun.max", active: false) { togglePostCard() }
-                            .disabled(posting || postCardRendering)
-                            .accessibilityLabel("Card colour")
-                            .accessibilityValue(postCardLight ? "Light" : "Dark")
-                    }
+                    // Repost to Story: the card's day / night switch is a tap ON the card now (owner
+                    // 2026-11-19: "remove the bottom button, tap the post to switch"), see `togglePostCard`.
                     if currentIsVideo {
                         // (Sound is NOT here any more — it is beside the ✕ at the top, on his
                         // instruction. Everything left in this capsule opens something; sound was
@@ -2784,7 +2804,8 @@ struct StoryEditorView: View {
 
     /// ⛔ HOW LONG THE STORY STAYS UP (owner 2026-10-31, the reference app's picture): a small
     /// dashed ring with the hours inside at the caption bar's end; a tap lists 6, 12, 24 and 48 hours,
-    /// 24 unless chosen. The pick rides to the share sheet and into the post's `expiresAt`.
+    /// the panel's value unless chosen. Fariin Plus only (`canPickStoryHours`). The pick rides to the
+    /// share sheet and into the post's `expiresAt`; the server keeps it only for Plus.
     private var storyLifetimeMenu: some View {
         Menu {
             // The question as the menu's own heading, over the four lifetimes (owner 2026-10-31).
@@ -3858,6 +3879,27 @@ struct StoryEditorView: View {
         return CGPoint(x: s.width / 2, y: s.height / 2)
     }
 
+    /// The tray's Photo: the picture, scaled down and given rounded corners, placed in the middle.
+    @MainActor private func addPhotoSticker(_ ui: UIImage) {
+        let maxSide: CGFloat = 900   // plenty for a sticker; keeps the export's memory small
+        let size = ui.size
+        guard size.width > 0, size.height > 0 else { return }
+        let k = min(1, maxSide / max(size.width, size.height))
+        let out = CGSize(width: (size.width * k).rounded(), height: (size.height * k).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let img = UIGraphicsImageRenderer(size: out, format: format).image { _ in
+            let r = CGRect(origin: .zero, size: out)
+            UIBezierPath(roundedRect: r, cornerRadius: min(out.width, out.height) * 0.08).addClip()
+            ui.draw(in: r)
+        }
+        let canvasW = canvasSize == .zero ? 390 : canvasSize.width
+        drawingOnTop = false
+        stickers.append(StickerOverlay(image: img, center: canvasCentre, baseWidth: canvasW * 0.55))
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
     /// A sticker chosen in the tray, placed.
     ///
     /// ⚠️ IT IS PLACED AS A STILL — see `StickerOverlay`. The tray animates, because a wall of frozen
@@ -3910,14 +3952,16 @@ struct StoryEditorView: View {
             }.value
             postCardRendering = false
             guard let i = stickers.firstIndex(where: { $0.id == id }) else { return }
-            postCardLight = light
-            stickers[i].image = card
-            stickers[i].chipStyle = light ? .black : .white
+            withAnimation(.easeInOut(duration: 0.25)) {
+                postCardLight = light
+                stickers[i].image = card
+                stickers[i].chipStyle = light ? .black : .white
+            }
             // The first night picture is no longer on screen: let it go (~20 MB). The seed's copy
             // and the "untouched" snapshot were the last holders; equality ignores the picture.
             seed.releaseDark()
             postCardSeeded?.image = UIImage()
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()   // the second, softer tick: it changed
         }
     }
 
@@ -5150,6 +5194,8 @@ struct StickerOverlayView: View {
     let interactive: Bool
     /// A tap on a CHIP cycles its colour. Nothing for a tray sticker, which has no recipe to re-bake.
     var onTapChip: () -> Void = {}
+    /// Repost to Story's post card: a tap switches it light / dark (owner 2026-11-19).
+    var tapsAsCard = false
     var onDragChange: (CGPoint) -> Void
     var onDragEnd: (CGPoint) -> Void
     var onSnap: (Bool, Bool) -> Void
@@ -5230,7 +5276,12 @@ struct StickerOverlayView: View {
             // ⚠️ AFTER the drag, and it does not fight it: `DragGesture(minimumDistance: 2)` never
             // begins for a finger that does not move, so a tap falls through to here. Only a chip
             // answers — a picture off the tray has no colours of ours to cycle.
-            .onTapGesture { if sticker.chip != nil { bounce(); onTapChip() } }
+            .onTapGesture {
+                guard sticker.chip != nil || tapsAsCard else { return }
+                bounce()
+                if tapsAsCard { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }   // felt at the touch
+                onTapChip()
+            }
     }
 
     private var transform: some Gesture {

@@ -257,6 +257,10 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
     /// The ROUND photo's url, drawn full size when the tall crop cannot be fetched. Sharp and a
     /// little soft beats a 30px smear that never clears.
     var fallbackUrl: String? = nil
+    /// Fariin Plus animatedAvatar: their video profile picture, played muted and looping over the
+    /// photo (which stays underneath until the first frame is ready). nil plays nothing.
+    var videoUid: String? = nil
+    var video: AvatarVideo? = nil
     @ViewBuilder var caption: (Color) -> Caption
     @ViewBuilder var actions: () -> Actions
 
@@ -285,8 +289,12 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
          fadeInto: Color = Color(uiColor: .systemGroupedBackground),
          localImage: UIImage? = nil,
          fallbackUrl: String? = nil,
+         videoUid: String? = nil,
+         video: AvatarVideo? = nil,
          @ViewBuilder caption: @escaping (Color) -> Caption,
          @ViewBuilder actions: @escaping () -> Actions) {
+        self.videoUid = videoUid
+        self.video = video
         self.name = name
         self.photoUrl = photoUrl
         self.scrollSpace = scrollSpace
@@ -489,6 +497,14 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
             }
         }
         .frame(width: photoSide, height: photoHeight)
+        // Fariin Plus animatedAvatar: the clip over the photo, under the same blur and fade, so the
+        // name and buttons sit on it exactly as they sit on the photo.
+        .overlay {
+            if video != nil {
+                AvatarVideoLayer(uid: videoUid, video: video)
+                    .frame(width: photoSide, height: photoHeight)
+            }
+        }
         .clipped()
         // THE PHOTO NEVER STOPS, IT ONLY LOSES ITS DETAIL. Fading a picture to a colour still ends
         // in a colour and the eye finds the line where it quit — reported twice. Blurring means the

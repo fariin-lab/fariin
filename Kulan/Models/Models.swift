@@ -125,6 +125,9 @@ struct UserProfile: Identifiable, Equatable {
     /// The phone's language, 2-letter ISO (owner 2026-10-26, Group Statistics' Languages chart).
     /// Written by my own phone at launch (`ProfileStore.syncMyLanguage`).
     var lang: String?
+    /// Fariin Plus animatedAvatar: their video profile picture, { v, on }, written only by the server
+    /// (see AvatarVideo.swift). Played only in big views and only while it is on; the photo stays the still.
+    var avatarVideo: AvatarVideo?
 
     /// True while this account is inside its deletion grace period: hidden from search, contacts and
     /// stories, but not yet destroyed.
@@ -158,6 +161,7 @@ struct UserProfile: Identifiable, Equatable {
         self.joinedAt = (data["createdAt"] as? Timestamp)?.dateValue()
         self.links = ProfileLink.list(from: data["links"])
         self.banned = data["banned"] as? Bool ?? false
+        self.avatarVideo = AvatarVideo(data["avatarVideo"])
     }
 }
 
@@ -554,10 +558,17 @@ struct Message: Identifiable, Equatable, Codable {
     /// message, `quote: { qid }`. What the card shows is asked from the server (`QuoteStore`), which
     /// checks every time that the reader may see the source channel.
     var quoteId: String? = nil
+    /// The copy of the quoted card the message itself carries (2026-11-19, `QuoteCard.wire`): drawn
+    /// until this phone has the server's own answer for `quoteId`, which always wins. nil from older
+    /// builds and from phones that write `{ qid }` alone.
+    var quoteSnap: QuoteCard? = nil
     /// The sender's bubble style (owner 2026-11-06, `BubbleStyles`): a plain id, nil = the normal bubble.
     var bubbleStyle: String? = nil
     /// The sender chose the style's decorations too (`bsd`, owner 2026-11-06, `BubbleDecorSets`).
     var bubbleDecor: Bool = false
+    /// The send effect the author picked (`fx`, Fariin Plus sendEffects, owner 2026-11-19): one of
+    /// `SendEffect`'s ids, nil = none. Played only after the server confirms it (`SendEffects`).
+    var fx: String? = nil
     /// Bold spans in the text, [location, length] in UTF-16 units (`fmt`, channel posts owner
     /// 2026-11-07, every chat 2026-11-11). Nil = plain.
     var boldSpans: [[Int]]? = nil
@@ -717,8 +728,10 @@ struct Message: Identifiable, Equatable, Codable {
         m.forwarded = false
         m.forwardSource = nil
         m.quoteId = nil
+        m.quoteSnap = nil
         m.bubbleStyle = nil
         m.bubbleDecor = false
+        m.fx = nil
         m.boldSpans = nil
         m.linkSpans = nil
         m.localImageData = nil; m.localAudioData = nil; m.localFile = false; m.localMediaURL = nil
@@ -958,6 +971,8 @@ struct Message: Identifiable, Equatable, Codable {
         case createdAt, width, blurhash, thumb, height
         case callerUid, callOutcome, callVideo, callDuration, callJoinedUids, callRungUids
         case quoteId, bubbleStyle, bubbleDecor, boldSpans, linkSpans
+        case fx   // 2026-11-19 send effects (optional, older caches decode)
+        case quoteSnap   // 2026-11-19: the quoted card's copy from the message (optional, older caches decode)
         case origin   // owner 2026-11-15: the media cache key by file (`MediaOrigin`)
         case originSize   // bug 4 2026-11-15: that file's byte count, the reuse check
         case countsStore   // a channel post's views, reactions and quotes (owner 2026-11-06)
@@ -1081,9 +1096,14 @@ struct Message: Identifiable, Equatable, Codable {
                 self.forwardSource = ForwardSource(map: d)
             }
         }
-        if let q = (data["quote"] as? [String: Any])?["qid"] as? String, QuoteStore.isQid(q) { self.quoteId = q }
+        if let qd = data["quote"] as? [String: Any], let q = qd["qid"] as? String, QuoteStore.isQid(q) {
+            self.quoteId = q
+            self.quoteSnap = QuoteCard(embedded: qd)   // nil when the message carries no copy
+        }
         if let bs = data["bs"] as? String, !bs.isEmpty, bs.count <= 32 { self.bubbleStyle = bs }
         self.bubbleDecor = data["bsd"] as? Bool ?? false
+        // A send effect (owner 2026-11-19): only a known id, never on a deleted message.
+        if let f = data["fx"] as? String, SendEffect(rawValue: f) != nil, (data["deleted"] as? Bool) != true { self.fx = f }
         // Bold spans, opened like the text when sealed; checked against the text's length.
         // In a 1:1 only a sealed one over sealed text (owner 2026-11-11, the hardening above).
         if let raw = data["fmt"] as? String, !raw.isEmpty,
@@ -1665,6 +1685,10 @@ struct Conversation: Identifiable, Equatable, Hashable {
     /// link>" for a photo). Set by whoever may change group info; beats each phone's own pick.
     /// nil = never set, so every phone keeps its own. Groups only; a 1:1 never carries it.
     var groupWallpaper: String? = nil
+    /// owner 2026-11-19, Fariin Plus `sharedWallpaper`: the wallpaper one person set for BOTH people
+    /// in a one-to-one chat (see `PairWallpaper`). Server-written only. nil = none, and every
+    /// phone keeps its own as before. One-to-one chats only; a group never carries it.
+    var pairWallpaper: PairWallpaper? = nil
     /// 2026-10-19 groups v2: a PUBLIC group has an @name in the same namespace as people, so it can be
     /// found in global search and opened from fariin.com/<name>. Written only by the server
     /// (functions-username setGroupUsername); "" and false for a private group and every 1:1.
@@ -1890,6 +1914,7 @@ struct Conversation: Identifiable, Equatable, Hashable {
             ? (data["roles"] as? [String: Any] ?? [:]).compactMapValues { GroupRole($0) }
             : [:]
         self.groupWallpaper = self.convType == "group" ? data["wallpaper"] as? String : nil
+        self.pairWallpaper = self.convType == "group" ? nil : PairWallpaper(data["sharedWallpaper"])
         let pubName = self.convType == "group" ? (data["username"] as? String ?? "") : ""
         self.isPublic = !pubName.isEmpty && (data["isPublic"] as? Bool ?? false)
         self.publicName = self.isPublic ? pubName : ""
@@ -2401,8 +2426,46 @@ final class Drafts {
     @ObservationIgnored private var lifecycleObservers: [NSObjectProtocol] = []
     private static let flushDelay: TimeInterval = 0.6
 
-    /// Kept for any reader of the whole map; observing it observes the flushes.
-    var map: [String: String] { _ = version; return live }
+    /// Kept for any reader of the whole map; observing it observes the flushes. Drafts only: a
+    /// draft's bold and links ride the same sealed store under keys of their own (see `setFormat`).
+    var map: [String: String] { _ = version; return live.filter { !$0.key.hasPrefix(Self.fmtPrefix) } }
+
+    // ── A draft's bold and links (2026-11-19 review: leaving a chat dropped them) ──────────────────
+    // Sealed with the draft words themselves, tied to the exact text they were made for.
+    private static let fmtPrefix = "\u{1}fmt:"
+
+    func setFormat(_ cid: String, text: String, bold: [NSRange], links: [TextLink]) {
+        let k = Self.fmtPrefix + cid
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var value: String?
+        if !t.isEmpty, !(bold.isEmpty && links.isEmpty) {
+            let obj: [String: Any] = ["t": t, "b": bold.map { [$0.location, $0.length] },
+                                      "l": links.map { [$0.location, $0.length, $0.url] as [Any] }]
+            value = (try? JSONSerialization.data(withJSONObject: obj)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        guard live[k] != value else { return }
+        if let value { live[k] = value } else { live.removeValue(forKey: k) }
+        dirty = true
+        scheduleFlush()
+    }
+
+    /// The draft's bold and links when they belong to `text`.
+    func format(_ cid: String, for text: String) -> (bold: [NSRange], links: [TextLink])? {
+        guard let raw = live[Self.fmtPrefix + cid], let d = raw.data(using: .utf8),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              (o["t"] as? String) == text.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        let n = (text as NSString).length
+        let bold = (o["b"] as? [[Int]] ?? []).compactMap { a -> NSRange? in
+            guard a.count == 2, a[0] >= 0, a[1] > 0, a[0] + a[1] <= n else { return nil }
+            return NSRange(location: a[0], length: a[1])
+        }
+        let links = (o["l"] as? [[Any]] ?? []).compactMap { a -> TextLink? in
+            guard a.count == 3, let loc = a[0] as? Int, let len = a[1] as? Int, let url = a[2] as? String,
+                  loc >= 0, len > 0, loc + len <= n, TextLink.cleanURL(url) != nil else { return nil }
+            return TextLink(location: loc, length: len, url: url)
+        }
+        return bold.isEmpty && links.isEmpty ? nil : (bold, links)
+    }
 
     private init() {
         live = Self.load()
@@ -2428,7 +2491,7 @@ final class Drafts {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard live[cid] ?? "" != t else { return }   // no-op → no observation churn per keystroke
         let wasEmpty = (live[cid] ?? "").isEmpty
-        if t.isEmpty { live.removeValue(forKey: cid) } else { live[cid] = t }
+        if t.isEmpty { live.removeValue(forKey: cid); live.removeValue(forKey: Self.fmtPrefix + cid) } else { live[cid] = t }
         dirty = true
         // A draft appearing or disappearing decides whether a chat row says "Draft" at all, so that
         // edge is flushed at once; edits inside an existing draft wait for the pause.
@@ -2846,13 +2909,37 @@ struct TextLink: Codable, Equatable, Hashable {
     static func cleanURL(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty, s.count <= 2048, s.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
-        if !s.contains(":") || s.lowercased().hasPrefix("www.") { s = "https://" + s }
+        // Invisible characters hide what an address really is (2026-11-19 review).
+        guard s.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}\u{202E}")) == nil else { return nil }
+        // ⛔ A SCHEME IS "letters:" AT THE START, NOT ANY COLON (2026-11-19 review): "site.com:8080",
+        // "localhost:3000" and "fariin.com/a?t=1:30" were read as having a scheme and refused. A bare
+        // e-mail address becomes mailto:, the way the reference app treats one (it opened as a website).
+        let known = ["http", "https", "mailto", "tel", "fariin", "kulan"]
+        if let r = s.range(of: "^[A-Za-z][A-Za-z0-9+.-]*:", options: .regularExpression),
+           known.contains(String(s[r].dropLast()).lowercased()) {
+            // Already has one of ours.
+        } else if s.contains("@"), !s.contains("/"), !s.contains(":") {
+            s = "mailto:" + s
+        } else if s.range(of: "^[A-Za-z][A-Za-z0-9+.-]*:", options: .regularExpression) != nil,
+                  s.range(of: "^[A-Za-z0-9.-]+:[0-9]", options: .regularExpression) == nil {
+            return nil   // some other scheme: javascript:, data:, file: ...
+        } else {
+            s = "https://" + s
+        }
         guard let u = URL(string: s), let scheme = u.scheme?.lowercased() else { return nil }
         switch scheme {
         case "http", "https":
             guard let host = u.host, host.contains(".") || host == "localhost" else { return nil }
             return s
-        case "mailto", "tel", "fariin", "kulan":
+        case "mailto", "tel":
+            // Something after the colon: a bare "mailto:" opens an empty composer.
+            guard s.count > scheme.count + 1 else { return nil }
+            if scheme == "mailto" {
+                let addr = s.dropFirst(scheme.count + 1).split(separator: "?").first.map(String.init) ?? ""
+                guard addr.contains("@"), !addr.hasPrefix("@"), !addr.hasSuffix("@") else { return nil }
+            }
+            return s
+        case "fariin", "kulan":
             return s
         default:
             return nil

@@ -16,6 +16,9 @@ struct BubbleStyle: Identifiable, Equatable {
         let text: UInt
         /// Soft Glass: the system's own glass material instead of a colour.
         var glass = false
+        /// A Fariin Plus style (`PlusBubbles`): the gradient runs corner to corner inside each
+        /// bubble (`BubbleFill.diagonal`), not top to bottom across the screen.
+        var diagonal = false
     }
     let id: String
     let name: String
@@ -215,6 +218,7 @@ enum BubbleStyles {
     /// The bubble fill for a styled message.
     static func fill(_ look: BubbleStyle.Look) -> BubbleFill {
         if look.glass { return .material }
+        if look.diagonal, look.fill.count > 1 { return .diagonal(look.fill) }
         return look.fill.count > 1 ? .gradient(look.fill) : .solid(look.fill.first ?? 0x007AFF)
     }
 }

@@ -55,6 +55,15 @@ final class ChatHeaderView: UIView {
         }
     }
 
+    /// Fariin Plus (contract v1): the star right after the verified mark, same hide-when-nil rule.
+    var plusTitleIcon: UIImage? {
+        get { plusIconView.image }
+        set {
+            plusIconView.image = newValue
+            plusIconView.isHidden = newValue == nil
+        }
+    }
+
     /// The addition described above, with the same hide-when-nil rule.
     var secondaryTitleIcon: UIImage? {
         get { secondaryIconView.image }
@@ -117,6 +126,7 @@ final class ChatHeaderView: UIView {
         return v
     }
     private let titleIconView = ChatHeaderView.makeIconView()
+    private let plusIconView = ChatHeaderView.makeIconView()
     private let secondaryIconView = ChatHeaderView.makeIconView()
 
     /// "One size for the navigation bar on iOS 26." This app is iOS 26+, so the compact-height 24
@@ -148,7 +158,7 @@ final class ChatHeaderView: UIView {
 
         translatesAutoresizingMaskIntoConstraints = false
 
-        let titleColumns = UIStackView(arrangedSubviews: [titleLabel, titleIconView, secondaryIconView])
+        let titleColumns = UIStackView(arrangedSubviews: [titleLabel, titleIconView, plusIconView, secondaryIconView])
         titleColumns.spacing = 5
         titleColumns.translatesAutoresizingMaskIntoConstraints = false
         // Theirs: "There is a strange bug where an initial height of 0 breaks the layout, so set an
@@ -192,6 +202,8 @@ final class ChatHeaderView: UIView {
         NSLayoutConstraint.activate([
             titleIconView.heightAnchor.constraint(equalToConstant: 16),
             titleIconView.widthAnchor.constraint(equalTo: titleIconView.heightAnchor),
+            plusIconView.heightAnchor.constraint(equalToConstant: 16),
+            plusIconView.widthAnchor.constraint(equalTo: plusIconView.heightAnchor),
             secondaryIconView.heightAnchor.constraint(equalToConstant: 16),
             secondaryIconView.widthAnchor.constraint(equalTo: secondaryIconView.heightAnchor),
 
@@ -281,6 +293,7 @@ final class ChatHeaderView: UIView {
         // `.tintColor` is UIKit's `Color.accentColor`, which is what the SwiftUI line used for typing.
         subtitleLabel.textColor = model.subtitleIsLive ? .tintColor : model.subtitleIsStrong ? Self.subtitleStrongColor : Self.subtitleColor
         titleIcon = model.titleIcon
+        plusTitleIcon = model.plusIcon
         secondaryTitleIcon = model.secondaryIcon
         // The measured answer is only the SEED for the first frame; once the glass probe has
         // resolved (see init) it alone decides, and this line stops writing. `.unspecified` means
@@ -303,6 +316,7 @@ final class ChatHeaderView: UIView {
         secondaryIconView.tintColor = Self.subtitleColor
         avatarView.setSquircle(model.squircle)
         avatarView.configure(name: model.name, photoUrl: model.photoUrl, asset: model.avatarAsset)
+        avatarView.setVideo(uid: model.videoUid, video: model.video)
         accessibilityLabel = model.name
     }
 
@@ -339,6 +353,8 @@ struct ChatHeaderModel: Equatable {
     var subtitleIsStrong = false
     /// Their `titleIcon` slot: the verified mark, when there is one.
     var titleIcon: UIImage?
+    /// Fariin Plus: the star after the verified mark, only when Plus is visible and they have it.
+    var plusIcon: UIImage?
     /// The disappearing-messages timer. See the file comment for why it is a second slot.
     var secondaryIcon: UIImage?
     /// A group's first member photos (up to three), drawn overlapping before the subtitle.
@@ -347,6 +363,10 @@ struct ChatHeaderModel: Equatable {
     /// `WallpaperBlur.headerBackdrop`, or `.unspecified` when there is no wallpaper. The header uses
     /// it only to seed the first frame; its own glass probe decides from then on.
     var backdrop: UIUserInterfaceStyle = .unspecified
+    /// Fariin Plus animatedAvatar: the other person's video profile picture (a one-to-one chat), played
+    /// muted and looping over their photo. nil = the photo alone.
+    var videoUid: String?
+    var video: AvatarVideo?
 
     /// The verified mark drawn the way `VerifiedMark` draws it in SwiftUI — a palette seal, white
     /// tick on the brand blue — so the UIKit header and every SwiftUI badge in the app agree.
@@ -367,6 +387,10 @@ struct ChatHeaderModel: Equatable {
             .image { _ in symbol.draw(at: .zero) }
             .withRenderingMode(.alwaysOriginal)
     }
+
+    /// The Fariin Plus star, flat in the Plus colour so the bar cannot recolour it (see `flat`).
+    /// Drawn at the verified mark's measure (`15 * VerifiedMark.scale`, see `verifiedMark`).
+    static func plusMark() -> UIImage? { PlusBadgeStyle.flatImage(side: 15 * VerifiedMark.scale) }
 
     /// The official channel's tick: the SAME badge as everybody's since 2026-10-13 (owner: two sizes
     /// and two blues side by side). Kept as its own name so the call sites read as they did.
@@ -393,8 +417,10 @@ struct ChatHeaderModel: Equatable {
 
     static func == (a: ChatHeaderModel, b: ChatHeaderModel) -> Bool {
         a.name == b.name && a.photoUrl == b.photoUrl && a.subtitle == b.subtitle && a.squircle == b.squircle
+            && a.videoUid == b.videoUid && a.video == b.video
             && a.subtitleIsLive == b.subtitleIsLive && a.subtitleIsStrong == b.subtitleIsStrong && a.backdrop == b.backdrop
             && (a.titleIcon == nil) == (b.titleIcon == nil)
+            && (a.plusIcon == nil) == (b.plusIcon == nil)
             && (a.secondaryIcon == nil) == (b.secondaryIcon == nil)
             && (a.avatarAsset == nil) == (b.avatarAsset == nil)
             && a.subtitleFaces == b.subtitleFaces
@@ -502,6 +528,26 @@ final class HeaderAvatarView: UIView {
         addSubview(imageView)
     }
 
+    /// Fariin Plus animatedAvatar: the other person's clip over the photo, in the same circle. Made on
+    /// first use, so a chat without one carries nothing extra in the bar.
+    private var videoView: AvatarVideoPlayerView?
+
+    func setVideo(uid: String?, video: AvatarVideo?) {
+        guard !squircle, let uid, !uid.isEmpty, let video, video.on else {
+            videoView?.stop()
+            return
+        }
+        let v: AvatarVideoPlayerView
+        if let existing = videoView { v = existing } else {
+            v = AvatarVideoPlayerView(frame: bounds)
+            v.clipsToBounds = true
+            v.layer.cornerRadius = size / 2
+            addSubview(v)
+            videoView = v
+        }
+        v.show(uid: uid, video: video)
+    }
+
     /// A channel's photo is a squircle (owner 2026-10-29, `AvatarShape`): the photo's corner and the
     /// pre-drawn placeholder both change; still one picture as layer contents, no fill or clip view.
     private var squircle = false
@@ -550,6 +596,7 @@ final class HeaderAvatarView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         imageView.frame = bounds
+        videoView?.frame = bounds
     }
 
     func configure(name: String, photoUrl: String?, asset: UIImage?) {

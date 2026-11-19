@@ -187,6 +187,7 @@ struct ContactInfoView: View {
     @State private var showPinPrompt = false
     @State private var showPinEntry = false
     @State private var showShare = false
+    @State private var showGift = false   // Fariin Plus gift sheet (see `showsGift`)
     /// What the share sheet said it did, shown briefly after it closes. Empty = nothing to say.
     @State private var shareToast = ""
     @State private var shareToastShown = false
@@ -433,6 +434,13 @@ struct ContactInfoView: View {
 
     /// Am I looking at my own profile as somebody else would see it?
     private var isPreview: Bool { previewUid != nil }
+    /// "Gift Fariin Plus" (feature `gifts`, owner 2026-11-19): the row and the ••• item. Only while
+    /// Plus is visible to this account and gifts are not "off"; never on my own profile, a preview,
+    /// or someone I have blocked. The server checks it all again (and whether they may get Plus).
+    private var showsGift: Bool {
+        !isSelf && !isPreview && !blocked && cid.contains("_") && !otherUid.isEmpty
+            && otherUid != AuthService.shared.uid && PlusStore.shared.giftsShown
+    }
     /// An open 1:1 with them — the app's one meaning of "friend" (spec §3).
     private var isFriend: Bool { MessageRequests.isFriend(otherUid) }
 
@@ -563,6 +571,8 @@ struct ContactInfoView: View {
         }
         if source == .calls, lastCall != nil { callLogCard }
         notesCard.padding(.top, 8)   // between the tiles and the settings card (owner's screenshot)
+        // Fariin Plus gift (approved look "12 GIFT"): its own card under the person's details.
+        if showsGift { giftCard.padding(.top, 8) }
         if !isSelf { settingsCard.padding(.top, 8).allowsHitTesting(!isPreview) }
         // Reserved on the FIRST frame from the remembered count, so the page never shifts when the
         // real media arrives. No media ever sent → mediaHint is 0 and nothing is drawn, ever.
@@ -784,6 +794,10 @@ struct ContactInfoView: View {
         // "Share Profile", not "Share Contact" — what it sends is a Fariin profile link, and there is no
         // contact card behind it (no phone book, no numbers).
         Button { showShare = true } label: { Label { Text("Share Profile") } icon: { Image("ic_link_share").renderingMode(.template) } }
+        // Fariin Plus gift: the second door to the profile's gift row, same rule (`showsGift`).
+        if showsGift {
+            Button { showGift = true } label: { Label { Text("Gift Fariin Plus") } icon: { Image("ic_gift").renderingMode(.template) } }
+        }
         // ⛔ EXPORT CHAT — 2026-09-25. Messages left "Your Account Data" (see `DataExport`) and are
         // saved one conversation at a time from here, the way large messengers do it. Only where a
         // real chat exists: not your own profile, not a profile with no conversation behind it.
@@ -1148,7 +1162,12 @@ struct ContactInfoView: View {
         // the page's own `\.colorScheme` is still dark, which is the rule that matters.
         .toolbarColorScheme(barColorScheme, for: .navigationBar)
         // Insights › Profile views: one view for them, at most once a day per person.
-        .onAppear { ProfileViews.record(otherUid) }
+        // Fariin Plus profile visitors: tells the server, which keeps it only for an account that may
+        // see Plus. Silent, nothing on screen; a person only (a 1:1 pair id), never my own page or a preview.
+        .onAppear {
+            ProfileViews.record(otherUid)
+            if !isSelf && !isPreview && cid.contains("_") { PlusVisitors.record(otherUid) }
+        }
         .task {
             // ⛔ NO CONVERSATION, NO SHARED MEDIA. In preview there is no chat between me and myself,
             // and every one of these reads builds a Firestore path out of `cid` — which throws an
@@ -1316,6 +1335,10 @@ struct ContactInfoView: View {
             // and this page is what says it.
             .sheet(isPresented: $showShare) {
                 SendContactSheet(contactText: shareText, onSent: { flashShareToast($0) })
+            }
+            .sheet(isPresented: $showGift) {
+                PlusGiftView(uid: otherUid, name: shownName, photoUrl: gatedPhotoUrl)
+                    .presentationDetents([.medium, .large])
             }
             // Export Chat: the decrypted text is deleted the moment the share sheet closes.
             .sheet(item: $chatExportFile, onDismiss: { DataExport.cleanup() }) { f in
@@ -1586,6 +1609,12 @@ struct ContactInfoView: View {
     }
 
     // Profile settings rows (standard order): Disappearing Messages, Sounds & Notifications,
+    /// One row in the Plus colour, no chevron (it opens a sheet, not a page). See `showsGift`.
+    private var giftCard: some View {
+        infoRow("Gift Fariin Plus", "ic_gift", tint: PlusBadgeStyle.color, chevron: false) { showGift = true }
+            .profileSurface(plain: cardColor)
+    }
+
     // Verify Encryption. Wallpaper / Share / Clear / Report / Block now live in the "…" menu.
     private var settingsCard: some View {
         VStack(spacing: 0) {
@@ -1789,6 +1818,14 @@ struct ContactInfoView: View {
     private var gatedPosterUrl: String? {
         photoAllowedNow ? headerFacts.posterUrl : nil   // audit P6: same gate as `gatedPhotoUrl`
     }
+
+    /// Fariin Plus animatedAvatar: whose video may play on this page (my own on my own page).
+    private var videoSubject: String { isSelf ? (AuthService.shared.uid ?? "") : otherUid }
+    /// Their video, behind the same gate as the photo (the Storage rules hold it to the photo's own
+    /// audience too). nil = the photo alone, which is also what everyone without the video sees.
+    private var heroVideo: AvatarVideo? {
+        photoAllowedNow && headerFacts.hasPhoto ? AvatarVideoIndex.shared.playable(videoSubject) : nil
+    }
     /// ⛔ TIDIED ON THE WAY OUT, BECAUSE THE STORED STRING CANNOT BE REACHED (owner 2026-08-22: "old
     /// users still using bio spaces, can you clear that bio").
     ///
@@ -1925,6 +1962,15 @@ struct ContactInfoView: View {
                 // small". The ring above and the flight radius below move with it.
                 AvatarView(name: shownName, photoUrl: gatedPhotoUrl, size: 120,
                            onPhotoResolved: { heroHasPhoto = $0 })
+                    // Fariin Plus animatedAvatar: their video over the photo, muted and looping.
+                    .overlay {
+                        if let heroVideo {
+                            AvatarVideoLayer(uid: videoSubject, video: heroVideo)
+                                .frame(width: 120, height: 120)
+                                .clipShape(Circle())
+                                .allowsHitTesting(false)
+                        }
+                    }
                     // The viewer IS this avatar while open — hide the original so the morph reads
                     // as one circle leaving and returning, not a copy floating over it.
                     .opacity(showProfilePhoto ? 0 : 1)
@@ -1967,6 +2013,7 @@ struct ContactInfoView: View {
                 Text(shownName).font(.title.weight(.bold))
                     .holdToCopy(shownName)   // owner 2026-11-11: hold to copy, a glass "Copy" pill
                 VerifiedMark(uid: otherUid, size: 20, explains: true)
+                PlusBadge(uid: otherUid, size: 20, opensPage: true)   // Fariin Plus, after the tick
             }
             // Always reserve the @handle line (a space when it hasn't loaded yet) so the
             // async profile fetch fills it in WITHOUT pushing the action tiles down — that
@@ -2057,6 +2104,9 @@ struct ContactInfoView: View {
             fadeInto: posterFadeInto,
             // The round photo stands in if the tall crop cannot be fetched (2026-09-29).
             fallbackUrl: gatedPhotoUrl,
+            // Fariin Plus animatedAvatar: their video over the header photo.
+            videoUid: videoSubject,
+            video: heroVideo,
             caption: { posterCaption($0) },
             actions: { glassActions }
         )
@@ -2083,6 +2133,7 @@ struct ContactInfoView: View {
                     .lineLimit(2).multilineTextAlignment(.center)
                     .holdToCopy(shownName)
                 VerifiedMark(uid: otherUid, size: 20, explains: true)
+                PlusBadge(uid: otherUid, size: 20, opensPage: true)   // Fariin Plus, after the tick
             }
             Text(handle.isEmpty ? " " : "@\(handle)")
                 .font(.body).foregroundStyle(text.opacity(0.82))   // owner 2026-10-10: one size

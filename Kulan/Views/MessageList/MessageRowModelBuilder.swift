@@ -38,6 +38,10 @@ struct MessageRowContext {
     /// Draw every bubble plain, whatever style it was sent with: a group with Bubble styles off
     /// (`Conversation.bubbleStylesOff`) and the official Fariin chat (owner 2026-11-07).
     var stylesOff: Bool = false
+    /// A person's Fariin Plus bubble style (owner 2026-11-19, `PlusBubbles`): the author uid ->
+    /// the style to draw, already checked (still active, the reader's contrast). One-to-one chats
+    /// only: me and the other person. nil = none.
+    var plusStyleFor: (String) -> BubbleStyle? = { _ in nil }
     var channelMine: (String) -> String? = { _ in nil }
     var channelConfirmed: (String) -> String? = { _ in nil }
     /// The counts to draw for a post (mid, the post's own): the server's answer to my pick while the
@@ -284,11 +288,11 @@ enum MessageRowModelBuilder {
                     || msg.pendingMediaKind == "video" {
             var m = mediaBody(msg, ctx: ctx)
             // A photo or video that quotes a channel post carries the card (owner 2026-11-07).
-            if m.kind == .photo || m.kind == .video { m.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id) } }
+            if m.kind == .photo || m.kind == .video { m.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap) } }
             body = .media(m)
         } else if msg.isAlbum {
             var a = albumBody(msg, ctx: ctx)
-            a.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id) }
+            a.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap) }
             body = .album(a)
         } else if msg.isFile {
             body = .file(fileBody(msg))
@@ -353,7 +357,7 @@ enum MessageRowModelBuilder {
                 // A quoted channel post takes the card's place (owner 2026-11-06, `quoteBody`).
                 // A post sent as its link (owner 2026-11-13, "B"): the same quote data, the link card.
                 linkPreview: msg.quoteId.map { qid -> BubbleBody.LinkPreview in
-                    var card = quoteBody(qid, cid: ctx.cid, mid: msg.id)
+                    var card = quoteBody(qid, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap)
                     card.postLink = Self.hasPostLink(text)
                     return card
                 } ?? callLinkPreview(text) ?? msg.linkPreview.map(linkPreviewBody),
@@ -380,7 +384,9 @@ enum MessageRowModelBuilder {
             // ⛔ 1:1 CHATS ONLY (owner 2026-11-10: "bubble style is only chat user, not groups and
             // channels; groups just use Bubble Color"). A group draws its plain / Bubble Color fill.
             guard !msg.deleted, !ctx.isChannel, !ctx.isGroup, !ctx.stylesOff, case .text = body else { return nil }
-            return BubbleStyles.find(msg.bubbleStyle)
+            // A free style the message carries wins (the sender chose it for that message); the
+            // author's Plus style (owner 2026-11-19, from their profile) draws the rest.
+            return BubbleStyles.find(msg.bubbleStyle) ?? ctx.plusStyleFor(msg.authorId)
         }()
         // ⛔ EVERY STYLED BUBBLE WEARS ITS PICTURE (owner 2026-11-07, replacing SPEC section 3's
         // last-of-run rule): with last-only, sending a new message took the art off the one before,
@@ -911,12 +917,14 @@ enum MessageRowModelBuilder {
                    options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    private static func quoteBody(_ qid: String, cid: String, mid: String) -> BubbleBody.LinkPreview {
+    private static func quoteBody(_ qid: String, cid: String, mid: String, snap: QuoteCard? = nil) -> BubbleBody.LinkPreview {
         // Where this card sits, so a reader of THIS chat sees a quote of a private channel's post
         // (owner 2026-11-08). The server checks the quote really was sent in this message.
         // A post link's bubble before its quote exists (`sendPostLink`): loading bars, no lookup.
         if !qid.isEmpty { QuoteStore.shared.noteHost(qid, cid: cid, mid: mid) }
-        guard !qid.isEmpty, let c = QuoteStore.shared.card(qid) else {
+        // No server answer yet: the copy the message carries (2026-11-19, `QuoteCard.wire`) draws the
+        // card at once instead of the bars. `card(_:)` still asks the server, whose answer wins.
+        guard !qid.isEmpty, let c = QuoteStore.shared.card(qid) ?? snap else {
             // Drawn as skeleton bars, never as these words (owner 2026-11-10, `QuoteSkeleton`).
             return BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://\(qid)", title: QuoteSkeleton.title,
                                           desc: QuoteSkeleton.desc, host: "Quoted post", imageUrl: nil, imageEnc: nil)

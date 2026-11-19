@@ -87,8 +87,10 @@ final class ConfigClient {
     static let nextLaunchKeys: Set<String> = [
         // profileLinks applies live (owner 2026-11-16: switched on, but the Links row waited for a
         // second launch); it only adds a row to Edit Profile and the chips, nothing mid-screen.
+        // r2Media applies live too (owner 2026-11-19: switched on, channel photos still went to
+        // Storage until a restart); it is read at each upload, never mid-transfer.
         "glow", "insights", "myProfileCard", "twoStep", "storyList", "pollRows", "pollCard",
-        "stickerEdit", "chatBackup", "chatTransfer", "historyPull", "videoStream", "r2Media",
+        "stickerEdit", "chatBackup", "chatTransfer", "historyPull", "videoStream",
         "groups", "groupE2EE", "groupCalls", "callLinks",
     ]
 

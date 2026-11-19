@@ -138,9 +138,18 @@ struct StoryPager: UIViewControllerRepresentable {
     /// owns it. Cleared on dismantle with the other flags.
     static weak var liveCoordinator: Coordinator?
 
+    /// ⛔ NO PAGE TURN WHILE A STORY IS PINCH-ZOOMED (owner 2026-11-19: zooming also turned the cube
+    /// to the next story). Set by `StoryPinchZoom` from the pinch's `.began` to its end, whatever
+    /// the scale is in between; the swipe is off for as long as it is true. A pinch cannot begin
+    /// while a turn is already moving (`StoryPinchZoom.canBegin`), so there is never one to cancel.
+    static var pinchActive = false {
+        didSet { if pinchActive != oldValue { liveCoordinator?.neutralizePagerScrollIfHostOwnsSwipe() } }
+    }
+
     func makeUIViewController(context: Context) -> StoryPagerHostVC {
         StoryPager.dismissActive = false   // fresh viewer never inherits a stale flag
         StoryPager.personTurnActive = false
+        StoryPager.pinchActive = false      // nor a pinch a torn-down viewer never finished
         StoryPager.liveCoordinator = context.coordinator
         // ⚠️ NO UIPageViewController. See `StoryCubePager.swift` — the fold is ours now, driven by
         // one pan and one number, which is what makes the finger move it and what removes the
@@ -421,6 +430,9 @@ struct StoryPager: UIViewControllerRepresentable {
         /// `@StateObject` owned by each page and not reachable from the pager. Selector observers,
         /// so they are removed for us when this coordinator goes.
         private var keyboardUp = false
+        /// The pinch-zoom on the pager's view. Held here because a recogniser keeps neither its
+        /// target nor its delegate alive.
+        private var pinchZoom: StoryPinchZoom?
 
         @objc private func keyboardShown() { keyboardUp = true }
         @objc private func keyboardHidden() { keyboardUp = false }
@@ -539,7 +551,7 @@ struct StoryPager: UIViewControllerRepresentable {
             guard let pager else { return }
             let sheetUp = StoryCardMorph.shared.sheetFraction > 0.001
             let single = parent.viewModel.stories.count <= 1
-            pager.swipeEnabled = !single && !sheetUp
+            pager.swipeEnabled = !single && !sheetUp && !StoryPager.pinchActive
         }
 
         /// ⛔ THE TAP'S OWN WAY IN, AND IT EXISTS PURELY TO REVERSE AN ORDER.
@@ -927,6 +939,21 @@ struct StoryPager: UIViewControllerRepresentable {
                 pager.view.addGestureRecognizer(upPan)
                 pager.pan.require(toFail: upPan)
             }
+            // PINCH TO ZOOM, on the pager's own view rather than inside the page — see
+            // `StoryPinchZoom`. This view takes touches even while the cube has its faces switched
+            // off, and nothing on the page can sit above it. The zoom goes on the focused face.
+            let zoom = StoryPinchZoom()
+            zoom.target = { [weak pager] in pager?.focused?.view }
+            zoom.canBegin = { [weak self, weak pager] in
+                guard let self, let pager else { return false }
+                // The reference app refuses a pinch with the keyboard up or the viewers list open.
+                // A turn, a pull to close or a hero flight is moving the very view the zoom is on.
+                return !self.keyboardUp && !pager.isActive && !StoryPager.dismissActive
+                    && StoryCardMorph.shared.sheetFraction < 0.001
+                    && !StoryCardMorph.flightChromeHidden
+            }
+            zoom.install(on: pager.view)
+            pinchZoom = zoom
         }
 
 

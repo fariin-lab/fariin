@@ -48,6 +48,67 @@ struct QuoteCard: Equatable, Codable {
         locked = d["locked"] as? Bool
     }
 
+    // ⛔ THE CARD TRAVELS IN THE MESSAGE (2026-11-19, owner: quoted posts in a channel sat on grey
+    // bars before the card came; in the reference app the quoted content is inside the message).
+    // The sender writes a small copy of the card it got from `createQuote` into the message's own
+    // `quote` map, beside `qid`:
+    //   quote: { qid, state: "ok", cid, mid, title, photoUrl, username, text (<= 300 chars, a poll
+    //            marker whole), kind, image, images (<= 4) }
+    // Only in a chat whose messages go in the clear (a channel, a group that stopped end-to-end
+    // encryption); a 1:1 or a still-sealed group writes `{ qid }` alone (`ChatService.quoteWire`).
+    // Every key but `qid` is optional: older builds and other phones write `{ qid }` alone. A phone
+    // with no server answer yet draws this copy at once; the server is still asked, and its answer
+    // (deleted, private, gone) always wins once it lands. Anyone can write anything here, so the
+    // copy is held to the card's own shape and limits and is never kept as an answer.
+
+    /// The longest quoted text that travels in a message.
+    static let wireTextMax = 300
+
+    /// The copy a message carries, read back. nil when there is none, or it is not a shown card.
+    init?(embedded d: [String: Any]) {
+        guard d["state"] as? String == "ok" else { return nil }
+        func str(_ k: String, _ max: Int) -> String {
+            guard let s = d[k] as? String else { return "" }
+            return s.count > max ? String(s.prefix(max)) : s
+        }
+        func url(_ s: String) -> String { s.count <= 2048 && s.hasPrefix("https://") ? s : "" }
+        state = .ok
+        cid = str("cid", 128)
+        mid = str("mid", 128)
+        title = str("title", 256)
+        photoUrl = url(d["photoUrl"] as? String ?? "")
+        username = str("username", 64)
+        let t = d["text"] as? String ?? ""
+        text = PollCard.parse(t) != nil && t.count <= 4000 ? t : (t.count > Self.wireTextMax ? String(t.prefix(Self.wireTextMax)) : t)
+        let k = d["kind"] as? String ?? "text"
+        kind = ["text", "photo", "video", "album"].contains(k) ? k : "text"
+        image = url(d["image"] as? String ?? "")
+        let pics = ((d["images"] as? [Any]) ?? []).compactMap { $0 as? String }.map(url).filter { !$0.isEmpty }
+        images = pics.isEmpty ? nil : Array(pics.prefix(4))
+        locked = nil
+        guard !title.isEmpty || !text.isEmpty || !image.isEmpty else { return nil }
+    }
+
+    /// The copy this card leaves in a message's `quote` map (without `qid`). Empty when the card is
+    /// not one to show (deleted, private, gone) or is only shown to me through another chat.
+    var wire: [String: Any] {
+        guard state == .ok, locked != true else { return [:] }
+        var w: [String: Any] = ["state": "ok", "kind": kind]
+        if !cid.isEmpty { w["cid"] = cid }
+        if !mid.isEmpty { w["mid"] = mid }
+        if !title.isEmpty { w["title"] = title }
+        if !photoUrl.isEmpty { w["photoUrl"] = photoUrl }
+        if !username.isEmpty { w["username"] = username }
+        if !text.isEmpty {
+            // A poll's marker goes whole (cut, it is no poll); any other text is cut to 300.
+            w["text"] = PollCard.parse(text) != nil && text.count <= 4000
+                ? text : (text.count > Self.wireTextMax ? String(text.prefix(Self.wireTextMax)) : text)
+        }
+        if !image.isEmpty { w["image"] = image }
+        if let images, !images.isEmpty { w["images"] = Array(images.prefix(4)) }
+        return w
+    }
+
     /// A quoted poll post (owner 2026-11-14): the question and options from the marker the post's
     /// text carries. The card draws them as a small live poll; every text surface says "Poll: ...".
     var poll: PollCard? { state == .ok ? PollCard.parse(text) : nil }
@@ -134,17 +195,35 @@ struct QuoteCard: Equatable, Codable {
     /// "Loading…" until the server answered). The last answers draw on the first frame; each is still
     /// asked again at once (no `fetchedAt` is restored), so access lost since then hides it within a
     /// moment. One file per account, up to 500 cards.
-    private static func fileURL() -> URL? {
+    /// v2 (2026-11-19) keeps when each card was last drawn beside it. v1 kept the cards alone, so
+    /// after a relaunch every card had the same (no) age and the save and the trim kept an arbitrary
+    /// 500 / 800 of them. A v1 file is still read once, its cards all aged the same.
+    private static func fileURL(_ version: Int = 2) -> URL? {
         guard let uid = Auth.auth().currentUser?.uid else { return nil }
         return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("quoteCards.\(uid).v1.json")
+            .appendingPathComponent("quoteCards.\(uid).v\(version).json")
+    }
+    private struct Saved: Codable {
+        var cards: [String: QuoteCard]
+        /// qid -> last drawn, seconds since 1970.
+        var used: [String: Double]
     }
     private var saveScheduled = false
 
     private init() {
         if let url = Self.fileURL(), let d = try? Data(contentsOf: url),
-           let saved = try? JSONDecoder().decode([String: QuoteCard].self, from: d) {
+           let saved = try? JSONDecoder().decode(Saved.self, from: d) {
+            cards = saved.cards
+            let old = Date().addingTimeInterval(-86_400)
+            for k in saved.cards.keys { lastUsed[k] = saved.used[k].map { Date(timeIntervalSince1970: $0) } ?? old }
+        } else if let url = Self.fileURL(1), let d = try? Data(contentsOf: url),
+                  let saved = try? JSONDecoder().decode([String: QuoteCard].self, from: d) {
             cards = saved
+            // No ages in a v1 file: all the same, older than anything drawn from now on.
+            let old = Date().addingTimeInterval(-86_400)
+            for k in saved.keys { lastUsed[k] = old }
+            try? FileManager.default.removeItem(at: url)
+            scheduleSave()   // written again as v2 at once, so the cards outlive this launch
         }
     }
 
@@ -155,7 +234,14 @@ struct QuoteCard: Equatable, Codable {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             saveScheduled = false
             let newest = cards.keys.sorted { (lastUsed[$0] ?? .distantPast) > (lastUsed[$1] ?? .distantPast) }.prefix(500)
-            let snap = Dictionary(uniqueKeysWithValues: newest.compactMap { k in cards[k].map { (k, $0) } })
+            var kept: [String: QuoteCard] = [:]
+            var used: [String: Double] = [:]
+            for k in newest {
+                guard let c = cards[k] else { continue }
+                kept[k] = c
+                if let u = lastUsed[k] { used[k] = u.timeIntervalSince1970 }
+            }
+            let snap = Saved(cards: kept, used: used)
             Task.detached(priority: .utility) {
                 if let d = try? JSONEncoder().encode(snap) { try? d.write(to: url, options: .atomic) }
             }
@@ -203,7 +289,37 @@ struct QuoteCard: Equatable, Codable {
     func seed(_ qid: String, _ card: QuoteCard) {
         cards[qid] = card
         fetchedAt[qid] = Date()
+        lastUsed[qid] = Date()
         scheduleSave()
+    }
+
+    /// The `quote` map a message is written with: `qid`, and the copy of the card this phone holds
+    /// (`QuoteCard.wire`, 2026-11-19) so the readers' phones draw it without waiting for the server.
+    /// Only a card this phone got from the server (the `createQuote` answer, or `getQuotes`); never
+    /// the copy another message carried. `withCopy` false (an end-to-end encrypted chat, see
+    /// `ChatService.quoteWire`): `{ qid }` alone, as before.
+    static func wire(_ qid: String, withCopy: Bool) -> [String: Any] {
+        var w: [String: Any] = withCopy ? (shared.cards[qid]?.wire ?? [:]) : [:]
+        w["qid"] = qid
+        return w
+    }
+
+    /// ⛔ A CHAT'S QUOTE CARDS ARE ASKED FOR WHEN ITS MESSAGES LOAD (2026-11-19), all in one call,
+    /// not row by row as each is drawn plus a 120 ms gather. `ThreadRepository` hands every quote in
+    /// the loaded window here on each publish; only the ones without a fresh answer are asked.
+    func prefetch(_ list: [(qid: String, cid: String, mid: String)]) {
+        var any = false
+        let now = Date()
+        for e in list {
+            guard Self.isQid(e.qid) else { continue }
+            noteHost(e.qid, cid: e.cid, mid: e.mid)
+            let stale = fetchedAt[e.qid].map { now.timeIntervalSince($0) > fresh } ?? true
+            guard stale, !inFlight.contains(e.qid), !queued.contains(e.qid) else { continue }
+            queued.insert(e.qid)
+            any = true
+        }
+        guard any else { return }
+        Task { @MainActor in await flush() }
     }
 
     private func request(_ qid: String) {

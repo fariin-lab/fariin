@@ -3691,7 +3691,19 @@ enum MessageRowLayout {
         let scale = UIScreen.main.scale
         // Owner 2026-11-15 (fourth zoom): "fixed a little, still needs more, the same amount again".
         // Lifted 4 device pixels in all (his screenshot: still ~3-4 px below the pill's middle).
-        let top = ((capsule.midY - lineH / 2) * scale).rounded() / scale - 4 / scale
+        // Owner 2026-11-19 (build 1222, "eye 1 10:15 AM" on a channel photo): better, still low by
+        // the same amount; measured on his screenshot the ink sat ~4 px under the pill's middle
+        // (pill rows 116-174, ink 138-160). Lifted 8 device pixels in all.
+        // ⛔ ONLY WHEN THE LINE CARRIES THE VIEWS EYE (owner 2026-11-19, a group GIF and video: "the
+        // time goes up in groups and chats, only channels are good"). The eye's attachment sits the
+        // line lower in the label; a plain "7:33 AM" did not need the extra 4 and rode high. A
+        // line without the eye keeps the 4 that was right for it.
+        var hasEye = false
+        attr.enumerateAttribute(BubbleText.viewsEyeKey, in: NSRange(location: 0, length: attr.length)) { v, _, stop in
+            if v != nil { hasEye = true; stop.pointee = true }
+        }
+        let lift: CGFloat = hasEye ? 8 : 4
+        let top = ((capsule.midY - lineH / 2) * scale).rounded() / scale - lift / scale
         // The label's own height is the exact line height: a taller frame makes UILabel centre the
         // line inside it, which would move the ink off the point measured above.
         let text = CGRect(x: capsule.minX + hPad - lead,

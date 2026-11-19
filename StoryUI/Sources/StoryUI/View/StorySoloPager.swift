@@ -51,6 +51,7 @@ struct StorySoloPager: UIViewControllerRepresentable {
         // nothing at all. `StoryPager.makeUIViewController` has always cleared it; there is no pager
         // here, so that line never ran for the own-story route.
         StoryPager.personTurnActive = false
+        StoryPager.pinchActive = false   // same belt: a pinch a torn-down viewer never finished
         // No pager here, so there is no horizontal scroll and no person turn: a single bucket has
         // nobody to turn to, and the cube never runs on this route at all.
         let vc = StorySoloHostVC()
@@ -109,6 +110,9 @@ struct StorySoloPager: UIViewControllerRepresentable {
         /// Whether the passive watcher has already told the host it is past the fade threshold. One
         /// report per crossing, not one per frame — see `handleDismissWatch`.
         private var watchDragPastThreshold = false
+        /// The pinch-zoom on the host's view — see `StoryPinchZoom`. Held here because a recogniser
+        /// keeps neither its target nor its delegate alive.
+        private var pinchZoom: StoryPinchZoom?
 
         init(_ parent: StorySoloPager) { self.parent = parent }
 
@@ -195,6 +199,19 @@ struct StorySoloPager: UIViewControllerRepresentable {
                 vc.view.addGestureRecognizer(watch)
                 ourDownPans.append({ [weak watch] in watch })
             }
+            // PINCH TO ZOOM, the same recogniser the friends pager uses, on this host's view. The
+            // zoom goes on the page itself, not on `cardContainer`, which the close and the viewers
+            // sheet move.
+            let zoom = StoryPinchZoom()
+            zoom.target = { [weak vc] in vc?.content?.view }
+            zoom.canBegin = { [weak self] in
+                guard let self else { return false }
+                return !self.keyboardUp && !StoryPager.dismissActive
+                    && StoryCardMorph.shared.sheetFraction < 0.001
+                    && !StoryCardMorph.flightChromeHidden
+            }
+            zoom.install(on: vc.view)
+            pinchZoom = zoom
         }
 
         @objc func handleSwipeUp(_ g: UIPanGestureRecognizer) {

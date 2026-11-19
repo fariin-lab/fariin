@@ -44,6 +44,21 @@ struct SettingsRowLabel: View {
     }
 }
 
+/// The Fariin Plus row: the Settings row's measures. Owner 2026-11-19: named "Subscription", the
+/// shooting star drawn in the text colour like the other row icons (white in dark mode).
+struct SettingsPlusRowLabel: View {
+    var body: some View {
+        HStack(spacing: 16) {
+            Image("ic_plus_badge").renderingMode(.template).resizable().scaledToFit()
+                .frame(width: 24, height: 24)
+                .foregroundStyle(.primary)
+            Text("Subscription").font(.body)
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 /// The "New" pill beside a Settings row's title (owner 2026-11-06, set in the admin panel; see
 /// `NewBadges`). The timeline wakes once, at the end time, so an open screen loses it on time.
 struct NewBadgePill: View {
@@ -68,6 +83,55 @@ struct NewBadgePill: View {
 // Parent settings — profile cell on top, then grouped rows that push to dedicated
 // sub-screens (the standard settings structure), built our way with native List.
 struct SettingsView: View {
+    /// FARIIN NEWS OPENS AT ONCE (owner 2026-11-19: "it shows loading every time; the reference app
+    /// opens the channel straight away"). The row went by the @fariin NAME, so every tap asked the
+    /// server who that is and drew the visitor page's grey bars meanwhile. The channel is looked up
+    /// on this phone first (my chat list, the channels I follow) and its chat opens like any chat;
+    /// its id is kept, so even a phone that does not follow it skips the name lookup next time.
+    @MainActor static func openFariinNews() {
+        switch fariinNewsDoor() {
+        case .chat(let t): GroupDirectory.openChat(t.id, title: t.name, photo: t.photo, push: true)
+        case .page(let p): GroupDirectory.open(cid: p.cid, name: p.name, push: true)
+        }
+    }
+
+    /// Where Fariin News leads: its chat (followed, or a member per the warmed preview) or its
+    /// public page. Only looks things up on this phone; nothing is opened here.
+    enum FariinNewsDoor: Hashable, Identifiable {
+        case chat(ChatTarget), page(PublicGroupTarget)
+        var id: String {
+            switch self { case .chat(let t): return "c|" + t.id; case .page(let p): return "p|" + p.id }
+        }
+    }
+    @MainActor static func fariinNewsDoor() -> FariinNewsDoor {
+        let key = "settings.fariinNews.cid"
+        let lists = ConversationsRepository.shared.conversations + ChannelFollows.shared.conversations
+        if let c = lists.first(where: { $0.isChannel && $0.publicName.lowercased() == OfficialChannel.handle }) {
+            UserDefaults.standard.set(c.id, forKey: key)
+            return .chat(ChatTarget(id: c.id, name: c.title, photo: c.avatarUrl))
+        }
+        let cid = UserDefaults.standard.string(forKey: key)
+            ?? GroupDirectory.cachedPreview(name: OfficialChannel.handle, cid: nil)?.cid
+        if let cid { UserDefaults.standard.set(cid, forKey: key) }
+        if let cid, let p = GroupDirectory.cachedPreview(name: OfficialChannel.handle, cid: cid), p.isMember {
+            return .chat(ChatTarget(id: cid, name: p.title, photo: p.photoUrl))
+        }
+        return .page(PublicGroupTarget(cid: cid, name: OfficialChannel.handle))
+    }
+
+    /// ⛔ FARIIN NEWS SLIDES IN OVER SETTINGS (owner 2026-11-19: "it opens the chat list first, then
+    /// the channel; open the channel directly"). The router door hands the chat to the Chats tab,
+    /// which switches tabs and shows the chat list before the push. In the Settings tab on a phone
+    /// the channel is pushed on Settings' own stack instead, Back returns to Settings, as the
+    /// reference app does. The sheet and the two-column layout keep the router door.
+    /// One destination for both, so Follow on the public page swaps it for the chat in place
+    /// (Back still returns to Settings) instead of the router sending the chat to the Chats tab.
+    @State private var newsDoor: FariinNewsDoor?
+    @MainActor private func tapFariinNews() {
+        guard asTab, !wide, Flags.groupsEnabled else { Self.openFariinNews(); return }
+        newsDoor = Self.fariinNewsDoor()
+    }
+
     var onSignOut: () -> Void
     var asTab = false   // true when shown as a bottom tab (no "Done" — nothing to dismiss)
     init(onSignOut: @escaping () -> Void, asTab: Bool = false) {
@@ -134,7 +198,11 @@ struct SettingsView: View {
                 } else if let p = widePage {
                     withTransaction(tx) { widePage = nil }
                     // After the narrow stack is on screen, or the push has nothing to land in.
-                    DispatchQueue.main.async { withTransaction(tx) { narrowRestore = p } }
+                    // Only a page whose row still exists (Plus hidden, a role taken back: no push).
+                    DispatchQueue.main.async {
+                        guard rowExists(p) else { return }
+                        withTransaction(tx) { narrowRestore = p }
+                    }
                 }
             }
             // A row that goes away (an admin role taken back, a switch turned off) takes its page
@@ -160,6 +228,19 @@ struct SettingsView: View {
                         settingsPageView(p).toolbar(.hidden, for: .tabBar)
                             .onAppear { narrowPage = p }
                     }
+                    .navigationDestination(item: $newsDoor) { d in
+                        Group {
+                            switch d {
+                            case .chat(let t):
+                                ThreadView(cid: t.id, title: t.name, photoUrl: t.photo).id(t.id)
+                            case .page(let t):
+                                PublicGroupSheet(target: t, pushed: true, openInStack: { chat in
+                                    newsDoor = .chat(chat)
+                                }).id(t.id)
+                            }
+                        }
+                        .toolbar(.hidden, for: .tabBar)
+                    }
             }
         }
     }
@@ -168,8 +249,10 @@ struct SettingsView: View {
     private func rowExists(_ page: SettingsWidePage) -> Bool {
         switch page {
         case .myProfile: return AppFeatures.myProfileCard
-        case .subscriptions: return DemoStoryMedia.isAvailable && profile.me?.handle.lowercased() == "v"
+        case .subscriptions: return false   // replaced by Fariin Plus (owner 2026-11-19)
         case .chatBackup: return ChatBackup.enabled
+        case .plus: return PlusStore.shared.visible
+        case .visitors: return PlusVisitors.shared.shows
         case .announcements: return admin.isAdmin && Flags.inAppAnnouncementAdmin
         case .verification: return admin.isAdmin && Flags.verificationConsole && admin.can(.verify)
         default: return true
@@ -238,7 +321,37 @@ struct SettingsView: View {
         case .announcements: AnnouncementAdminView()
         case .verification: VerificationAdminView()
         case .about: AboutView()
+        case .plus: PlusView()
+        case .visitors: PlusVisitorsView()
         }
+    }
+
+    /// ⛔ FARIIN PLUS PROFILE VISITORS (owner 2026-11-19, the approved placement): a round glass
+    /// button with an eye at the top left, the twin of the search button on the right, with a small
+    /// blue number for new visitors. Only while Plus is visible to this account (`PlusVisitors.shows`).
+    /// Narrow it pushes the page like a row would; wide it fills the right-hand column.
+    private var visitorsButton: some View {
+        let n = PlusVisitors.shared.newCount
+        return Button {
+            if wide { widePage = .visitors } else { narrowRestore = .visitors }
+        } label: {
+            Image(systemName: "eye")
+                .overlay(alignment: .topTrailing) {
+                    if n > 0 {
+                        Text(n > 99 ? "99+" : "\(n)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .frame(minWidth: 16, minHeight: 16)
+                            .background(Capsule().fill(PlusBadgeStyle.color))
+                            .fixedSize()
+                            .offset(x: 10, y: -8)
+                    }
+                }
+        }
+        .tint(.primary)
+        .accessibilityLabel(n > 0 ? "Profile visitors, \(n) new" : "Profile visitors")
     }
 
     /// The list itself, unchanged; `body` puts it in a stack (narrow) or the left column (wide).
@@ -314,14 +427,13 @@ struct SettingsView: View {
                 } }   // hidden 2026-10-11 — see `AppFeatures.myProfileCard`
 
                 Section {
-                    // Subscriptions, first in this card, for @v alone while it is being built (owner
-                    // 2026-10-27). The page is a preview: nothing on it is sold or switched on yet.
-                    // Release audit L2: never in an App Store build either (`DemoStoryMedia.isAvailable`
-                    // is debug or TestFlight), so a paid-features page with no purchase cannot reach
-                    // the public even if the handle check ever lets someone through.
-                    if DemoStoryMedia.isAvailable, profile.me?.handle.lowercased() == "v" {
-                        pageLink(.subscriptions) {
-                            SettingsRowLabel("Subscriptions", system: "star.circle")
+                    // FARIIN PLUS, first in this card (owner 2026-11-19: one row, in the old
+                    // Subscriptions place; the 10-27 Subscriptions preview row is gone). Only for an
+                    // account the server lets see it (`PlusStore.visible`); for everyone else this row
+                    // does not exist.
+                    if PlusStore.shared.visible {
+                        pageLink(.plus) {
+                            SettingsPlusRowLabel()
                         }
                     }
                     // Account is data + session actions only — no profile fields here, they all
@@ -416,7 +528,7 @@ struct SettingsView: View {
                     // FARIIN NEWS, owner 2026-11-19: the Safety row here gave way to the official
                     // @fariin channel (Safety Tips still lives in Privacy & Security). The same door
                     // as an @fariin link: the channel's chat when followed, else its public page.
-                    Button { GroupDirectory.open(cid: nil, name: "fariin", push: true) } label: {
+                    Button { tapFariinNews() } label: {
                         SettingsRowLabel("Fariin News", system: "newspaper")
                     }
                     .tint(.primary)
@@ -489,6 +601,8 @@ struct SettingsView: View {
                             Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
                         }
                         .tint(.primary)
+                    } else if PlusVisitors.shared.shows {
+                        visitorsButton
                     }
                 }
                 // ⛔ SEARCH, WHERE QR AND EDIT WERE — owner 2026-10-13: both are on the page now (Share
@@ -528,6 +642,9 @@ struct SettingsView: View {
             // Wide too, for now: a result is a row deep inside any page, not one of the right-hand
             // column's pages, so it cannot simply be selected there. It stays the full-screen cover.
             .fullScreenCover(isPresented: $showSearch) { SettingsSearchPage(onSignOut: onSignOut) }
+            // The eye button's number: asked when Settings shows and when Plus appears for this account.
+            .task(id: PlusVisitors.shared.shows) { PlusVisitors.shared.refreshCount() }
+            .onAppear { PlusVisitors.shared.refreshCount() }
             // ⚠️ THE HONEST HALF OF AN OPTIMISTIC PHOTO, and it belongs on THIS screen rather than in
             // the sheet: the sheet has already closed by the time an upload can fail. The old picture
             // is back before this appears, which is why it says what happened rather than asking for
@@ -558,6 +675,15 @@ struct SettingsView: View {
                        // a url whose file is gone, or has not loaded, is a non-empty string and a
                        // silhouette on screen. The viewer then opened on nothing.
                        onPhotoResolved: { meHasPhoto = $0 })
+                // Fariin Plus animatedAvatar: my own video, where I see my own big picture.
+                .overlay {
+                    if let me = profile.me, let video = AvatarVideoIndex.shared.playable(me.id) {
+                        AvatarVideoLayer(uid: me.id, video: video)
+                            .frame(width: 120, height: 120)
+                            .clipShape(Circle())
+                            .allowsHitTesting(false)
+                    }
+                }
                 // The morph's source rect, and the hidden-while-open swap, same as ContactInfoView's
                 // hero: the viewer flies out of this circle and back into it.
                 .background(GeometryReader { g in
@@ -625,7 +751,9 @@ struct SettingsView: View {
 /// (`SettingsView.pageLink`).
 enum SettingsWidePage: Hashable {
     case myProfile, subscriptions, account, devices, notifications, appearance, chats, chatBackup
-    case stories, privacy, storage, announcements, verification, about
+    case stories, privacy, storage, announcements, verification, about, plus
+    /// Fariin Plus profile visitors: opened from the eye button at the top left, not from a row.
+    case visitors
 }
 
 /// Edit profile / Share profile: a solid capsule in the grouped cards' colour, dimmed while pressed.
@@ -1440,6 +1568,19 @@ struct AppearanceSettingsView: View {
                             accessory: AnyView(Text(BubbleStyles.find(bubbleStyleId)?.name ?? "Default")
                                 .foregroundStyle(.secondary))) { BubbleStylesPage() }
                 }
+                // Fariin Plus bubble styles (owner 2026-11-19): only while Plus is visible for this
+                // account and the feature is not "off"; everyone else never sees the row.
+                if PlusStore.shared.visible, PlusStore.shared.state("bubbleStyles") != .off {
+                    NavigationLink { PlusBubbleStylePage() } label: {
+                        HStack(spacing: 6) {
+                            Text("Plus Bubble Style").foregroundStyle(.primary)
+                            PlusBadgeImage(size: 15)
+                            Spacer()
+                            Text(PlusBubbles.name(PlusBubbleStore.shared.mine?.active == true ? PlusBubbleStore.shared.mine?.style : nil))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 doorRow("App Icon", badge: "appearance.appIcon") { AppIconPage() }
                 doorRow("Quick Reaction", badge: "appearance.quickReaction", accessory: AnyView(Text(QuickReaction.current))) { QuickReactionPage() }
             }
@@ -2027,6 +2168,16 @@ struct EditProfileView: View {
     @State private var photoAction: ProfilePhotoAction?
     @State private var showPhotoPicker = false       // programmatic PhotosPicker present
     @State private var showCamera = false            // Apple's camera, for Take photo
+    // ── Fariin Plus animatedAvatar (owner 2026-11-19) ──
+    /// The finished clip (square, at most 10 s, no sound) held for Save like a picked photo. Its first
+    /// frame is `pendingPhoto`/`pendingPoster`, so the still goes the ordinary photo way.
+    @State private var pendingVideo: URL?
+    @State private var showVideoPicker = false
+    @State private var videoItem: PhotosPickerItem?
+    /// A picked video longer than 10 seconds, waiting for Apple's trimmer.
+    @State private var trimCandidate: TrimItem?
+    @State private var makingVideo = false
+    @State private var showPlusPage = false
     /// Is there a picture to remove: one you just picked, or a saved one you have not already asked
     /// to drop. Without the second half the X kept offering to remove a photo that was already gone.
     private var hasPictureToRemove: Bool {
@@ -2160,6 +2311,17 @@ struct EditProfileView: View {
                                     Image(uiImage: pendingPhoto).resizable().scaledToFill()
                                         .frame(width: 120, height: 120).clipShape(Circle())
                                 }
+                                // Fariin Plus animatedAvatar: the picked clip moving over its own
+                                // first frame, so you see what you are about to save.
+                                if let pendingVideo {
+                                    AvatarVideoLayer(file: pendingVideo)
+                                        .frame(width: 120, height: 120).clipShape(Circle())
+                                        .allowsHitTesting(false)
+                                }
+                                if makingVideo {
+                                    Circle().fill(.black.opacity(0.35)).frame(width: 120, height: 120)
+                                    ProgressView().tint(.white)
+                                }
                             }
                             .contentShape(Circle())
                         }
@@ -2186,6 +2348,12 @@ struct EditProfileView: View {
                         // cropped. Nothing uploads here any more, so there is nothing to guard: you
                         // can pick a different photo as many times as you like before pressing Save.
                         .disabled(saving)
+                        // Fariin Plus animatedAvatar. On this row, not on the section that already
+                        // carries the photo picker, so the two pickers never share one view.
+                        .photosPicker(isPresented: $showVideoPicker, selection: $videoItem, matching: .videos)
+                        .sheet(isPresented: $showPlusPage) {
+                            NavigationStack { PlusView(asSheet: true) }
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
@@ -2216,12 +2384,19 @@ struct EditProfileView: View {
                             pendingPhoto = img
                             pendingPoster = img
                             pendingRemove = false
+                            pendingVideo = nil
+                        // Fariin Plus animatedAvatar: on = the video picker, locked = the Plus page.
+                        // The server checks again when the clip is sent.
+                        case .video:
+                            if PlusStore.shared.state("animatedAvatar") == .on { showVideoPicker = true }
+                            else if PlusStore.shared.state("animatedAvatar") == .locked { showPlusPage = true }
                         }
                     }) {
                         ProfilePhotoSheet(name: editingName,
                                           photoUrl: pendingRemove ? nil : profile.me?.photoUrl,
                                           pendingImage: pendingPhoto,
                                           canRemove: hasPictureToRemove,
+                                          videoState: PlusStore.shared.state("animatedAvatar"),
                                           action: $photoAction)
                     }
                     .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
@@ -2427,8 +2602,41 @@ struct EditProfileView: View {
                                         pendingPhoto = avatar
                                         pendingPoster = poster
                                         pendingRemove = false
+                                        pendingVideo = nil
                                     },
                                     onCancel: { cropCandidate = nil })
+                    .ignoresSafeArea()
+            }
+            // Fariin Plus animatedAvatar: a picked video. Ten seconds or less is made into the clip
+            // straight away; anything longer goes to Apple's trimmer first.
+            .onChange(of: videoItem) { _, item in
+                guard let item else { return }
+                makingVideo = true
+                Task {
+                    let movie = try? await item.loadTransferable(type: PickedMovie.self)
+                    await MainActor.run { videoItem = nil }
+                    guard let movie else { await MainActor.run { makingVideo = false }; return }
+                    let seconds = await AvatarVideoMaker.duration(of: movie.url)
+                    if seconds > AvatarVideo.maxSeconds + 0.2,
+                       UIVideoEditorController.canEditVideo(atPath: movie.url.path) {
+                        await MainActor.run { makingVideo = false; trimCandidate = TrimItem(url: movie.url) }
+                    } else {
+                        await makeVideoClip(from: movie.url)
+                    }
+                }
+            }
+            .fullScreenCover(item: $trimCandidate) { t in
+                AvatarVideoTrimmer(url: t.url,
+                                   onDone: { trimmed in
+                                       trimCandidate = nil
+                                       makingVideo = true
+                                       try? FileManager.default.removeItem(at: t.url)
+                                       Task { await makeVideoClip(from: trimmed) }
+                                   },
+                                   onCancel: {
+                                       trimCandidate = nil
+                                       try? FileManager.default.removeItem(at: t.url)
+                                   })
                     .ignoresSafeArea()
             }
             .alert("Remove profile photo?", isPresented: $confirmRemovePhoto) {
@@ -2438,6 +2646,7 @@ struct EditProfileView: View {
                     pendingRemove = true
                     pendingPhoto = nil
                     pendingPoster = nil
+                    pendingVideo = nil
                 }
             } message: {
                 Text("Your initials will show instead. Nothing changes until you press Save.")
@@ -2472,15 +2681,48 @@ struct EditProfileView: View {
     }
 
     private func applyPendingPhoto() {
+        // Fariin Plus animatedAvatar: a video I have now belongs to the photo it was made with. A
+        // new photo or no photo takes it down (no Plus needed for that); a new clip replaces it.
+        let hadVideo = AvatarVideoIndex.shared.mine() != nil || profile.me?.avatarVideo != nil
         if pendingRemove {
             profile.removePhotoLocallyThenSync()
             pendingRemove = false
+            if hadVideo { AvatarVideoService.removeInBackground() }
             return
         }
         guard let img = pendingPhoto else { return }
         profile.setPhotoLocallyThenUpload(circle: img, poster: pendingPoster)
         pendingPhoto = nil
         pendingPoster = nil
+        if let clip = pendingVideo {
+            pendingVideo = nil
+            AvatarVideoService.publishInBackground(clip)
+        } else if hadVideo {
+            AvatarVideoService.removeInBackground()
+        }
+    }
+
+    /// Fariin Plus animatedAvatar: the picked (or trimmed) video made into the clip, held for Save.
+    /// Its first frame is the still, used for the circle and the header alike (already square).
+    private func makeVideoClip(from url: URL) async {
+        do {
+            let clip = try await AvatarVideoMaker.make(from: url)
+            await MainActor.run {
+                pendingPhoto = clip.still
+                pendingPoster = clip.still
+                pendingRemove = false
+                if let old = pendingVideo { try? FileManager.default.removeItem(at: old) }
+                pendingVideo = clip.file
+                makingVideo = false
+            }
+        } catch {
+            debugLog("avatar video make failed:", error)
+            await MainActor.run {
+                makingVideo = false
+                self.error = "This video can\u{2019}t be used. Try another one."
+            }
+        }
+        try? FileManager.default.removeItem(at: url)
     }
 
     private func save() async {

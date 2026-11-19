@@ -212,8 +212,17 @@ struct ChatSearchOverlay: View {
                  twin: "\(Kind.chat.rawValue):\(group.cid)")
     }
 
-    /// Everything, at once. There is no per-row delete: the section is a convenience, and a
-    /// convenience with a management screen is not one.
+    /// One row (owner 2026-11-19: "I can't remove one recent chat"): a long press on a Recent row
+    /// offers Remove from Recent. Every entry with that id goes, whatever kind recorded it.
+    func remove(key: String) {
+        syncAccount()
+        let next = entries.filter { $0.key != key }
+        guard next.count != entries.count else { return }
+        entries = next
+        persist()
+    }
+
+    /// Everything, at once.
     func clear() {
         syncAccount()
         entries = []
@@ -1285,6 +1294,25 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     /// swipes as the inbox; ours are the chat list's handlers and he asked for a search page, not
     /// for a second place to archive from.
     func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool { false }
+
+    // MARK: Long press
+
+    /// A Recent row's long press: Remove from Recent (owner 2026-11-19). Only rows in the Recent
+    /// section (the one with Clear); search results keep no menu.
+    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
+                   point: CGPoint) -> UIContextMenuConfiguration? {
+        guard sections[safe: indexPath.section]?.showsClear == true,
+              let r = row(at: indexPath),
+              r.kind == .recentChat || r.kind == .recentPerson || r.kind == .publicGroup else { return nil }
+        let key = r.key
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            let remove = UIAction(title: "Remove from Recent", image: UIImage(systemName: "xmark.circle"),
+                                  attributes: .destructive) { _ in
+                RecentSearches.shared.remove(key: key)
+            }
+            return UIMenu(children: [remove])
+        }
+    }
 }
 
 /// A cell that is nothing but a host for the SwiftUI row.

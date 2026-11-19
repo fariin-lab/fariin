@@ -47,6 +47,9 @@ struct ChatComposerState: Equatable {
     var channelSilent: Bool? = nil
     /// A channel admin may hold Post to schedule the text for later (2026-10-28).
     var canSchedule = false
+    /// Hold Send for an effect (Fariin Plus `sendEffects`, owner 2026-11-19). `.none` everywhere
+    /// Plus is hidden or the feature is off, in channels, on a knock and while editing.
+    var sendEffects: SendEffectsOffer = .none
     /// The selection menu offers Format > Bold (channels 2026-11-07, every chat 2026-11-11).
     var canFormat = false
     /// Reply / edit / link cards stacked above the field, in this order. Empty while recording.
@@ -110,17 +113,22 @@ struct ChatComposerState: Equatable {
         self.links = links
     }
 
+    /// Whether the noted spans belong to `raw` (the field has caught up with it).
+    static func isNoted(_ raw: String) -> Bool { raw == text }
+
     /// Links for `raw` (the untrimmed field text), moved onto its trimmed form; a link the trim
-    /// cut into is dropped.
+    /// cut into keeps the part that is left (2026-11-19 review: it was dropped, while bold on the
+    /// same words was kept).
     static func links(for raw: String) -> [TextLink] {
         guard raw == text, !links.isEmpty else { return [] }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let at = (raw as NSString).range(of: trimmed)
         guard !trimmed.isEmpty, at.location != NSNotFound else { return [] }
         let moved = links.compactMap { k -> TextLink? in
-            let start = k.location - at.location
-            guard start >= 0, start + k.length <= at.length else { return nil }
-            return TextLink(location: start, length: k.length, url: k.url)
+            let start = max(0, k.location - at.location)
+            let end = min(at.length, k.location + k.length - at.location)
+            guard end > start else { return nil }
+            return TextLink(location: start, length: end - start, url: k.url)
         }
         return TextFormat.normalizedLinks(moved, length: at.length)
     }
@@ -276,6 +284,10 @@ struct ChatComposerActions {
     var toggleChannelSilent: () -> Void = {}
     /// Hold Post > Schedule Post (a channel admin, with text written).
     var schedulePost: () -> Void = {}
+    /// Hold Send > an effect (Fariin Plus `sendEffects`): the text goes out carrying it.
+    var sendWithEffect: (SendEffect) -> Void = { _ in }
+    /// Hold Send > Send with Effect while the feature is locked: the Fariin Plus page.
+    var openPlus: () -> Void = {}
     var seekPreview: (Double) -> Void = { _ in }
     var toggleVoiceOnce: () -> Void = {}
     /// The chat's box for what changes faster than the chat should redraw (perf audit T1/T3/T6).

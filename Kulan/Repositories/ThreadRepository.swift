@@ -446,6 +446,9 @@ final class ThreadRepository {
     var otherOnline = false
     var otherLastActive: Date?
     var otherPrivacy: [String: String] = [:]   // their per-field audience map (users doc)
+    /// Their Fariin Plus bubble style (owner 2026-11-19, `PlusBubbles`), from the same users-doc
+    /// snapshot as `otherPrivacy`: no read of its own. 1:1 only; nil = none.
+    var otherPlusBubble: PlusBubble?
     /// 2026-09-24 decision D15: the other person's account is deleted — their users doc is gone
     /// (purged) or carries `isHidden` (ProfileStore.scheduleDeletion sets it for the grace period).
     /// Only set from a snapshot that actually arrived; a failed read leaves it false.
@@ -542,6 +545,22 @@ final class ThreadRepository {
 
     /// The set `quoteOriginalDeleted` reads, from the whole window (tombstones a group drops from
     /// `items` included), a delete still on its way, and the reads by id below.
+    /// Every quoted channel post in the window, asked from the server in one call as the messages
+    /// land (2026-11-19, `QuoteStore.prefetch`), not row by row as each one is drawn. Only sent
+    /// messages: a pending row's id is not a host the server knows.
+    private func prefetchQuoteCards() {
+        var list: [(qid: String, cid: String, mid: String)] = []
+        for m in items where m.sendState == nil && !m.deleted {
+            if let q = m.quoteId, QuoteStore.isQid(q) { list.append((qid: q, cid: cid, mid: m.id)) }
+        }
+        guard !list.isEmpty else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { QuoteStore.shared.prefetch(list) }
+        } else {
+            Task { @MainActor in QuoteStore.shared.prefetch(list) }
+        }
+    }
+
     private func refreshQuotedDeleted() {
         var gone = Set<String>()
         for m in items {
@@ -927,6 +946,7 @@ final class ThreadRepository {
         indexById = Dictionary(items.enumerated().map { ($0.element.rowId, $0.offset) },
                                uniquingKeysWith: { a, _ in a })
         refreshQuotedDeleted()
+        prefetchQuoteCards()
         itemsVersion += 1
         checkQuotedOriginals()
     }
@@ -1483,6 +1503,8 @@ final class ThreadRepository {
                     }
                     let privacy = (snap.data()?["privacy"] as? [String: String]) ?? [:]
                     self?.otherPrivacy = privacy
+                    let plusBubble = PlusBubble(snap.data()?["plusBubble"])
+                    if self?.otherPlusBubble != plusBubble { self?.otherPlusBubble = plusBubble }
                     // owner 2026-10-18: their admin-panel override (Message Requests / Chat Key) rides
                     // the same snapshot, so a flip reaches this open chat at once.
                     MsgPolicy.shared.record(uid: other, data: snap.data())

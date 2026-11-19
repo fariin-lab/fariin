@@ -418,6 +418,15 @@ enum ChatWallpapers {
     // Photos this run imported as NEW files and nothing has kept yet. Only these may be taken back
     // when a picker closes without Apply (a dedup hit returns an older photo that may be in use).
     @ObservationIgnored private var freshImports: Set<String> = []
+    // SHARED ONE-TO-ONE WALLPAPER (Fariin Plus sharedWallpaper, owner 2026-11-19), see
+    // "Shared one-to-one wallpaper" below.
+    @ObservationIgnored private var pairShared: [String: PairWallpaper] = [:]   // cid -> the chat's field
+    @ObservationIgnored private var pairOwn: [String: Int64] = [:]              // cid -> `at` this phone chose its own over
+    @ObservationIgnored private var pairNoteSeen: [String: Int64] = [:]         // cid -> `at` whose note was shown
+    @ObservationIgnored private var pairNoteVisit: [String: Int64] = [:]        // the note stays for this open of the chat
+    @ObservationIgnored private var pairPending: [String: ChatWallpaper] = [:]
+    @ObservationIgnored private var pairLastShown: [String: ChatWallpaper] = [:]
+    @ObservationIgnored private var pairFetching: Set<String> = []
 
     // (The brightness slider of build 796 is gone, on his word the same day: "low and high is not
     // working, change it completely". The preview has a dark/light button instead, which saves
@@ -428,6 +437,7 @@ enum ChatWallpapers {
         hashes = (UserDefaults.standard.dictionary(forKey: "wallpaper.libraryHashes.v1") as? [String: String]) ?? [:]
         groupShared = (UserDefaults.standard.dictionary(forKey: Self.groupSharedKey) as? [String: String]) ?? [:]
         groupUrlIds = (UserDefaults.standard.dictionary(forKey: Self.groupUrlIdsKey) as? [String: String]) ?? [:]
+        loadPairs()
     }
 
     // MARK: - Active wallpaper (per chat)
@@ -463,6 +473,9 @@ enum ChatWallpapers {
         // per-phone logic below, exactly as before.
         if let p = groupPreview[cid] { return p }
         if let s = groupResolved(cid) { return s }
+        // owner 2026-11-19: a ONE-TO-ONE chat's wallpaper set for both people beats this phone's own
+        // pick too, unless this phone chose "Use My Own Wallpaper" for that one (pairResolved).
+        if let s = pairResolved(cid) { return s }
         if let c = cache[cid] { return c }
         // No per-chat pick → fall back to the all-chats default ("Apply For All Chats").
         // An explicit per-chat "none" is stored as the string "none", so it does NOT fall through.
@@ -512,7 +525,7 @@ enum ChatWallpapers {
     /// Does this chat have its OWN stored pick (vs inheriting the all-chats default)?
     /// The picker needs the raw answer, which `wallpaper(for:)` hides behind its fallback.
     func hasOverride(for cid: String) -> Bool {
-        groupShared[cid] != nil || UserDefaults.standard.string(forKey: Self.key(cid)) != nil
+        groupShared[cid] != nil || pairApplying(cid) != nil || UserDefaults.standard.string(forKey: Self.key(cid)) != nil
     }
 
     /// This phone's own stored pick only, not the group's shared one. The chat sheet uses it to
@@ -548,7 +561,8 @@ enum ChatWallpapers {
         if clearingChatPicks {
             for k in d.dictionaryRepresentation().keys
                 where k.hasPrefix("wallpaper.") && !k.hasPrefix("wallpaper.library") && k != Self.defaultKey
-                    && !k.hasPrefix("wallpaper.group") {   // the groups' shared copies are not this phone's picks
+                    && !k.hasPrefix("wallpaper.group")     // the groups' shared copies are not this phone's picks
+                    && !k.hasPrefix("wallpaper.pair") {    // nor the one-to-one shared ones (or this phone's answers to them)
                 d.removeObject(forKey: k)
             }
         } else if let cid {
@@ -574,6 +588,8 @@ enum ChatWallpapers {
 
     /// Called with every chat-list snapshot (`ConversationsRepository`). Groups only.
     func syncGroupWallpapers(_ convs: [Conversation]) {
+        // The one-to-one chats' shared wallpapers ride on the same snapshots (owner 2026-11-19).
+        syncPairWallpapers(convs)
         var changed = false
         for c in convs where c.isGroup && groupShared[c.id] != c.groupWallpaper {
             groupShared[c.id] = c.groupWallpaper
@@ -742,6 +758,232 @@ enum ChatWallpapers {
     private static let groupSharedKey = "wallpaper.groupShared.v1"
     private static let groupUrlIdsKey = "wallpaper.groupUrlIds.v1"
 
+    // MARK: - Shared one-to-one wallpaper (Fariin Plus sharedWallpaper)
+    //
+    // ⛔ "SET FOR BOTH", owner 2026-11-19. A person with Fariin Plus may give a one-to-one chat ONE
+    // wallpaper that both of them see. The chat carries it as `sharedWallpaper` (server-written, see
+    // `PairWallpaper` for the shape and why a photo stays end-to-end encrypted). On this phone:
+    //   • it beats this phone's own pick, exactly as a group's shared wallpaper does;
+    //   • unless this phone chose "Use My Own Wallpaper" (or applied its own) for THAT one: `pairOwn`
+    //     holds its `at`, so a newer one set later applies again;
+    //   • a photo is fetched once, opened with the chat's keys and kept in the photo folder under an
+    //     id made from the chat and the file ("pwp-..."), never in the person's own library list;
+    //   • the person who did NOT set it sees one small note in the chat, once per new wallpaper.
+    // Anyone may receive one, Plus or not, and sees nothing of Plus. When the setter's Plus ends it
+    // stays until someone changes or removes it. The bubble colour stays each phone's own.
+
+    private static let pairSharedKey = "wallpaper.pairShared.v1"
+    private static let pairOwnKey = "wallpaper.pairOwn.v1"
+    private static let pairNoteKey = "wallpaper.pairNoteSeen.v1"
+
+    private func loadPairs() {
+        let d = UserDefaults.standard
+        let raw = (d.dictionary(forKey: Self.pairSharedKey) as? [String: [String: Any]]) ?? [:]
+        pairShared = raw.compactMapValues { PairWallpaper($0) }
+        pairOwn = ((d.dictionary(forKey: Self.pairOwnKey) as? [String: NSNumber]) ?? [:]).mapValues { $0.int64Value }
+        pairNoteSeen = ((d.dictionary(forKey: Self.pairNoteKey) as? [String: NSNumber]) ?? [:]).mapValues { $0.int64Value }
+    }
+
+    private func persistPairs() {
+        let d = UserDefaults.standard
+        d.set(pairShared.mapValues { $0.asDict }, forKey: Self.pairSharedKey)
+        d.set(pairOwn.mapValues { NSNumber(value: $0) }, forKey: Self.pairOwnKey)
+        d.set(pairNoteSeen.mapValues { NSNumber(value: $0) }, forKey: Self.pairNoteKey)
+    }
+
+    /// From every chat-list snapshot, with the groups' (`syncGroupWallpapers`). One-to-one chats only.
+    /// A chat that is not in this snapshot keeps what was known; one that is, without the field, has
+    /// none any more.
+    private func syncPairWallpapers(_ convs: [Conversation]) {
+        var changed = false
+        for c in convs where !c.isGroup && SharedWallpaperService.isPairChat(c.id) && pairShared[c.id] != c.pairWallpaper {
+            // A shared photo replaced or removed: its opened copy does not stay on the phone.
+            if let old = pairShared[c.id], old.isPhoto, old.w != c.pairWallpaper?.w {
+                let oldId = Self.pairPhotoId(c.id, old.w)
+                imageCache.removeObject(forKey: oldId as NSString)
+                try? FileManager.default.removeItem(at: Self.libraryURL(oldId))
+            }
+            if let s = c.pairWallpaper {
+                pairShared[c.id] = s
+                // A new photo that this phone will show: fetched now, before the chat is opened.
+                if s.isPhoto, pairOwn[c.id] != s.at,
+                   !FileManager.default.fileExists(atPath: Self.libraryURL(Self.pairPhotoId(c.id, s.w)).path) {
+                    fetchPairPhoto(c.id, s)
+                }
+            } else {
+                pairShared.removeValue(forKey: c.id)
+                pairOwn.removeValue(forKey: c.id)
+                pairNoteVisit.removeValue(forKey: c.id)
+            }
+            pairLastShown.removeValue(forKey: c.id)
+            changed = true
+        }
+        guard changed else { return }
+        persistPairs()
+        version &+= 1
+    }
+
+    /// The chat's shared wallpaper as this phone can draw it now, or nil to use this phone's own.
+    private func pairResolved(_ cid: String) -> ChatWallpaper? {
+        if let p = pairPending[cid] { return p }
+        guard let s = pairApplying(cid) else { return nil }
+        guard s.isPhoto else {
+            // A theme, colour or animated wallpaper: the same id draws the same on both phones. An
+            // id this version does not know reads as plain, as a group's does.
+            return ChatWallpaper(stored: s.w)
+        }
+        let id = Self.pairPhotoId(cid, s.w)
+        if libraryImage(id) != nil {
+            pairLastShown[cid] = .photo(id)
+            return .photo(id)
+        }
+        fetchPairPhoto(cid, s)
+        // Still on its way: what the chat showed before (this phone's own the first time), then the
+        // photo in place when it lands.
+        return pairLastShown[cid]
+    }
+
+    /// The shared wallpaper this phone shows in this chat now (not one it chose its own over).
+    func pairApplying(_ cid: String) -> PairWallpaper? {
+        guard let s = pairShared[cid], pairOwn[cid] != s.at else { return nil }
+        return s
+    }
+
+    /// The chat's shared wallpaper, whether or not this phone shows it (the setter's Remove for Both).
+    func pairSharedInfo(_ cid: String) -> PairWallpaper? { pairShared[cid] }
+
+    /// The note "<Name> set a wallpaper for both of you": for the person who did not set it, once
+    /// per new wallpaper. Shown for the whole of the open in which it first appears.
+    func pairNote(_ cid: String, me: String) -> PairWallpaper? {
+        guard !me.isEmpty, let s = pairApplying(cid), s.by != me else { return nil }
+        if pairNoteVisit[cid] == s.at { return s }
+        return pairNoteSeen[cid] == s.at ? nil : s
+    }
+
+    /// The note is on screen: it counts as seen, and stays until this chat is left.
+    func pairNoteShown(_ cid: String, at: Int64) {
+        guard pairNoteVisit[cid] != at else { return }
+        pairNoteVisit[cid] = at
+        pairNoteSeen[cid] = at
+        persistPairs()
+    }
+
+    /// The chat was left: a note already seen does not come back.
+    func endPairNoteVisit(_ cid: String) {
+        if pairNoteVisit.removeValue(forKey: cid) != nil { version &+= 1 }
+    }
+
+    /// "Use My Own Wallpaper" (and applying one's own in the picker): this phone shows its own pick
+    /// in this chat until somebody sets a new one for both.
+    func useOwnWallpaper(for cid: String) {
+        guard let s = pairShared[cid] else { return }
+        pairOwn[cid] = s.at
+        pairNoteSeen[cid] = s.at
+        pairNoteVisit.removeValue(forKey: cid)
+        pairLastShown.removeValue(forKey: cid)
+        persistPairs()
+        version &+= 1
+    }
+
+    /// "Set for Both": shown here at once, then (a photo sealed and uploaded first) written to the
+    /// chat for both by the server. On failure the chat goes back to what it showed and says so.
+    func publishPairWallpaper(_ w: ChatWallpaper, for cid: String, me: String) {
+        var image: UIImage? = nil
+        switch w {
+        case .none: return
+        case .photo(let id):
+            guard let img = libraryImage(id) else {
+                DiagLog.add("PAIRWP# photo missing id=\(id)")
+                Task { @MainActor in ToastNotice.show("Could not set the wallpaper. Try choosing the photo again.") }
+                return
+            }
+            image = img
+            freshImports.remove(id)   // kept now
+        default: break
+        }
+        pairPending[cid] = w
+        version &+= 1
+        Task { @MainActor in
+            do {
+                var jpeg: Data? = nil
+                if let image {
+                    jpeg = await Task.detached(priority: .userInitiated) { WallpaperStore.sharedUploadJPEG(image) }.value
+                    guard jpeg != nil else { throw CocoaError(.fileWriteUnknown) }
+                }
+                let s = try await SharedWallpaperService.set(stored: w.stored, jpeg: jpeg, cid: cid, me: me)
+                if let jpeg, s.isPhoto {
+                    // This phone has the picture already: kept under the shared id, nothing to fetch.
+                    let file = Self.libraryURL(Self.pairPhotoId(cid, s.w))
+                    try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                             withIntermediateDirectories: true)
+                    try? jpeg.write(to: file, options: .atomic)
+                }
+                self.pairShared[cid] = s
+                self.pairOwn.removeValue(forKey: cid)
+                self.pairNoteSeen[cid] = s.at
+                self.pairLastShown.removeValue(forKey: cid)
+                self.persistPairs()
+            } catch {
+                let ns = error as NSError
+                DiagLog.add("PAIRWP# set failed: \(ns.domain) \(ns.code) \(error.localizedDescription)")
+                ToastNotice.show("Could not set the wallpaper for both of you. Try again.")
+            }
+            self.pairPending[cid] = nil
+            self.version &+= 1
+        }
+    }
+
+    /// "Remove for Both", the setter only: the chat goes back to each phone's own wallpaper.
+    func removePairWallpaper(for cid: String) {
+        Task { @MainActor in
+            do {
+                if try await SharedWallpaperService.remove(cid: cid) {
+                    self.pairShared.removeValue(forKey: cid)
+                    self.pairOwn.removeValue(forKey: cid)
+                    self.pairLastShown.removeValue(forKey: cid)
+                    self.persistPairs()
+                    self.version &+= 1
+                }
+            } catch {
+                let ns = error as NSError
+                DiagLog.add("PAIRWP# remove failed: \(ns.domain) \(ns.code) \(error.localizedDescription)")
+                ToastNotice.show("Could not remove the wallpaper. Try again.")
+            }
+        }
+    }
+
+    /// Fetch the sealed photo once, open it with the chat's keys, keep it in the photo folder. A
+    /// fetch that fails is not tried again for a minute (the chat asks on every draw).
+    private func fetchPairPhoto(_ cid: String, _ s: PairWallpaper) {
+        let id = Self.pairPhotoId(cid, s.w)
+        guard let meta = s.encMeta, let path = s.storagePath(cid), pairFetching.insert(id).inserted else { return }
+        let file = Self.libraryURL(id)
+        Task.detached(priority: .utility) {
+            let plain = await SharedWallpaperService.fetchPhoto(path: path, cid: cid, meta: meta)
+            var saved = false
+            if let plain, UIImage(data: plain) != nil {
+                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                         withIntermediateDirectories: true)
+                saved = (try? plain.write(to: file, options: .atomic)) != nil
+            }
+            await MainActor.run {
+                let store = WallpaperStore.shared
+                if saved {
+                    store.pairFetching.remove(id)
+                    store.version &+= 1   // observed: the open chat redraws with it
+                } else {
+                    DiagLog.add("PAIRWP# fetch failed id=\(id)")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 60) { WallpaperStore.shared.pairFetching.remove(id) }
+                }
+            }
+        }
+    }
+
+    /// A stable local id for a chat's shared photo, the same on every launch.
+    private static func pairPhotoId(_ cid: String, _ w: String) -> String {
+        "pwp-" + SHA256.hash(data: Data((cid + "|" + w).utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
     // MARK: - User photo library (persistent history; local only)
 
     func libraryImage(_ id: String) -> UIImage? {
@@ -874,6 +1116,8 @@ enum ChatWallpapers {
         groupShared = [:]; groupUrlIds = [:]; groupPreview = [:]; groupPending = [:]
         groupEditing = []; groupLastShown = [:]; freshImports = []
         groupPhotoKnown = []   // S10: the photo folder is gone, so every id is looked for again
+        pairShared = [:]; pairOwn = [:]; pairNoteSeen = [:]; pairNoteVisit = [:]
+        pairPending = [:]; pairLastShown = [:]; pairFetching = []
         version &+= 1
     }
 

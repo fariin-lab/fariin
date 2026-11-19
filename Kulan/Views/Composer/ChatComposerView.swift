@@ -168,6 +168,9 @@ final class ChatComposerView: UIView {
     private var stickerSlotEmpty = false
     /// The channel bell is in the field (a channel admin), so the text leaves it a slot.
     private var bellSlot = false
+    /// What holding Send opens now: nothing, Schedule Post, the send effects, or the locked row.
+    private enum SendMenuKind { case none, schedule, effects, effectsLocked }
+    private var sendMenuKind: SendMenuKind = .none
     /// ⛔ THE CAMERA LIVES IN THE FIELD — owner 2026-10-15: "remove Camera from the attach sheet,
     /// show the camera in the input bar". Beside the GIF, the same dimmed ink, shown when the GIF is.
     /// His own camera drawing (owner 2026-10-15, SVG), drawn like the GIF icon beside it.
@@ -296,6 +299,8 @@ final class ChatComposerView: UIView {
     private var slowTimer: Timer?
     /// Format > Bold in the selection menu (`ChatComposerState.canFormat`).
     private var formatAllowed = false
+    /// Text just let in outside a link, whose link mark comes off once UIKit has inserted it.
+    private var pendingPlain: NSRange?
     private let slowTip = UIView()
     private let slowTipLabel = UILabel()
     private let slowTipArrow = CAShapeLayer()
@@ -1121,12 +1126,36 @@ final class ChatComposerView: UIView {
         // Hold Post to schedule it (a channel admin with words written; 2026-10-28). A tap still
         // sends: a UIButton's menu opens on a long press while it is not the primary action.
         let schedules = Flags.schedulePosts && s.canSchedule && s.hasText && !s.editing && !s.recordLocked
-        if schedules != (sendButton.menu != nil) {
-            sendButton.menu = schedules ? UIMenu(children: [
-                UIAction(title: "Schedule Post", image: UIImage(systemName: "calendar.badge.clock")) { [weak self] _ in
-                    self?.actions.schedulePost()
-                },
-            ]) : nil
+        // Hold Send for an effect (Fariin Plus sendEffects, owner 2026-11-19), the same way: the
+        // system's own menu (liquid glass) with the four effects, or while the feature is locked one
+        // row that opens the Fariin Plus page. Never offered where Plus is hidden (`.none`).
+        let effects: SendEffectsOffer = (!schedules && s.hasText && !s.editing && !s.recordLocked) ? s.sendEffects : .none
+        let menuKind: SendMenuKind = schedules ? .schedule : effects == .on ? .effects : effects == .locked ? .effectsLocked : .none
+        if menuKind != sendMenuKind {
+            sendMenuKind = menuKind
+            switch menuKind {
+            case .none:
+                sendButton.menu = nil
+            case .schedule:
+                sendButton.menu = UIMenu(children: [
+                    UIAction(title: "Schedule Post", image: UIImage(systemName: "calendar.badge.clock")) { [weak self] _ in
+                        self?.actions.schedulePost()
+                    },
+                ])
+            case .effects:
+                sendButton.menu = UIMenu(title: "Send with Effect", children: SendEffect.allCases.map { effect in
+                    UIAction(title: effect.title, image: UIImage(systemName: effect.symbol)) { [weak self] _ in
+                        self?.actions.sendWithEffect(effect)
+                    }
+                })
+            case .effectsLocked:
+                sendButton.menu = UIMenu(children: [
+                    UIAction(title: "Send with Effect", subtitle: "Fariin Plus",
+                             image: UIImage(systemName: "sparkles")) { [weak self] _ in
+                        self?.actions.openPlus()
+                    },
+                ])
+            }
             sendButton.showsMenuAsPrimaryAction = false
         }
         // The mic sits ABOVE the pill now, so it must go when the locked strip takes the pill (the "1"
@@ -1707,60 +1736,41 @@ extension ChatComposerView: UITextViewDelegate {
     /// fire the delegate, so without it the placeholder, the send button, the bar's height and
     /// ThreadView's copy of the draft would all keep describing the text from before the paste.
     func textView(_ tv: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        // Marked text the keyboard committed without a change callback: its range comes off first.
+        if pendingPlain != nil, tv.markedTextRange == nil { stripLinkFromNewText(tv) }
         guard !text.isEmpty else { return true }          // a deletion is always allowed
-        // Typing right after a link starts plain text (owner 2026-11-17: a space and the words after
-        // the link came out blue). The selection hook alone missed it: UIKit can hand the caret the
-        // link's attributes again after that hook ran, so the check is made here, just before the
-        // characters go in.
-        if range.length == 0, range.location > 0, range.location <= tv.textStorage.length {
-            let storage = tv.textStorage
-            let before = storage.attribute(.composerLink, at: range.location - 1, effectiveRange: nil) as? String
-            let after = range.location < storage.length
-                ? storage.attribute(.composerLink, at: range.location, effectiveRange: nil) as? String : nil
-            if before != nil, before != after {
-                resetTypingAttributes()
-                // ⛔ WE PUT THE CHARACTERS IN OURSELVES (owner 2026-11-18, fourth report: Format >
-                // Link on typed words, then Space, and every word after it joined the link). UIKit
-                // re-reads the attributes of the character before the caret AFTER this hook, so a
-                // reset here did not hold, and the new text got the link mark itself, not only its
-                // blue. Inserted here as plain text, the next character's neighbour is plain and
-                // ordinary typing carries on outside the link. Only this one boundary keystroke
-                // takes this path; marked (CJK) text never comes through here.
-                let incoming = text as NSString
-                let room = Limits.messageMaxChars - storage.length
-                if tv.markedTextRange == nil, incoming.length <= room {
-                    var plain = tv.typingAttributes
-                    plain[.composerLink] = nil
-                    plain[.foregroundColor] = tv.textColor ?? UIColor.label
-                    storage.beginEditing()
-                    storage.replaceCharacters(in: range, with: NSAttributedString(string: text, attributes: plain))
-                    storage.endEditing()
-                    tv.selectedRange = NSRange(location: range.location + incoming.length, length: 0)
-                    tv.typingAttributes = plain
-                    textViewDidChange(tv)
-                    return false
-                }
-            }
+        // ⛔ NEW TEXT IS PLAIN UNLESS IT GOES INSIDE A LINK (owner 2026-11-17/18, five reports; 2026-11-19
+        // review against the reference app). Only text typed BETWEEN two characters of the same link
+        // joins it. Everywhere else, after a link's end, before its start, at the very start of the
+        // field, over a selection, autocorrect, dictation and marked (CJK) text, the new characters
+        // are plain. UIKit re-reads the previous character's attributes AFTER this hook, so a reset
+        // here does not hold on its own: the range is remembered and its link mark and blue come off
+        // in textViewDidChange, once UIKit has put the characters in. UIKit makes the edit itself
+        // (the 11-18 version inserted them by hand, which left undo and auto-capitalisation stale).
+        let storage = tv.textStorage
+        let start = min(range.location, storage.length)
+        let end = min(NSMaxRange(range), storage.length)
+        let before = start > 0 ? storage.attribute(.composerLink, at: start - 1, effectiveRange: nil) as? String : nil
+        let after = end < storage.length ? storage.attribute(.composerLink, at: end, effectiveRange: nil) as? String : nil
+        let inside = before != nil && before == after
+        // A replacement that begins with the words it replaces (the keyboard confirming "test" as
+        // "test " on Space, an autocorrect) keeps those words as they were: only what is new is plain.
+        let typed = text as NSString
+        var same = 0
+        if tv.markedTextRange == nil, end > start {
+            let old = (storage.string as NSString).substring(with: NSRange(location: start, length: end - start)) as NSString
+            while same < old.length, same < typed.length, old.character(at: same) == typed.character(at: same) { same += 1 }
         }
-        // Not inside a link: the link's blue never carries on by itself (owner 2026-11-17 again: the
-        // sent text was right, only the field kept painting the next words blue). Only the colour and
-        // the link mark go; bold stays as it was.
-        let inside: Bool = {
-            guard range.location > 0, range.location <= tv.textStorage.length else { return false }
-            let s = tv.textStorage
-            let b = s.attribute(.composerLink, at: range.location - 1, effectiveRange: nil) as? String
-            let a = range.location < s.length ? s.attribute(.composerLink, at: range.location, effectiveRange: nil) as? String : nil
-            return b != nil && b == a
-        }()
+        pendingPlain = inside ? nil : NSRange(location: start + same, length: typed.length - same)
         if !inside {
             var ta = tv.typingAttributes
             ta[.composerLink] = nil
-            ta[.foregroundColor] = tv.textColor ?? UIColor.label
+            ta[.foregroundColor] = ComposerTextView.ink
             tv.typingAttributes = ta
         }
         let ns = tv.text as NSString
         let room = Limits.messageMaxChars - (ns.length - range.length)
-        guard room > 0 else { return false }
+        guard room > 0 else { pendingPlain = nil; return false }
         let incoming = text as NSString
         if incoming.length <= room { return true }
 
@@ -1777,6 +1787,8 @@ extension ChatComposerView: UITextViewDelegate {
     }
 
     func textViewDidChange(_ tv: UITextView) {
+        stripLinkFromNewText(tv)
+        normalizeLinks(tv)
         unpaintStrayLinkBlue(tv)
         textView.refreshPlaceholder()
         noteFormat()
@@ -2054,10 +2066,15 @@ extension ChatComposerView: UITextViewDelegate {
             self?.toggleBold(range)
         }
         // Link (owner 2026-11-16, the reference app's Format > Link): the chosen words open an address.
-        let link = UIAction(title: "Link", image: UIImage(systemName: "link")) { [weak self] _ in
-            self?.askLink(range)
+        // Only over words: spaces and line breaks at either end of the selection stay outside the
+        // link, and a selection of nothing but spaces offers no Link (2026-11-19 review).
+        var children: [UIMenuElement] = [bold]
+        if let words = Self.trimmedRange(range, in: tv.textStorage.string as NSString) {
+            children.append(UIAction(title: "Link", image: UIImage(systemName: "link")) { [weak self] _ in
+                self?.askLink(words, selection: range)
+            })
         }
-        let format = UIMenu(title: "Format", image: UIImage(systemName: "textformat"), children: [bold, link])
+        let format = UIMenu(title: "Format", image: UIImage(systemName: "textformat"), children: children)
         // Right after Cut / Copy / Paste, where "Replace…" sat (owner 2026-11-17, screenshot with
         // Replace ringed: Format takes that spot, Replace moves one along). Before that it went in
         // front of Look Up (owner 2026-11-07: it only showed after the ">" arrow). No edit group:
@@ -2099,7 +2116,17 @@ extension ChatComposerView: UITextViewDelegate {
 
     /// The address box: words chosen, an address typed, Done. Over words that are already a link
     /// it shows that address, and offers to take the link off.
-    private func askLink(_ range: NSRange) {
+    /// The range without spaces and line breaks at its ends; nil when nothing else is in it.
+    static func trimmedRange(_ range: NSRange, in s: NSString) -> NSRange? {
+        guard range.length > 0, NSMaxRange(range) <= s.length else { return nil }
+        let ws = CharacterSet.whitespacesAndNewlines
+        var lo = range.location, hi = NSMaxRange(range)
+        while lo < hi, let u = UnicodeScalar(s.character(at: lo)), ws.contains(u) { lo += 1 }
+        while hi > lo, let u = UnicodeScalar(s.character(at: hi - 1)), ws.contains(u) { hi -= 1 }
+        return hi > lo ? NSRange(location: lo, length: hi - lo) : nil
+    }
+
+    private func askLink(_ range: NSRange, selection: NSRange) {
         let storage = textView.textStorage
         guard range.length > 0, NSMaxRange(range) <= storage.length,
               let top = WebLink.topViewController() else { return }
@@ -2125,17 +2152,18 @@ extension ChatComposerView: UITextViewDelegate {
                 done?.isEnabled = TextLink.cleanURL(f?.text ?? "") != nil
             }, for: .editingChanged)
         }
+        // Cancel gives the selection back as it was (2026-11-19 review: it collapsed to a caret).
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
-            self?.backToField(range)
+            self?.backToField(selection, keepSelection: true)
         })
         if current != nil {
             alert.addAction(UIAlertAction(title: "Remove Link", style: .destructive) { [weak self] _ in
-                self?.setLink(nil, on: range)
+                self?.setLink(nil, on: range, words: words)
             })
         }
         let ok = UIAlertAction(title: "Done", style: .default) { [weak self, weak alert] _ in
             guard let url = TextLink.cleanURL(alert?.textFields?.first?.text ?? "") else { return }
-            self?.setLink(url, on: range)
+            self?.setLink(url, on: range, words: words)
         }
         ok.isEnabled = TextLink.cleanURL(alert.textFields?.first?.text ?? "") != nil
         done = ok
@@ -2145,13 +2173,23 @@ extension ChatComposerView: UITextViewDelegate {
     }
 
     /// Puts the link on the words (or takes it off), the field keeps the selection and the keyboard.
-    private func setLink(_ url: String?, on range: NSRange) {
+    private func setLink(_ url: String?, on range: NSRange, words: String) {
         let storage = textView.textStorage
-        guard NSMaxRange(range) <= storage.length else { return }
+        // The text changed while the box was open (a draft or mention landed): the same offsets
+        // would now be other words, so nothing is linked (2026-11-19 review).
+        guard NSMaxRange(range) <= storage.length,
+              (storage.string as NSString).substring(with: range) == words else {
+            backToField(range); return
+        }
+        // Undo puts the words back as they were, links and colour included (2026-11-19 review: a
+        // link added or removed could not be undone, and a later undo could bring back stale spans).
+        let before = storage.attributedSubstring(from: range)
+        textView.undoManager?.registerUndo(withTarget: self) { me in me.restoreLinkAttributes(before, at: range) }
+        textView.undoManager?.setActionName(url == nil ? "Remove Link" : "Link")
         storage.beginEditing()
         storage.removeAttribute(.composerLink, range: range)
         storage.removeAttribute(.foregroundColor, range: range)
-        storage.addAttribute(.foregroundColor, value: textView.textColor ?? UIColor.label, range: range)
+        storage.addAttribute(.foregroundColor, value: ComposerTextView.ink, range: range)
         // One link per word: a new one over part of an old one cuts the old one there.
         if let url {
             storage.addAttributes([.composerLink: url, .foregroundColor: linkColor], range: range)
@@ -2162,16 +2200,122 @@ extension ChatComposerView: UITextViewDelegate {
         backToField(range)
     }
 
-    private func backToField(_ range: NSRange) {
+    /// Undo (and redo) of a Link or Remove Link: the attributes come back only if the words are
+    /// still the same ones, so an undo never paints another word.
+    private func restoreLinkAttributes(_ old: NSAttributedString, at range: NSRange) {
+        let storage = textView.textStorage
+        guard NSMaxRange(range) <= storage.length,
+              (storage.string as NSString).substring(with: range) == old.string else { return }
+        let now = storage.attributedSubstring(from: range)
+        textView.undoManager?.registerUndo(withTarget: self) { me in me.restoreLinkAttributes(now, at: range) }
+        storage.beginEditing()
+        storage.removeAttribute(.composerLink, range: range)
+        old.enumerateAttributes(in: NSRange(location: 0, length: old.length)) { attrs, r, _ in
+            storage.setAttributes(attrs, range: NSRange(location: range.location + r.location, length: r.length))
+        }
+        storage.endEditing()
+        resetTypingAttributes()
+        textViewDidChange(textView)
+    }
+
+    private func backToField(_ range: NSRange, keepSelection: Bool = false) {
         if !textView.isFirstResponder { textView.becomeFirstResponder() }
         if NSMaxRange(range) <= textView.textStorage.length {
-            textView.selectedRange = NSRange(location: NSMaxRange(range), length: 0)
+            textView.selectedRange = keepSelection ? range : NSRange(location: NSMaxRange(range), length: 0)
         }
         resetTypingAttributes()
     }
 
     /// Linked words in the field: the app's link blue.
     private var linkColor: UIColor { .systemBlue }
+
+    /// ⛔ THE REFERENCE APP'S RULE FOR A LINK'S EXTENT (owner 2026-11-19, "compare"; read from its
+    /// open-source client: typing attributes never carry the link, and after every change each
+    /// link's range is worked out again from the text). Spaces and punctuation at a link's ends are
+    /// cut off, so a Space typed after it and everything after that are plain; letters and digits
+    /// stuck directly to it join it ("test" + "s" = the link "tests"), up to the next link. Not
+    /// while the keyboard holds marked (CJK) text.
+    private func normalizeLinks(_ tv: UITextView) {
+        guard tv.markedTextRange == nil else { return }
+        let storage = tv.textStorage
+        let n = storage.length
+        guard n > 0 else { return }
+        var runs: [(range: NSRange, url: String)] = []
+        storage.enumerateAttribute(.composerLink, in: NSRange(location: 0, length: n)) { v, r, _ in
+            if let u = v as? String { runs.append((r, u)) }
+        }
+        guard !runs.isEmpty else { return }
+        let text = storage.string as NSString
+        let alnum = CharacterSet.alphanumerics
+        func scalar(_ i: Int) -> UnicodeScalar? { UnicodeScalar(text.character(at: i)) }
+        // A link keeps letters, digits, "@", "_" at its ends; anything else at an end is cut off.
+        func keepsEnd(_ i: Int) -> Bool {
+            guard let c = scalar(i) else { return true }   // half of an emoji pair: left as it is
+            return alnum.contains(c) || c == "@" || c == "_"
+        }
+        func grows(_ i: Int) -> Bool {
+            guard let c = scalar(i) else { return false }
+            return alnum.contains(c)
+        }
+        var fixed: [(range: NSRange, url: String)] = []
+        for (i, run) in runs.enumerated() {
+            var lo = run.range.location, hi = NSMaxRange(run.range)
+            while lo < hi, !keepsEnd(lo) { lo += 1 }
+            while hi > lo, !keepsEnd(hi - 1) { hi -= 1 }
+            guard hi > lo else { continue }
+            let floor = fixed.last.map { NSMaxRange($0.range) } ?? 0
+            let ceiling = i + 1 < runs.count ? runs[i + 1].range.location : n
+            while lo > floor, grows(lo - 1) { lo -= 1 }
+            while hi < ceiling, grows(hi) { hi += 1 }
+            fixed.append((NSRange(location: lo, length: hi - lo), run.url))
+        }
+        let same = fixed.count == runs.count
+            && zip(fixed, runs).allSatisfy { $0.range == $1.range && $0.url == $1.url }
+        guard !same else { return }
+        let selected = tv.selectedRange
+        let plain = ComposerTextView.ink
+        storage.beginEditing()
+        for r in runs { storage.removeAttribute(.composerLink, range: r.range); storage.addAttribute(.foregroundColor, value: plain, range: r.range) }
+        for f in fixed { storage.addAttributes([.composerLink: f.url, .foregroundColor: linkColor], range: f.range) }
+        storage.endEditing()
+        tv.selectedRange = selected
+        // The caret's next character: inside a link only when both neighbours are that link.
+        let at = selected.location
+        let b4 = at > 0 ? storage.attribute(.composerLink, at: at - 1, effectiveRange: nil) as? String : nil
+        let aft = at < storage.length ? storage.attribute(.composerLink, at: at, effectiveRange: nil) as? String : nil
+        if !(b4 != nil && b4 == aft) {
+            var ta = tv.typingAttributes
+            ta[.composerLink] = nil
+            ta[.foregroundColor] = plain
+            tv.typingAttributes = ta
+        }
+    }
+
+    /// The characters `shouldChangeTextIn` just let in outside any link (see the note there).
+    /// Marked (CJK) text keeps its range until the keyboard commits it, then it comes off too.
+    private func stripLinkFromNewText(_ tv: UITextView) {
+        guard let r = pendingPlain, tv.markedTextRange == nil else { return }
+        pendingPlain = nil
+        let storage = tv.textStorage
+        let start = min(r.location, storage.length)
+        let range = NSRange(location: start, length: min(r.length, storage.length - start))
+        guard range.length > 0 else { return }
+        var linked = false
+        storage.enumerateAttribute(.composerLink, in: range) { v, _, stop in
+            if v != nil { linked = true; stop.pointee = true }
+        }
+        guard linked else { return }
+        let selected = tv.selectedRange
+        storage.beginEditing()
+        storage.removeAttribute(.composerLink, range: range)
+        storage.addAttribute(.foregroundColor, value: ComposerTextView.ink, range: range)
+        storage.endEditing()
+        tv.selectedRange = selected
+        var ta = tv.typingAttributes
+        ta[.composerLink] = nil
+        ta[.foregroundColor] = ComposerTextView.ink
+        tv.typingAttributes = ta
+    }
 
     /// ⛔ THE BLUE BELONGS TO THE LINK MARK, NOTHING ELSE (owner 2026-11-18, third report, build
     /// 1221 with both 11-17 fixes in): UIKit can still give the characters typed after a link the
@@ -2183,13 +2327,13 @@ extension ChatComposerView: UITextViewDelegate {
         guard tv.markedTextRange == nil else { return }
         let storage = tv.textStorage
         guard storage.length > 0 else { return }
-        let blue = linkColor
-        let plain = tv.textColor ?? UIColor.label
+        let plain = ComposerTextView.ink
         var stray: [NSRange] = []
+        // Text outside a link has ONE colour: anything else there (link blue, a resolved copy of
+        // any colour, or no colour at all) goes back to the plain ink.
         storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, r, _ in
-            if attrs[.composerLink] == nil, let c = attrs[.foregroundColor] as? UIColor, isLinkBlue(c, blue, tv) {
-                stray.append(r)
-            }
+            guard attrs[.composerLink] == nil else { return }
+            if (attrs[.foregroundColor] as? UIColor) !== plain { stray.append(r) }
         }
         if !stray.isEmpty {
             storage.beginEditing()
@@ -2198,27 +2342,10 @@ extension ChatComposerView: UITextViewDelegate {
         }
         // The next character too: a caret outside a link types in the plain colour.
         if tv.typingAttributes[.composerLink] == nil,
-           let c = tv.typingAttributes[.foregroundColor] as? UIColor, isLinkBlue(c, blue, tv) {
+           (tv.typingAttributes[.foregroundColor] as? UIColor) !== plain {
             var ta = tv.typingAttributes
             ta[.foregroundColor] = plain
             tv.typingAttributes = ta
-        }
-    }
-
-    /// ⛔ BY VALUE, NOT BY OBJECT (owner 2026-11-18, fifth report, a 5:00 PM recording on build 1222+:
-    /// the words after "Test " stayed blue). UIKit copies the link blue onto new characters as a
-    /// RESOLVED colour, a different object from the dynamic `.systemBlue`, so `==` said "not blue"
-    /// and the stray paint stayed. Compared here as the colours the field would actually draw.
-    private func isLinkBlue(_ c: UIColor, _ blue: UIColor, _ tv: UITextView) -> Bool {
-        if c == blue { return true }
-        var a = (r: CGFloat(0), g: CGFloat(0), b: CGFloat(0), al: CGFloat(0))
-        guard c.resolvedColor(with: tv.traitCollection).getRed(&a.r, green: &a.g, blue: &a.b, alpha: &a.al) else { return false }
-        // Either look of the blue: a copy made before a light/dark switch is still the link's.
-        let looks = [tv.traitCollection, UITraitCollection(userInterfaceStyle: .light), UITraitCollection(userInterfaceStyle: .dark)]
-        return looks.contains { t in
-            var b = (r: CGFloat(0), g: CGFloat(0), b: CGFloat(0), al: CGFloat(0))
-            guard blue.resolvedColor(with: t).getRed(&b.r, green: &b.g, blue: &b.b, alpha: &b.al) else { return false }
-            return abs(a.r - b.r) < 0.01 && abs(a.g - b.g) < 0.01 && abs(a.b - b.b) < 0.01
         }
     }
 
@@ -2258,7 +2385,7 @@ extension ChatComposerView: UITextViewDelegate {
         ta[.composerBold] = nil
         if ta[.composerLink] != nil {
             ta[.composerLink] = nil
-            ta[.foregroundColor] = textView.textColor ?? UIColor.label
+            ta[.foregroundColor] = ComposerTextView.ink
         }
         textView.typingAttributes = ta
     }
@@ -2285,7 +2412,7 @@ extension ChatComposerView: UITextViewDelegate {
             storage.addAttribute(.font, value: baseFont, range: whole)
             if storageHasLink(storage) {
                 storage.removeAttribute(.composerLink, range: whole)
-                storage.addAttribute(.foregroundColor, value: textView.textColor ?? UIColor.label, range: whole)
+                storage.addAttribute(.foregroundColor, value: ComposerTextView.ink, range: whole)
             }
             for r in rs {
                 storage.addAttribute(.composerBold, value: true, range: r)
@@ -2364,6 +2491,11 @@ private final class AccessibleActivationView: UIView {
 /// The field: 17pt, a placeholder, grows to six lines then scrolls. Insets are the old
 /// `.padding(.leading, 14).padding(.vertical, 9)`, which put a single line at 40.
 final class ComposerTextView: UITextView {
+    /// ⛔ THE ONE PLAIN TEXT COLOUR (owner 2026-11-19, sixth report, build 1229: words after a Space
+    /// still blue with no link in the field). Every reset used to paint "plain" with `textColor`,
+    /// which was never set here, and UIKit answers that getter from the text itself, so once a blue
+    /// character got in, "plain" WAS blue and every cleanup painted blue. Fixed colour now.
+    static let ink: UIColor = .label
     /// ⛔ AN UNREQUESTED RESIGN IS REFUSED WHILE THE KEYS PRESENT — the probe build's verdict
     /// (`f000402c`, his diag screenshots): 3ms after a SwiftUI render pass, with every piece of our
     /// keyboard code proven stood-down, SOMETHING resigns this field with animations disabled —
@@ -2415,6 +2547,8 @@ final class ComposerTextView: UITextView {
         isScrollEnabled = false
         showsHorizontalScrollIndicator = false
         tintColor = .label
+        textColor = Self.ink
+        typingAttributes[.foregroundColor] = Self.ink
         placeholderLabel.font = font
         placeholderLabel.textColor = .placeholderText
         addSubview(placeholderLabel)
