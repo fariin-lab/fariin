@@ -423,14 +423,12 @@ struct ChatPinPage: View {
     @State private var explaining = false
     /// Raised by the explainer's "Got it" and acted on once that sheet is really gone.
     @State private var continueToKeypad = false
-    @State private var setting = false
     /// The app makes the key (owner 2026-10-27): first key and Reset both call the server.
     @State private var generating = false
     /// The digits spinning while a key is made; `rollingTo` is the key once the server has answered.
     @State private var rolling = false
     @State private var rollingTo: String?
     @State private var confirmReset = false
-    @State private var plusOnly = false
     @State private var confirmRemove = false
     @State private var removing = false
     @State private var copied = false
@@ -563,23 +561,38 @@ struct ChatPinPage: View {
                 }
             }
 
-            // Your own digits: Fariin Plus (owner 2026-10-27). ⛔ HIDDEN FROM USERS (owner
-            // 2026-10-28): a feature card for something they cannot have yet. Staff only.
-            if ChatPin.mayChooseOwn {
+            // Your own digits: the Fariin Plus feature `chatKey` (owner 2026-11-19). ⛔ ONLY FOR
+            // ACCOUNTS ALLOWED TO SEE PLUS (`PlusStore.visible`, today @v): everyone else never sees
+            // this row, and the server refuses them too. With Plus the row opens the page that
+            // chooses the key; without it, the Fariin Plus page.
+            if ChatPin.showsChooseOwn {
                 Section {
-                    Button {
-                        if ChatPin.mayChooseOwn { setting = true } else { plusOnly = true }
+                    NavigationLink {
+                        if ChatPin.mayChooseOwn {
+                            ChooseChatKeyPage {
+                                isSet = true
+                                mine = ChatPin.mine
+                                setAt = ChatPin.lastSetAt
+                                copied = false
+                                failure = ""
+                                ChatPinPage.syncMessagesMode(keyExists: true)
+                            }
+                        } else {
+                            PlusView()
+                        }
                     } label: {
                         HStack {
                             Text("Choose Your Own Key").foregroundStyle(.primary)
                             Spacer()
+                            // The grey tag from the owner's screenshot.
                             Text("Fariin Plus")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.fariinAction)
+                                .foregroundStyle(.secondary)
                                 .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(Capsule().fill(Color.fariinAction.opacity(0.14)))
+                                .background(Capsule().fill(Color(.tertiarySystemFill)))
                         }
                     }
+                    .disabled(generating || rolling)
                 } footer: {
                     Text("Fariin makes a random 6-digit key for you, different from everyone else's.")
                 }
@@ -620,20 +633,6 @@ struct ChatPinPage: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("You'll get a new key and the old one will stop working.")
-        }
-        .alert("Fariin Plus", isPresented: $plusOnly) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Choosing your own Chat Key will come with Fariin Plus.")
-        }
-        .sheet(isPresented: $setting) {
-            ChatPinSetSheet {
-                isSet = true
-                mine = ChatPin.mine
-                setAt = ChatPin.lastSetAt
-                copied = false
-                failure = ""
-            }
         }
         .alert("Remove your Chat Key?", isPresented: $confirmRemove) {
             Button("Remove", role: .destructive) { remove() }
@@ -893,6 +892,120 @@ struct ChatPinSetSheet: View {
                 busy = false
                 // The typed key stays on screen: it was refused by the server, not mistyped, and
                 // clearing it would make the person re-enter something that was already right.
+                failure = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// CHOOSE YOUR OWN KEY (Fariin Plus feature `chatKey`, owner 2026-11-19). Pushed from the Chat Key
+/// page for an account that has the feature "on". A plain settings page: the key in one field with
+/// the number keys up, the rules under it ticking as they are met, Save in the bar.
+///
+/// The rules are the server's (`ownKey.js` in functions-chatpin, mirrored in `ChatPin.ownKeyProblem`):
+/// 4 to 6 digits, which is what the Enter sheet on both apps accepts; not one digit repeated; not a
+/// straight run up or down. Whether somebody else holds it only the server knows, and it claims the
+/// key in one transaction, so two people saving the same digits at once cannot both get it.
+///
+/// The digits are shown while typing (unlike someone else's key in the Enter sheet): this is your
+/// own key, and the Chat Key page shows it in full the moment it is saved anyway.
+struct ChooseChatKeyPage: View {
+    let onSaved: () -> Void
+
+    init(onSaved: @escaping () -> Void) { self.onSaved = onSaved }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var key = ""
+    @State private var busy = false
+    @State private var failure = ""
+    @FocusState private var focused: Bool
+
+    private var lengthMet: Bool { ChatPin.isValid(key) }
+    private var repeatMet: Bool { key.count >= ChatPin.minDigits && !ChatPin.isRepeat(key) }
+    private var runMet: Bool { key.count >= ChatPin.minDigits && !ChatPin.isRun(key) }
+    private var ready: Bool { ChatPin.ownKeyProblem(key) == nil }
+
+    var body: some View {
+        List {
+            Section {
+                TextField("Enter your key", text: $key)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .autocorrectionDisabled()
+                    .font(.system(size: 28, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .multilineTextAlignment(.center)
+                    .focused($focused)
+                    .disabled(busy)
+                    .padding(.vertical, 6)
+                    // A number pad cannot refuse a paste: anything but ASCII digits is dropped and
+                    // the length capped here.
+                    .onChange(of: key) { _, new in
+                        let digits = String(new.filter { $0.isASCII && $0.isNumber }.prefix(ChatPin.maxDigits))
+                        if digits != new { key = digits }
+                        failure = ""
+                    }
+            } footer: {
+                Text("Your current key stops working when you save. People who already used it stay in your chats.")
+            }
+
+            Section {
+                rule("\(ChatPin.minDigits) to \(ChatPin.maxDigits) digits", met: lengthMet)
+                rule("Not one digit repeated, like 1111", met: repeatMet)
+                rule("Not a run, like 1234 or 4321", met: runMet)
+            } header: {
+                Text("Rules")
+            } footer: {
+                Text("Every Chat Key is different. If someone already has this one, you'll be asked to choose another.")
+            }
+
+            if !failure.isEmpty {
+                Section { Text(failure).font(.footnote).foregroundStyle(.red) }
+            }
+        }
+        .navigationTitle("Choose Your Own Key")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if busy {
+                    ProgressView()
+                } else {
+                    Button("Save") { save() }
+                        .fontWeight(.semibold)
+                        .disabled(!ready)
+                }
+            }
+        }
+        .onAppear { focused = true }
+    }
+
+    private func rule(_ text: String, met: Bool) -> some View {
+        Label {
+            Text(text).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: met ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(met ? Color.green : Color(.tertiaryLabel))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(met ? "Met" : "Not met")
+    }
+
+    private func save() {
+        guard ready, !busy else { return }
+        busy = true
+        // Frozen here, so a key press in the same turn cannot change what is saved.
+        let chosen = key
+        Task {
+            do {
+                try await ChatPin.set(chosen)
+                busy = false
+                Haptics.notify(.success)
+                onSaved()
+                dismiss()
+            } catch {
+                busy = false
+                // The digits stay: the server refused them (taken, or a limit), they were not mistyped.
                 failure = error.localizedDescription
             }
         }
