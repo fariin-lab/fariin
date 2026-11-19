@@ -1177,6 +1177,12 @@ struct StoryViewer: View {
     // it never invalidates the view, so no re-render mid-gesture).
     final class FingerBox { var down = false }
     @State private var sheetFinger = FingerBox()
+    /// THE STORIES THIS OPENING HAS ALREADY SENT A VIEW RECEIPT FOR (owner 2026-11-19, Plus
+    /// `storyRewatch`). A view counts again only after the viewer is closed and opened again, so
+    /// paging back to a story inside one opening writes no second receipt (the server counts a
+    /// receipt written again as a repeat view). A class in @State, like `FingerBox`: no re-render.
+    final class ReceiptBox { var sent: Set<String> = [] }
+    @State private var receiptsSent = ReceiptBox()
     @State private var progressWatchdog: Task<Void, Never>?   // parked-sheet self-heal (see onChange below)
 
     // Drives `viewersProgress` frame-by-frame with a display-link spring instead of
@@ -5677,6 +5683,7 @@ struct StoryViewer: View {
     private func markSeenItem(_ storyId: String) {
         guard let s = groups.flatMap(\.stories).first(where: { $0.id == storyId }) else { return }
         StoriesRepository.shared.markSeenLocally(s.ringKey, upTo: s.createdAt)
+        guard receiptsSent.sent.insert(storyId).inserted else { return }
         Task { await StoriesService.shared.markViewed(s) }
     }
 

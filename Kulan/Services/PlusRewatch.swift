@@ -1,0 +1,68 @@
+import Foundation
+import FirebaseFunctions
+
+/// FARIIN PLUS: STORY REWATCH (feature `storyRewatch`, owner 2026-11-19).
+///
+/// On my own story's viewers sheet, a person who came back to it shows a small ↻ chip with how many
+/// times. The counting is the server's: every repeat view receipt is counted there (functions-admin
+/// `plusRewatchCount`, server-only `plusRewatch/{storyId}/v/{viewer}`), for everyone, and nothing
+/// about it is readable by any app. Only the story's author, while Plus is visible to them and the
+/// feature is "on", gets the numbers back from `plusStoryRewatch({storyId})`. Everyone else never
+/// asks, and a server that says no answers as if the feature did not exist.
+///
+/// Memory only, per story, asked again at most every 20 seconds while the sheet stays open.
+@MainActor
+enum PlusRewatch {
+    /// storyId -> (when asked, viewer uid -> repeat views).
+    private static var store: [String: (at: Date, counts: [String: Int])] = [:]
+    private static var inFlight: Set<String> = []
+
+    /// Should the chips be drawn (and asked for) on this account at all.
+    static var shows: Bool {
+        PlusStore.shared.visible && PlusStore.shared.state("storyRewatch") == .on
+    }
+
+    /// The numbers already in hand for a story ([:] when none or the feature is not on).
+    static func counts(_ storyId: String) -> [String: Int] {
+        guard shows else { return [:] }
+        return store[storyId]?.counts ?? [:]
+    }
+
+    /// Asks the server for a story's numbers, unless asked within the last 20 seconds. `done` runs on
+    /// the main actor with the new numbers, only when they changed.
+    static func refresh(_ storyId: String, done: @escaping @MainActor ([String: Int]) -> Void) {
+        guard shows, !storyId.isEmpty, !storyId.contains("/"),
+              let me = AuthService.shared.uid, !me.isEmpty else { return }
+        if let held = store[storyId], Date().timeIntervalSince(held.at) < 20 { return }
+        guard !inFlight.contains(storyId) else { return }
+        inFlight.insert(storyId)
+        Task { @MainActor in
+            defer { inFlight.remove(storyId) }
+            let r = try? await Functions.functions(region: "me-central1")
+                .httpsCallable("plusStoryRewatch").call(["storyId": storyId])
+            // Another account by now, or the feature went away: show nothing.
+            guard AuthService.shared.uid == me, shows else { return }
+            let old = store[storyId]?.counts
+            // No answer (offline, an error): keep what is held, and wait the same 20 seconds before
+            // asking again, so a sheet whose list keeps moving does not ask on every change.
+            guard let d = r?.data as? [String: Any] else {
+                store[storyId] = (Date(), old ?? [:])
+                return
+            }
+            var next: [String: Int] = [:]
+            if (d["state"] as? String) == "on" {
+                for (uid, v) in (d["counts"] as? [String: Any]) ?? [:] {
+                    if let n = (v as? NSNumber)?.intValue, n > 0 { next[uid] = n }
+                }
+            }
+            store[storyId] = (Date(), next)
+            if old != next { done(next) }
+        }
+    }
+
+    /// Sign-out or account switch.
+    static func clear() {
+        store = [:]
+        inFlight = []
+    }
+}
