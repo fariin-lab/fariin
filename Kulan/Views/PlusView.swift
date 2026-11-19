@@ -58,6 +58,8 @@ struct PlusView: View {
               detail: "Pick your own Chat Key instead of the random 6-digit one Fariin makes for you."),
         .init(id: "gifts", icon: "gift", system: true, title: "Gift Fariin Plus",
               detail: "Give Fariin Plus to a friend from their profile."),
+        .init(id: "chatFolders", icon: "folder", system: true, title: "Chat Folders",
+              detail: "Sort your chats into folders and switch between them at the top of your chat list."),
     ]
 
     private var shown: [Feature] {

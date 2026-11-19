@@ -26,6 +26,8 @@ struct ChatsSettingsView: View {
     /// UserDefaults and the Keychain, which publish nothing; reading `version` here is what makes
     /// SwiftUI ask again after the key page has been and gone.
     private var pinState = ChatPinState.shared
+    /// @Observable: the Chat Folders row follows Plus (and the folders' count) live.
+    private var folders = ChatFoldersStore.shared
 
     private var chatCount: Int { ConversationsRepository.shared.conversations.count }
 
@@ -49,6 +51,24 @@ struct ChatsSettingsView: View {
             } footer: {
                 Text("A private number you can share. Anyone who knows it can message and call you directly.")
             }
+            }
+
+            // Fariin Plus chat folders (owner 2026-11-19): only while Plus is visible to this account
+            // and the feature is not "off". Without Plus the page shows the way to it.
+            if folders.settingsShown {
+                Section {
+                    NavigationLink { ChatFoldersPage() } label: {
+                        HStack {
+                            Text("Chat Folders")
+                            Spacer()
+                            if folders.featureOn && folders.folders.count > 1 {
+                                Text("\(folders.folders.count)").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("Sort your chats into folders and switch between them at the top of your chat list.")
+                }
             }
 
             Section {
