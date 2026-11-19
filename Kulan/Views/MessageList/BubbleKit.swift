@@ -231,6 +231,11 @@ enum BubblePalette {
 enum BubbleFill: Equatable {
     case solid(UInt)                 // RGB hex — a chat colour or the default blue
     case gradient([UInt])            // 2+ stops, top → bottom (2026-09-27; was topLeading → bottomTrailing)
+    /// A Fariin Plus bubble style (owner 2026-11-19, `PlusBubbles`): the whole run inside EACH
+    /// bubble, top-leading to bottom-trailing, as the approved preview draws it. Unlike `.gradient`
+    /// it does not belong to the screen, so it is set once when the row is configured and is never
+    /// re-cut on a scroll tick (not in `liveGradients`): no per-frame work.
+    case diagonal([UInt])
     case received                    // the flat incoming grey
     /// The page background. `Theme.receivedSurface` returns THIS, not the incoming grey, when
     /// Reduce Transparency is on over a wallpaper — collapsing the two flats into one was a real
@@ -273,7 +278,7 @@ enum BubbleFill: Equatable {
     var representative: UIColor {
         switch self {
         case .solid(let v): return BubblePalette.hex(UInt32(truncatingIfNeeded: v))
-        case .gradient(let v): return BubblePalette.hex(UInt32(truncatingIfNeeded: v.first ?? 0))
+        case .gradient(let v), .diagonal(let v): return BubblePalette.hex(UInt32(truncatingIfNeeded: v.first ?? 0))
         case .received, .wallpaperSlice, .material: return BubblePalette.receivedFill
         case .background: return BubblePalette.background
         case .clear: return .clear
@@ -558,6 +563,8 @@ final class BubbleFillView: UIView {
     // against the message list's own view, re-cut per scroll tick by `repositionGradients`.
     private static let liveGradients = NSHashTable<BubbleFillView>.weakObjects()
     private var gradientAngle: Double = 180
+    /// A `.diagonal` fill: fixed start and end points, never re-cut against the screen.
+    private var gradientFixed = false
 
     /// Called per scroll tick by the message list, beside `WallpaperBlurSliceView.repositionAll`.
     static func repositionGradients() {
@@ -580,7 +587,7 @@ final class BubbleFillView: UIView {
     }
 
     private func positionGradient() {
-        guard !gradient.isHidden, bounds.width > 0, bounds.height > 0, window != nil,
+        guard !gradient.isHidden, !gradientFixed, bounds.width > 0, bounds.height > 0, window != nil,
               let ref = gradientReference, ref.window === window else { return }
         // Their numbers: 180° spec is 0 rad with the first colour north; the control points sit on
         // the edge of the unit square along that direction, then map from the reference frame's
@@ -659,6 +666,7 @@ final class BubbleFillView: UIView {
         // remember on every new fill — this file recycles its views, so a surface left up is the
         // previous message's bubble showing through the current one.
         gradient.isHidden = true
+        gradientFixed = false
         sliceView?.isHidden = true
         blurView?.isHidden = true
         Self.liveGradients.remove(self)
@@ -673,6 +681,13 @@ final class BubbleFillView: UIView {
             gradientAngle = ChatColorSpec.angleDegrees(forStops: hexes)
             Self.liveGradients.add(self)
             positionGradient()
+        case .diagonal(let hexes):
+            shape.fillColor = UIColor.clear.cgColor
+            gradient.colors = hexes.map { BubblePalette.hex(UInt32(truncatingIfNeeded: $0)).cgColor }
+            gradientFixed = true
+            gradient.startPoint = CGPoint(x: 0, y: 0)
+            gradient.endPoint = CGPoint(x: 1, y: 1)
+            gradient.isHidden = false
         case .received:
             shape.fillColor = BubblePalette.receivedFill.cgColor
         case .background:

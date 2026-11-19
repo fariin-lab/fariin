@@ -275,7 +275,9 @@ service cloud.firestore {
                 // owner 2026-10-23: group stories opened for this person by the panel.
                 'groupStoryOpen',
                 // release audit 2026-11-10 L8: the profile's Joined date. No app writes it.
-                'createdAt'];
+                'createdAt',
+                // owner 2026-11-19: the Fariin Plus bubble style, written only by plusBubbleStyle.
+                'plusBubble'];
       }
 
       // ⛔ THE PROFILE'S LINKS ARE CAPPED HERE, NOT ONLY IN THE APP — owner's Links feature,

@@ -1556,6 +1556,19 @@ struct AppearanceSettingsView: View {
                             accessory: AnyView(Text(BubbleStyles.find(bubbleStyleId)?.name ?? "Default")
                                 .foregroundStyle(.secondary))) { BubbleStylesPage() }
                 }
+                // Fariin Plus bubble styles (owner 2026-11-19): only while Plus is visible for this
+                // account and the feature is not "off"; everyone else never sees the row.
+                if PlusStore.shared.visible, PlusStore.shared.state("bubbleStyles") != .off {
+                    NavigationLink { PlusBubbleStylePage() } label: {
+                        HStack(spacing: 6) {
+                            Text("Plus Bubble Style").foregroundStyle(.primary)
+                            PlusBadgeImage(size: 15)
+                            Spacer()
+                            Text(PlusBubbles.name(PlusBubbleStore.shared.mine?.active == true ? PlusBubbleStore.shared.mine?.style : nil))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 doorRow("App Icon", badge: "appearance.appIcon") { AppIconPage() }
                 doorRow("Quick Reaction", badge: "appearance.quickReaction", accessory: AnyView(Text(QuickReaction.current))) { QuickReactionPage() }
             }

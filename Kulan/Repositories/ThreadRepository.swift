@@ -446,6 +446,9 @@ final class ThreadRepository {
     var otherOnline = false
     var otherLastActive: Date?
     var otherPrivacy: [String: String] = [:]   // their per-field audience map (users doc)
+    /// Their Fariin Plus bubble style (owner 2026-11-19, `PlusBubbles`), from the same users-doc
+    /// snapshot as `otherPrivacy`: no read of its own. 1:1 only; nil = none.
+    var otherPlusBubble: PlusBubble?
     /// 2026-09-24 decision D15: the other person's account is deleted — their users doc is gone
     /// (purged) or carries `isHidden` (ProfileStore.scheduleDeletion sets it for the grace period).
     /// Only set from a snapshot that actually arrived; a failed read leaves it false.
@@ -1500,6 +1503,8 @@ final class ThreadRepository {
                     }
                     let privacy = (snap.data()?["privacy"] as? [String: String]) ?? [:]
                     self?.otherPrivacy = privacy
+                    let plusBubble = PlusBubble(snap.data()?["plusBubble"])
+                    if self?.otherPlusBubble != plusBubble { self?.otherPlusBubble = plusBubble }
                     // owner 2026-10-18: their admin-panel override (Message Requests / Chat Key) rides
                     // the same snapshot, so a flip reaches this open chat at once.
                     MsgPolicy.shared.record(uid: other, data: snap.data())

@@ -38,6 +38,10 @@ struct MessageRowContext {
     /// Draw every bubble plain, whatever style it was sent with: a group with Bubble styles off
     /// (`Conversation.bubbleStylesOff`) and the official Fariin chat (owner 2026-11-07).
     var stylesOff: Bool = false
+    /// A person's Fariin Plus bubble style (owner 2026-11-19, `PlusBubbles`): the author uid ->
+    /// the style to draw, already checked (still active, the reader's contrast). One-to-one chats
+    /// only: me and the other person. nil = none.
+    var plusStyleFor: (String) -> BubbleStyle? = { _ in nil }
     var channelMine: (String) -> String? = { _ in nil }
     var channelConfirmed: (String) -> String? = { _ in nil }
     /// The counts to draw for a post (mid, the post's own): the server's answer to my pick while the
@@ -380,7 +384,9 @@ enum MessageRowModelBuilder {
             // ⛔ 1:1 CHATS ONLY (owner 2026-11-10: "bubble style is only chat user, not groups and
             // channels; groups just use Bubble Color"). A group draws its plain / Bubble Color fill.
             guard !msg.deleted, !ctx.isChannel, !ctx.isGroup, !ctx.stylesOff, case .text = body else { return nil }
-            return BubbleStyles.find(msg.bubbleStyle)
+            // A free style the message carries wins (the sender chose it for that message); the
+            // author's Plus style (owner 2026-11-19, from their profile) draws the rest.
+            return BubbleStyles.find(msg.bubbleStyle) ?? ctx.plusStyleFor(msg.authorId)
         }()
         // ⛔ EVERY STYLED BUBBLE WEARS ITS PICTURE (owner 2026-11-07, replacing SPEC section 3's
         // last-of-run rule): with last-only, sending a new message took the art off the one before,
