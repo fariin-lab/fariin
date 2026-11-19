@@ -154,17 +154,32 @@ struct EmojiMorePicker: View {
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result, !urls.isEmpty else { return }
             var files: [(name: String, data: Data)] = []
+            var skipped: [String] = []
             for u in urls {
                 let scoped = u.startAccessingSecurityScopedResource()
                 defer { if scoped { u.stopAccessingSecurityScopedResource() } }
-                if let d = try? Data(contentsOf: u) { files.append((u.lastPathComponent, d)) }
+                guard let d = try? Data(contentsOf: u) else { continue }
+                // Owner 2026-11-19 (a sticker saved as "<id>.png" refused with "Not a .tgs file"): a
+                // .tgs is a gzip file (it starts 1F 8B). Anything else, a picture most often, is
+                // left out here with a plain reason, and the real .tgs files still go up.
+                if d.count > 2, d[d.startIndex] == 0x1f, d[d.startIndex + 1] == 0x8b {
+                    files.append((u.lastPathComponent, d))
+                } else {
+                    skipped.append(u.lastPathComponent)
+                }
             }
-            guard !files.isEmpty else { uploadNote = "Couldn't read those files."; return }
+            let skippedNote: String? = skipped.isEmpty ? nil : {
+                let what = skipped.count == 1 ? "That file is" : "\(skipped.count) files are"
+                return "\(what) not an animated .tgs emoji (a picture saved as PNG, JPG or WEBP can't be used). "
+                    + "Save the sticker as a .tgs file and add that."
+            }()
+            guard !files.isEmpty else { uploadNote = skippedNote ?? "Couldn't read those files."; return }
             uploadedSoFar = 0
             Task {
                 do {
                     let n = try await UploadedEmoji.upload(files) { uploadedSoFar = $0 }
-                    uploadNote = n == 1 ? "1 emoji added." : "\(n) emoji added."
+                    let added = n == 1 ? "1 emoji added." : "\(n) emoji added."
+                    uploadNote = skippedNote.map { added + " " + $0 } ?? added
                 } catch {
                     uploadNote = (error as NSError).localizedDescription
                 }
