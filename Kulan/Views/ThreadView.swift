@@ -1994,9 +1994,15 @@ struct ThreadView: View {
             // tiles fly too, leaving this on would run both animations over each other.
         }
         .sheet(item: $stickerSheet) { item in
-            StickerInfoSheet(sticker: item.sticker, message: item.message, cid: cid) { picked in
+            StickerInfoSheet(sticker: item.sticker, message: item.message, cid: cid, onSend: { picked in
                 StickerSend.send(picked, cid: cid, replyTo: nil)
-            }
+            }, startOnPack: item.packOnly, onViewPack: {
+                // This sheet slides away first, then the pack rises as a sheet of its own.
+                stickerSheet = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    stickerSheet = StickerSheetItem(sticker: item.sticker, message: item.message, packOnly: true)
+                }
+            })
         }
         .fullScreenCover(item: $viewerVideo) { msg in
             VideoPlayerScreen(message: msg, cid: cid,

@@ -13,7 +13,10 @@ import UIKit
 struct StickerSheetItem: Identifiable {
     let sticker: Sticker
     let message: Message
-    var id: String { message.rowId }
+    /// The pack page as its own sheet (owner 2026-11-19: View sticker pack closes this sheet first,
+    /// then the pack slides up fresh instead of growing out of it).
+    var packOnly = false
+    var id: String { message.rowId + (packOnly ? "-pack" : "") }
 }
 
 /// The animated sticker as a SwiftUI view (Core Animation underneath; never a SwiftUI repeat).
@@ -34,6 +37,11 @@ struct StickerInfoSheet: View {
     let cid: String
     /// Send a sticker from the pack into the chat this sheet was opened from.
     var onSend: (Sticker) -> Void
+    /// Opens on the pack grid (the second sheet of View sticker pack).
+    var startOnPack = false
+    /// View sticker pack: the host closes this sheet and raises the pack as a new one. Nil keeps
+    /// the old in-place swap.
+    var onViewPack: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var showPack = false
     @State private var favorite = false
@@ -51,7 +59,7 @@ struct StickerInfoSheet: View {
             }
             .padding(.horizontal, 16).padding(.top, 14)
 
-            if showPack, let pack {
+            if showPack || startOnPack, let pack {
                 packGrid(pack)
             } else {
                 bigSticker
@@ -69,7 +77,9 @@ struct StickerInfoSheet: View {
                     // A custom sticker has the Favorites row only (owner 2026-10-19: Edit Sticker removed).
                     if !isMine, pack != nil {
                         Divider().padding(.leading, 56)
-                        row("View sticker pack", "square.grid.2x2") { withAnimation(.easeInOut(duration: 0.25)) { showPack = true } }
+                        row("View sticker pack", "square.grid.2x2") {
+                            if let onViewPack { onViewPack() } else { withAnimation(.easeInOut(duration: 0.25)) { showPack = true } }
+                        }
                     }
                 }
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -77,12 +87,14 @@ struct StickerInfoSheet: View {
                 Spacer(minLength: 12)
             }
         }
-        .onAppear { favorite = StickerStore.shared.isFavorite(sticker) }
+        .onAppear {
+            favorite = StickerStore.shared.isFavorite(sticker)
+        }
         .task {
             guard isMine, minePicture == nil, let png = await StickerSend.minePNG(message, cid: cid) else { return }
             minePicture = UIImage(data: png)
         }
-        .presentationDetents(showPack ? [.large] : [.height(isMine ? 390 : 470)])
+        .presentationDetents(showPack || startOnPack ? [.large] : [.height(isMine ? 390 : 470)])
         .presentationDragIndicator(.hidden)
     }
 

@@ -413,11 +413,11 @@ struct SettingsView: View {
                     // sharing into Messages and other messengers.
                     Button { InviteShare.present() } label: { SettingsRowLabel("Invite Friends", "ic_invite_friends") }
                         .tint(.primary)
-                    // ⛔ SAFETY ON THE FIRST PAGE — owner 2026-10-15: the Safety Tips row inside
-                    // Privacy & Security is a place "users can't see". Beside Help, where people
-                    // look when something is wrong. Opens fariin.com/safety in the app's browser.
-                    Button { if let u = URL(string: "https://fariin.com/safety") { WebLink.open(u) } } label: {
-                        SettingsRowLabel("Safety", system: "checkmark.shield")
+                    // FARIIN NEWS, owner 2026-11-19: the Safety row here gave way to the official
+                    // @fariin channel (Safety Tips still lives in Privacy & Security). The same door
+                    // as an @fariin link: the channel's chat when followed, else its public page.
+                    Button { GroupDirectory.open(cid: nil, name: "fariin", push: true) } label: {
+                        SettingsRowLabel("Fariin News", system: "newspaper")
                     }
                     .tint(.primary)
                     pageLink(.about) {

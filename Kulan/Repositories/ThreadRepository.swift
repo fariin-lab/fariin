@@ -2503,7 +2503,8 @@ final class ThreadRepository {
         let floor = canLoadOlder ? (oldest?.timeIntervalSince1970 ?? .infinity) * 1000 : -.infinity
         return events.filter { $0.ms > 0 && $0.ms >= floor }.map { e in
             Message(localNotice: e.blocked ? "You blocked this person." : "You unblocked this person.",
-                    symbol: e.blocked ? "nosign" : "bubble.left.and.bubble.right",
+                    // Our own pair (owner 2026-11-19): the ring with a bar, and the same ring with a tick.
+                    symbol: e.blocked ? "ic_block" : "ic_unblock",
                     id: "local-block-\(e.blocked ? "on" : "off")-\(Int64(e.ms))",
                     at: Date(timeIntervalSince1970: e.ms / 1000))
         }

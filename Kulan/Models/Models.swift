@@ -2996,11 +2996,41 @@ enum TextFormat {
             }
             // HTML ends with a line break of its own; the bold must not reach past the words.
             var text = a.string
+            // Blank lines (owner 2026-11-19: TITLE, an empty line, the description lost the empty
+            // line). Rich text read back from HTML folds empty paragraphs away, while the plain copy
+            // on the same pasteboard still has them. When the two differ only in white space, the
+            // plain words win and the bold and links are moved onto them.
+            if let plain = pb.string, plain != text, let map = whitespaceMap(from: text, to: plain) {
+                rs = rs.compactMap { map($0) }
+                ls = ls.compactMap { k in map(k.range).map { TextLink(location: $0.location, length: $0.length, url: k.url) } }
+                text = plain
+            }
             while text.hasSuffix("\n") { text.removeLast() }
             let n = (text as NSString).length
             let out = normalized(rs, length: n), links = normalizedLinks(ls, length: n)
             return out.isEmpty && links.isEmpty ? nil : (text, out, links)
         }
         return nil
+    }
+
+    /// Moves a range in `a` onto `b` when the two strings hold the same characters apart from white
+    /// space (spaces, tabs, line breaks). Nil when they differ in anything else.
+    static func whitespaceMap(from a: String, to b: String) -> ((NSRange) -> NSRange?)? {
+        let x = Array(a.utf16), y = Array(b.utf16)
+        func ws(_ c: UInt16) -> Bool { c == 32 || c == 9 || c == 10 || c == 13 || c == 0xA0 || c == 0x2028 || c == 0x2029 }
+        var pos = [Int](repeating: 0, count: x.count + 1)   // where each unit of `a` lands in `b`
+        var i = 0, j = 0
+        while i < x.count || j < y.count {
+            if i < x.count, j < y.count, x[i] == y[j] { pos[i] = j; i += 1; j += 1; continue }
+            if j < y.count, ws(y[j]) { j += 1; continue }
+            if i < x.count, ws(x[i]) { pos[i] = j; i += 1; continue }
+            return nil
+        }
+        pos[x.count] = y.count
+        return { r in
+            guard r.location >= 0, NSMaxRange(r) <= x.count, r.length > 0 else { return nil }
+            let s = pos[r.location], e = min(pos[NSMaxRange(r) - 1] + 1, y.count)
+            return e > s ? NSRange(location: s, length: e - s) : nil
+        }
     }
 }
