@@ -1920,7 +1920,8 @@ private extension StoryDetailView {
             .onChange(of: pinchScale != 1) { pinching in
                 StoryPager.pinchActive = pinching   // no page turn while zoomed
                 if pinching {
-                    if !isPaused { isPaused = true; syncVideoMode() }
+                    // Like the reference app (owner 2026-11-19, "make it like it"): the pinch hides
+                    // the story's chrome but does not pause its clock by itself.
                     if !isHolding { isHolding = true }
                 } else if pressPhase == .idle {
                     isHolding = false
