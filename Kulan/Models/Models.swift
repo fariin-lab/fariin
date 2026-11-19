@@ -2846,13 +2846,37 @@ struct TextLink: Codable, Equatable, Hashable {
     static func cleanURL(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty, s.count <= 2048, s.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
-        if !s.contains(":") || s.lowercased().hasPrefix("www.") { s = "https://" + s }
+        // Invisible characters hide what an address really is (2026-11-19 review).
+        guard s.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}\u{202E}")) == nil else { return nil }
+        // ⛔ A SCHEME IS "letters:" AT THE START, NOT ANY COLON (2026-11-19 review): "site.com:8080",
+        // "localhost:3000" and "fariin.com/a?t=1:30" were read as having a scheme and refused. A bare
+        // e-mail address becomes mailto:, the way the reference app treats one (it opened as a website).
+        let known = ["http", "https", "mailto", "tel", "fariin", "kulan"]
+        if let r = s.range(of: "^[A-Za-z][A-Za-z0-9+.-]*:", options: .regularExpression),
+           known.contains(String(s[r].dropLast()).lowercased()) {
+            // Already has one of ours.
+        } else if s.contains("@"), !s.contains("/"), !s.contains(":") {
+            s = "mailto:" + s
+        } else if s.range(of: "^[A-Za-z][A-Za-z0-9+.-]*:", options: .regularExpression) != nil,
+                  s.range(of: "^[A-Za-z0-9.-]+:[0-9]", options: .regularExpression) == nil {
+            return nil   // some other scheme: javascript:, data:, file: ...
+        } else {
+            s = "https://" + s
+        }
         guard let u = URL(string: s), let scheme = u.scheme?.lowercased() else { return nil }
         switch scheme {
         case "http", "https":
             guard let host = u.host, host.contains(".") || host == "localhost" else { return nil }
             return s
-        case "mailto", "tel", "fariin", "kulan":
+        case "mailto", "tel":
+            // Something after the colon: a bare "mailto:" opens an empty composer.
+            guard s.count > scheme.count + 1 else { return nil }
+            if scheme == "mailto" {
+                let addr = s.dropFirst(scheme.count + 1).split(separator: "?").first.map(String.init) ?? ""
+                guard addr.contains("@"), !addr.hasPrefix("@"), !addr.hasSuffix("@") else { return nil }
+            }
+            return s
+        case "fariin", "kulan":
             return s
         default:
             return nil

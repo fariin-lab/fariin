@@ -111,16 +111,18 @@ struct ChatComposerState: Equatable {
     }
 
     /// Links for `raw` (the untrimmed field text), moved onto its trimmed form; a link the trim
-    /// cut into is dropped.
+    /// cut into keeps the part that is left (2026-11-19 review: it was dropped, while bold on the
+    /// same words was kept).
     static func links(for raw: String) -> [TextLink] {
         guard raw == text, !links.isEmpty else { return [] }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let at = (raw as NSString).range(of: trimmed)
         guard !trimmed.isEmpty, at.location != NSNotFound else { return [] }
         let moved = links.compactMap { k -> TextLink? in
-            let start = k.location - at.location
-            guard start >= 0, start + k.length <= at.length else { return nil }
-            return TextLink(location: start, length: k.length, url: k.url)
+            let start = max(0, k.location - at.location)
+            let end = min(at.length, k.location + k.length - at.location)
+            guard end > start else { return nil }
+            return TextLink(location: start, length: end - start, url: k.url)
         }
         return TextFormat.normalizedLinks(moved, length: at.length)
     }

@@ -3050,7 +3050,8 @@ struct ThreadView: View {
     /// then what was typed as its own message(s), the picker comment's rule.
     private func sendStagedForward(_ f: StagedForward, text: String) {
         if !text.isEmpty {
-            if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil,
+            if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil
+               || !ComposerFormat.links(for: input).isEmpty,
                sendHeldBack(.sendLinks, .links) { return }
             // Words after a forward are a second message: a slowed group would remove one of them.
             if isGroup, conversation?.slowsMember(me) == true {
@@ -8515,7 +8516,8 @@ struct ThreadView: View {
         // also takes the slow-mode gate. A quote's words stay one bubble (up to the field's limit).
         if let q = quoting, editingMessage == nil, !DemoMode.isDemoConversation(cid), text.count <= 2500 {
             // Links off here applies to a quote's words too (5-angle check: it went round the rule).
-            if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil,
+            if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil
+               || !ComposerFormat.links(for: input).isEmpty,
                sendHeldBack(.sendLinks, .links) { return }
             if slowModeHeldBack() { return }
             sendQuote(q, text: text)
@@ -8528,7 +8530,27 @@ struct ThreadView: View {
         let parts = Self.splitForBubbles(text)
         if parts.count > 1 {
             let mentions = mentionMap   // a send clears it, and later parts have their @names too
+            // Each part keeps its own links and bold (2026-11-19 review: every part went out plain,
+            // since the field's spans belong to the whole text).
+            let allLinks = ComposerFormat.links(for: input)
+            let allBold = ComposerFormat.bold(for: input)
+            let whole = text as NSString
+            var cursor = 0
             for (i, part) in parts.enumerated() {
+                let found = whole.range(of: part, range: NSRange(location: cursor, length: whole.length - cursor))
+                if found.location != NSNotFound {
+                    cursor = NSMaxRange(found)
+                    let lo = found.location, hi = NSMaxRange(found)
+                    let pl = allLinks.compactMap { k -> TextLink? in
+                        let s = max(lo, k.location), e = min(hi, k.location + k.length)
+                        return e > s ? TextLink(location: s - lo, length: e - s, url: k.url) : nil
+                    }
+                    let pb = allBold.compactMap { r -> NSRange? in
+                        let s = max(lo, r.location), e = min(hi, NSMaxRange(r))
+                        return e > s ? NSRange(location: s - lo, length: e - s) : nil
+                    }
+                    ComposerFormat.note(text: part, bold: pb, links: pl)
+                }
                 input = part
                 mentionMap = mentions
                 send()
@@ -8541,7 +8563,8 @@ struct ThreadView: View {
         }
         // Links off for me (the group's switch or my own restriction): the server would refuse
         // the whole message, so it stays in the field and the notice says why (2026-10-19).
-        if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil,
+        if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil
+               || !ComposerFormat.links(for: input).isEmpty,
            sendHeldBack(.sendLinks, .links) { return }
         if slowModeHeldBack() { return }
         // A CHANNEL POST'S LINK SHOWS THE POST (owner 2026-11-08): the post is quoted on the way out,
