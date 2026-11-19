@@ -181,6 +181,9 @@ enum BubbleText {
         return short(Double(n) / 1_000_000_000, "B")
     }
 
+    /// Marks the views eye, so the photo pill knows its line carries one (`floatingMeta`).
+    static let viewsEyeKey = NSAttributedString.Key("kulan.viewsEye")
+
     static func meta(_ m: MetaChrome, isMe: Bool, color: UIColor, solidTicks: Bool = false) -> NSAttributedString {
         let s = NSMutableAttributedString()
         // A signed channel post: the admin's name first (Sign Posts), at most 24 characters.
@@ -211,6 +214,7 @@ enum BubbleText {
                               width: eye.size.width, height: eye.size.height)
             let eyeStr = NSMutableAttributedString(attachment: a)
             eyeStr.addAttribute(.kern, value: 3, range: NSRange(location: 0, length: eyeStr.length))
+            eyeStr.addAttribute(viewsEyeKey, value: true, range: NSRange(location: 0, length: eyeStr.length))
             s.append(eyeStr)
             let count = NSMutableAttributedString(string: compactViews(v), attributes: [
                 .font: font, .foregroundColor: color])
