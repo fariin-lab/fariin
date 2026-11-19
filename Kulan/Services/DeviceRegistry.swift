@@ -323,10 +323,14 @@ final class DeviceRegistry: ObservableObject {
         devices(uid).document(Self.thisDeviceId).setData(data, merge: true)
     }
 
-    /// Watch our own record. If it stops existing, another device signed us out.
+    /// Watch the account's device list. Our record gone = another device signed us out. A NEWER
+    /// record appearing = a new sign-in, and the server (`enforceDeviceLimit`) is about to remove
+    /// us; we go now instead of waiting for its trigger to start (owner 2026-11-19: the old phone
+    /// lagged seconds behind). "Newer" is the server's own order: later `createdAt`, ties by id.
     private func watchThisDevice() {
         guard let uid, watcher == nil, !Self.thisDeviceId.isEmpty else { return }
-        watcher = devices(uid).document(Self.thisDeviceId).addSnapshotListener { [weak self] snap, error in
+        let me = Self.thisDeviceId
+        watcher = devices(uid).addSnapshotListener { [weak self] snap, error in
             guard let self, self.registered else { return }
             // 2026-09-28: an error ends the watcher for good, and `watcher == nil` above kept the dead
             // one, so a sign-out from another phone went unnoticed until a restart. Let it go; the
@@ -341,8 +345,26 @@ final class DeviceRegistry: ObservableObject {
             }
             // `isFromCache` matters: offline, Firestore reports a document it has never seen as
             // missing. Only the SERVER's word that it is gone counts as a sign-out.
-            guard let snap, !snap.metadata.isFromCache, !snap.exists else { return }
+            guard let snap, !snap.metadata.isFromCache else { return }
+            let mine = snap.documents.first { $0.documentID == me }
+            if let mine {
+                // Our own createdAt still pending (just registered) = nothing to compare yet.
+                guard let myAt = (mine.data()["createdAt"] as? Timestamp)?.dateValue() else { return }
+                let newer = snap.documents.contains { d in
+                    guard d.documentID != me,
+                          let at = (d.data()["createdAt"] as? Timestamp)?.dateValue() else { return false }
+                    return at > myAt || (at == myAt && d.documentID > me)
+                }
+                guard newer else { return }
+                Task { @MainActor in
+                    guard !self.revoked else { return }
+                    self.replacedByNewPhone = true
+                    self.revoked = true
+                }
+                return
+            }
             Task { @MainActor in
+                guard !self.revoked else { return }
                 if let uid = self.uid {
                     self.refusedForLimit = await self.wasRefusedForLimit(uid)
                     self.replacedByNewPhone = await self.wasReplaced(uid)
