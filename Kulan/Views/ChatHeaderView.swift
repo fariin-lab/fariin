@@ -316,6 +316,7 @@ final class ChatHeaderView: UIView {
         secondaryIconView.tintColor = Self.subtitleColor
         avatarView.setSquircle(model.squircle)
         avatarView.configure(name: model.name, photoUrl: model.photoUrl, asset: model.avatarAsset)
+        avatarView.setVideo(uid: model.videoUid, video: model.video)
         accessibilityLabel = model.name
     }
 
@@ -362,6 +363,10 @@ struct ChatHeaderModel: Equatable {
     /// `WallpaperBlur.headerBackdrop`, or `.unspecified` when there is no wallpaper. The header uses
     /// it only to seed the first frame; its own glass probe decides from then on.
     var backdrop: UIUserInterfaceStyle = .unspecified
+    /// Fariin Plus animatedAvatar: the other person's video profile picture (a one-to-one chat), played
+    /// muted and looping over their photo. nil = the photo alone.
+    var videoUid: String?
+    var video: AvatarVideo?
 
     /// The verified mark drawn the way `VerifiedMark` draws it in SwiftUI — a palette seal, white
     /// tick on the brand blue — so the UIKit header and every SwiftUI badge in the app agree.
@@ -412,6 +417,7 @@ struct ChatHeaderModel: Equatable {
 
     static func == (a: ChatHeaderModel, b: ChatHeaderModel) -> Bool {
         a.name == b.name && a.photoUrl == b.photoUrl && a.subtitle == b.subtitle && a.squircle == b.squircle
+            && a.videoUid == b.videoUid && a.video == b.video
             && a.subtitleIsLive == b.subtitleIsLive && a.subtitleIsStrong == b.subtitleIsStrong && a.backdrop == b.backdrop
             && (a.titleIcon == nil) == (b.titleIcon == nil)
             && (a.plusIcon == nil) == (b.plusIcon == nil)
@@ -522,6 +528,26 @@ final class HeaderAvatarView: UIView {
         addSubview(imageView)
     }
 
+    /// Fariin Plus animatedAvatar: the other person's clip over the photo, in the same circle. Made on
+    /// first use, so a chat without one carries nothing extra in the bar.
+    private var videoView: AvatarVideoPlayerView?
+
+    func setVideo(uid: String?, video: AvatarVideo?) {
+        guard !squircle, let uid, !uid.isEmpty, let video, video.on else {
+            videoView?.stop()
+            return
+        }
+        let v: AvatarVideoPlayerView
+        if let existing = videoView { v = existing } else {
+            v = AvatarVideoPlayerView(frame: bounds)
+            v.clipsToBounds = true
+            v.layer.cornerRadius = size / 2
+            addSubview(v)
+            videoView = v
+        }
+        v.show(uid: uid, video: video)
+    }
+
     /// A channel's photo is a squircle (owner 2026-10-29, `AvatarShape`): the photo's corner and the
     /// pre-drawn placeholder both change; still one picture as layer contents, no fill or clip view.
     private var squircle = false
@@ -570,6 +596,7 @@ final class HeaderAvatarView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         imageView.frame = bounds
+        videoView?.frame = bounds
     }
 
     func configure(name: String, photoUrl: String?, asset: UIImage?) {

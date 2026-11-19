@@ -175,6 +175,7 @@ enum SessionWipe {
         PlusRewatch.clear()            // story rewatch numbers: this account's stories only
         PlusBubbleStore.shared.clear() // my Fariin Plus bubble style: this account's only
         SendEffects.reset()            // which message effects this account has already seen
+        AvatarVideoIndex.shared.clear() // video profile pictures this account was allowed to fetch
         // The story audiences are a list of the last person's friends by name, mirrored to disk so
         // the share sheet can open instantly. Left behind, the next account's Share Story sheet
         // would open holding a stranger's custom lists.

@@ -1818,6 +1818,14 @@ struct ContactInfoView: View {
     private var gatedPosterUrl: String? {
         photoAllowedNow ? headerFacts.posterUrl : nil   // audit P6: same gate as `gatedPhotoUrl`
     }
+
+    /// Fariin Plus animatedAvatar: whose video may play on this page (my own on my own page).
+    private var videoSubject: String { isSelf ? (AuthService.shared.uid ?? "") : otherUid }
+    /// Their video, behind the same gate as the photo (the Storage rules hold it to the photo's own
+    /// audience too). nil = the photo alone, which is also what everyone without the video sees.
+    private var heroVideo: AvatarVideo? {
+        photoAllowedNow && headerFacts.hasPhoto ? AvatarVideoIndex.shared.playable(videoSubject) : nil
+    }
     /// ⛔ TIDIED ON THE WAY OUT, BECAUSE THE STORED STRING CANNOT BE REACHED (owner 2026-08-22: "old
     /// users still using bio spaces, can you clear that bio").
     ///
@@ -1954,6 +1962,15 @@ struct ContactInfoView: View {
                 // small". The ring above and the flight radius below move with it.
                 AvatarView(name: shownName, photoUrl: gatedPhotoUrl, size: 120,
                            onPhotoResolved: { heroHasPhoto = $0 })
+                    // Fariin Plus animatedAvatar: their video over the photo, muted and looping.
+                    .overlay {
+                        if let heroVideo {
+                            AvatarVideoLayer(uid: videoSubject, video: heroVideo)
+                                .frame(width: 120, height: 120)
+                                .clipShape(Circle())
+                                .allowsHitTesting(false)
+                        }
+                    }
                     // The viewer IS this avatar while open — hide the original so the morph reads
                     // as one circle leaving and returning, not a copy floating over it.
                     .opacity(showProfilePhoto ? 0 : 1)
@@ -2087,6 +2104,9 @@ struct ContactInfoView: View {
             fadeInto: posterFadeInto,
             // The round photo stands in if the tall crop cannot be fetched (2026-09-29).
             fallbackUrl: gatedPhotoUrl,
+            // Fariin Plus animatedAvatar: their video over the header photo.
+            videoUid: videoSubject,
+            video: heroVideo,
             caption: { posterCaption($0) },
             actions: { glassActions }
         )

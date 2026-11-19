@@ -8421,6 +8421,14 @@ struct ThreadView: View {
         if !isGroup, !otherUid.isEmpty, PlusStore.shared.showsBadge(otherUid) {
             m.plusIcon = ChatHeaderModel.plusMark()
         }
+        // Fariin Plus animatedAvatar: the other person's video over their photo, a person's chat only
+        // and only while a photo shows (the Storage rules hold the clip to the photo's own audience).
+        // Not dependent on Plus being visible to me: anyone may see somebody's video picture.
+        if !isGroup, !m.squircle, !otherUid.isEmpty, let photo = m.photoUrl, !photo.isEmpty,
+           let video = AvatarVideoIndex.shared.playable(otherUid) {
+            m.videoUid = otherUid
+            m.video = video
+        }
         // 2026-10-18 group moderation: a Scam / Fake label (Fariin's moderators) wins over the badge,
         // with the word in front of the members line; otherwise the group's own verified tick.
         if isGroup, let conv = conversation {

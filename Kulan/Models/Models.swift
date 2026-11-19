@@ -125,6 +125,9 @@ struct UserProfile: Identifiable, Equatable {
     /// The phone's language, 2-letter ISO (owner 2026-10-26, Group Statistics' Languages chart).
     /// Written by my own phone at launch (`ProfileStore.syncMyLanguage`).
     var lang: String?
+    /// Fariin Plus animatedAvatar: their video profile picture, { v, on }, written only by the server
+    /// (see AvatarVideo.swift). Played only in big views and only while it is on; the photo stays the still.
+    var avatarVideo: AvatarVideo?
 
     /// True while this account is inside its deletion grace period: hidden from search, contacts and
     /// stories, but not yet destroyed.
@@ -158,6 +161,7 @@ struct UserProfile: Identifiable, Equatable {
         self.joinedAt = (data["createdAt"] as? Timestamp)?.dateValue()
         self.links = ProfileLink.list(from: data["links"])
         self.banned = data["banned"] as? Bool ?? false
+        self.avatarVideo = AvatarVideo(data["avatarVideo"])
     }
 }
 
