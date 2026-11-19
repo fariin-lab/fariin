@@ -158,6 +158,16 @@ final class ProfileStore {
                 // And the saved-account card on the log-in page, so it shows the badge after sign-out.
                 Task { @MainActor in LastAccount.remember() }
             }
+            // My Fariin Plus bubble style (owner 2026-11-19, `PlusBubbles`) rides this listener too,
+            // so a style chosen on my other phone, or ended by the server, shows here at once.
+            if let snap, snap.exists, Auth.auth().currentUser?.uid == uid {
+                let raw = snap.data()?["plusBubble"]
+                let plusBubble = PlusBubble(raw)
+                Task { @MainActor in
+                    guard Auth.auth().currentUser?.uid == uid else { return }
+                    PlusBubbleStore.shared.record(plusBubble)
+                }
+            }
             // Same account still signed in: a late snapshot must not write one account's choices
             // into the next account's prefs.
             guard let snap, snap.exists, Auth.auth().currentUser?.uid == uid,

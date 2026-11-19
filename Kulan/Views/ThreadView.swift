@@ -4632,6 +4632,7 @@ struct ThreadView: View {
         add("\(viewedOnceTick)")
         add("\(conversation?.repliesOff == true)|\(conversation?.quotesOff == true)")   // the channel's replies switch moves every post's bar (2026-11-06)
         add("\(conversation?.bubbleStylesOff == true)")   // the group's Bubble styles switch (2026-11-07)
+        add(plusBubbleToken)   // Fariin Plus bubble styles, mine and theirs (2026-11-19)
         add("\(groupCardTick)")   // a group invite card's live answer (`LiveGroupCard`)
         // An edit waiting for the server draws the sending clock; the chat's timer draws its icon.
         add("\(editPendingIds.count):\(editPendingIds.hashValue)")
@@ -4654,6 +4655,29 @@ struct ThreadView: View {
             add("-")
         }
         return k
+    }
+
+    /// Fariin Plus bubble styles (owner 2026-11-19, `PlusBubbles`): my style and the other person's,
+    /// as they draw right now (still active, in the reader's contrast setting). One-to-one chats
+    /// only, like the free styles. Both are resolved ONCE per rebuild, so a row does no lookup.
+    private func plusStyleLookup() -> (String) -> BubbleStyle? {
+        guard !isGroup, conversation?.isChannel != true else { return { _ in nil } }
+        let strong = UIAccessibility.isDarkerSystemColorsEnabled
+        let mine = PlusBubbles.drawn(PlusBubbleStore.shared.mine, strong: strong)
+        let theirs = PlusBubbles.drawn(repo.otherPlusBubble, strong: strong)
+        guard mine != nil || theirs != nil else { return { _ in nil } }
+        let me = self.me
+        return { $0 == me ? mine : theirs }
+    }
+
+    /// The same two styles for the row cache key: a style chosen, ended or changed by Increase
+    /// Contrast rebuilds the rows.
+    private var plusBubbleToken: String {
+        guard !isGroup, conversation?.isChannel != true else { return "-" }
+        let strong = UIAccessibility.isDarkerSystemColorsEnabled
+        let mine = PlusBubbles.drawn(PlusBubbleStore.shared.mine, strong: strong)?.id ?? "-"
+        let theirs = PlusBubbles.drawn(repo.otherPlusBubble, strong: strong)?.id ?? "-"
+        return "\(mine):\(theirs):\(strong)"
     }
 
     @inline(never) private func rebuildUikitModels(key: String) -> [String: MessageRowModel] {
@@ -4679,6 +4703,7 @@ struct ThreadView: View {
             // Bubble styles (2026-11-07): off in a group whose admins turned them off, and never in
             // the official Fariin chat. Channels are kept plain by the builder itself.
             stylesOff: conversation?.bubbleStylesOff == true || OfficialChannel.isOfficial(cid),
+            plusStyleFor: plusStyleLookup(),
             channelMine: { [cid] in ChannelFollows.shared.myReaction(cid, $0) },
             channelConfirmed: { [cid] in ChannelFollows.shared.confirmedReaction(cid, $0) },
             channelCounts: { [cid] in ChannelFollows.shared.displayCounts(cid, $0, post: $1) },
