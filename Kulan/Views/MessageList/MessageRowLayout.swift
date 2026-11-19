@@ -3688,7 +3688,10 @@ enum MessageRowLayout {
         let scale = UIScreen.main.scale
         // Owner 2026-11-15 (fourth zoom): "fixed a little, still needs more, the same amount again".
         // Lifted 4 device pixels in all (his screenshot: still ~3-4 px below the pill's middle).
-        let top = ((capsule.midY - lineH / 2) * scale).rounded() / scale - 4 / scale
+        // Owner 2026-11-19 (build 1222, "eye 1 10:15 AM" on a channel photo): better, still low by
+        // the same amount; measured on his screenshot the ink sat ~4 px under the pill's middle
+        // (pill rows 116-174, ink 138-160). Lifted 8 device pixels in all.
+        let top = ((capsule.midY - lineH / 2) * scale).rounded() / scale - 8 / scale
         // The label's own height is the exact line height: a taller frame makes UILabel centre the
         // line inside it, which would move the ink off the point measured above.
         let text = CGRect(x: capsule.minX + hPad - lead,
