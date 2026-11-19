@@ -1,14 +1,21 @@
 import SwiftUI
+import StoreKit
 
 // FARIIN PLUS, THE PAGE (contract v1, stage 1, 2026-11-19). Opened from the Settings row and from a
 // tap on someone's Plus badge on their profile; both exist only while `PlusStore.visible`.
 //
 // It shows what the server says and nothing more: whether this account has Plus and until when,
 // and each feature as On or locked. Features the server has switched "off" are not listed at all.
-// There is no buy button: purchases come in a later stage, and the page does not pretend otherwise.
+// Buying (owner 2026-11-19, App Store subscriptions, PlusPurchases): the plans, Subscribe, Restore
+// Purchases, the renewal terms and the Terms / Privacy links appear ONLY while the server's purchases
+// switch is "on" for this account. Off (the default, and while 1.0 is in review) the page sells nothing.
 
 struct PlusView: View {
     private var store = PlusStore.shared
+    private var buy = PlusPurchases.shared
+    /// The plan picked on the page; yearly unless the person taps monthly.
+    @State private var plan = PlusPurchases.yearlyID
+    @State private var managing = false
     /// Opened as a sheet (a tap on a profile's badge): a Done button closes it. Pushed from
     /// Settings it is false and the normal back button does the job.
     private let asSheet: Bool
@@ -75,6 +82,7 @@ struct PlusView: View {
                             .listRowBackground(Color.clear)
                             .listRowInsets(EdgeInsets())
                     }
+                    buySections
                     if !shown.isEmpty {
                         Section {
                             ForEach(shown) { f in
@@ -84,7 +92,9 @@ struct PlusView: View {
                         } header: {
                             Text("Features").textCase(nil)
                         } footer: {
-                            Text("Buying Fariin Plus in the app is coming later.")
+                            if !store.purchasesOn {
+                                Text("Buying Fariin Plus in the app is coming later.")
+                            }
                         }
                     }
                 }
@@ -112,6 +122,175 @@ struct PlusView: View {
         .onChange(of: store.visible) { _, isVisible in
             if !isVisible { dismiss() }
         }
+        // The plans load only once the server has opened payments to this account.
+        .task(id: store.purchasesOn) {
+            if store.purchasesOn, !buy.loaded { await buy.loadProducts() }
+        }
+        .manageSubscriptionsSheet(isPresented: $managing)
+        .onChange(of: managing) { _, open in
+            if !open { store.refresh() }
+        }
+        .alert("Fariin Plus", isPresented: Binding(
+            get: { buy.notice != nil },
+            set: { if !$0 { buy.notice = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(buy.notice ?? "")
+        }
+    }
+
+    // MARK: - Buying (only while the server's purchases switch is on)
+
+    /// The plan the Subscribe button buys: the picked one, else the first the store has.
+    private var selected: Product? {
+        buy.products.first { $0.id == plan } ?? buy.products.first
+    }
+
+    /// A store subscription that is running now (its end, when known, still ahead).
+    private var paidActive: Bool {
+        guard store.isPlus, let sub = store.subscription else { return false }
+        guard let end = sub.until else { return true }
+        return end > Date()
+    }
+
+    @ViewBuilder private var buySections: some View {
+        if paidActive, store.subscription?.source == "appstore" {
+            Section {
+                Button("Manage Subscription") { managing = true }
+            } footer: {
+                Text(renewLine)
+            }
+        } else if paidActive, store.subscription?.source == "play" {
+            Section {
+                Text("Your Fariin Plus subscription is managed in Google Play on your Android phone.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } else if store.purchasesOn {
+            Section {
+                if buy.products.isEmpty {
+                    HStack {
+                        Spacer()
+                        if buy.loaded {
+                            Text("Subscriptions are not available right now.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ProgressView()
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 6)
+                } else {
+                    ForEach(buy.products, id: \.id) { p in
+                        Button { plan = p.id } label: { planRow(p) }
+                            .tint(.primary)
+                    }
+                }
+            } header: {
+                Text("Choose a plan").textCase(nil)
+            }
+            Section {
+                Button {
+                    guard let p = selected else { return }
+                    Task { await buy.purchase(p) }
+                } label: {
+                    ZStack {
+                        Text(subscribeTitle).opacity(buy.busy ? 0 : 1)
+                        if buy.busy { ProgressView().tint(.white) }
+                    }
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(PlusBadgeStyle.color)
+                .disabled(selected == nil || buy.busy)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+
+                Button("Restore Purchases") { Task { await buy.restore() } }
+                    .frame(maxWidth: .infinity)
+                    .disabled(buy.busy)
+                    .listRowBackground(Color.clear)
+            } footer: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Payment is charged to your Apple Account when you confirm. The subscription renews automatically at the same price and for the same period unless you turn it off at least 24 hours before the current period ends. You can manage or cancel it any time in your App Store account settings.")
+                    Text("[Terms of Use](https://fariin.com/terms) and [Privacy Policy](https://fariin.com/privacy)")
+                }
+            }
+        }
+    }
+
+    private var subscribeTitle: String {
+        guard let p = selected else { return "Subscribe" }
+        return "Subscribe for \(p.displayPrice) \(per(p))"
+    }
+
+    private var renewLine: String {
+        guard let end = store.subscription?.until ?? store.until else { return "Your subscription is active." }
+        let day = end.formatted(date: .long, time: .omitted)
+        if store.subscription?.status == "grace" {
+            return "There is a problem with your payment. Update it in your App Store account settings before \(day) to keep Fariin Plus."
+        }
+        if store.subscription?.autoRenew == false { return "Your subscription ends on \(day) and will not renew." }
+        return "Renews on \(day)."
+    }
+
+    private func planRow(_ p: Product) -> some View {
+        let on = selected?.id == p.id
+        return HStack(spacing: 12) {
+            Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 22))
+                .foregroundStyle(on ? PlusBadgeStyle.color : Color.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(planName(p))
+                    .font(.body)
+                Text("\(p.displayPrice) \(per(p))")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if let save = saving(p) {
+                Text("Save \(save)%")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(PlusBadgeStyle.color)
+            }
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func planName(_ p: Product) -> String {
+        if p.id == PlusPurchases.monthlyID { return "Monthly" }
+        if p.id == PlusPurchases.yearlyID { return "Yearly" }
+        return p.displayName
+    }
+
+    /// "a month", "a year", from the period the App Store sells (never assumed from the id).
+    private func per(_ p: Product) -> String {
+        guard let period = p.subscription?.subscriptionPeriod else { return "" }
+        let n = period.value
+        switch period.unit {
+        case .day: return n == 1 ? "a day" : "every \(n) days"
+        case .week: return n == 1 ? "a week" : "every \(n) weeks"
+        case .month: return n == 1 ? "a month" : "every \(n) months"
+        case .year: return n == 1 ? "a year" : "every \(n) years"
+        @unknown default: return ""
+        }
+    }
+
+    /// The yearly plan's saving against twelve monthly payments, in the store's own prices.
+    private func saving(_ p: Product) -> Int? {
+        guard p.id == PlusPurchases.yearlyID,
+              let m = buy.products.first(where: { $0.id == PlusPurchases.monthlyID }) else { return nil }
+        let full: Decimal = m.price * 12
+        guard full > 0, p.price < full else { return nil }
+        let pct: Decimal = (full - p.price) / full * 100
+        let whole = NSDecimalNumber(decimal: pct).intValue
+        return whole >= 5 ? whole : nil
     }
 
     private var header: some View {
@@ -257,6 +436,7 @@ private struct PlusFeatureSheet: View {
 
     private var buttonTitle: String {
         guard let f = features.first(where: { $0.id == page }) else { return "OK" }
-        return store.state(f.id) == .on ? "OK" : "Included in Fariin Plus"
+        if store.state(f.id) == .on { return "OK" }
+        return store.purchasesOn && !store.isPlus ? "Get Fariin Plus" : "Included in Fariin Plus"
     }
 }
