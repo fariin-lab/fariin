@@ -4,9 +4,17 @@ import SwiftUI
 // the rules are in Services/ChatFolders.swift.
 //
 // Settings > Chats > Chat Folders: one inset card of folders (All Chats first, fixed), a Create a
-// Folder row, Edit to drag them into order, swipe to edit or delete. Presets not on the list yet
-// sit in a Suggested card below with an Add button each. The layout idea is the reference app's;
-// the words are ours.
+// Folder row, Edit to drag them into order, swipe to edit or delete. Suggested folders no folder
+// has the rule of yet sit in a Suggested card below with an Add button each; adding one makes an
+// ordinary folder. The layout idea is the reference app's; the words are ours.
+
+/// The folder pages pushed onto the chat list's own stack: from a chip's long-press menu, the
+/// empty-folder buttons and the chat menu's "New Folder…".
+enum ChatFolderRoute: Hashable {
+    case manage
+    case edit(ChatFolder)
+    case create(prefill: [String])
+}
 
 /// The round icon beside a folder's name, on the page and in the editor.
 struct ChatFolderIcon: View {
@@ -62,7 +70,7 @@ struct ChatFoldersPage: View {
     @State private var showPlus = false
     @Environment(\.dismiss) private var dismiss
 
-    private var canAdd: Bool { store.featureOn && max(store.folders.count, 1) < ChatFolder.maxFolders }
+    private var canAdd: Bool { store.canAddFolder }
 
     var body: some View {
         List {
@@ -143,19 +151,19 @@ struct ChatFoldersPage: View {
                 }
             }
 
-            if store.featureOn && !store.missingPresets.isEmpty && canAdd {
+            if store.featureOn && !store.missingSuggestions.isEmpty && canAdd {
                 Section {
-                    ForEach(store.missingPresets) { p in
+                    ForEach(store.missingSuggestions) { p in
                         HStack(spacing: 12) {
                             ChatFolderIcon(icon: p.icon)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(p.name)
-                                if let s = p.summary {
-                                    Text(s).font(.footnote).foregroundStyle(.secondary)
-                                }
+                                Text(p.summary).font(.footnote).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Add") { store.upsert(p) }
+                            // An ordinary folder with this rule; the row goes as soon as it exists,
+                            // and a second tap before that adds nothing (`addSuggestion`).
+                            Button("Add") { store.addSuggestion(p) }
                                 .font(.subheadline.weight(.semibold))
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(Color.fariinAction)
@@ -224,9 +232,12 @@ struct ChatFoldersPage: View {
 
 struct ChatFolderEditor: View {
     let original: ChatFolder?
+    /// What the editor opened with, to tell whether anything changed (gap G8).
+    private let initial: ChatFolder
     @State private var draft: ChatFolder
     @State private var picking: PickTarget?
     @State private var confirmDelete = false
+    @State private var confirmDiscard = false
     @Environment(\.dismiss) private var dismiss
     private var store = ChatFoldersStore.shared
     private var repo = ConversationsRepository.shared
@@ -236,22 +247,30 @@ struct ChatFolderEditor: View {
         var id: String { rawValue }
     }
 
-    init(original: ChatFolder?) {
+    /// `prefill`: chats already picked for a new folder ("New Folder…" from a chat's menu).
+    init(original: ChatFolder?, prefill: [String] = []) {
         self.original = original
-        _draft = State(initialValue: original ?? ChatFolder(id: ChatFolder.newId(), name: "", kind: .custom))
+        let start = original?.normalized()
+            ?? ChatFolder(id: ChatFolder.newId(), name: "", kind: .custom, include: Array(prefill.prefix(ChatFolder.chatsMax)))
+        self.initial = start
+        _draft = State(initialValue: start)
     }
 
     private var me: String { AuthService.shared.uid ?? "" }
-    private var trimmedName: String { draft.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var cleanName: String { ChatFolder.cleanName(draft.name) }
     private var canSave: Bool {
-        !trimmedName.isEmpty && (!draft.types.isEmpty || !draft.include.isEmpty) && store.featureOn
+        !cleanName.isEmpty && (!draft.types.isEmpty || !draft.include.isEmpty) && store.featureOn
+            && (original == nil || dirty)
     }
+    /// Something here is not saved yet: leaving asks first.
+    private var dirty: Bool { draft != initial }
 
     var body: some View {
         List {
             Section {
                 TextField("Folder Name", text: $draft.name)
                     .onChange(of: draft.name) { _, v in
+                        // Characters as the person sees them, the same unit the server counts.
                         if v.count > ChatFolder.nameMax { draft.name = String(v.prefix(ChatFolder.nameMax)) }
                     }
             } header: {
@@ -303,7 +322,7 @@ struct ChatFolderEditor: View {
                 Toggle("Only Show Unread Chats", isOn: $draft.unreadOnly).tint(.green)
                 Toggle("Include Muted Chats", isOn: $draft.includeMuted).tint(.green)
             } footer: {
-                Text("These apply to the chat types above. Chats you added one by one always show.")
+                Text("These apply to every chat in this folder, including chats you added one by one.")
             }
 
             if original != nil {
@@ -315,7 +334,16 @@ struct ChatFolderEditor: View {
         }
         .navigationTitle(original == nil ? "New Folder" : "Edit Folder")
         .navigationBarTitleDisplayMode(.inline)
+        // Unsaved changes (gap G8): the system back button (and its edge swipe) gives way to Cancel,
+        // which asks before anything is thrown away.
+        .navigationBarBackButtonHidden(dirty)
+        .interactiveDismissDisabled(dirty)
         .toolbar {
+            if dirty {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { confirmDiscard = true }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Save") { save() }
                     .fontWeight(.semibold)
@@ -348,6 +376,15 @@ struct ChatFolderEditor: View {
         } message: {
             Text("The chats stay in your chat list. Only the folder goes.")
         }
+        // The system alert: the centred liquid-glass one on iOS 26, stacked buttons, the red one
+        // for the step that loses work. An alert, not a confirmationDialog, which iOS 26 turns into
+        // an anchored popover without its cancel button (SettingsView's profile editor does the same).
+        .alert("Discard your changes?", isPresented: $confirmDiscard) {
+            Button("Discard", role: .destructive) { dismiss() }
+            Button("Keep Editing", role: .cancel) {}
+        } message: {
+            Text("What you changed in this folder is not saved yet.")
+        }
     }
 
     private func removeButton(_ action: @escaping () -> Void) -> some View {
@@ -366,7 +403,7 @@ struct ChatFolderEditor: View {
     private func save() {
         guard canSave else { return }
         var f = draft
-        f.name = String(trimmedName.prefix(ChatFolder.nameMax))
+        f.name = cleanName   // cleaned and cut exactly as the server will, so it is never refused for it
         f.kind = .custom
         store.upsert(f)
         dismiss()
@@ -407,8 +444,9 @@ struct ChatFolderChatPicker: View {
             .sorted { $0.listSortDate(me) > $1.listSortDate(me) }
     }
 
+    /// No "Unread" here (gap G6): unread is the editor's Only Show Unread switch, not a type.
     private var typeChoices: [ChatFolder.ChatType] {
-        ChatFolder.ChatType.allCases.filter { $0 != .groups || Flags.groupsEnabled }
+        ChatFolder.ChatType.pickable.filter { $0 != .groups || Flags.groupsEnabled }
     }
 
     var body: some View {
@@ -491,12 +529,38 @@ struct ChatFolderChatPicker: View {
 
 // MARK: - The chips at the top of the chat list
 
+/// What a chip's long-press menu needs to know about its folder, counted once per change of the
+/// chat list (`ChatFolderCountMemo`). Archived chats are not counted, as they never show in a folder.
+struct ChatFolderStats: Equatable {
+    /// Unread chats shown on the chip (muted ones not counted, like the tab badge).
+    var unread = 0
+    /// Chats with anything unread, muted ones included: what Mark All as Read would touch.
+    var readable = 0
+    /// Chats in the folder now, and how many of them are muted.
+    var total = 0
+    var muted = 0
+}
+
+/// What the chips' long-press menu does (gap G1). The chat list owns the chats and the stack, so
+/// it hands these in.
+struct ChatFolderBarActions {
+    let markRead: (ChatFolder) -> Void
+    /// nil hours = until turned back on.
+    let mute: (ChatFolder, Double?) -> Void
+    let unmute: (ChatFolder) -> Void
+    let edit: (ChatFolder) -> Void
+    let manage: () -> Void
+}
+
 /// The folders as a row of chips over the chat list, in the person's order, each with how many of
 /// its chats are unread (muted ones not counted). Shown only while `ChatFoldersStore.active`.
+/// Long-press a chip: Mark All as Read, Mute All or Unmute All, Edit Folder (Folder Settings on
+/// All Chats). Nothing that deletes or renames: that stays on the Chat Folders page.
 struct ChatFolderBar: View {
     let folders: [ChatFolder]
     let selected: String
-    let counts: [String: Int]
+    let stats: [String: ChatFolderStats]
+    let actions: ChatFolderBarActions
     let onSelect: (String) -> Void
 
     var body: some View {
@@ -516,7 +580,7 @@ struct ChatFolderBar: View {
 
     private func chip(_ f: ChatFolder) -> some View {
         let on = f.id == selected
-        let n = counts[f.id] ?? 0
+        let n = stats[f.id]?.unread ?? 0
         return Button { onSelect(f.id) } label: {
             HStack(spacing: 6) {
                 Text(f.name)
@@ -542,31 +606,80 @@ struct ChatFolderBar: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        // The system menu: liquid glass on iOS 26, like every other menu in the app. Each glyph
+        // carries its own ink (`MenuIcon(ink:)`), or UIKit paints it the presenting view's blue.
+        .contextMenu { menu(f) }
+        .contentShape(.contextMenuPreview, Capsule())
         .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityValue(n > 0 ? "\(n) unread" : "")
     }
+
+    @ViewBuilder private func menu(_ f: ChatFolder) -> some View {
+        let s = stats[f.id] ?? ChatFolderStats()
+        if s.readable > 0 {
+            Button { actions.markRead(f) } label: {
+                Label { Text("Mark All as Read") } icon: { MenuIcon("ic_read_all", ink: .label) }
+            }
+        }
+        // Hidden on an empty folder: there is nothing to mute.
+        if s.total > 0 {
+            if s.muted == s.total {
+                Button { actions.unmute(f) } label: {
+                    Label { Text("Unmute All") } icon: { MenuIcon("ic_menu_unmute", ink: .label) }
+                }
+            } else {
+                // The same durations as a chat's own Mute menu.
+                Menu {
+                    Button("Mute for 1 hour") { actions.mute(f, 1) }
+                    Button("Mute for 8 hours") { actions.mute(f, 8) }
+                    Button("Mute for 1 week") { actions.mute(f, 168) }
+                    Button("Mute Always") { actions.mute(f, nil) }
+                } label: {
+                    Label { Text("Mute All") } icon: { MenuIcon("ic_menu_mute", ink: .label) }
+                }
+            }
+        }
+        if f.kind == .all {
+            Button { actions.manage() } label: {
+                Label { Text("Folder Settings") } icon: { MenuIcon(system: "folder", ink: .label) }
+            }
+        } else {
+            Button { actions.edit(f) } label: {
+                Label { Text("Edit Folder") } icon: { MenuIcon(system: "pencil", ink: .label) }
+            }
+        }
+    }
 }
 
-/// The chips' unread numbers, made once per change of the chat list or the folders (the chat list's
-/// body runs on every typing dot). A plain class in `@State`, like `ChatListVisibleMemo`.
+/// The chips' numbers and menu facts, made once per change of the chat list or the folders (the
+/// chat list's body runs on every typing dot). A plain class in `@State`, like `ChatListVisibleMemo`.
+/// Badge rule (gap G11, decided): the chip counts unread CHATS, never muted ones, the same rule as
+/// the Chats tab badge, whatever the folder's Include Muted switch says.
 final class ChatFolderCountMemo {
     private var key: (Int, [ChatFolder], String)?
-    private var value: [String: Int] = [:]
+    private var value: [String: ChatFolderStats] = [:]
 
     @MainActor
-    func counts(list: [Conversation], version: Int, folders: [ChatFolder], me: String) -> [String: Int] {
+    func stats(list: [Conversation], version: Int, folders: [ChatFolder], me: String) -> [String: ChatFolderStats] {
         if let k = key, k.0 == version, k.1 == folders, k.2 == me { return value }
         let now = Date().timeIntervalSince1970 * 1000
-        let unread = list.filter { c in
-            !c.isCleared(me) && !c.isArchived(me) && !c.isBlockedByMe(me) && c.hasUnreadMark(me)
-                && !c.isMuted(me, now: now)
+        let shown = list.filter { c in
+            !c.isCleared(me) && !c.isArchived(me)
                 && MessageRequests.stance(c, myUid: me) != .incoming
                 && (Flags.groupsEnabled || !c.isGroup)
         }
-        var out: [String: Int] = [:]
+        var out: [String: ChatFolderStats] = [:]
         for f in folders {
-            let n = unread.reduce(0) { $0 + (f.contains($1, me: me, nowMs: now) ? 1 : 0) }
-            if n > 0 { out[f.id] = n }
+            var s = ChatFolderStats()
+            for c in shown where f.contains(c, me: me, nowMs: now) {
+                let muted = c.isMuted(me, now: now)
+                let unread = !c.isBlockedByMe(me) && c.hasUnreadMark(me)
+                s.total += 1
+                if muted { s.muted += 1 }
+                if unread { s.readable += 1 }
+                if unread && !muted { s.unread += 1 }
+            }
+            out[f.id] = s
         }
         key = (version, folders, me)
         value = out
