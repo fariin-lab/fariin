@@ -1079,6 +1079,9 @@ struct GroupInfoView: View {
         ThreadRepository.clearedForMe(cid, atMillis: Date().timeIntervalSince1970 * 1000)
         ThreadRepository.clearedOnServer(cid)
         ToastNotice.show(channel ? "All posts were cleared." : "All messages were cleared.")
+        // Back to the chat, now empty (owner 2026-11-19: "after it is cleared, go to the channel
+        // or group chat by itself").
+        dismiss()
         Task {
             do {
                 try await ChatService.clearGroupMessages(cid: cid)
