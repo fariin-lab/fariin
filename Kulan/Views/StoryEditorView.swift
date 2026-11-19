@@ -849,6 +849,8 @@ struct StoryEditorView: View {
     private var isRepostPhotoCard: Bool { repostOf != nil && repostFullSource != nil && !repostFullScreen }
     @State private var index = 0
     @State private var showAddPicker = false
+    /// The sticker tray's Photo: a library picture placed as a sticker (owner 2026-11-19).
+    @State private var pickingPhotoSticker = false
 
     /// Everything a pick from OUR library grid needs to become an item. The same work the old
     /// PhotosPicker handler did, minus the transferable dance — the grid resolves the asset itself
@@ -1479,6 +1481,8 @@ struct StoryEditorView: View {
                 onLink: { url, name in addLinkSticker(url, name: name) },
                 onPlace: { name, coord in addPlaceSticker(name, coord) },
                 onTime: { addTimeSticker() },
+                // Photo (owner 2026-11-19): our own library picker, photos only, one pick.
+                onPhoto: { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { pickingPhotoSticker = true } },   // after the tray has slid away
                 // The tray has no system sheet to dismiss itself out of any more, so the close is
                 // handed in. Same slide-down whichever way it is asked for.
                 onClose: { StoryTrayPresenter.dismiss() })
@@ -1757,6 +1761,19 @@ struct StoryEditorView: View {
         // OUR OWN PICKER, images AND videos, always (owner 2026-08-05: "The + button should always
         // open our custom media picker… Never fall back to Apple's Photo Picker"). It stays open
         // while you tap — each pick lands in the strip behind it — and the X brings you back.
+        // PHOTO STICKER (owner 2026-11-19, the reference app's story Photo sticker): one picture
+        // from OUR picker (never Apple's, owner 2026-08-05), placed on the story as a sticker with
+        // rounded corners that moves, pinches and rotates like any other, and goes with the export.
+        .sheet(isPresented: $pickingPhotoSticker) {
+            StoryLibraryPicker(
+                onImage: { ui, _ in
+                    pickingPhotoSticker = false
+                    addPhotoSticker(ui)
+                },
+                onVideo: { _, _ in pickingPhotoSticker = false },
+                photosOnly: true,
+                pickLabel: "Add Sticker")
+        }
         .sheet(isPresented: $showAddPicker) {
             StoryLibraryPicker(
                 // BOTH KINDS CLOSE THE PICKER NOW (owner 2026-08-06: "I chose other image but photo
@@ -3853,6 +3870,27 @@ struct StoryEditorView: View {
     private var canvasCentre: CGPoint {
         let s = canvasSize == .zero ? AppWindow.bounds.size : canvasSize
         return CGPoint(x: s.width / 2, y: s.height / 2)
+    }
+
+    /// The tray's Photo: the picture, scaled down and given rounded corners, placed in the middle.
+    @MainActor private func addPhotoSticker(_ ui: UIImage) {
+        let maxSide: CGFloat = 900   // plenty for a sticker; keeps the export's memory small
+        let size = ui.size
+        guard size.width > 0, size.height > 0 else { return }
+        let k = min(1, maxSide / max(size.width, size.height))
+        let out = CGSize(width: (size.width * k).rounded(), height: (size.height * k).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let img = UIGraphicsImageRenderer(size: out, format: format).image { _ in
+            let r = CGRect(origin: .zero, size: out)
+            UIBezierPath(roundedRect: r, cornerRadius: min(out.width, out.height) * 0.08).addClip()
+            ui.draw(in: r)
+        }
+        let canvasW = canvasSize == .zero ? 390 : canvasSize.width
+        drawingOnTop = false
+        stickers.append(StickerOverlay(image: img, center: canvasCentre, baseWidth: canvasW * 0.55))
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     /// A sticker chosen in the tray, placed.
