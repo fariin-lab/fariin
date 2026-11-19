@@ -1738,7 +1738,7 @@ extension ChatComposerView: UITextViewDelegate {
         if !inside {
             var ta = tv.typingAttributes
             ta[.composerLink] = nil
-            ta[.foregroundColor] = tv.textColor ?? UIColor.label
+            ta[.foregroundColor] = ComposerTextView.ink
             tv.typingAttributes = ta
         }
         let ns = tv.text as NSString
@@ -2162,7 +2162,7 @@ extension ChatComposerView: UITextViewDelegate {
         storage.beginEditing()
         storage.removeAttribute(.composerLink, range: range)
         storage.removeAttribute(.foregroundColor, range: range)
-        storage.addAttribute(.foregroundColor, value: textView.textColor ?? UIColor.label, range: range)
+        storage.addAttribute(.foregroundColor, value: ComposerTextView.ink, range: range)
         // One link per word: a new one over part of an old one cuts the old one there.
         if let url {
             storage.addAttributes([.composerLink: url, .foregroundColor: linkColor], range: range)
@@ -2246,7 +2246,7 @@ extension ChatComposerView: UITextViewDelegate {
             && zip(fixed, runs).allSatisfy { $0.range == $1.range && $0.url == $1.url }
         guard !same else { return }
         let selected = tv.selectedRange
-        let plain = tv.textColor ?? UIColor.label
+        let plain = ComposerTextView.ink
         storage.beginEditing()
         for r in runs { storage.removeAttribute(.composerLink, range: r.range); storage.addAttribute(.foregroundColor, value: plain, range: r.range) }
         for f in fixed { storage.addAttributes([.composerLink: f.url, .foregroundColor: linkColor], range: f.range) }
@@ -2281,12 +2281,12 @@ extension ChatComposerView: UITextViewDelegate {
         let selected = tv.selectedRange
         storage.beginEditing()
         storage.removeAttribute(.composerLink, range: range)
-        storage.addAttribute(.foregroundColor, value: tv.textColor ?? UIColor.label, range: range)
+        storage.addAttribute(.foregroundColor, value: ComposerTextView.ink, range: range)
         storage.endEditing()
         tv.selectedRange = selected
         var ta = tv.typingAttributes
         ta[.composerLink] = nil
-        ta[.foregroundColor] = tv.textColor ?? UIColor.label
+        ta[.foregroundColor] = ComposerTextView.ink
         tv.typingAttributes = ta
     }
 
@@ -2300,13 +2300,13 @@ extension ChatComposerView: UITextViewDelegate {
         guard tv.markedTextRange == nil else { return }
         let storage = tv.textStorage
         guard storage.length > 0 else { return }
-        let blue = linkColor
-        let plain = tv.textColor ?? UIColor.label
+        let plain = ComposerTextView.ink
         var stray: [NSRange] = []
+        // Text outside a link has ONE colour: anything else there (link blue, a resolved copy of
+        // any colour, or no colour at all) goes back to the plain ink.
         storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, r, _ in
-            if attrs[.composerLink] == nil, let c = attrs[.foregroundColor] as? UIColor, isLinkBlue(c, blue, tv) {
-                stray.append(r)
-            }
+            guard attrs[.composerLink] == nil else { return }
+            if (attrs[.foregroundColor] as? UIColor) !== plain { stray.append(r) }
         }
         if !stray.isEmpty {
             storage.beginEditing()
@@ -2315,27 +2315,10 @@ extension ChatComposerView: UITextViewDelegate {
         }
         // The next character too: a caret outside a link types in the plain colour.
         if tv.typingAttributes[.composerLink] == nil,
-           let c = tv.typingAttributes[.foregroundColor] as? UIColor, isLinkBlue(c, blue, tv) {
+           (tv.typingAttributes[.foregroundColor] as? UIColor) !== plain {
             var ta = tv.typingAttributes
             ta[.foregroundColor] = plain
             tv.typingAttributes = ta
-        }
-    }
-
-    /// ⛔ BY VALUE, NOT BY OBJECT (owner 2026-11-18, fifth report, a 5:00 PM recording on build 1222+:
-    /// the words after "Test " stayed blue). UIKit copies the link blue onto new characters as a
-    /// RESOLVED colour, a different object from the dynamic `.systemBlue`, so `==` said "not blue"
-    /// and the stray paint stayed. Compared here as the colours the field would actually draw.
-    private func isLinkBlue(_ c: UIColor, _ blue: UIColor, _ tv: UITextView) -> Bool {
-        if c == blue { return true }
-        var a = (r: CGFloat(0), g: CGFloat(0), b: CGFloat(0), al: CGFloat(0))
-        guard c.resolvedColor(with: tv.traitCollection).getRed(&a.r, green: &a.g, blue: &a.b, alpha: &a.al) else { return false }
-        // Either look of the blue: a copy made before a light/dark switch is still the link's.
-        let looks = [tv.traitCollection, UITraitCollection(userInterfaceStyle: .light), UITraitCollection(userInterfaceStyle: .dark)]
-        return looks.contains { t in
-            var b = (r: CGFloat(0), g: CGFloat(0), b: CGFloat(0), al: CGFloat(0))
-            guard blue.resolvedColor(with: t).getRed(&b.r, green: &b.g, blue: &b.b, alpha: &b.al) else { return false }
-            return abs(a.r - b.r) < 0.01 && abs(a.g - b.g) < 0.01 && abs(a.b - b.b) < 0.01
         }
     }
 
@@ -2375,7 +2358,7 @@ extension ChatComposerView: UITextViewDelegate {
         ta[.composerBold] = nil
         if ta[.composerLink] != nil {
             ta[.composerLink] = nil
-            ta[.foregroundColor] = textView.textColor ?? UIColor.label
+            ta[.foregroundColor] = ComposerTextView.ink
         }
         textView.typingAttributes = ta
     }
@@ -2402,7 +2385,7 @@ extension ChatComposerView: UITextViewDelegate {
             storage.addAttribute(.font, value: baseFont, range: whole)
             if storageHasLink(storage) {
                 storage.removeAttribute(.composerLink, range: whole)
-                storage.addAttribute(.foregroundColor, value: textView.textColor ?? UIColor.label, range: whole)
+                storage.addAttribute(.foregroundColor, value: ComposerTextView.ink, range: whole)
             }
             for r in rs {
                 storage.addAttribute(.composerBold, value: true, range: r)
@@ -2481,6 +2464,11 @@ private final class AccessibleActivationView: UIView {
 /// The field: 17pt, a placeholder, grows to six lines then scrolls. Insets are the old
 /// `.padding(.leading, 14).padding(.vertical, 9)`, which put a single line at 40.
 final class ComposerTextView: UITextView {
+    /// ⛔ THE ONE PLAIN TEXT COLOUR (owner 2026-11-19, sixth report, build 1229: words after a Space
+    /// still blue with no link in the field). Every reset used to paint "plain" with `textColor`,
+    /// which was never set here, and UIKit answers that getter from the text itself, so once a blue
+    /// character got in, "plain" WAS blue and every cleanup painted blue. Fixed colour now.
+    static let ink: UIColor = .label
     /// ⛔ AN UNREQUESTED RESIGN IS REFUSED WHILE THE KEYS PRESENT — the probe build's verdict
     /// (`f000402c`, his diag screenshots): 3ms after a SwiftUI render pass, with every piece of our
     /// keyboard code proven stood-down, SOMETHING resigns this field with animations disabled —
@@ -2532,6 +2520,8 @@ final class ComposerTextView: UITextView {
         isScrollEnabled = false
         showsHorizontalScrollIndicator = false
         tintColor = .label
+        textColor = Self.ink
+        typingAttributes[.foregroundColor] = Self.ink
         placeholderLabel.font = font
         placeholderLabel.textColor = .placeholderText
         addSubview(placeholderLabel)
