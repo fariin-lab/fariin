@@ -149,16 +149,17 @@ struct PlusView: View {
                 }
             }
             Spacer(minLength: 8)
+            // Owner 2026-11-19: no lock; an arrow like the Settings rows, since a tap opens the
+            // feature's page in the sheet.
             if on {
                 Text("On")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-            } else {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityLabel("Locked")
             }
+            Image(systemName: "chevron.right")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)

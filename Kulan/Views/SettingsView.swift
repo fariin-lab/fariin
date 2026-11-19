@@ -44,12 +44,15 @@ struct SettingsRowLabel: View {
     }
 }
 
-/// The Fariin Plus row: the Settings row's measures with the shooting star in the Plus colour.
+/// The Fariin Plus row: the Settings row's measures. Owner 2026-11-19: named "Subscription", the
+/// shooting star drawn in the text colour like the other row icons (white in dark mode).
 struct SettingsPlusRowLabel: View {
     var body: some View {
         HStack(spacing: 16) {
-            PlusBadgeImage(size: 24)
-            Text("Fariin Plus").font(.body)
+            Image("ic_plus_badge").renderingMode(.template).resizable().scaledToFit()
+                .frame(width: 24, height: 24)
+                .foregroundStyle(.primary)
+            Text("Subscription").font(.body)
                 .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
         .padding(.vertical, 2)
