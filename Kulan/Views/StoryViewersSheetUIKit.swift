@@ -1170,6 +1170,9 @@ struct StoryViewerRowContent: View {
     var onToggleHidden: () -> Void = {}
     var onBlock: () -> Void = {}
     var isHidden: Bool = false
+    /// FARIIN PLUS, STORY REWATCH (owner 2026-11-19): how many times this person came back to the
+    /// story. 0 draws nothing; only ever non-zero for a Plus author (see `PlusRewatch`).
+    var rewatch: Int = 0
     /// A group story's admin who did not post it (owner 2026-10-23): the list only, no "…" menu.
     var readOnly: Bool = false
 
@@ -1218,6 +1221,7 @@ struct StoryViewerRowContent: View {
                     .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.5))
             }
             Spacer()
+            if rewatch > 0 { rewatchChip }
             if !readOnly {
                 Menu {
                     rowActions
@@ -1242,6 +1246,25 @@ struct StoryViewerRowContent: View {
         // the row saying where the menu is.
         //
         // `rowActions` stays exactly where it was, behind the "…". Nothing about the menu changes.
+    }
+
+    /// The ↻ chip beside a person who watched the story again (approved preview "7 REWATCH"): the
+    /// count in the Plus colour on a soft capsule of the same colour.
+    private var rewatchChip: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 11, weight: .bold))
+            Text("\(min(rewatch, 999))")
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+        }
+        .foregroundStyle(PlusBadgeStyle.color)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(PlusBadgeStyle.color.opacity(0.18)))
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(rewatch == 1 ? "Watched again once" : "Watched again \(rewatch) times")
     }
 
     /// The one definition of what you can do to a viewer, behind the "…" at the end of the row.

@@ -58,6 +58,27 @@ final class StoryViewersPanelView: UIView {
             // the first time that tab was opened. Cleared before the filter runs, never after.
             friendUids = []
             applyFilter()
+            askRewatch()
+        }
+    }
+
+    /// FARIIN PLUS, STORY REWATCH (owner 2026-11-19): viewer uid -> how many times they came back.
+    /// Empty unless this account may see Plus with `storyRewatch` on (see `PlusRewatch`); the server
+    /// answers only the story's author, so a group admin's read-only list and an official story never ask.
+    private var rewatch: [String: Int] = [:]
+
+    private func askRewatch() {
+        guard PlusRewatch.shows, !viewers.isEmpty, !viewersReadOnly,
+              OfficialStoryViews.rawId(storyId) == nil else {
+            if !rewatch.isEmpty { rewatch = [:]; if !showingReplies { table.reloadData() } }
+            return
+        }
+        let held = PlusRewatch.counts(storyId)
+        if held != rewatch { rewatch = held; if !showingReplies { table.reloadData() } }
+        PlusRewatch.refresh(storyId) { [weak self] counts in
+            guard let self, counts != self.rewatch else { return }
+            self.rewatch = counts
+            if !self.showingReplies { self.table.reloadData() }
         }
     }
 
@@ -713,6 +734,7 @@ extension StoryViewersPanelView: UITableViewDataSource, UITableViewDelegate {
                 },
                 onBlock: { [weak self] in self?.onBlock?(v) },
                 isHidden: StoryAudienceStore.shared.isHidden(v.id),
+                rewatch: rewatch[v.id] ?? 0,
                 // owner 2026-10-25: no "…" on a group story's viewers, the poster's own included.
                 // Nor on an official Fariin story's (owner 2026-10-27): nothing to hide or block there.
                 readOnly: viewersReadOnly || isGroupStory || OfficialStoryViews.rawId(storyId) != nil))

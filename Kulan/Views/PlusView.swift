@@ -47,7 +47,7 @@ struct PlusView: View {
         .init(id: "animatedAvatar", icon: "person.crop.circle", system: true, title: "Animated profile pictures",
               detail: "Use a short video as your profile picture. It plays in chats and on your profile."),
         .init(id: "storyRewatch", icon: "arrow.clockwise", system: true, title: "See when someone watches your story again",
-              detail: "Know when someone comes back to watch your story a second time."),
+              detail: "In your story's viewers list, a small number shows who came back and how many times."),
         .init(id: "bubbleStyles", icon: "ic_chat_outline", title: "Exclusive chat bubble styles",
               detail: "Give your chat bubbles a look that only Plus members have."),
         .init(id: "sharedWallpaper", icon: "ic_wallpaper", title: "Chat wallpaper both sides see",
