@@ -555,7 +555,12 @@ struct ConnectionTitleLabel: View {
         let shift = mid - slot.midX
         // Room either side of the screen's centre inside the slot; the label gets twice the smaller.
         let half = min(mid - slot.minX, slot.maxX - mid)
-        guard half > 0 else { return (0, nil) }
+        // ⛔ NEVER SQUEEZED TO ONE LETTER (owner 2026-11-19, "W…" offline with three buttons on the
+        // right). Centring on the screen is a nicety: when the room it leaves cannot hold the words
+        // even at the smallest scale, the label stays in its slot and takes all of it instead.
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
+        let need = (text as NSString).size(withAttributes: [.font: font]).width * 0.7 + 19
+        guard half > 0, half * 2 >= need else { return (0, nil) }
         return (shift, half * 2)
     }
 

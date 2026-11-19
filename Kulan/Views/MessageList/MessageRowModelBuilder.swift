@@ -274,7 +274,10 @@ enum MessageRowModelBuilder {
             // lands, carrying the poster and the dimensions the placeholder cannot know.
             body = .pill(BubbleBody.PillBody(
                 symbol: "arrow.up.circle", label: pendingLabel(pending),
-                spent: false, opens: false, busy: true))
+                // Not forever (owner 2026-11-19, a document that spun for good): a sender that
+                // never finished leaves `uploading` set, and past `uploadingLive`'s 30 minutes the
+                // spinner stops, the same rule the photo ring keeps.
+                spent: false, opens: false, busy: msg.uploadingLive))
         // `isImage` needs a URL or local bytes, so a pending photo is not `isImage` yet and has to be
         // named here as well — the same footnote the voice branch below carries, for the same reason.
         } else if msg.isImage || msg.isVideo || msg.isGif || msg.isPendingImage

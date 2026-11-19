@@ -2178,7 +2178,7 @@ extension ChatComposerView: UITextViewDelegate {
         let plain = tv.textColor ?? UIColor.label
         var stray: [NSRange] = []
         storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, r, _ in
-            if attrs[.composerLink] == nil, let c = attrs[.foregroundColor] as? UIColor, c == blue {
+            if attrs[.composerLink] == nil, let c = attrs[.foregroundColor] as? UIColor, isLinkBlue(c, blue, tv) {
                 stray.append(r)
             }
         }
@@ -2189,10 +2189,27 @@ extension ChatComposerView: UITextViewDelegate {
         }
         // The next character too: a caret outside a link types in the plain colour.
         if tv.typingAttributes[.composerLink] == nil,
-           let c = tv.typingAttributes[.foregroundColor] as? UIColor, c == blue {
+           let c = tv.typingAttributes[.foregroundColor] as? UIColor, isLinkBlue(c, blue, tv) {
             var ta = tv.typingAttributes
             ta[.foregroundColor] = plain
             tv.typingAttributes = ta
+        }
+    }
+
+    /// ⛔ BY VALUE, NOT BY OBJECT (owner 2026-11-18, fifth report, a 5:00 PM recording on build 1222+:
+    /// the words after "Test " stayed blue). UIKit copies the link blue onto new characters as a
+    /// RESOLVED colour, a different object from the dynamic `.systemBlue`, so `==` said "not blue"
+    /// and the stray paint stayed. Compared here as the colours the field would actually draw.
+    private func isLinkBlue(_ c: UIColor, _ blue: UIColor, _ tv: UITextView) -> Bool {
+        if c == blue { return true }
+        var a = (r: CGFloat(0), g: CGFloat(0), b: CGFloat(0), al: CGFloat(0))
+        guard c.resolvedColor(with: tv.traitCollection).getRed(&a.r, green: &a.g, blue: &a.b, alpha: &a.al) else { return false }
+        // Either look of the blue: a copy made before a light/dark switch is still the link's.
+        let looks = [tv.traitCollection, UITraitCollection(userInterfaceStyle: .light), UITraitCollection(userInterfaceStyle: .dark)]
+        return looks.contains { t in
+            var b = (r: CGFloat(0), g: CGFloat(0), b: CGFloat(0), al: CGFloat(0))
+            guard blue.resolvedColor(with: t).getRed(&b.r, green: &b.g, blue: &b.b, alpha: &b.al) else { return false }
+            return abs(a.r - b.r) < 0.01 && abs(a.g - b.g) < 0.01 && abs(a.b - b.b) < 0.01
         }
     }
 
