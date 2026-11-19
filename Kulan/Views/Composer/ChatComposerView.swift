@@ -1726,7 +1726,15 @@ extension ChatComposerView: UITextViewDelegate {
         let before = start > 0 ? storage.attribute(.composerLink, at: start - 1, effectiveRange: nil) as? String : nil
         let after = end < storage.length ? storage.attribute(.composerLink, at: end, effectiveRange: nil) as? String : nil
         let inside = before != nil && before == after
-        pendingPlain = inside ? nil : NSRange(location: start, length: (text as NSString).length)
+        // A replacement that begins with the words it replaces (the keyboard confirming "test" as
+        // "test " on Space, an autocorrect) keeps those words as they were: only what is new is plain.
+        let typed = text as NSString
+        var same = 0
+        if tv.markedTextRange == nil, end > start {
+            let old = (storage.string as NSString).substring(with: NSRange(location: start, length: end - start)) as NSString
+            while same < old.length, same < typed.length, old.character(at: same) == typed.character(at: same) { same += 1 }
+        }
+        pendingPlain = inside ? nil : NSRange(location: start + same, length: typed.length - same)
         if !inside {
             var ta = tv.typingAttributes
             ta[.composerLink] = nil
@@ -1753,6 +1761,7 @@ extension ChatComposerView: UITextViewDelegate {
 
     func textViewDidChange(_ tv: UITextView) {
         stripLinkFromNewText(tv)
+        normalizeLinks(tv)
         unpaintStrayLinkBlue(tv)
         textView.refreshPlaceholder()
         noteFormat()
@@ -2192,6 +2201,68 @@ extension ChatComposerView: UITextViewDelegate {
 
     /// Linked words in the field: the app's link blue.
     private var linkColor: UIColor { .systemBlue }
+
+    /// ⛔ THE REFERENCE APP'S RULE FOR A LINK'S EXTENT (owner 2026-11-19, "compare"; read from its
+    /// open-source client: typing attributes never carry the link, and after every change each
+    /// link's range is worked out again from the text). Spaces and punctuation at a link's ends are
+    /// cut off, so a Space typed after it and everything after that are plain; letters and digits
+    /// stuck directly to it join it ("test" + "s" = the link "tests"), up to the next link. Not
+    /// while the keyboard holds marked (CJK) text.
+    private func normalizeLinks(_ tv: UITextView) {
+        guard tv.markedTextRange == nil else { return }
+        let storage = tv.textStorage
+        let n = storage.length
+        guard n > 0 else { return }
+        var runs: [(range: NSRange, url: String)] = []
+        storage.enumerateAttribute(.composerLink, in: NSRange(location: 0, length: n)) { v, r, _ in
+            if let u = v as? String { runs.append((r, u)) }
+        }
+        guard !runs.isEmpty else { return }
+        let text = storage.string as NSString
+        let alnum = CharacterSet.alphanumerics
+        func scalar(_ i: Int) -> UnicodeScalar? { UnicodeScalar(text.character(at: i)) }
+        // A link keeps letters, digits, "@", "_" at its ends; anything else at an end is cut off.
+        func keepsEnd(_ i: Int) -> Bool {
+            guard let c = scalar(i) else { return true }   // half of an emoji pair: left as it is
+            return alnum.contains(c) || c == "@" || c == "_"
+        }
+        func grows(_ i: Int) -> Bool {
+            guard let c = scalar(i) else { return false }
+            return alnum.contains(c)
+        }
+        var fixed: [(range: NSRange, url: String)] = []
+        for (i, run) in runs.enumerated() {
+            var lo = run.range.location, hi = NSMaxRange(run.range)
+            while lo < hi, !keepsEnd(lo) { lo += 1 }
+            while hi > lo, !keepsEnd(hi - 1) { hi -= 1 }
+            guard hi > lo else { continue }
+            let floor = fixed.last.map { NSMaxRange($0.range) } ?? 0
+            let ceiling = i + 1 < runs.count ? runs[i + 1].range.location : n
+            while lo > floor, grows(lo - 1) { lo -= 1 }
+            while hi < ceiling, grows(hi) { hi += 1 }
+            fixed.append((NSRange(location: lo, length: hi - lo), run.url))
+        }
+        let same = fixed.count == runs.count
+            && zip(fixed, runs).allSatisfy { $0.range == $1.range && $0.url == $1.url }
+        guard !same else { return }
+        let selected = tv.selectedRange
+        let plain = tv.textColor ?? UIColor.label
+        storage.beginEditing()
+        for r in runs { storage.removeAttribute(.composerLink, range: r.range); storage.addAttribute(.foregroundColor, value: plain, range: r.range) }
+        for f in fixed { storage.addAttributes([.composerLink: f.url, .foregroundColor: linkColor], range: f.range) }
+        storage.endEditing()
+        tv.selectedRange = selected
+        // The caret's next character: inside a link only when both neighbours are that link.
+        let at = selected.location
+        let b4 = at > 0 ? storage.attribute(.composerLink, at: at - 1, effectiveRange: nil) as? String : nil
+        let aft = at < storage.length ? storage.attribute(.composerLink, at: at, effectiveRange: nil) as? String : nil
+        if !(b4 != nil && b4 == aft) {
+            var ta = tv.typingAttributes
+            ta[.composerLink] = nil
+            ta[.foregroundColor] = plain
+            tv.typingAttributes = ta
+        }
+    }
 
     /// The characters `shouldChangeTextIn` just let in outside any link (see the note there).
     /// Marked (CJK) text keeps its range until the keyboard commits it, then it comes off too.
