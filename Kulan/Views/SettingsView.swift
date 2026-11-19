@@ -249,6 +249,7 @@ struct SettingsView: View {
         case .subscriptions: return false   // replaced by Fariin Plus (owner 2026-11-19)
         case .chatBackup: return ChatBackup.enabled
         case .plus: return PlusStore.shared.visible
+        case .visitors: return PlusVisitors.shared.shows
         case .announcements: return admin.isAdmin && Flags.inAppAnnouncementAdmin
         case .verification: return admin.isAdmin && Flags.verificationConsole && admin.can(.verify)
         default: return true
@@ -318,7 +319,36 @@ struct SettingsView: View {
         case .verification: VerificationAdminView()
         case .about: AboutView()
         case .plus: PlusView()
+        case .visitors: PlusVisitorsView()
         }
+    }
+
+    /// ⛔ FARIIN PLUS PROFILE VISITORS (owner 2026-11-19, the approved placement): a round glass
+    /// button with an eye at the top left, the twin of the search button on the right, with a small
+    /// blue number for new visitors. Only while Plus is visible to this account (`PlusVisitors.shows`).
+    /// Narrow it pushes the page like a row would; wide it fills the right-hand column.
+    private var visitorsButton: some View {
+        let n = PlusVisitors.shared.newCount
+        return Button {
+            if wide { widePage = .visitors } else { narrowRestore = .visitors }
+        } label: {
+            Image(systemName: "eye")
+                .overlay(alignment: .topTrailing) {
+                    if n > 0 {
+                        Text(n > 99 ? "99+" : "\(n)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .frame(minWidth: 16, minHeight: 16)
+                            .background(Capsule().fill(PlusBadgeStyle.color))
+                            .fixedSize()
+                            .offset(x: 10, y: -8)
+                    }
+                }
+        }
+        .tint(.primary)
+        .accessibilityLabel(n > 0 ? "Profile visitors, \(n) new" : "Profile visitors")
     }
 
     /// The list itself, unchanged; `body` puts it in a stack (narrow) or the left column (wide).
@@ -568,6 +598,8 @@ struct SettingsView: View {
                             Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
                         }
                         .tint(.primary)
+                    } else if PlusVisitors.shared.shows {
+                        visitorsButton
                     }
                 }
                 // ⛔ SEARCH, WHERE QR AND EDIT WERE — owner 2026-10-13: both are on the page now (Share
@@ -607,6 +639,9 @@ struct SettingsView: View {
             // Wide too, for now: a result is a row deep inside any page, not one of the right-hand
             // column's pages, so it cannot simply be selected there. It stays the full-screen cover.
             .fullScreenCover(isPresented: $showSearch) { SettingsSearchPage(onSignOut: onSignOut) }
+            // The eye button's number: asked when Settings shows and when Plus appears for this account.
+            .task(id: PlusVisitors.shared.shows) { PlusVisitors.shared.refreshCount() }
+            .onAppear { PlusVisitors.shared.refreshCount() }
             // ⚠️ THE HONEST HALF OF AN OPTIMISTIC PHOTO, and it belongs on THIS screen rather than in
             // the sheet: the sheet has already closed by the time an upload can fail. The old picture
             // is back before this appears, which is why it says what happened rather than asking for
@@ -705,6 +740,8 @@ struct SettingsView: View {
 enum SettingsWidePage: Hashable {
     case myProfile, subscriptions, account, devices, notifications, appearance, chats, chatBackup
     case stories, privacy, storage, announcements, verification, about, plus
+    /// Fariin Plus profile visitors: opened from the eye button at the top left, not from a row.
+    case visitors
 }
 
 /// Edit profile / Share profile: a solid capsule in the grouped cards' colour, dimmed while pressed.
