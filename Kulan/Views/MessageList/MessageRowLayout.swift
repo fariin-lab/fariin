@@ -1954,7 +1954,10 @@ enum MessageRowLayout {
         var y = startY
         // A channel post's picture fills the bubble's width (taller ones up to 1.25 × as high).
         let box = b.wide ? wideMediaBox(m, width: maxBubble) : mediaBox(m, maxBubbleWidth: maxBubble)
-        let bubbleW = min(maxBubble, box.width)
+        // A reply quote or an in-bubble name over a very thin picture would be crushed to a few
+        // points, so the bubble is at least 120 wide then; the picture fills it (aspect fill).
+        let hasHeader = m.kind != .sticker && (b.quote != nil || headerInBubble(b))
+        let bubbleW = min(maxBubble, hasHeader ? max(120, box.width) : box.width)
 
         // The quote sits ABOVE the picture, inset like the text bubble's, in its own band.
         var quoteRect: CGRect?
