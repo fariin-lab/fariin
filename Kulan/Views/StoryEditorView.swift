@@ -1975,7 +1975,9 @@ struct StoryEditorView: View {
                     sticker: $s,
                     canvasSize: canvasSize,
                     interactive: !isDrawing && editingID == nil,
-                    onTapChip: { cycleChipColour(s.id) },
+                    // A chip cycles its colour; the reposted post's card switches light / dark.
+                    onTapChip: { if s.id == postCardStickerID { togglePostCard() } else { cycleChipColour(s.id) } },
+                    tapsAsCard: s.id == postCardStickerID,
                     onDragChange: { live in
                         draggingID = s.id
                         Self.lastOverlayDrag = Date()
@@ -2720,13 +2722,8 @@ struct StoryEditorView: View {
                 // `videoBurnIn`). Removing them would take away something that works.
                 HStack(spacing: barToolSpacing) {
                     capsuleTool("textformat", active: false) { addTextOverlay() }.newBadgeCorner("storyEditor.text")   // Aa — add text on either
-                    // Repost to Story only: the post card's day / night switch (`togglePostCard`).
-                    if postCard != nil, let id = postCardStickerID, stickers.contains(where: { $0.id == id }) {
-                        capsuleTool(postCardLight ? "moon" : "sun.max", active: false) { togglePostCard() }
-                            .disabled(posting || postCardRendering)
-                            .accessibilityLabel("Card colour")
-                            .accessibilityValue(postCardLight ? "Light" : "Dark")
-                    }
+                    // Repost to Story: the card's day / night switch is a tap ON the card now (owner
+                    // 2026-11-19: "remove the bottom button, tap the post to switch"), see `togglePostCard`.
                     if currentIsVideo {
                         // (Sound is NOT here any more — it is beside the ✕ at the top, on his
                         // instruction. Everything left in this capsule opens something; sound was
@@ -3910,14 +3907,16 @@ struct StoryEditorView: View {
             }.value
             postCardRendering = false
             guard let i = stickers.firstIndex(where: { $0.id == id }) else { return }
-            postCardLight = light
-            stickers[i].image = card
-            stickers[i].chipStyle = light ? .black : .white
+            withAnimation(.easeInOut(duration: 0.25)) {
+                postCardLight = light
+                stickers[i].image = card
+                stickers[i].chipStyle = light ? .black : .white
+            }
             // The first night picture is no longer on screen: let it go (~20 MB). The seed's copy
             // and the "untouched" snapshot were the last holders; equality ignores the picture.
             seed.releaseDark()
             postCardSeeded?.image = UIImage()
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()   // the second, softer tick: it changed
         }
     }
 
@@ -5150,6 +5149,8 @@ struct StickerOverlayView: View {
     let interactive: Bool
     /// A tap on a CHIP cycles its colour. Nothing for a tray sticker, which has no recipe to re-bake.
     var onTapChip: () -> Void = {}
+    /// Repost to Story's post card: a tap switches it light / dark (owner 2026-11-19).
+    var tapsAsCard = false
     var onDragChange: (CGPoint) -> Void
     var onDragEnd: (CGPoint) -> Void
     var onSnap: (Bool, Bool) -> Void
@@ -5230,7 +5231,12 @@ struct StickerOverlayView: View {
             // ⚠️ AFTER the drag, and it does not fight it: `DragGesture(minimumDistance: 2)` never
             // begins for a finger that does not move, so a tap falls through to here. Only a chip
             // answers — a picture off the tray has no colours of ours to cycle.
-            .onTapGesture { if sticker.chip != nil { bounce(); onTapChip() } }
+            .onTapGesture {
+                guard sticker.chip != nil || tapsAsCard else { return }
+                bounce()
+                if tapsAsCard { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }   // felt at the touch
+                onTapChip()
+            }
     }
 
     private var transform: some Gesture {
