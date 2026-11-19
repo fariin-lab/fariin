@@ -34,6 +34,30 @@ enum DataExport {
         try? FileManager.default.removeItem(at: folder)
     }
 
+    /// The first of `op` and a timer, `fallback` when the timer wins. It does NOT wait for the loser:
+    /// a Firestore await ignores cancellation, so a task group would sit on it all the same.
+    static func capped<T>(_ seconds: Double, _ fallback: T, _ op: @escaping () async -> T) async -> T {
+        await withCheckedContinuation { (c: CheckedContinuation<T, Never>) in
+            let once = Once()
+            Task { let v = await op(); if once.claim() { c.resume(returning: v) } }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if once.claim() { c.resume(returning: fallback) }
+            }
+        }
+    }
+
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func claim() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if done { return false }
+            done = true
+            return true
+        }
+    }
+
     // MARK: - Account report
 
     @MainActor
@@ -75,17 +99,22 @@ enum DataExport {
 
         // Devices: one read of the account's own device records, which the rules let it read.
         out += "DEVICES\n"
-        do {
-            let snap = try await FirestoreHub.db.collection("users").document(uid)
+        // ⛔ EVERY NETWORK READ HERE HAS A CAP (owner 2026-11-19: the button spun forever). A
+        // Firestore read on a weak connection can wait without end, and the file is still worth
+        // having without the part that did not answer.
+        let devSnap: QuerySnapshot? = await capped(8, nil) {
+            try? await FirestoreHub.db.collection("users").document(uid)
                 .collection("devices").getDocuments()
-            let devices = snap.documents.compactMap(DeviceSession.init)
+        }
+        if let devSnap {
+            let devices = devSnap.documents.compactMap(DeviceSession.init)
             if devices.isEmpty { out += "  None\n" }
             for d in devices.sorted(by: { $0.lastSeenAt > $1.lastSeenAt }) {
                 out += "  \(d.model), \(d.os), app \(d.appVersion), last active \(d.lastSeenAt.formatted(df))"
                 out += d.isThisDevice ? " (this phone)\n" : "\n"
             }
-        } catch {
-            throw Failure.unreadable
+        } else {
+            out += "  Could not be loaded right now. Try again on a better connection.\n"
         }
         out += "\n"
 
@@ -95,13 +124,20 @@ enum DataExport {
         // ⛔ NEVER THE ACCOUNT ID — owner 2026-10-18: a blocked person who was not in this phone's
         // profile cache came out as their raw uid, someone else's internal identifier in my file. The
         // name and @username are fetched when not cached; when neither can be read, plain words.
-        for b in blocked {
-            var name = "", handle = ""
-            if let p = await ProfileStore.shared.cachedPeer(b) {
-                name = p.name; handle = p.handle
-            } else if let p = await ProfileStore.shared.fetch(b) {
-                name = p.name; handle = p.handle
+        // All lookups at once, each capped, so a long block list on a slow line is seconds, not minutes.
+        var looked: [String: (String, String)] = [:]
+        await withTaskGroup(of: (String, String, String).self) { g in
+            for b in blocked {
+                g.addTask {
+                    if let p = await ProfileStore.shared.cachedPeer(b) { return (b, p.name, p.handle) }
+                    let p: UserProfile? = await DataExport.capped(5, nil) { await ProfileStore.shared.fetch(b) }
+                    return (b, p?.name ?? "", p?.handle ?? "")
+                }
             }
+            for await (b, n, h) in g { looked[b] = (n, h) }
+        }
+        for b in blocked {
+            let name = looked[b]?.0 ?? "", handle = looked[b]?.1 ?? ""
             let line: String = {
                 switch (name.isEmpty, handle.isEmpty) {
                 case (false, false): return "\(name) (@\(handle))"
