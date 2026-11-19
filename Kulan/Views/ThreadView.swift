@@ -871,6 +871,35 @@ struct ThreadView: View {
         }
     }
 
+    /// owner 2026-11-19 (Fariin Plus sharedWallpaper): the other person set this chat's wallpaper for
+    /// both of you. A small centred note, once per new wallpaper, with the way back to your own. It
+    /// says nothing about Plus: the person reading it may not have it or know of it.
+    @ViewBuilder private var sharedWallpaperNotice: some View {
+        let store = WallpaperStore.shared
+        let _ = store.version
+        if !isGroup, let s = store.pairNote(cid, me: me) {
+            VStack(spacing: 3) {
+                Text("\(title) set a wallpaper for both of you")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { store.useOwnWallpaper(for: cid) }
+                } label: {
+                    Text("Use My Own Wallpaper")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color(hex: 0x3DA1FD))
+                }
+                .buttonStyle(.plain)
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .liquidGlass(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 16).padding(.top, 6)
+            .onAppear { store.pairNoteShown(cid, at: s.at) }
+        }
+    }
+
     /// Who the pending notice is about. One person in a 1:1; in a group, every member whose key has
     /// been replaced since we last looked — ⚠️ a GROUP WAS PREVIOUSLY EXCLUDED ENTIRELY (`!isGroup`),
     /// so a member changing phone was silent, which is the one place it matters most: a group has
@@ -903,6 +932,7 @@ struct ThreadView: View {
         // top of the chat list's preview: "don't show pin bar". A preview is the messages only.
         if !searchActive && !quiet && !groupModHidesChat {   // search owns the top area — the pin bar hides while searching
             keyChangeNotice
+            sharedWallpaperNotice
             // ⛔ A LIVE CALL TAKES THE PIN BAR'S PLACE (owner 2026-10-20): the people in it, the
             // group's name, who has their mic on, and Join. The pins come back when it ends.
             CallBarOrPin(showCall: groupCallActive && CallFeatures.groupCalls && !notAMember,
@@ -1752,6 +1782,7 @@ struct ThreadView: View {
         }
         .onDisappear {
             liveListener?.remove(); liveListener = nil
+            WallpaperStore.shared.endPairNoteVisit(cid)   // the "set for both" note, once seen, stays gone
             inputFocused = false
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             // owner audit 2026-10-06 chat #44: the chat list shows the draft the moment you are back.
