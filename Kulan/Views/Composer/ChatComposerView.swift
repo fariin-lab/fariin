@@ -441,7 +441,11 @@ final class ChatComposerView: UIView {
         //
         // `.light` because this opens a sheet rather than committing anything. The heavier styles in
         // this app are for things that cannot be taken back.
-        plusButton.addAction(UIAction { _ in Haptics.prepare(.light) }, for: .touchDown)
+        // The "+" the sheet grows from is the one being pressed (see `didMoveToWindow`).
+        plusButton.addAction(UIAction { [weak self] _ in
+            Haptics.prepare(.light)
+            if let self { AttachSource.button = self.plusButton }
+        }, for: .touchDown)
         plusButton.addAction(UIAction { [weak self] _ in
             Haptics.impact(.light)
             self?.actions.attach()
@@ -1665,6 +1669,11 @@ final class ChatComposerView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        // ⛔ THE "+" ON SCREEN IS THE ONE THE SHEET GROWS FROM (owner 2026-11-19: the attach sheet
+        // sometimes rose with no animation). Only the newest bar used to register, at build time, so
+        // back in an earlier chat the pointer named a bar that was gone, `windowRect` was zero and the
+        // sheet took its plain no-button slide. A bar coming on screen claims it again.
+        if window != nil { AttachSource.button = plusButton }
         if window == nil {
             setLive(false)
             stopPulse()

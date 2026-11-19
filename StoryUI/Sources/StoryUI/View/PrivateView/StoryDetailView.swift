@@ -368,6 +368,12 @@ struct StoryDetailView: View {
     /// when the touch is taken away by another recogniser. That guarantee is the release edge this
     /// file has been trying to manufacture for three attempts.
     @GestureState private var pressPhase: PressPhase = .idle
+    /// ⛔ PINCH TO ZOOM — owner 2026-11-19, the reference app's viewer: two fingers zoom the photo
+    /// or clip, the story holds still meanwhile, and letting go springs it back by itself. A
+    /// `@GestureState`, so the reset to 1 is guaranteed however the gesture ends (lifted, cancelled,
+    /// stolen by the pager), and it carries its own spring.
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.35, dampingFraction: 0.82)))
+    private var pinchScale: CGFloat = 1
 
     /// The index is RIGHT BEFORE THE FIRST FRAME, not corrected after it. `timerProgress` started
     /// at 0 and the jump to the first unseen item lived in `.onAppear` — so the first body
@@ -518,6 +524,8 @@ struct StoryDetailView: View {
                                    height: cardHeight(width: proxy.size.width,
                                                       containerH: proxy.size.height,
                                                       footerH: footerH))
+                            // Pinch to zoom (see `pinchScale`): only ever bigger, never smaller.
+                            .scaleEffect(max(1, pinchScale))
                             // THE STORY STEPS BACK WHILE YOU TYPE. His report, with a reference
                             // screenshot beside ours: opening the reply keyboard left our picture at
                             // full brightness, so the thing you are reading and the thing you are
@@ -1898,6 +1906,22 @@ private extension StoryDetailView {
             // scroll view see the same touches, and the long press still fails at
             // `maximumDistance: 10`, so a real swipe cancels the hold exactly as it should.
             .simultaneousGesture(holdGesture)
+            .simultaneousGesture(
+                MagnificationGesture()
+                    .updating($pinchScale) { value, state, _ in state = min(max(value, 1), 4) }
+            )
+            // The pinch holds the story like a hold does (chrome away, clock and clip paused), and
+            // the release lets it go unless a finger is still holding it.
+            .onChange(of: pinchScale != 1) { pinching in
+                if pinching {
+                    if !isPaused { isPaused = true; syncVideoMode() }
+                    if !isHolding { isHolding = true }
+                } else if pressPhase == .idle {
+                    isHolding = false
+                    guard !scenePaused, !keyboardManager.isKeyboardOpen else { return }
+                    if isPaused { isPaused = false; syncVideoMode() }
+                }
+            }
             // The pause and the resume both hang off the phase, so there is exactly one place where
             // a finger changes what the story is doing.
             // ⚠️ THE ONE-PARAMETER FORM, because this file is in the StoryUI package and that
@@ -1916,6 +1940,8 @@ private extension StoryDetailView {
                     // pause is instant, the fade is not. Two clocks on purpose.
                     if phase == .holding, !isHolding { isHolding = true }
                 case .idle:
+                    // A pinch still under way keeps its own pause (see `pinchScale`).
+                    guard pinchScale == 1 else { return }
                     // The finger has gone, but the APP may have gone too — see the `scenePhase`
                     // handler. A release that resumes while backgrounded plays a story nobody can
                     // see; `.active` owns that resume and hands it back itself. `isHolding` still

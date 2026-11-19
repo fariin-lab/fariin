@@ -292,12 +292,22 @@ final class RowStickerView: UIView {
                let d = try? Data(contentsOf: f) { return d }
             guard let u = url, !u.isEmpty else { return nil }
             if let cached = await DiskImageCache.shared.rawData(for: u) { return cached }
+            // ⛔ A STICKER SEEN ONCE IS ON SCREEN AT ONCE (owner 2026-11-19: a friend's sticker sat
+            // as a grey box for seconds). Every send of it carries its own sealed copy at its own
+            // link, so the per-link cache missed each new message and the download ran again. The
+            // sticker's own id is the second key: the same sticker in any later message is local.
+            let byId = "sticker-mine:" + s.stickerId
+            if !s.stickerId.isEmpty, let cached = await DiskImageCache.shared.rawData(for: byId) {
+                DiskImageCache.shared.storeBytes(cached, for: u)
+                return cached
+            }
             guard let remote = URL(string: u), let enc,
                   let (cipher, _) = try? await MediaSession.shared.data(from: remote),
                   let png = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: enc),
                   let ui = UIImage(data: png)
             else { return nil }
             DiskImageCache.shared.store(ui, data: png, for: u)
+            if !s.stickerId.isEmpty { DiskImageCache.shared.storeBytes(png, for: byId) }
             return png
         }
     }
