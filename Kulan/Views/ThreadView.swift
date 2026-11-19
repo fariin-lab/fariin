@@ -8328,6 +8328,11 @@ struct ThreadView: View {
         if !isGroup, VerificationIndex.of(otherUid)?.showsBadge == true {
             m.titleIcon = ChatHeaderModel.verifiedMark(color: VerifiedMark.color(for: otherUid))
         }
+        // Fariin Plus (contract v1): the star after the tick, a person's chat only. `showsBadge`
+        // reads the store, so the header redraws when the answer lands; false unless Plus is visible.
+        if !isGroup, !otherUid.isEmpty, PlusStore.shared.showsBadge(otherUid) {
+            m.plusIcon = ChatHeaderModel.plusMark()
+        }
         // 2026-10-18 group moderation: a Scam / Fake label (Fariin's moderators) wins over the badge,
         // with the word in front of the members line; otherwise the group's own verified tick.
         if isGroup, let conv = conversation {

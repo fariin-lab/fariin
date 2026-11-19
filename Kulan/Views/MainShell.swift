@@ -5661,6 +5661,8 @@ struct ChatRow: View, Equatable {
                         VerifiedTick(size: 15)
                     } else if !conv.isGroup {
                         VerifiedMark(uid: conv.otherUid(me), size: 15)
+                        // Fariin Plus, after the tick (contract v1). Nothing unless Plus is visible.
+                        PlusBadge(uid: conv.otherUid(me), size: 15)
                     } else {
                         GroupVerifiedMark(on: conv.showsGroupBadge, size: 15, kind: conv.groupVerifiedType,
                                           label: conv.groupMod.label)

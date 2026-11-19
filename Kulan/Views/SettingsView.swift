@@ -44,6 +44,18 @@ struct SettingsRowLabel: View {
     }
 }
 
+/// The Fariin Plus row: the Settings row's measures with the shooting star in the Plus colour.
+struct SettingsPlusRowLabel: View {
+    var body: some View {
+        HStack(spacing: 16) {
+            PlusBadgeImage(size: 24)
+            Text("Fariin Plus").font(.body)
+                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 /// The "New" pill beside a Settings row's title (owner 2026-11-06, set in the admin panel; see
 /// `NewBadges`). The timeline wakes once, at the end time, so an open screen loses it on time.
 struct NewBadgePill: View {
@@ -189,6 +201,7 @@ struct SettingsView: View {
         case .myProfile: return AppFeatures.myProfileCard
         case .subscriptions: return DemoStoryMedia.isAvailable && profile.me?.handle.lowercased() == "v"
         case .chatBackup: return ChatBackup.enabled
+        case .plus: return PlusStore.shared.visible
         case .announcements: return admin.isAdmin && Flags.inAppAnnouncementAdmin
         case .verification: return admin.isAdmin && Flags.verificationConsole && admin.can(.verify)
         default: return true
@@ -257,6 +270,7 @@ struct SettingsView: View {
         case .announcements: AnnouncementAdminView()
         case .verification: VerificationAdminView()
         case .about: AboutView()
+        case .plus: PlusView()
         }
     }
 
@@ -427,6 +441,13 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    // FARIIN PLUS (contract v1, 2026-11-19): only for an account the server lets see
+                    // it (`PlusStore.visible`); for everyone else this row does not exist.
+                    if PlusStore.shared.visible {
+                        pageLink(.plus) {
+                            SettingsPlusRowLabel()
+                        }
+                    }
                     // My QR Code lives in the top-left toolbar button — no duplicate row here.
                     // The system share sheet (see `InviteShare.present`): ShareLink's preview broke
                     // sharing into Messages and other messengers.
@@ -644,7 +665,7 @@ struct SettingsView: View {
 /// (`SettingsView.pageLink`).
 enum SettingsWidePage: Hashable {
     case myProfile, subscriptions, account, devices, notifications, appearance, chats, chatBackup
-    case stories, privacy, storage, announcements, verification, about
+    case stories, privacy, storage, announcements, verification, about, plus
 }
 
 /// Edit profile / Share profile: a solid capsule in the grouped cards' colour, dimmed while pressed.
