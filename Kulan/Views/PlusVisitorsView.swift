@@ -172,10 +172,7 @@ struct PlusVisitorsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                if r.isNew {
-                    Circle().fill(PlusBadgeStyle.color).frame(width: 8, height: 8)
-                        .accessibilityLabel("New")
-                }
+                // No dot (owner 2026-11-20): the "New" section header already says which are new.
             }
             .contentShape(Rectangle())
         }
