@@ -280,6 +280,25 @@ final class ChatFoldersStore {
     /// (owner 2026-11-20: tabs come by themselves with the first folder; the menu only shows or
     /// hides them).
     var active: Bool { hasFolders && !tabsHidden }
+    /// The Chats menu's filters that are already a tab (owner 2026-11-20): 1 Unread, 2 Groups,
+    /// 3 Channels, as the menu numbers them. Matched by RULE, never by name: a folder whose chat
+    /// types and Only Show Unread switch are exactly that filter's, with no chats picked or left out
+    /// (`Suggestion.matches`), so a renamed "Unread" folder still counts and an edited one does not.
+    /// Empty while the tabs are hidden, so the menu keeps every filter then.
+    var menuFiltersTaken: Set<Int> {
+        guard active else { return [] }
+        var out = Set<Int>()
+        for f in folders {
+            switch f.suggestion?.id ?? "" {
+            case "unread": out.insert(1)
+            case "groups": out.insert(2)
+            case "channels": out.insert(3)
+            default: break
+            }
+        }
+        return out
+    }
+
     /// Hidden from the Chats menu. Per account on this phone; default shown.
     private(set) var tabsHidden = false
 

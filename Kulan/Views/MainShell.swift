@@ -1556,8 +1556,8 @@ struct ChatsView: View {
     @State private var chatFilter = 0   // 0 = all, 1 = unread
     /// FARIIN PLUS CHAT FOLDERS (owner 2026-11-19, Services/ChatFolders.swift). @Observable. While
     /// `active` (Plus visible, `chatFolders` on, more than All Chats saved) the folder chips over the
-    /// list REPLACE the filter picker and `chatFilter` stays 0; everyone else's list is untouched.
-    /// When Plus ends the folders are kept and the picker comes back.
+    /// list sit beside the menu's filters (`menuFilterSection`), never both narrowing at once.
+    /// When Plus ends the folders are kept and the menu keeps every filter.
     private var chatFolders = ChatFoldersStore.shared
     @State private var folderCountMemo = ChatFolderCountMemo()
     /// The chat list is scrolled off its top, rows under the header: the folder tabs' backing shows
@@ -2208,9 +2208,45 @@ struct ChatsView: View {
     private var liveCallCid: String? { call.liveConversationId ?? LiveGroupCallCid.shared.cid }
 
 
+    /// The menu's own filters. ⛔ NONE THAT IS ALREADY A TAB — owner, 2026-11-20: a filter the
+    /// person has as a folder (matched by the folder's rule, not its name: see
+    /// `ChatFoldersStore.menuFiltersTaken`) is left out while the tabs show, and comes back the
+    /// moment that folder is deleted. ONE RULE BETWEEN THE TWO: picking anything here selects the
+    /// All Chats tab; picking another tab puts this back to All (`onChange` of `selectedId`). While
+    /// a folder tab is chosen nothing here is ticked.
+    private var menuFilterSection: some View {
+        let taken = chatFolders.menuFiltersTaken
+        let pick = Binding<Int>(
+            get: { folderFilterOn ? -1 : chatFilter },
+            set: { v in
+                chatFilter = v
+                chatFolders.select(ChatFolder.allChats.id)
+            })
+        return Section("Show") {
+            Picker("", selection: pick) {
+                Label { Text("All Chats") } icon: { MenuIcon("ic_menu_read") }.tag(0)
+                if !taken.contains(1) {
+                    Label { Text("Unread") } icon: { MenuIcon("ic_menu_unread") }.tag(1)
+                }
+                if Flags.groupsEnabled {
+                    // The owner's group icon, as on the New group / Group Type rows (2026-10-21).
+                    if !taken.contains(2) {
+                        Label { Text("Groups") } icon: { MenuIcon("ic_gs_group_type") }.tag(2)
+                    }
+                    // Channels apart from groups (owner 2026-10-29). No drawing of his yet: the
+                    // megaphone the app already uses for a channel.
+                    if !taken.contains(3) {
+                        Label { Text("Channels") } icon: { MenuIcon(system: "megaphone") }.tag(3)
+                    }
+                }
+            }
+            .pickerStyle(.inline)
+        }
+    }
+
     /// ⛔ THE MENU DOES NOT LIST THE FOLDERS — owner, 2026-11-20: the tabs are the folders, and
-    /// they come by themselves with the first folder. With folders to show, the menu's filter list
-    /// gives way to this one row, which shows or hides the tab row (hidden = All Chats). A property
+    /// they come by themselves with the first folder. With folders to show, this one row under the
+    /// menu's filters shows or hides the tab row (hidden = All Chats). A property
     /// of its own to keep `avatarMenu` inside the type-checker's budget.
     private var folderTabsToggle: some View {
         let hidden = chatFolders.tabsHidden
@@ -2228,7 +2264,8 @@ struct ChatsView: View {
                                                        version: repo.listVersion,
                                                        folders: chatFolders.folders, me: me),
                           actions: folderBarActions,
-                          onSelect: { chatFolders.select($0) })
+                          // Any tab, All Chats too, clears the menu's filter (see `menuFilterSection`).
+                          onSelect: { chatFilter = 0; chatFolders.select($0) })
                 // Rows scrolled under the header go behind bar material, not between the pills
                 // (owner 2026-11-20). The table makes the tabs' room itself (`folderBarInset`).
                 .background(alignment: .top) { ChatFolderBarBacking(visible: listScrolledUnder) }
@@ -2342,24 +2379,8 @@ struct ChatsView: View {
             // choice of mine. Groups takes `person.2.fill`, which is the glyph this app already
             // means "a group" with (New Group in the compose sheet, the My Friends story audience);
             // he has no drawing of his own for it and asked for the one that already fits.
-            if chatFolders.hasFolders {
-                folderTabsToggle
-            } else {
-            Section("Show") {
-                Picker("", selection: $chatFilter) {
-                    Label { Text("All Chats") } icon: { MenuIcon("ic_menu_read") }.tag(0)
-                    Label { Text("Unread") } icon: { MenuIcon("ic_menu_unread") }.tag(1)
-                    if Flags.groupsEnabled {
-                        // The owner's group icon, as on the New group / Group Type rows (2026-10-21).
-                        Label { Text("Groups") } icon: { MenuIcon("ic_gs_group_type") }.tag(2)
-                        // Channels apart from groups (owner 2026-10-29). No drawing of his yet: the
-                        // megaphone the app already uses for a channel.
-                        Label { Text("Channels") } icon: { MenuIcon(system: "megaphone") }.tag(3)
-                    }
-                }
-                .pickerStyle(.inline)
-            }
-            }
+            menuFilterSection
+            if chatFolders.hasFolders { folderTabsToggle }
             Divider()
             // Select Chats left this menu on 2026-09-25: the Edit button on the left does it now.
             // ⛔ MESSAGE REQUESTS — owner, 2026-09-09: "Message Requests put when users click ...
@@ -3774,9 +3795,15 @@ struct ChatsView: View {
                 }
                 .barFollowsPhone()
             }
-            // Folders in use replace the filter: the old filter goes back to All under them, and
-            // is All again when Plus ends and the picker returns.
-            .onChange(of: chatFolders.hasFolders, initial: true) { _, on in if on { chatFilter = 0 } }
+            // A folder tab and a menu filter never both narrow the list: another tab puts the menu
+            // back to All, and a menu filter that has just become a tab (a folder with its rule
+            // was added) goes back to All as well. See `menuFilterSection`.
+            .onChange(of: chatFolders.selectedId) { _, id in
+                if id != ChatFolder.allChats.id { chatFilter = 0 }
+            }
+            .onChange(of: chatFolders.menuFiltersTaken, initial: true) { _, taken in
+                if taken.contains(chatFilter) { chatFilter = 0 }
+            }
             .sheet(item: $profileGroup, onDismiss: {
                 // ⛔ A CHAT ASKED FOR FROM THIS SHEET OPENS ONCE THE SHEET HAS GONE (owner,
                 // 2026-10-12, third report: story > profile > the chat button > a page with the
