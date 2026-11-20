@@ -11,7 +11,7 @@ import StoreKit
 // while the server's purchases switch is "on" for this account AND it has no Plus yet. Off (the
 // default, and while 1.0 is in review) the page sells nothing. Subscribers see no plans and no
 // button, as in the reference app; an App Store subscriber gets Manage Subscription instead.
-// Page layout (owner 2026-11-20): the reference app's premium page: a big turning star, the plans
+// Page layout (owner 2026-11-20): the reference app's premium page: a compact Plus star, the plans
 // card, a floating capsule button, and the feature list with short titles and a grey line each.
 
 struct PlusView: View {
@@ -497,15 +497,16 @@ private struct PlusPressStyle: ButtonStyle {
     }
 }
 
-/// The page's top: the 3D star with its glow, the title, the status line and, for someone
+/// The page's top: the Plus star with its glow, the title, the status line and, for someone
 /// without Plus, one line on what it is. The words rise and fade in once.
-/// The star has its own frame above the title (nothing overlaps it, no 3D transform on a SwiftUI
-/// layer that could draw over the words), so the title is never cut off.
+/// Compact (owner 2026-11-20, build 1237: "the badge takes half the screen"): about 230pt from the
+/// top of the list to "What's Included", so the list shows above the fold.
+/// The star has its own frame above the title (nothing overlaps it), so the title is never cut off.
 private struct PlusPageHeader: View {
-    static let artHeight: CGFloat = 236
+    static let artHeight: CGFloat = 104
     static let topPadding: CGFloat = 4
     /// Roughly where the big title ends, from the top of the list: the bar title shows after it.
-    static let titleBottom: CGFloat = topPadding + artHeight + 40
+    static let titleBottom: CGFloat = topPadding + artHeight + 34
     let status: String
     let blurb: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -513,10 +514,10 @@ private struct PlusPageHeader: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PlusHeaderArt(height: Self.artHeight)
-            VStack(spacing: 6) {
+            PlusHeaderArt(height: Self.artHeight, side: 92)
+            VStack(spacing: 4) {
                 Text("Fariin Plus")
-                    .font(.title.bold())
+                    .font(.system(size: 28, weight: .bold))
                 Text(status)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

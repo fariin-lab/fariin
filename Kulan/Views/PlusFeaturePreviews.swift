@@ -3,41 +3,166 @@ import UIKit
 
 // FARIIN PLUS, THE PICTURES (owner 2026-11-20). The Plus page's header star and the live preview of
 // each feature inside the feature sheet's box, drawn from the app's own pieces (the Plus star, the
-// Plus icons, the Plus bubble colours): no photos, no people. The 3D star is in PlusStarScene.swift.
+// Plus icons, the Plus bubble colours): no photos, no people. The header star is the vector asset;
+// PlusStarScene.swift (the old 3D star) is no longer used.
 // Reduce Motion: every loop stops on a still frame that still shows the feature.
 
 // MARK: - The header
 
-/// The Plus page's header picture: the 3D Plus star (`PlusStarScene`) over a soft glow.
-/// The glow is a radial gradient that is fully clear well inside its frame, so it never shows an
-/// edge against the page (the list row clips to its frame).
+/// The Plus page's header picture (owner 2026-11-20, build 1237: "the badge takes half the screen,
+/// the logo is low quality"): the Plus star drawn from its vector asset `ic_plus_badge` at native
+/// resolution, so its edges stay sharp at any size. A light-to-deep blue fill, a thin highlight on
+/// its upper edges, a small soft glow that is clear well inside the frame (no box), and calm motion:
+/// it settles in once, a narrow light sweeps across it every few seconds, it floats a little, and a
+/// drag tilts it in 3D and springs back. Reduce Motion: a still star, no sweep, no float, no tilt.
 struct PlusHeaderArt: View {
-    var height: CGFloat = 236
+    var height: CGFloat = 104
+    /// The star's square box. The art inside it is wide and short (about 0.63 of the box tall).
+    var side: CGFloat = 92
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
-    /// The header is on screen: the star renders only then.
+    /// The header is on screen: the clock that drives the sweep and the float runs only then.
     @State private var onScreen = true
-    @State private var introDone = false
+    @State private var appeared = false
+    /// Where the clock starts, so the first sweep comes a moment after the star has settled.
+    @State private var start = Date()
+    @State private var drag: CGSize = .zero
+
+    /// Light blue, the brand blue, deep blue: top to bottom.
+    private var fill: LinearGradient {
+        LinearGradient(
+        stops: [
+            .init(color: Color(hex: 0x4FB3FF), location: 0),
+            .init(color: Color(hex: 0x0590F7), location: 0.5),
+            .init(color: Color(hex: 0x0A57D6), location: 1),
+        ],
+        // The art fills roughly 0.19 ... 0.82 of its box from top to bottom.
+        startPoint: UnitPoint(x: 0.5, y: 0.18), endPoint: UnitPoint(x: 0.5, y: 0.83))
+    }
+
+    /// Seconds between the starts of two sweeps, and how long one sweep takes.
+    private static let sweepEvery: Double = 5
+    private static let sweepTime: Double = 1.2
+    /// Biggest tilt under the finger, in degrees.
+    private static let maxTilt: Double = 18
+
+    private var moving: Bool { !reduceMotion }
 
     var body: some View {
         let dark = colorScheme == .dark
         ZStack {
+            // The glow: small, low, and fully clear before the frame's edge.
             RadialGradient(stops: [
-                .init(color: PlusBadgeStyle.color.opacity(dark ? 0.34 : 0.18), location: 0),
-                .init(color: PlusBadgeStyle.color.opacity(dark ? 0.12 : 0.06), location: 0.5),
+                .init(color: PlusBadgeStyle.color.opacity(dark ? 0.30 : 0.16), location: 0),
+                .init(color: PlusBadgeStyle.color.opacity(dark ? 0.10 : 0.05), location: 0.55),
                 .init(color: PlusBadgeStyle.color.opacity(0), location: 1),
-            ], center: .center, startRadius: 0, endRadius: height * 0.42)
+            ], center: .center, startRadius: 0, endRadius: min(height, side) * 0.5 - 2)
+            .frame(width: side * 1.5, height: height)
+            .opacity(appeared ? 1 : 0)
             .allowsHitTesting(false)
-            PlusStarScene(active: onScreen && scenePhase == .active, still: reduceMotion, dark: dark,
-                          intro: !introDone, onIntro: { introDone = true })
+
+            TimelineView(.animation(minimumInterval: nil,
+                                    paused: !moving || !onScreen || scenePhase != .active)) { ctx in
+                let t = ctx.date.timeIntervalSince(start)
+                star(sweep: moving ? sweepPhase(t) : nil)
+                    .offset(y: moving ? -2 * sin(t * 2 * .pi / 4) : 0)
+            }
+            .frame(width: side, height: side)
+            .rotation3DEffect(.degrees(tilt.x), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
+            .rotation3DEffect(.degrees(tilt.y), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
+            .scaleEffect(appeared || !moving ? 1 : 0.85)
+            .opacity(appeared ? 1 : 0)
+            .contentShape(Rectangle())
+            .gesture(tiltGesture, including: moving ? .all : .subviews)
         }
         .frame(maxWidth: .infinity)
         .frame(height: height)
         .onScrollVisibilityChange(threshold: 0.05) { visible in
             onScreen = visible
         }
+        .onAppear {
+            guard !appeared else { return }
+            // The first sweep about 1.4 s after the star appears.
+            start = Date().addingTimeInterval(Self.sweepEvery - 1.4)
+            withAnimation(moving ? .spring(response: 0.6, dampingFraction: 0.72) : .easeOut(duration: 0.2)) {
+                appeared = true
+            }
+        }
         .accessibilityHidden(true)
+    }
+
+    /// The star's outline as a mask: the vector asset, template, scaled to the box.
+    private var shape: some View {
+        Image("ic_plus_badge")
+            .renderingMode(.template)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: side, height: side)
+    }
+
+    /// The filled star with its upper-edge highlight and, while `sweep` is set (0 ... 1), the light
+    /// band crossing it.
+    private func star(sweep: Double?) -> some View {
+        ZStack {
+            Rectangle().fill(fill)
+            // A thin bright rim along the upper edges: the star minus itself moved down a hair,
+            // fading out toward the bottom.
+            Rectangle()
+                .fill(LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0)],
+                                     startPoint: UnitPoint(x: 0.5, y: 0.2),
+                                     endPoint: UnitPoint(x: 0.5, y: 0.6)))
+                .mask {
+                    ZStack {
+                        shape
+                        shape.offset(y: 1.1).blendMode(.destinationOut)
+                    }
+                    .compositingGroup()
+                }
+            if let sweep {
+                Rectangle()
+                    .fill(LinearGradient(colors: [.white.opacity(0), .white.opacity(0.6), .white.opacity(0)],
+                                         startPoint: .leading, endPoint: .trailing))
+                    .frame(width: side * 0.22, height: side * 1.6)
+                    .rotationEffect(.degrees(22))
+                    .offset(x: CGFloat(sweep * 2 - 1) * side * 0.8)
+            }
+        }
+        .frame(width: side, height: side)
+        .mask { shape }
+    }
+
+    /// Where the light band is in its sweep (0 ... 1), or nil between sweeps.
+    private func sweepPhase(_ t: Double) -> Double? {
+        guard t >= 0 else { return nil }
+        let p = t.truncatingRemainder(dividingBy: Self.sweepEvery)
+        guard p < Self.sweepTime else { return nil }
+        let x = p / Self.sweepTime
+        return x * x * (3 - 2 * x)
+    }
+
+    /// The tilt in degrees from the finger's travel: sideways turns it about the vertical axis,
+    /// up and down about the horizontal one.
+    private var tilt: (x: Double, y: Double) {
+        func clamp(_ v: Double) -> Double { max(-Self.maxTilt, min(Self.maxTilt, v)) }
+        return (x: clamp(-Double(drag.height) / 60 * Self.maxTilt),
+                y: clamp(Double(drag.width) / 60 * Self.maxTilt))
+    }
+
+    private var tiltGesture: some Gesture {
+        DragGesture(minimumDistance: 2)
+            .onChanged { value in
+                withAnimation(.interactiveSpring(response: 0.25, dampingFraction: 0.85)) {
+                    drag = value.translation
+                }
+            }
+            .onEnded { _ in
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.55)) {
+                    drag = .zero
+                }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
     }
 }
 
