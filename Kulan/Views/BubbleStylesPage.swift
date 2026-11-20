@@ -21,6 +21,10 @@ struct BubbleStylesPage: View {
     var onSaveColor: ((ChatColorSpec?) -> Void)? = nil
     @State private var selected: String?
     @State private var plusNote = false
+    /// The note is about the picture styles being Fariin Plus (offers the Plus page), not the old
+    /// team-only styles.
+    @State private var plusLocked = false
+    @State private var showPlus = false
     @State private var decorOn = BubbleStyles.decorations
     /// ⛔ THE "COLOR" CHIP (owner 2026-11-07, his own mockup): the chat colour palette
     /// (`ChatColorStore`, the Bubble Color page's circles) as the first chip. The colour picked,
@@ -112,6 +116,11 @@ struct BubbleStylesPage: View {
         /// The chips offered: Color, then each picture group that still has a style the admin
         /// panel did not hide. Read from a view, so the row redraws when the panel flips one.
         static var shown: [Category] { all.filter { $0 == .chatColor || !$0.styles.isEmpty } }
+        /// A picture pack that is Fariin Plus for this account (`BubbleStyles.pictureLocked`).
+        @MainActor var plusLocked: Bool {
+            if case .pictures = self { return PlusStore.shared.state("pictureBubbles") == .locked }
+            return false
+        }
     }
 
     var body: some View {
@@ -188,10 +197,14 @@ struct BubbleStylesPage: View {
             }
         }
         .alert("Fariin Plus", isPresented: $plusNote) {
-            Button("OK", role: .cancel) {}
+            if plusLocked { Button("Learn More") { showPlus = true } }
+            Button(plusLocked ? "Not Now" : "OK", role: .cancel) {}
         } message: {
-            Text("This style is part of Fariin Plus, coming soon. The free styles are ready to use now.")
+            Text(plusLocked
+                 ? "Picture bubble styles are part of Fariin Plus. Colors stay free for everyone."
+                 : "This style is part of Fariin Plus, coming soon. The free styles are ready to use now.")
         }
+        .sheet(isPresented: $showPlus) { NavigationStack { PlusView() } }
     }
 
     /// The sheet's height, the Replies sheet's (`PostReplies`). Settings pushes the page full height.
@@ -216,7 +229,11 @@ struct BubbleStylesPage: View {
     }
 
     private func save() {
-        if let s = BubbleStyles.find(selected), !BubbleStyles.mayUse(s) { plusNote = true; return }
+        if let s = BubbleStyles.find(selected), !BubbleStyles.mayUse(s) {
+            plusLocked = BubbleStyles.pictureLocked(s)
+            plusNote = true
+            return
+        }
         // A colour tapped: `pickColor` already set `selected` to nil, so the picture style goes
         // away below. From a chat, the colour and the style are that chat's alone; from Settings,
         // the Bubble Color page's apply (all chats; a chat with its own keeps it).
@@ -247,7 +264,13 @@ struct BubbleStylesPage: View {
                         category = c
                         Haptics.impact(.light)
                     } label: {
-                        Text(c.title)
+                        HStack(spacing: 4) {
+                            Text(c.title)
+                            // A small lock on a picture pack that is Fariin Plus for this account.
+                            if c.plusLocked {
+                                Image(systemName: "lock.fill").font(.caption2.weight(.semibold))
+                            }
+                        }
                             .font(.subheadline.weight(on ? .semibold : .regular))
                             .foregroundStyle(on ? Color(.systemBackground) : Color(.label))
                             .padding(.horizontal, 14).padding(.vertical, 7)

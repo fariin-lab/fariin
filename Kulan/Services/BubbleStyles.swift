@@ -185,11 +185,22 @@ enum BubbleStyles {
         set { UserDefaults.standard.set(newValue, forKey: decorKey) }
     }
 
+    /// ⛔ PICTURE STYLES CAN BE FARIIN PLUS (owner 2026-11-20): the picture packs (Anime, Gen Z,
+    /// Cute, Careers, ...) are free now, and the owner makes them Plus from the admin panel any time
+    /// (plusConfig feature `pictureBubbles`: off or free = free, plus = members only). Colours
+    /// always stay free. Locked only for an account that can see Plus and does not have it: for
+    /// everyone else the server says "off" and the styles stay free, so nobody loses a style to a
+    /// Plus they cannot even see. A locked style is not sent either (`forSending` asks `mayUse`).
+    @MainActor static func pictureLocked(_ s: BubbleStyle) -> Bool {
+        s.picture != nil && PlusStore.shared.state("pictureBubbles") == .locked
+    }
+
     /// May I use this style now? A Plus style: the Fariin team only, until Plus is on sale.
     /// The admin record loads a moment after launch; until it does a team member is remembered from
     /// the last time it said so (5-angle check: a Plus style was silently dropped right after launch).
     private static let teamKey = "bubbleStyle.team.v1"
     @MainActor static func mayUse(_ s: BubbleStyle) -> Bool {
+        if pictureLocked(s) { return false }
         guard s.plus else { return true }
         if AdminStore.shared.isAdmin { UserDefaults.standard.set(true, forKey: teamKey); return true }
         return UserDefaults.standard.bool(forKey: teamKey)
