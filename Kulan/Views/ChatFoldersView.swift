@@ -121,13 +121,16 @@ struct ChatFoldersPage: View {
                     .deleteDisabled(true)
                 } else {
                     // Locked (owner 2026-11-20): the row a Plus member uses is still here, with a
-                    // lock, and a tap opens the Plus page instead of the new-folder sheet.
+                    // Plus star beside the words, and a tap opens the locked-feature sheet instead of
+                    // the new-folder sheet.
                     Button { PlusStore.presentLocked(feature: "chatFolders") } label: {
                         HStack(spacing: 12) {
                             ChatFolderIcon(icon: ("plus", true))
-                            Text("Create a Folder").foregroundStyle(Color.fariinAction)
+                            HStack(spacing: 6) {
+                                Text("Create a Folder").foregroundStyle(Color.fariinAction)
+                                PlusLockedMark()
+                            }
                             Spacer()
-                            PlusLockGlyph().foregroundStyle(.secondary)
                         }
                     }
                     .accessibilityLabel("Create a Folder, Fariin Plus")

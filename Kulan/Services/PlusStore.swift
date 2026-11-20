@@ -500,12 +500,31 @@ extension PlusStore {
 
 private enum PlusUpsellTag { static let value = 0x504C5553 }
 
-/// The small lock beside a Plus feature this account does not have.
-struct PlusLockGlyph: View {
-    var size: CGFloat = 11
+/// ⛔ THE ONE MARK ON A LOCKED PLUS FEATURE (owner 2026-11-20): the Plus star beside the feature's
+/// label, never a lock, never the words "Plus" / "Fariin Plus". Only for `.locked`: a Plus member
+/// (`.on`) sees no mark on the entry points, `.off` hides the entry point itself.
+/// `size` follows the text beside it: 17 for list rows, 14-16 for small chips.
+struct PlusLockedMark: View {
+    var size: CGFloat = 17
     var body: some View {
-        Image(systemName: "lock.fill")
-            .font(.system(size: size, weight: .semibold))
+        PlusBadgeImage(size: size)
             .accessibilityLabel("Fariin Plus")
     }
+}
+
+/// The star in a tile's corner, on a small round backing so it stays clear on artwork
+/// (app icons, wallpaper and bubble thumbnails).
+struct PlusCornerMark: View {
+    var size: CGFloat = 18
+    var body: some View {
+        PlusBadgeImage(size: size * 0.78)
+            .frame(width: size, height: size)
+            .background(Circle().fill(.regularMaterial))
+            .accessibilityLabel("Fariin Plus")
+    }
+}
+
+extension PlusBadgeStyle {
+    /// The star for a UIKit menu row or button image (`UIAction.image`), at the row's icon size.
+    static var menuImage: UIImage? { flatImage(side: 22) }
 }

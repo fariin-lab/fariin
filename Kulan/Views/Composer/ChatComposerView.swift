@@ -1157,8 +1157,9 @@ final class ChatComposerView: UIView {
                 })
             case .effectsLocked:
                 sendButton.menu = UIMenu(children: [
-                    UIAction(title: "Send with Effect", subtitle: "Fariin Plus",
-                             image: UIImage(systemName: "sparkles")) { [weak self] _ in
+                    // Locked: the Plus star is the row's picture, no "Plus" words (owner 2026-11-20).
+                    UIAction(title: "Send with Effect",
+                             image: PlusBadgeStyle.menuImage ?? UIImage(systemName: "sparkles")) { [weak self] _ in
                         self?.actions.openPlus()
                     },
                 ])

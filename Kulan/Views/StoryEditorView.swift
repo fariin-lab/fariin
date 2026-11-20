@@ -292,7 +292,7 @@ struct StoryEditorView: View {
     @State private var storyHours: Double = Double(Limits.storyExpiryHours)
     /// Fariin Plus `storyExpiry` (contract v1). Off for every account that may not see Plus.
     private var canPickStoryHours: Bool { PlusStore.shared.state("storyExpiry") == .on }
-    /// The ring shows for `.locked` too (owner 2026-11-20): with a lock, and a tap opens the Plus page.
+    /// The ring shows for `.locked` too (owner 2026-11-20): with the Plus star, and a tap opens the Plus sheet.
     private var showsStoryHours: Bool { PlusStore.shared.shows("storyExpiry") }
     @State private var drawing = PKDrawing()
     /// ⛔ WHICH LAYER IS ON TOP, AND IT IS WHICHEVER WAS TOUCHED LAST (owner, 2026-08-21: "when i use
@@ -2846,7 +2846,7 @@ struct StoryEditorView: View {
     }
 
     /// The same ring for an account that can see Plus but does not have it: the panel's hours, a
-    /// small lock on its corner, and a tap opens the feature's Plus sheet instead of the list.
+    /// small Plus star on its corner, and a tap opens the feature's Plus sheet instead of the list.
     private var storyLifetimeLocked: some View {
         Button { PlusStore.presentLocked(feature: "storyExpiry") } label: {
             ZStack {
@@ -2858,7 +2858,7 @@ struct StoryEditorView: View {
             }
             .frame(width: 20, height: 20)
             .overlay(alignment: .bottomTrailing) {
-                PlusLockGlyph(size: 7).offset(x: 3, y: 3)
+                PlusCornerMark(size: 11).offset(x: 4, y: 4)
             }
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.35), radius: 1.5)

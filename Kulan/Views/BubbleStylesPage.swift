@@ -266,10 +266,9 @@ struct BubbleStylesPage: View {
                     } label: {
                         HStack(spacing: 4) {
                             Text(c.title)
-                            // A small lock on a picture pack that is Fariin Plus for this account.
-                            if c.plusLocked {
-                                Image(systemName: "lock.fill").font(.caption2.weight(.semibold))
-                            }
+                            // The Plus star on a picture pack that is Fariin Plus for this account
+                            // (owner 2026-11-20: the star, never a lock; none for a Plus member).
+                            if c.plusLocked { PlusLockedMark(size: 15) }
                         }
                             .font(.subheadline.weight(on ? .semibold : .regular))
                             .foregroundStyle(on ? Color(.systemBackground) : Color(.label))
@@ -437,13 +436,9 @@ struct BubbleStylesPage: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                    if s?.plus == true {
-                        Text("Plus")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(Capsule().fill(Color.purple))
-                    }
+                    // The Plus star only on a style this account may not use yet (owner
+                    // 2026-11-20: the star, not a "Plus" tag; nothing once the account has it).
+                    if let s, !BubbleStyles.mayUse(s) { PlusLockedMark(size: 13) }
                 }
             }
             .padding(.horizontal, 6).padding(.vertical, 7)
