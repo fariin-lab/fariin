@@ -2551,7 +2551,11 @@ struct StoryViewer: View {
         .onReceive(NotificationCenter.default.publisher(for: .init("storyActionEditViewers"))) { _ in
             guard currentIsMine, let s = currentStory,
                   !s.oneTime, !StoriesService.isPending(s.id) else { return }
-            editViewers = s
+            // The caption as it stands now, not as it was when the viewer opened: Update rewrites
+            // the public mirror whole, and the stale words would replace an edit made in here.
+            var live = s
+            live.caption = captionOverride[s.id] ?? s.caption
+            editViewers = live
         }
         // "…" → Edit viewers → Update. The pill changes on the tap rather than on the round trip;
         // see `audienceBadge`. The glyph is picked by the same rule that file uses for a fetched

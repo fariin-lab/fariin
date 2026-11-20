@@ -275,7 +275,13 @@ struct PostedStory: Identifiable, Equatable, Codable {
                 .order(by: "expiresAt", descending: true)
                 .limit(to: 60)
                 .getDocuments()
-            let rows: [PostedStory] = snap.documents.map { d in
+            // Hide Story From covers this grid too: a story whose mirror names me in `hiddenTokens`
+            // is left out, the same filter the profile ring applies (`publicStoryGroup`).
+            let myToken = StoryAudienceToken.token(AuthService.shared.uid ?? "")
+            let visible = snap.documents.filter {
+                ($0.data()["hiddenTokens"] as? [String])?.contains(myToken) != true
+            }
+            let rows: [PostedStory] = visible.map { d in
                 let data = d.data()
                 return PostedStory(
                     id: d.documentID,
