@@ -124,14 +124,66 @@ struct CallListSkeleton: View {
 // MARK: - Conversation (alternating placeholder bubbles)
 
 struct ThreadSkeleton: View {
+    /// ⛔ A CHANNEL IS NOT A TWO-PERSON CHAT (owner 2026-11-20, VE3: "Broadcast" composer over grey
+    /// bubbles alternating left and right). A channel's placeholders are its posts: one column of
+    /// cards on the left. When the kind is not known yet, nothing is drawn but the slow-load note,
+    /// rather than guessing "chat" and turning into a channel a moment later.
+    enum Kind { case chat, channel, unknown }
+    var kind: Kind = .chat
+
     private let rows: [(mine: Bool, w: CGFloat)] = [
         (false, 180), (false, 120), (true, 150), (false, 210), (true, 90),
         (false, 160), (true, 200), (false, 130), (true, 110), (false, 175),
     ]
+    /// Post card heights, newest last: text posts of a few lines and posts with a big photo.
+    private let posts: [CGFloat] = [96, 220, 64, 130, 240, 80, 150, 72]
+
+    var body: some View {
+        Group {
+            switch kind {
+            case .chat: bubbles
+            case .channel: channelPosts
+            case .unknown: Color.clear
+            }
+        }
+        .overlay(alignment: .top) { SlowLoadNote().padding(.top, 110) }
+    }
+
+    /// Bottom-anchored like the bubbles; as many cards as fill the height, clipped at the top.
+    private var channelPosts: some View {
+        GeometryReader { g in
+            let cardWidth = min(max(g.size.width - 28 - 44, 0), 380)
+            let count = Self.postCount(posts, toFill: g.size.height)
+            VStack(alignment: .leading, spacing: 12) {
+                Spacer(minLength: 0)
+                ForEach(0..<count, id: \.self) { i in
+                    SkeletonBlock(width: cardWidth, height: posts[(count - 1 - i) % posts.count], radius: 18)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
+            .frame(width: g.size.width, height: g.size.height, alignment: .bottomLeading)
+            .clipped()
+        }
+    }
+
+    /// Enough cards to reach the top (heights plus the 12pt gaps), at least one full round.
+    private static func postCount(_ heights: [CGFloat], toFill height: CGFloat) -> Int {
+        guard !heights.isEmpty else { return 0 }
+        var total: CGFloat = 0
+        var n = 0
+        while total < height || n < heights.count {
+            total += heights[n % heights.count] + 12
+            n += 1
+            if n > 64 { break }
+        }
+        return n
+    }
+
     // owner 2026-10-27 ("the skeleton looks half, make it full screen"): ten fixed bubbles filled
     // the top half. The pattern now repeats until the screen is full, and sits on the bottom like a
     // real conversation (newest at the foot); clipped, so a partial bubble at the top is fine.
-    var body: some View {
+    private var bubbles: some View {
         GeometryReader { g in
             let count = max(rows.count, Int(g.size.height / 44) + 1)
             VStack(spacing: 10) {
@@ -150,7 +202,6 @@ struct ThreadSkeleton: View {
             .frame(width: g.size.width, height: g.size.height, alignment: .bottom)
             .clipped()
         }
-        .overlay(alignment: .top) { SlowLoadNote().padding(.top, 110) }
     }
 }
 
