@@ -416,6 +416,9 @@ struct ChatSearchPage: View {
                 onOpenPublicGroup(PublicGroupTarget(cid: cid, name: handle))
                 dismissSearch()
             }, opensInPlace: true)
+            // A channel left from here shows its Undo here too (owner 2026-11-20), not only on the
+            // chat list under this sheet.
+            .overlay(alignment: .bottom) { LeaveUndoBar() }
         }
         .onChange(of: query) { _, _ in showAllPeople = false }
         .task(id: query) { await lookUpGroups(query) }

@@ -1553,8 +1553,6 @@ struct ChatsView: View {
     @State private var visibleMemo = ChatListVisibleMemo()
     @Environment(\.colorScheme) private var scheme
     @State private var showNew = false
-    /// The Undo bar following a finger down (swiped away = done now).
-    @State private var undoDragY: CGFloat = 0
     /// Find Channels from the empty Channels filter (owner 2026-10-31: an empty page gives one next step).
     @State private var showFindChannelsFromEmpty = false
     @State private var chatFilter = 0   // 0 = all, 1 = unread
@@ -3308,95 +3306,8 @@ struct ChatsView: View {
     }
 
     /// "You left the group. Undo" (owner 2026-10-25), for the 5 s before the leave really runs; and a
-    /// failed leave says so, so it is never silent. One glass bar, above the tab bar. See `LeaveGroupUndo`.
-    /// Quiet grey, not the action black (owner 2026-10-31: "the black is too noisy"): a medium grey
-    /// by day (his pick, from the reference app's bar), a dark grey at night; white words on both.
-    static let undoBarFill = Color(UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(white: 0.17, alpha: 1) : UIColor(white: 0.35, alpha: 1) })
-
-    @ViewBuilder private var leaveUndoBar: some View {
-        let leave = LeaveGroupUndo.shared
-        VStack(spacing: 8) {
-            // ⛔ SOLID, WITH THE PHOTO (owner 2026-10-31: the glass bar was near invisible, he found
-            // Undo too late and lost his channel). The action colour filled, the group's photo and
-            // name so it says what went, and a ring counting down the seconds left.
-            // Owner 2026-10-31, from the reference app's bar: the countdown first, the words, Undo at
-            // the far end, right on top of the tab bar; ours shorter (40 pt), in our colours.
-            if let title = leave.barTitle {
-                Button { withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { leave.undo() } } label: {
-                    HStack(spacing: 10) {
-                        TimelineView(.periodic(from: .now, by: 0.1)) { ctx in
-                            let left = max(0, leave.barEnds.timeIntervalSince(ctx.date))
-                            ZStack {
-                                Circle().stroke(Color.white.opacity(0.3), lineWidth: 2)
-                                Circle().trim(from: 0, to: left / LeaveGroupUndo.window)
-                                    .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                                    .rotationEffect(.degrees(-90))
-                                    .animation(.linear(duration: 0.1), value: left)
-                                Text("\(Int(left.rounded(.up)))")
-                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                    .contentTransition(.numericText(countsDown: true))
-                                    .animation(.smooth(duration: 0.25), value: Int(left.rounded(.up)))
-                            }
-                            .frame(width: 24, height: 24)
-                        }
-                        AvatarView(name: title, photoUrl: leave.barPhoto, size: 24)
-                            .avatarSquircle(leave.barKind == .deleteChannel)
-                        Text(leave.barKind == .deleteGroup ? "Group deleted."
-                             : leave.barKind == .deleteChannel ? "Channel deleted."
-                             : leave.barIsChannel ? "You left the channel." : "You left the group.")
-                            .font(.subheadline).lineLimit(1)
-                        // Hugs its words, not the screen's width (owner 2026-10-31: full width was too long).
-                        Text("Undo").font(.subheadline.weight(.semibold)).padding(.leading, 6)
-                    }
-                    .foregroundStyle(Color.white)
-                    .padding(.leading, 8).padding(.trailing, 18)
-                    .frame(height: 40)
-                    .background(Self.undoBarFill, in: Capsule())
-                    .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 16)
-                // Swipe down to send it away: the leave or delete runs now (owner 2026-10-31).
-                .offset(y: undoDragY)
-                .gesture(DragGesture(minimumDistance: 8)
-                    .onChanged { undoDragY = max(0, $0.translation.height) }
-                    .onEnded { v in
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                            if v.translation.height > 24 || v.predictedEndTranslation.height > 60 { leave.commit() }
-                            undoDragY = 0
-                        }
-                    })
-                .accessibilityLabel("\(title). Undo")
-                // Rises from below and settles, sinks away the same way.
-                .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.9, anchor: .bottom)))
-            }
-            if let failure = leave.failure {
-                Text(failure)
-                    .font(.footnote).foregroundStyle(.red)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .liquidGlass(Capsule())
-                    .onTapGesture { leave.failure = nil }
-                    .transition(.opacity)
-            }
-            // Plus chat folders: "Added to Work", "Removed from Work", "Already in Work" (G2, G3).
-            // The same quiet grey bar, words only, gone by itself after two seconds.
-            if let note = chatFolders.notice {
-                Text(note)
-                    .font(.subheadline).lineLimit(1)
-                    .foregroundStyle(Color.white)
-                    .padding(.horizontal, 18)
-                    .frame(height: 40)
-                    .background(Self.undoBarFill, in: Capsule())
-                    .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .padding(.bottom, 8)   // just above the tab bar (the layer already ends at its top)
-        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: leave.barTitle)
-        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: chatFolders.notice)
-    }
+    /// failed leave says so, so it is never silent. See `LeaveUndoBar` (LeaveGroupAlert.swift).
+    private var leaveUndoBar: some View { LeaveUndoBar(notice: chatFolders.notice) }
 
     @ViewBuilder private var getStartedLayer: some View {
         let cards = getStartedCards

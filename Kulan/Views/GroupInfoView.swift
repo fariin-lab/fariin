@@ -198,8 +198,9 @@ struct GroupInfoView: View {
     private var isChannel: Bool { conv?.isChannel == true }
     /// Outside the channel's admins: a follower, or a visitor (the follower's page, with Follow).
     private var isFollowerHere: Bool { isChannel && !iAmMember }
-    /// Really following (2026-10-29: a visitor's page said Following and offered Muted).
-    private var followingNow: Bool { ChannelFollows.shared.follows(cid) }
+    /// Really following (2026-10-29: a visitor's page said Following and offered Muted). The
+    /// server's yes counts at once (owner 2026-11-20: Leave right after Join waited for the list).
+    private var followingNow: Bool { ChannelFollows.shared.followsNow(cid) }
     @State private var unfollowing = false
     @State private var following = false   // a Follow from this page on its way
     @State private var deletingChannel = false   // Delete Channel sent, the server not answered yet
@@ -708,7 +709,7 @@ struct GroupInfoView: View {
                 }
                 // The follow list arrives by listener: hold the follower's row until it does (up to
                 // 5 s), so Follow never flashes back between the server's yes and the list.
-                for _ in 0..<25 where !ChannelFollows.shared.follows(cid) {
+                for _ in 0..<25 where !ChannelFollows.shared.followsNow(cid) {
                     try? await Task.sleep(nanoseconds: 200_000_000)
                 }
             }
@@ -732,7 +733,7 @@ struct GroupInfoView: View {
     private func reportChannel() {
         let title = conv?.title ?? ""
         channelReport = ReportTarget(kind: .channel, cid: cid, name: title,
-                                     leaveTitle: ChannelFollows.shared.follows(cid) ? "Leave Channel" : nil,
+                                     leaveTitle: followingNow ? "Leave Channel" : nil,
                                      onLeave: { unfollowNow() })
     }
 
@@ -1214,7 +1215,7 @@ struct GroupInfoView: View {
             if isFollowerHere {
                 // A channel I follow (2026-10-28): Leave Channel unfollows; Follow if I am not.
                 VStack(spacing: 0) {
-                    if ChannelFollows.shared.follows(cid) {
+                    if followingNow {
                         ProfileInfoRow(title: unfollowing ? "Leaving…" : "Leave Channel", icon: "rectangle.portrait.and.arrow.right",
                                        tint: Self.exitRed, chevron: false) { confirmUnfollow = true }
                         if conv?.groupNoReport != true {
