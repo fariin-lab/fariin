@@ -820,7 +820,9 @@ struct ChatFolderBar: View {
                 scrubId = nil
                 scrubX = nil
                 lifted = false
-                if id != selected { onSelect(id) }
+                // Always called, the selected tab too: it also clears a filter picked in the Chats
+                // menu (the store ignores a select of the tab already selected).
+                onSelect(id)
             }
     }
 
@@ -832,7 +834,8 @@ struct ChatFolderBar: View {
         let maxW: CGFloat? = fill ? .infinity : nil
         let space = fill ? Self.fitSpace : Self.scrollSpace
         let frames = fill ? fitFrames : scrollFrames
-        return Button { if !on { onSelect(f.id) } } label: {
+        // A tap on the selected tab still goes through: on All Chats it clears the menu's filter.
+        return Button { onSelect(f.id) } label: {
             HStack(spacing: 6) {
                 Text(f.name)
                     .font(.subheadline.weight(.semibold))

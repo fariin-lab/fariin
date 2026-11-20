@@ -332,7 +332,8 @@ private struct PlusScreenSlice<Content: View>: View {
 private enum PlusPreviewArt {
     /// Fariin's own icon, for the official channel's face and the home screen.
     static let appIcon: UIImage? = UIImage(named: "icon-1024") ?? primaryIcon()
-    /// The Plus icons the picker offers, in its order (owner 2026-11-20: Plus Black and Plus Blue).
+    /// The Plus icons the picker offers, in its order (`PlusAppIcons.offered`: every Plus icon
+    /// except Plus Black and Plus Blue, which the picker no longer lists).
     static let plusIcons: [UIImage?] = PlusAppIcons.offered.map { UIImage(named: $0.name) }
     /// The verified seal at the chat list's 15pt slot (`VerifiedMark`'s own drawing and measure).
     static let tick: UIImage = VerifiedMark.badge(size: 15 * VerifiedMark.scale, blue: VerifiedMark.blue,
@@ -969,8 +970,13 @@ private struct AppIconsScene: View {
     private func fariinTile(count: Int) -> some View {
         VStack(spacing: 5) {
             ZStack {
+                // The step comes from the count, so every icon the picker offers gets its turn
+                // before the loop resets (a fixed 0.85 s pushed the last ones past the reset).
+                // Shorter fades leave each icon on screen a little longer at this pace.
+                let step = PlusMotion.reset / Double(max(count, 1))
                 ForEach(0..<count, id: \.self) { i in
-                    let o = plusStepOpacity(s, index: i, count: count, step: 0.85)
+                    let o = plusStepOpacity(s, index: i, count: count, step: step,
+                                            out: 0.08, fadeIn: 0.16)
                     if o > 0.001 {
                         Group {
                             if let ui = icon(i) {
