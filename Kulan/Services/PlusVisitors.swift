@@ -73,4 +73,91 @@ final class PlusVisitors {
     func markSeen() {
         if newCount != 0 { newCount = 0 }
     }
+
+    // MARK: - The faces on the Settings button (owner 2026-11-20)
+
+    /// One of the latest visitors, as the Settings button draws it.
+    struct Face: Identifiable, Equatable {
+        let id: String          // their uid
+        let name: String
+        let photoUrl: String?
+    }
+
+    /// Up to 3 latest visitors, newest first. Empty = the button shows the eye icon.
+    private(set) var faces: [Face] = []
+
+    @ObservationIgnored private var facesFor: String?
+    @ObservationIgnored private var facesAskedAt = Date.distantPast
+
+    /// Asks with `peek: true` (server 2026-11-20, plus-srv-1120 1ca8bef4): the newest 3 visitors and
+    /// nothing marked seen, so the blue number stays until the list itself is opened. Rows only come
+    /// back with Plus ('on'); 'locked' / 'off' leave the eye icon.
+
+    /// The latest faces, at most once every 5 minutes unless `force`. Settings calls this when it
+    /// shows; the visitors page hands over its own first page through `noteLatest`.
+    func refreshFaces(force: Bool = false) {
+        guard shows, let me = AuthService.shared.uid, !me.isEmpty else {
+            facesFor = nil
+            if !faces.isEmpty { faces = [] }
+            return
+        }
+        if facesFor != me {
+            facesFor = me
+            facesAskedAt = .distantPast
+            if !faces.isEmpty { faces = [] }
+        }
+        guard force || Date().timeIntervalSince(facesAskedAt) > 300 else { return }
+        facesAskedAt = Date()
+        Task { @MainActor [weak self] in
+            let r = try? await Functions.functions(region: "me-central1")
+                .httpsCallable("plusVisitorsList").call(["peek": true])
+            guard let self, self.facesFor == me, AuthService.shared.uid == me,
+                  let d = r?.data as? [String: Any] else { return }
+            var uids: [String] = []
+            if (d["state"] as? String) == "on" {
+                for case let x as [String: Any] in (d["rows"] as? [Any] ?? []) {
+                    guard let u = x["uid"] as? String, !u.isEmpty, !uids.contains(u) else { continue }
+                    uids.append(u)
+                    if uids.count == 3 { break }
+                }
+            }
+            await self.setFaces(uids, me: me)
+        }
+    }
+
+    /// The visitors page loaded its first page (newest first; empty when locked or off).
+    func noteLatest(_ uids: [String]) {
+        guard let me = AuthService.shared.uid, !me.isEmpty else { return }
+        facesFor = me
+        facesAskedAt = Date()
+        var list: [String] = []
+        for u in uids where !u.isEmpty && !list.contains(u) {
+            list.append(u)
+            if list.count == 3 { break }
+        }
+        Task { @MainActor [weak self] in await self?.setFaces(list, me: me) }
+    }
+
+    /// Names and photos from memory first, then one read per missing person, all at once. A person
+    /// whose read fails still gets a face (the avatar's own placeholder).
+    private func setFaces(_ uids: [String], me: String) async {
+        var found: [String: UserProfile] = [:]
+        var want: [String] = []
+        for u in uids {
+            if let p = ProfileStore.shared.known(u) { found[u] = p } else { want.append(u) }
+        }
+        if !want.isEmpty {
+            await withTaskGroup(of: (String, UserProfile?).self) { g in
+                for u in want { g.addTask { (u, await ProfileStore.shared.fetch(u)) } }
+                for await (u, p) in g { if let p { found[u] = p } }
+            }
+        }
+        guard facesFor == me, AuthService.shared.uid == me else { return }
+        let out = uids.map { u -> Face in
+            let p = found[u]
+            let n = p.map { $0.name.isEmpty ? ($0.handle.isEmpty ? "" : "@" + $0.handle) : $0.name } ?? ""
+            return Face(id: u, name: n, photoUrl: p?.photoUrl)
+        }
+        if faces != out { faces = out }
+    }
 }

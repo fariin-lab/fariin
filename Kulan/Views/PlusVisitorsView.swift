@@ -228,9 +228,12 @@ struct PlusVisitorsView: View {
             rows = all
             next = d["next"] as? String
             phase = .on
+            // The first page is the newest: the Settings button's faces follow it.
+            if !append { PlusVisitors.shared.noteLatest(got.map(\.id)) }
             Task { await loadProfiles(got.map(\.id)) }
         case "locked":
             rows = []; next = nil
+            PlusVisitors.shared.noteLatest([])
             phase = .locked(total: (d["total"] as? NSNumber)?.intValue ?? 0)
         default:
             rows = []; next = nil
