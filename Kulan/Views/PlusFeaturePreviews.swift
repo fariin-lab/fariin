@@ -570,7 +570,7 @@ private struct PlusPreviewScene: View {
     /// The Reduce Motion frame: a moment where the feature has already happened.
     static func still(_ id: String) -> Double {
         switch id {
-        case "storyExpiry": return 4.0       // 48 hours picked
+        case "storyExpiry": return 2.1       // the menu open, 48 Hours ticked
         case "appIcons": return 1.0          // the first Plus icon on the home screen
         case "pictureBubbles": return 3.0    // a picture bubble on
         case "sendEffects": return 2.2       // the effect in the air
@@ -644,44 +644,259 @@ private struct BadgeScene: View {
     }
 }
 
-/// Story Length: your story with its real ring; the ring grows as the time steps 6, 12, 24, 48 hours.
+/// Story Length: the story editor itself, small (owner 2026-11-20: the ring and the segmented
+/// control were too abstract). A tap lands on the dashed ring at the caption bar's end, the ring's
+/// menu opens from it, the tap moves to "48 Hours", the menu closes and the ring reads 48.
+/// Everything stands on one fixed grid (`Geo`) so the tap knows where the ring and the rows are.
+/// Reduce Motion: the menu open with 48 Hours ticked (`still` = 2.1).
 private struct StoryLengthScene: View {
     let s: Double
-    @Environment(\.colorScheme) private var scheme
+
+    /// The mini editor's measures, in points: the black screen, the photo card on it, the caption
+    /// pill inside the card, the ring at the pill's end, the menu above it and the tool row under it.
+    private enum Geo {
+        static let screen = CGSize(width: 214, height: 330)
+        static let card = CGRect(x: 5, y: 5, width: 204, height: 270)
+        static let pill = CGRect(x: 15, y: 237, width: 184, height: 28)
+        static let ring = CGPoint(x: 183, y: 251)
+        static let toolRowY: CGFloat = 302.5
+        static let menuWidth: CGFloat = 172
+        static let headerHeight: CGFloat = 36
+        static let rowHeight: CGFloat = 26
+        static let menuBottom: CGFloat = 231
+        static let menuTrailing: CGFloat = 199
+        static var menuHeight: CGFloat { headerHeight + rowHeight * 4 }
+        static var menuTop: CGFloat { menuBottom - menuHeight }
+        static func rowCenterY(_ i: Int) -> CGFloat { menuTop + headerHeight + rowHeight * (CGFloat(i) + 0.5) }
+    }
+
     private static let hours = [6, 12, 24, 48]
 
+    /// 0 outside `a ..< b`, rising to 1 halfway and back to 0: one press, drawn from the clock.
+    private static func bump(_ s: Double, _ a: Double, _ b: Double) -> Double {
+        guard s > a, s < b, b > a else { return 0 }
+        return sin(Double.pi * (s - a) / (b - a))
+    }
+
     var body: some View {
-        let pick = s < 1.1 ? 0 : (s < 2.2 ? 1 : (s < 3.3 ? 2 : 3))
-        let h = Self.hours[pick]
-        PlusScreenSlice {
-            VStack(spacing: 0) {
-                MiniInlineTitle(text: "Your Story")
-                ZStack {
-                    Circle()
-                        .stroke(StoryRingView.seenColor(dark: scheme == .dark), lineWidth: 2)
-                    Circle()
-                        .trim(from: 0, to: CGFloat(h) / 48)
-                        .stroke(StoryRingView.unseenGradient, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    MiniFace(seed: 1, size: 72)
-                }
-                .frame(width: 86, height: 86)
-                .padding(.top, 6)
-                Text("\(h) hours")
-                    .font(.system(size: 22, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .contentTransition(.numericText(value: Double(h)))
-                    .padding(.top, 14)
-                Text("before your story goes away")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 2)
-                MiniSegmented(labels: ["6h", "12h", "24h", "48h"], index: pick)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 16)
-            }
-            .animation(PlusMotion.settle, value: pick)
+        let reset = PlusMotion.reset
+        // 0.85 the menu opens, 1.25-1.8 the tap travels to 48, 2.05 the tick moves,
+        // 2.25 the menu closes, 2.35 the ring reads 48, held until the reset.
+        let open = s >= 0.85 && s < 2.25
+        let ticked = (s >= 2.05 && s < reset) ? 48 : 24
+        let shown = (s >= 2.35 && s < reset) ? 48 : 24
+        let fingerOpacity = plusRamp(s, 0.4, 0.6) * (1 - plusRamp(s, 2.3, 2.6))
+        let move = CGFloat(plusRamp(s, 1.25, 1.8))
+        let press = Self.bump(s, 0.68, 0.9) + Self.bump(s, 1.92, 2.14)
+        let target = CGPoint(x: Geo.menuTrailing - 46, y: Geo.rowCenterY(3))
+        let finger = CGPoint(x: Geo.ring.x + (target.x - Geo.ring.x) * move,
+                             y: Geo.ring.y + (target.y - Geo.ring.y) * move)
+        let menuLeft = Geo.menuTrailing - Geo.menuWidth
+        let anchor = UnitPoint(x: (Geo.ring.x - menuLeft) / Geo.menuWidth, y: 1)
+        let screenShape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+        ZStack(alignment: .topLeading) {
+            Color.black
+            photo
+                .frame(width: Geo.card.width, height: Geo.card.height)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .position(x: Geo.card.midX, y: Geo.card.midY)
+            closeButton
+                .position(x: Geo.card.minX + 24, y: Geo.card.minY + 24)
+            captionPill
+                .position(x: Geo.pill.midX, y: Geo.pill.midY)
+            ring(hours: shown, pop: Self.bump(s, 2.35, 2.75))
+                .position(Geo.ring)
+            toolRow
+                .position(x: Geo.screen.width / 2, y: Geo.toolRowY)
+            menu(ticked: ticked, lit: s >= 1.95 && s < 2.25)
+                .scaleEffect(open ? 1 : 0.2, anchor: anchor)
+                .opacity(open ? 1 : 0)
+                .animation(open ? PlusMotion.pop : PlusMotion.settle, value: open)
+                .position(x: menuLeft + Geo.menuWidth / 2, y: Geo.menuTop + Geo.menuHeight / 2)
+            tapMark(pressed: press)
+                .opacity(fingerOpacity)
+                .position(finger)
         }
+        .frame(width: Geo.screen.width, height: Geo.screen.height)
+        .clipShape(screenShape)
+        .overlay(screenShape.stroke(Color.white.opacity(0.10), lineWidth: 1))
+        .shadow(color: .black.opacity(0.25), radius: 22, x: 0, y: 8)
+        // The editor is always black, so its glass, menu and words are the dark ones in both modes.
+        .environment(\.colorScheme, .dark)
+    }
+
+    /// The story's picture: a soft evening sky over two hills. No people.
+    private var photo: some View {
+        ZStack {
+            LinearGradient(colors: [Color(hex: 0x6FA8DC), Color(hex: 0xB9C9E6),
+                                    Color(hex: 0xF5C9A6), Color(hex: 0xF29E7C)],
+                           startPoint: .top, endPoint: .bottom)
+            Circle()
+                .fill(Color.white.opacity(0.35))
+                .frame(width: 110, height: 110)
+                .blur(radius: 18)
+                .offset(y: 30)
+            Circle()
+                .fill(Color(hex: 0xFFF1D6))
+                .frame(width: 54, height: 54)
+                .blur(radius: 2)
+                .offset(y: 32)
+            Ellipse()
+                .fill(Color(hex: 0x7C6A8E))
+                .frame(width: 300, height: 120)
+                .offset(x: -60, y: 118)
+            Ellipse()
+                .fill(Color(hex: 0x4E4A6E))
+                .frame(width: 330, height: 130)
+                .offset(x: 90, y: 140)
+        }
+    }
+
+    /// The round X at the card's top-left.
+    private var closeButton: some View {
+        Image(systemName: "xmark")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 26, height: 26)
+            .liquidGlass(Circle())
+    }
+
+    /// The caption pill: the add button, "Add a caption…", and room at the end for the ring.
+    private var captionPill: some View {
+        HStack(spacing: 2) {
+            Image("ic_add_media")
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 12, height: 12)
+                .foregroundStyle(.white)
+                .frame(width: 24, height: Geo.pill.height)
+            Text("Add a caption…")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.white.opacity(0.6))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 4)
+        .frame(width: Geo.pill.width, height: Geo.pill.height)
+        .liquidGlass(Capsule(), tint: Color.black.opacity(0.35))
+    }
+
+    /// The dashed ring with the hours inside (`storyLifetimeMenu`'s label, small).
+    private func ring(hours: Int, pop: Double) -> some View {
+        ZStack {
+            Circle()
+                .strokeBorder(style: StrokeStyle(lineWidth: 1.1, dash: [1.7, 1.4]))
+            Text("\(hours)")
+                .font(.system(size: 7.5, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .contentTransition(.numericText(value: Double(hours)))
+                .animation(PlusMotion.pop, value: hours)
+        }
+        .foregroundStyle(.white)
+        .frame(width: 17, height: 17)
+        .shadow(color: .black.opacity(0.35), radius: 1.5)
+        .scaleEffect(1 + 0.3 * CGFloat(pop))
+    }
+
+    /// Aa, stickers and the pen in their glass capsule, and the white NEXT pill.
+    private var toolRow: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "textformat")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 20, height: 20)
+                Image("ic_sticker")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 13, height: 13)
+                    .frame(width: 20, height: 20)
+                Image(systemName: "pencil.tip.crop.circle")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 20, height: 20)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .liquidGlass(Capsule())
+            Spacer(minLength: 8)
+            HStack(spacing: 3) {
+                Text("NEXT")
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .bold))
+            }
+            .foregroundStyle(.black)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .liquidGlass(Capsule(), tint: .white)
+        }
+        .padding(.horizontal, 10)
+        .frame(width: Geo.screen.width)
+    }
+
+    /// The ring's menu as it opens on the phone: dark glass, the heading, the four lengths, the tick.
+    private func menu(ticked: Int, lit: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return VStack(spacing: 0) {
+            Text("Choose how long the story will be visible.")
+                .font(.system(size: 9.5))
+                .foregroundStyle(Color.white.opacity(0.55))
+                .multilineTextAlignment(.leading)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .frame(height: Geo.headerHeight)
+                .overlay(alignment: .bottom) { hairline }
+            ForEach(Self.hours.indices, id: \.self) { i in
+                let h = Self.hours[i]
+                HStack(spacing: 6) {
+                    Text("\(h) Hours")
+                        .font(.system(size: 11.5))
+                    Spacer(minLength: 6)
+                    if h == ticked {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(height: Geo.rowHeight)
+                .background(lit && h == 48 ? Color.white.opacity(0.14) : Color.clear)
+                .overlay(alignment: .top) {
+                    if i > 0 { hairline }
+                }
+            }
+        }
+        .frame(width: Geo.menuWidth, height: Geo.menuHeight, alignment: .top)
+        .background {
+            ZStack {
+                shape.fill(.ultraThinMaterial)
+                shape.fill(Color(white: 0.11).opacity(0.72))
+            }
+        }
+        .clipShape(shape)
+        .overlay(shape.stroke(Color.white.opacity(0.10), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.35), radius: 16, x: 0, y: 6)
+    }
+
+    private var hairline: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.10))
+            .frame(height: 0.5)
+    }
+
+    /// The finger: a soft white circle that shrinks a little and brightens while it presses.
+    private func tapMark(pressed: Double) -> some View {
+        Circle()
+            .fill(Color.white.opacity(0.42 + 0.2 * pressed))
+            .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 1.5))
+            .frame(width: 28, height: 28)
+            .scaleEffect(1 - 0.18 * CGFloat(pressed))
+            .shadow(color: .black.opacity(0.25), radius: 4, x: 0, y: 2)
     }
 }
 
