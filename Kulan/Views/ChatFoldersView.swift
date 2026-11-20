@@ -146,6 +146,8 @@ struct ChatFoldersPage: View {
                                 Button(role: .destructive) { pendingDelete = f } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
+                                // Red (owner 2026-11-20): the app's tint made it white with an invisible icon.
+                                .tint(.red)
                                 if f.kind == .custom {
                                     Button { editing = f } label: { Label("Edit", systemImage: "pencil") }
                                         .tint(.gray)
@@ -410,6 +412,7 @@ struct ChatFolderEditor: View {
 
     private func removeButton(_ action: @escaping () -> Void) -> some View {
         Button(role: .destructive, action: action) { Label("Remove", systemImage: "minus.circle") }
+            .tint(.red)
     }
 
     @ViewBuilder private func chatRow(_ cid: String) -> some View {
