@@ -191,17 +191,49 @@ final class AvatarVideoPlayerView: UIView {
     private var loadedKey: String?
     private var observers: [NSObjectProtocol] = []
 
-    /// Fraction of the height where the clip starts to give way to what is under it (the poster's
-    /// blurred bottom); nil = shown whole. A Core Animation mask, because the poster's blur is a
-    /// Metal shader and a UIKit view cannot be drawn through one (SwiftUI paints its yellow
-    /// "cannot render" box with the red no-entry sign there instead).
-    var fadeStart: CGFloat? {
+    /// POSTER MODE: fraction of the height where the clip starts to blur; nil = shown whole and sharp.
+    ///
+    /// The poster's photo blur is a Metal shader, and a UIKit view cannot be drawn through one
+    /// (SwiftUI paints its yellow "cannot render" box with the red no-entry sign there instead). So the
+    /// clip blurs ITSELF here, with a UIKit blur on top of the player layer, which does work over
+    /// video. The clip then covers the whole poster, sharp above this point and blurred below it: the
+    /// same moving picture all the way down. It used to fade out onto the blurred still instead, and
+    /// the still is a different moment of the clip, so its shapes showed under the name (owner
+    /// 2026-11-20).
+    ///
+    /// The blur's strength ramps in through a gradient mask, from nothing here to full half way to
+    /// the bottom: a cross-fade between the sharp and the blurred clip, which reads as a blur that
+    /// grows.
+    var blurStart: CGFloat? {
         didSet {
-            guard fadeStart != oldValue else { return }
+            guard blurStart != oldValue else { return }
             setNeedsLayout()
         }
     }
-    private var fadeMask: CAGradientLayer?
+    private var blurView: UIVisualEffectView?
+    private var blurMaskView: GradientMaskView?
+
+    /// Play nothing (the still stays) under Reduce Motion or Low Power Mode, and follow either switch
+    /// while on screen. The poster sets it; the small circles keep their old behaviour.
+    var stillWhenReducedMotion = false {
+        didSet {
+            guard stillWhenReducedMotion != oldValue else { return }
+            applyMotionSettings()
+        }
+    }
+
+    /// Told `true` once a frame of the clip covers the view and `false` once it no longer does, so
+    /// the owner can hide the still under it (it must never show through). Always called on a later
+    /// main-queue turn, never inside a SwiftUI update.
+    var onShowingChange: ((Bool) -> Void)?
+    private var showingFrame = false
+
+    /// What was last asked for, so a clip held back for Reduce Motion can start once it is off.
+    private enum Request {
+        case remote(uid: String?, video: AvatarVideo?)
+        case local(URL?)
+    }
+    private var lastRequest: Request?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -220,6 +252,15 @@ final class AvatarVideoPlayerView: UIView {
             guard let self, self.window != nil else { return }
             self.player?.play()
         })
+        // Posted on any thread; `.main` brings it here.
+        observers.append(center.addObserver(forName: .NSProcessInfoPowerStateDidChange,
+                                            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyMotionSettings() }
+        })
+        observers.append(center.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyMotionSettings() }
+        })
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -228,35 +269,71 @@ final class AvatarVideoPlayerView: UIView {
         for o in observers { NotificationCenter.default.removeObserver(o) }
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard let start = fadeStart else {
-            if fadeMask != nil { layer.mask = nil; fadeMask = nil }
+    private var motionHeldBack: Bool {
+        stillWhenReducedMotion
+            && (ProcessInfo.processInfo.isLowPowerModeEnabled || UIAccessibility.isReduceMotionEnabled)
+    }
+
+    /// Stop for Reduce Motion / Low Power, or start again what was asked for once both are off.
+    private func applyMotionSettings() {
+        if motionHeldBack {
+            stop(keepRequest: true)
             return
         }
-        let m = fadeMask ?? CAGradientLayer()
-        if fadeMask == nil {
-            m.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-            m.startPoint = CGPoint(x: 0.5, y: 0)
-            m.endPoint = CGPoint(x: 0.5, y: 1)
-            fadeMask = m
-            layer.mask = m
+        switch lastRequest {
+        case .remote(let uid, let video)?: show(uid: uid, video: video)
+        case .local(let file)?: show(file: file)
+        case nil: break
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let start = blurStart else {
+            if let b = blurView {
+                b.removeFromSuperview()
+                blurView = nil
+                blurMaskView = nil
+            }
+            return
+        }
+        let blur: UIVisualEffectView
+        let mask: GradientMaskView
+        if let b = blurView, let m = blurMaskView {
+            blur = b
+            mask = m
+        } else {
+            // A system material, not a bare radius: it follows light and dark, and the page-colour
+            // veil the poster lays over the bottom takes it the rest of the way to the page.
+            blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+            blur.isUserInteractionEnabled = false
+            mask = GradientMaskView(frame: .zero)
+            // The view `mask`, never `layer.mask`: a layer mask on an effect view breaks its blur.
+            blur.mask = mask
+            addSubview(blur)
+            blurView = blur
+            blurMaskView = mask
         }
         let s = max(0, min(1, start))
-        let end = min(1, s + max(0.05, (1 - s) * 0.35))
+        let full = min(1, s + max(0.05, (1 - s) * 0.5))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        m.frame = bounds
-        m.locations = [0, NSNumber(value: Double(s)), NSNumber(value: Double(end))]
+        blur.frame = bounds
+        mask.frame = blur.bounds
+        mask.gradient.colors = [UIColor.clear.cgColor, UIColor.clear.cgColor,
+                                UIColor.black.cgColor, UIColor.black.cgColor]
+        mask.gradient.locations = [0, NSNumber(value: Double(s)), NSNumber(value: Double(full)), 1]
         CATransaction.commit()
     }
 
     /// Someone's video, fetched when needed. nil (or `on == false`) shows nothing, so the still stays.
     func show(uid: String?, video: AvatarVideo?) {
+        lastRequest = .remote(uid: uid, video: video)
         guard let uid, !uid.isEmpty, let video, video.on else { stop(); return }
+        guard !motionHeldBack else { stop(keepRequest: true); return }
         let key = "\(uid)-\(video.v)"
         guard key != loadedKey else { return }
-        stop()
+        stop(keepRequest: true)
         loadedKey = key
         loadTask = Task { @MainActor [weak self] in
             let url = await AvatarVideoCache.shared.file(uid: uid, v: video.v)
@@ -268,10 +345,12 @@ final class AvatarVideoPlayerView: UIView {
 
     /// A clip already on this phone (Edit Profile, before Save).
     func show(file: URL?) {
+        lastRequest = .local(file)
         guard let file else { stop(); return }
+        guard !motionHeldBack else { stop(keepRequest: true); return }
         let key = "file:" + file.path
         guard key != loadedKey else { return }
-        stop()
+        stop(keepRequest: true)
         loadedKey = key
         start(file)
     }
@@ -289,13 +368,26 @@ final class AvatarVideoPlayerView: UIView {
             guard layer.isReadyForDisplay else { return }
             DispatchQueue.main.async {
                 guard let self, self.player === p else { return }
-                UIView.animate(withDuration: 0.25) { self.alpha = 1 }
+                if self.blurStart != nil {
+                    // Poster: at once, no fade. Fading a parent of a UIKit blur draws the blur wrong
+                    // while it fades, and the still under it is this clip's first frame anyway.
+                    self.alpha = 1
+                    self.setShowing(true)
+                } else {
+                    UIView.animate(withDuration: 0.25, animations: { self.alpha = 1 }, completion: { _ in
+                        guard self.player === p else { return }
+                        self.setShowing(true)
+                    })
+                }
             }
         }
         if window != nil { p.play() }
     }
 
-    func stop() {
+    func stop() { stop(keepRequest: false) }
+
+    private func stop(keepRequest: Bool) {
+        if !keepRequest { lastRequest = nil }
         loadTask?.cancel()
         loadTask = nil
         loadedKey = nil
@@ -306,6 +398,14 @@ final class AvatarVideoPlayerView: UIView {
         player = nil
         playerLayer.player = nil
         alpha = 0
+        setShowing(false)
+    }
+
+    private func setShowing(_ on: Bool) {
+        guard on != showingFrame else { return }
+        showingFrame = on
+        guard let report = onShowingChange else { return }
+        DispatchQueue.main.async { report(on) }
     }
 
     override func didMoveToWindow() {
@@ -314,19 +414,41 @@ final class AvatarVideoPlayerView: UIView {
     }
 }
 
+/// A plain view whose layer is a gradient, used as an effect view's `mask`.
+final class GradientMaskView: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+    var gradient: CAGradientLayer { layer as! CAGradientLayer }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        gradient.startPoint = CGPoint(x: 0.5, y: 0)
+        gradient.endPoint = CGPoint(x: 0.5, y: 1)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
 /// SwiftUI: the clip over a still, clipped by whoever places it. Draws nothing until it has a frame.
 struct AvatarVideoLayer: UIViewRepresentable {
     var uid: String? = nil
     var video: AvatarVideo? = nil
     /// A local clip instead (Edit Profile preview). Wins over `uid`/`video`.
     var file: URL? = nil
-    /// See `AvatarVideoPlayerView.fadeStart`.
-    var fadeStart: CGFloat? = nil
+    /// See `AvatarVideoPlayerView.blurStart`.
+    var blurStart: CGFloat? = nil
+    /// See `AvatarVideoPlayerView.stillWhenReducedMotion`.
+    var stillWhenReducedMotion = false
+    /// See `AvatarVideoPlayerView.onShowingChange`.
+    var onShowingChange: ((Bool) -> Void)? = nil
 
     func makeUIView(context: Context) -> AvatarVideoPlayerView { AvatarVideoPlayerView(frame: .zero) }
 
     func updateUIView(_ view: AvatarVideoPlayerView, context: Context) {
-        view.fadeStart = fadeStart
+        view.onShowingChange = onShowingChange
+        view.blurStart = blurStart
+        view.stillWhenReducedMotion = stillWhenReducedMotion
         if let file { view.show(file: file) } else { view.show(uid: uid, video: video) }
     }
 

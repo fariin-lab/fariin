@@ -274,6 +274,8 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
     @State private var contentTop: CGFloat
     @State private var topLocked = false
     @State private var stretch: CGFloat = 0
+    /// A frame of the video covers the poster, so the still under it is hidden (see `photoLayer`).
+    @State private var videoShowing = false
     @Environment(\.colorScheme) private var scheme
 
     init(name: String, photoUrl: String?, scrollSpace: String,
@@ -498,6 +500,10 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
         }
         .frame(width: photoSide, height: photoHeight)
         .clipped()
+        // A playing video covers the whole poster and blurs its own bottom, so the still is only its
+        // placeholder until the first frame: gone once the clip shows, so it can never show through
+        // (owner 2026-11-20: the still's shapes under the name, a different moment of the clip).
+        .opacity(video != nil && videoShowing ? 0 : 1)
         // THE PHOTO NEVER STOPS, IT ONLY LOSES ITS DETAIL. Fading a picture to a colour still ends
         // in a colour and the eye finds the line where it quit — reported twice. Blurring means the
         // bottom of the photo IS the background: same colours, same place, without the detail. It
@@ -506,13 +512,19 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
         // Fariin Plus animatedAvatar: the clip over the photo, AFTER the blur, never inside it.
         // ⛔ The blur is a Metal `layerEffect`, and SwiftUI cannot draw a UIKit view through one: it
         // paints its yellow box with a red no-entry sign instead, full size (owner 2026-11-20, @v's
-        // profile). So the clip sits on top, sharp down to where the blur begins and fading out
-        // below it onto the blurred still (its own first frame), and the page-colour veil below
-        // still covers both. The palette comes from that still (`noteAdaptive`), never from the clip.
+        // profile). So the clip sits on top and covers the WHOLE poster, sharp down to where the
+        // blur begins and blurred below it by a UIKit blur inside the player view (which does work
+        // over video), so the bottom behind the name is the same moving picture. It no longer fades
+        // out onto the blurred still: the still is a different moment of the clip and its shapes
+        // showed under the name (owner 2026-11-20). The page-colour veil below covers the clip as it
+        // covered the photo. The palette still comes from the still (`noteAdaptive`), never the clip.
+        // Reduce Motion / Low Power: no clip, the still stays as before.
         .overlay {
             if video != nil {
                 AvatarVideoLayer(uid: videoUid, video: video,
-                                 fadeStart: PosterGeometry.blurStart(width: heroSide))
+                                 blurStart: PosterGeometry.blurStart(width: heroSide),
+                                 stillWhenReducedMotion: true,
+                                 onShowingChange: { videoShowing = $0 })
                     .frame(width: photoSide, height: photoHeight)
                     .allowsHitTesting(false)
             }
