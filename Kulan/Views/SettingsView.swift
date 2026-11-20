@@ -51,6 +51,10 @@ struct SettingsPlusRowLabel: View {
         HStack(spacing: 16) {
             Image("ic_plus_badge").renderingMode(.template).resizable().scaledToFit()
                 .frame(width: 24, height: 24)
+                // The star's art is wide and short, so at 24pt it read smaller than the other row
+                // icons (owner 2026-11-20 "looks small"). Drawn larger in the same 24pt slot, so
+                // the title and separator stay where every other row has them.
+                .scaleEffect(1.35)
                 .foregroundStyle(.primary)
             Text("Subscription").font(.body)
                 .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
