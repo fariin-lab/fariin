@@ -52,7 +52,9 @@ enum TagPosts {
     }
 
     /// Does a tap on a tag do anything? Off = no, as before tags were tappable.
-    @MainActor static var tapsOpen: Bool { PlusStore.shared.state(feature) != .off }
+    // Tag search is free for everyone (owner 2026-11-20), so a tag always opens the sheet; the server's
+    // answer still decides (locked → the locked look, off → the sheet closes) if the panel changes it.
+    @MainActor static var tapsOpen: Bool { true }
 
     // MARK: Presenting
 
