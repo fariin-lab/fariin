@@ -324,6 +324,18 @@ final class ChatComposerView: UIView {
         let box = pill.convert(pill.bounds, to: nil)
         lastTextSend = (TextSendSource(pill: box, textX: box.minX + BubbleMetrics.hPad), CACurrentMediaTime() + 1)
     }
+    /// Where the text left from, for the list's send transition — measured before the send clears
+    /// the field and shrinks the pill. Not for an edit, which moves no bubble. Taken by a tap on Send
+    /// and by Send with Effect alike (owner 2026-11-20, build 1236: the effect send skipped this,
+    /// so its bubble did not fly out of the field like every other send).
+    private func noteTextSend() {
+        guard !shown.editing, !textView.text.isEmpty else { return }
+        let tv = textView
+        let lead = tv.textContainerInset.left + tv.textContainer.lineFragmentPadding
+        let source = TextSendSource(pill: pill.convert(pill.bounds, to: nil),
+                                    textX: tv.convert(CGPoint(x: lead, y: 0), to: nil).x)
+        lastTextSend = (source, CACurrentMediaTime())
+    }
     private var displayLink: CADisplayLink?
 
     // MARK: - Init
@@ -459,15 +471,7 @@ final class ChatComposerView: UIView {
         sendButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             if self.shown.recordLocked { self.noteVoiceSend(); self.actions.sendRecording() } else {
-                // Where the text left from, for the list's send transition — measured before the
-                // send clears the field and shrinks the pill. Not for an edit, which moves no bubble.
-                if !self.shown.editing, !self.textView.text.isEmpty {
-                    let tv = self.textView
-                    let lead = tv.textContainerInset.left + tv.textContainer.lineFragmentPadding
-                    let source = TextSendSource(pill: self.pill.convert(self.pill.bounds, to: nil),
-                                                textX: tv.convert(CGPoint(x: lead, y: 0), to: nil).x)
-                    self.lastTextSend = (source, CACurrentMediaTime())
-                }
+                self.noteTextSend()
                 self.actions.send()
             }
         }, for: .touchUpInside)
@@ -1145,6 +1149,9 @@ final class ChatComposerView: UIView {
             case .effects:
                 sendButton.menu = UIMenu(title: "Send with Effect", children: SendEffect.allCases.map { effect in
                     UIAction(title: effect.title, image: UIImage(systemName: effect.symbol)) { [weak self] _ in
+                        // The same fly-out as a tap; the effect id rides this one call, nothing is
+                        // stored first, so no timing between the menu closing and the send matters.
+                        self?.noteTextSend()
                         self?.actions.sendWithEffect(effect)
                     }
                 })

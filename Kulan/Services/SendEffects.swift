@@ -110,150 +110,469 @@ enum SendEffects {
 
     // MARK: - Drawing
 
-    /// Plays `effect` over the whole window for about two seconds. Touches pass through. With
+    /// Plays `effect` over the whole screen for about two seconds. Touches pass through. With
     /// Reduce Motion on nothing moves: nothing is shown.
+    ///
+    /// ⛔ ITS OWN WINDOW, ABOVE EVERYTHING (owner 2026-11-20, build 1236: "completely not working").
+    /// It used to be a view added to whatever window answered `isKeyWindow` at the moment the Send
+    /// menu's row was picked. That is the moment the system menu is still on screen, and the keyboard
+    /// windows sit above the app's window, so the effect could land in the wrong window or under the
+    /// keys and menu. Now it gets a window of its own one level above the highest window on screen,
+    /// never key (the field keeps its keyboard), that refuses every touch (the chat stays usable).
     static func play(_ effect: SendEffect) {
-        guard !UIAccessibility.isReduceMotionEnabled, let window = keyWindow() else { return }
-        let host = UIView(frame: window.bounds)
-        host.isUserInteractionEnabled = false
-        host.backgroundColor = .clear
-        host.accessibilityElementsHidden = true
-        window.addSubview(host)
-        let layer = emitter(effect, in: host.bounds.size, scale: max(window.traitCollection.displayScale, 1))
-        host.layer.addSublayer(layer)
-        // Particles are born for a moment only; the last ones are gone by about 2.3 s.
-        DispatchQueue.main.asyncAfter(deadline: .now() + emitFor(effect)) { layer.birthRate = 0 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
-            UIView.animate(withDuration: 0.15, animations: { host.alpha = 0 }) { _ in host.removeFromSuperview() }
-        }
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        EffectPlayer.start(effect)
     }
+}
 
-    private static func keyWindow() -> UIWindow? {
+// MARK: - The effect's window
+
+/// A window that only draws: never key, and every touch falls through to the windows below.
+private final class EffectWindow: UIWindow {
+    override var canBecomeKey: Bool { false }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
+
+    static func make() -> EffectWindow? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
-        return active?.windows.first { $0.isKeyWindow } ?? active?.windows.first
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return nil }
+        let w = EffectWindow(windowScene: scene)
+        // One above the highest window showing (the keyboard's, a menu's), never below the alert level.
+        var top = UIWindow.Level.alert.rawValue
+        for other in scene.windows where other !== w && !other.isHidden { top = max(top, other.windowLevel.rawValue) }
+        w.windowLevel = UIWindow.Level(rawValue: top + 1)
+        w.frame = scene.coordinateSpace.bounds
+        w.backgroundColor = .clear
+        w.isOpaque = false
+        w.isUserInteractionEnabled = false
+        w.accessibilityElementsHidden = true
+        w.rootViewController = EffectRoot()
+        w.isHidden = false   // ⛔ NOT makeKeyAndVisible: the field must keep its keyboard
+        return w
+    }
+}
+
+/// Root of the effect's window. Draws nothing and answers nothing about the status bar (UIKit takes
+/// that from the key window, which this never is).
+private final class EffectRoot: UIViewController {
+    override func loadView() {
+        let v = UIView()
+        v.backgroundColor = .clear
+        v.isUserInteractionEnabled = false
+        view = v
+    }
+}
+
+// MARK: - Particles
+
+/// One piece of an effect: a layer moved by hand every frame with simple physics (gravity or lift,
+/// air drag, a side-to-side sway), so the motion has weight instead of a straight line.
+private struct Particle {
+    let layer: CALayer
+    var x: CGFloat
+    var y: CGFloat
+    var vx: CGFloat
+    var vy: CGFloat
+    /// Seconds after the start before it shows.
+    let delay: CFTimeInterval
+    /// Seconds it lives once shown.
+    let life: CFTimeInterval
+    /// Final size (1 = the picture's own size).
+    let size: CGFloat
+    var angle: CGFloat = 0
+    var spin: CGFloat = 0
+    var sway: CGFloat = 0
+    var swayFreq: CGFloat = 0
+    var swayPhase: CGFloat = 0
+    var flipSpeed: CGFloat = 0
+    var flipPhase: CGFloat = 0
+
+    mutating func advance(dt: CGFloat, gravity: CGFloat, drag: CGFloat) {
+        let k = CGFloat(exp(Double(-drag * dt)))
+        vx *= k
+        vy = vy * k + gravity * dt
+        x += vx * dt
+        y += vy * dt
     }
 
-    private static func emitFor(_ effect: SendEffect) -> TimeInterval {
-        switch effect {
-        case .hearts: return 0.6
-        case .confetti: return 0.35
-        case .balloons: return 0.5
-        case .sparkles: return 0.6
-        }
-    }
-
-    private static func emitter(_ effect: SendEffect, in size: CGSize, scale: CGFloat) -> CAEmitterLayer {
-        let e = CAEmitterLayer()
-        e.frame = CGRect(origin: .zero, size: size)
-        e.beginTime = CACurrentMediaTime()
-        e.renderMode = .unordered
+    func draw(age: CFTimeInterval, effect: SendEffect) {
+        let a = CGFloat(age), life = CGFloat(self.life)
+        let u = min(max(a / max(life, 0.001), 0), 1)
+        let swing = sin(swayFreq * a + swayPhase)
+        var scale = size
+        var alpha: CGFloat = 1
+        var rotation = angle + spin * a
+        var flipY: CGFloat = 1
         switch effect {
         case .hearts:
-            // Rise from the bottom edge and fade on the way up.
-            e.emitterShape = .line
-            e.emitterPosition = CGPoint(x: size.width / 2, y: size.height + 20)
-            e.emitterSize = CGSize(width: size.width * 0.8, height: 1)
-            e.emitterCells = [UIColor.systemPink, .systemRed].map { color in
-                let c = cell(symbol("heart.fill", color: color, point: 30, scale: scale), scale: scale)
-                c.birthRate = 9
-                c.lifetime = 2.0; c.lifetimeRange = 0.3
-                c.velocity = 420; c.velocityRange = 120
-                c.emissionLongitude = -.pi / 2; c.emissionRange = .pi / 8
-                c.yAcceleration = 60
-                c.scale = 0.9; c.scaleRange = 0.35
-                c.spinRange = 0.8
-                c.alphaSpeed = -0.45
-                return c
-            }
+            // Pops in with a little overshoot, beats softly, leans with its sway.
+            scale *= Particle.backOut(min(a / 0.3, 1)) * (1 + 0.07 * sin(a * 11))
+            rotation += 0.22 * swing
+            alpha = Particle.fade(a, life, inTime: 0.05, outPart: 0.35)
         case .confetti:
-            // A burst from above the top edge that tumbles down.
-            e.emitterShape = .line
-            e.emitterPosition = CGPoint(x: size.width / 2, y: -10)
-            e.emitterSize = CGSize(width: size.width, height: 1)
-            let colors: [UIColor] = [.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .systemPurple, .systemPink]
-            e.emitterCells = colors.map { color in
-                let c = cell(piece(color, scale: scale), scale: scale)
-                c.birthRate = 22
-                c.lifetime = 2.2; c.lifetimeRange = 0.2
-                c.velocity = 240; c.velocityRange = 120
-                c.emissionLongitude = .pi / 2; c.emissionRange = .pi / 5
-                c.yAcceleration = 260
-                c.spin = 3; c.spinRange = 6
-                c.scale = 1; c.scaleRange = 0.4
-                return c
-            }
+            // Turns over about its long side as it flutters down.
+            flipY = cos(flipPhase + flipSpeed * a)
+            if abs(flipY) < 0.12 { flipY = flipY < 0 ? -0.12 : 0.12 }
+            alpha = Particle.fade(a, life, inTime: 0.02, outPart: 0.2)
         case .balloons:
-            // A few balloons float up, swaying a little.
-            e.emitterShape = .line
-            e.emitterPosition = CGPoint(x: size.width / 2, y: size.height + 50)
-            e.emitterSize = CGSize(width: size.width * 0.9, height: 1)
-            let colors: [UIColor] = [.systemRed, .systemBlue, .systemYellow, .systemGreen, .systemPurple]
-            e.emitterCells = colors.map { color in
-                let c = cell(symbol("balloon.fill", color: color, point: 54, scale: scale), scale: scale)
-                c.birthRate = 2.4
-                c.lifetime = 2.3
-                c.velocity = 560; c.velocityRange = 110
-                c.emissionLongitude = -.pi / 2; c.emissionRange = .pi / 14
-                c.xAcceleration = 0
-                c.scale = 1; c.scaleRange = 0.25
-                c.spinRange = 0.3
-                return c
-            }
+            // Leans the way it is swinging, like a balloon on a string.
+            rotation += -0.16 * cos(swayFreq * a + swayPhase)
+            alpha = Particle.fade(a, life, inTime: 0.1, outPart: 0.12)
         case .sparkles:
-            // Twinkles across the middle of the screen that grow and fade where they are.
-            e.emitterShape = .rectangle
-            e.emitterPosition = CGPoint(x: size.width / 2, y: size.height / 2)
-            e.emitterSize = CGSize(width: size.width * 0.9, height: size.height * 0.7)
-            e.emitterCells = [UIColor.systemYellow, .white, UIColor(red: 1, green: 0.85, blue: 0.4, alpha: 1)].map { color in
-                let c = cell(symbol("sparkle", color: color, point: 26, scale: scale), scale: scale)
-                c.birthRate = 14
-                c.lifetime = 1.4; c.lifetimeRange = 0.4
-                c.velocity = 18; c.velocityRange = 18
-                c.emissionRange = .pi * 2
-                c.scale = 0.3; c.scaleSpeed = 0.5; c.scaleRange = 0.2
-                c.alphaSpeed = -0.7
-                c.spinRange = 1.2
-                return c
-            }
+            // Grows, twinkles and shrinks away where it is.
+            let bell = max(sin(.pi * u), 0)
+            scale *= max(bell, 0.001)
+            alpha = CGFloat(pow(Double(bell), 0.6))
         }
-        return e
+        layer.position = CGPoint(x: x + sway * swing, y: y)
+        var t = CATransform3DMakeRotation(rotation, 0, 0, 1)
+        t = CATransform3DScale(t, scale, scale * flipY, 1)
+        layer.transform = t
+        layer.opacity = Float(alpha)
     }
 
-    private static func cell(_ image: UIImage?, scale: CGFloat) -> CAEmitterCell {
-        let c = CAEmitterCell()
-        c.contents = image?.cgImage
-        c.contentsScale = scale
-        return c
+    static func fade(_ a: CGFloat, _ life: CGFloat, inTime: CGFloat, outPart: CGFloat) -> CGFloat {
+        let fadeIn = inTime > 0 ? min(a / inTime, 1) : 1
+        let outStart = life * (1 - outPart)
+        let fadeOut = a > outStart ? max(0, 1 - (a - outStart) / max(life - outStart, 0.001)) : 1
+        return max(0, min(1, fadeIn * fadeOut))
     }
 
-    /// A filled SF Symbol drawn in one colour into a plain bitmap (an emitter needs a CGImage).
-    private static func symbol(_ name: String, color: UIColor, point: CGFloat, scale: CGFloat) -> UIImage? {
+    /// Ease-out with a small overshoot: 0 → 1.1 → 1.
+    static func backOut(_ x: CGFloat) -> CGFloat {
+        let c1: CGFloat = 1.70158
+        let c3 = c1 + 1
+        let p = x - 1
+        return 1 + c3 * p * p * p + c1 * p * p
+    }
+}
+
+/// Runs one effect: builds its pieces, steps them on the display's clock, then takes the window down.
+@MainActor
+private final class EffectPlayer: NSObject {
+    private static var running: [EffectPlayer] = []
+
+    static func start(_ effect: SendEffect) {
+        // Two at once at most (two effects arriving together); the older one makes room.
+        if running.count >= 2, let oldest = running.first { oldest.finish() }
+        guard let window = EffectWindow.make(), let root = window.rootViewController?.view else { return }
+        let p = EffectPlayer(effect: effect, window: window, root: root)
+        running.append(p)
+        p.begin()
+    }
+
+    private let effect: SendEffect
+    private let window: UIWindow
+    private let root: UIView
+    private var parts: [Particle] = []
+    private var link: CADisplayLink?
+    private var startTime: CFTimeInterval = 0
+    private var lastTime: CFTimeInterval = 0
+    private var total: CFTimeInterval = 2.5
+    private var gravity: CGFloat = 0
+    private var drag: CGFloat = 0
+    private var resignObserver: NSObjectProtocol?
+
+    private init(effect: SendEffect, window: UIWindow, root: UIView) {
+        self.effect = effect
+        self.window = window
+        self.root = root
+        super.init()
+    }
+
+    private func begin() {
+        let size = window.bounds.size
+        let scale = max(window.traitCollection.displayScale, 1)
+        switch effect {
+        case .hearts: makeHearts(size, scale)
+        case .confetti: makeConfetti(size, scale)
+        case .balloons: makeBalloons(size, scale)
+        case .sparkles: makeSparkles(size, scale)
+        }
+        total = (parts.map { $0.delay + $0.life }.max() ?? 0) + 0.05
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for p in parts {
+            p.layer.opacity = 0
+            p.layer.position = CGPoint(x: p.x, y: p.y)
+            root.layer.addSublayer(p.layer)
+        }
+        CATransaction.commit()
+        // Leaving the app ends it at once: it never sits over the app switcher's picture.
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.finish() }
+        }
+        startTime = CACurrentMediaTime()
+        lastTime = startTime
+        let l = CADisplayLink(target: self, selector: #selector(step(_:)))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    @objc private func step(_ l: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        let dt = CGFloat(min(max(now - lastTime, 0), 1.0 / 30))
+        lastTime = now
+        let t = now - startTime
+        guard t < total else { finish(); return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for i in parts.indices {
+            let age = t - parts[i].delay
+            if age < 0 { continue }
+            if age > parts[i].life {
+                if parts[i].layer.opacity != 0 { parts[i].layer.opacity = 0 }
+                continue
+            }
+            parts[i].advance(dt: dt, gravity: gravity, drag: drag)
+            parts[i].draw(age: age, effect: effect)
+        }
+        CATransaction.commit()
+    }
+
+    private func finish() {
+        link?.invalidate()
+        link = nil
+        if let o = resignObserver { NotificationCenter.default.removeObserver(o) }
+        resignObserver = nil
+        for p in parts { p.layer.removeFromSuperlayer() }
+        parts = []
+        window.isHidden = true
+        window.rootViewController = nil
+        Self.running.removeAll { $0 === self }
+    }
+
+    private func layer(_ image: UIImage, anchor: CGPoint = CGPoint(x: 0.5, y: 0.5)) -> CALayer {
+        let l = CALayer()
+        l.contents = image.cgImage
+        l.contentsScale = image.scale
+        l.bounds = CGRect(origin: .zero, size: image.size)
+        l.anchorPoint = anchor
+        return l
+    }
+
+    private static func r(_ lo: CGFloat, _ hi: CGFloat) -> CGFloat { CGFloat.random(in: lo...hi) }
+    private static func rt(_ lo: Double, _ hi: Double) -> CFTimeInterval { Double.random(in: lo...hi) }
+
+    // MARK: Hearts: a burst from where the message goes, floating up on a light lift.
+
+    private func makeHearts(_ s: CGSize, _ scale: CGFloat) {
+        gravity = -60
+        drag = 1.6
+        let colors = [UIColor(red: 1, green: 0.18, blue: 0.38, alpha: 1),
+                      UIColor(red: 1, green: 0.36, blue: 0.55, alpha: 1),
+                      UIColor(red: 0.93, green: 0.1, blue: 0.24, alpha: 1),
+                      UIColor(red: 1, green: 0.55, blue: 0.7, alpha: 1)]
+        let images = colors.map { Art.symbol("heart.fill", color: $0, point: 34, scale: scale) }
+        for _ in 0..<26 {
+            guard let img = images.randomElement() ?? nil else { continue }
+            var p = Particle(layer: layer(img),
+                             x: s.width * Self.r(0.3, 0.85), y: s.height * Self.r(0.74, 0.86),
+                             vx: Self.r(-170, 170), vy: -Self.r(650, 1050),
+                             delay: Self.rt(0, 0.3), life: Self.rt(1.4, 1.8), size: Self.r(0.55, 1.25))
+            p.sway = Self.r(8, 24)
+            p.swayFreq = Self.r(3, 5.5)
+            p.swayPhase = Self.r(0, .pi * 2)
+            p.angle = Self.r(-0.2, 0.2)
+            parts.append(p)
+        }
+    }
+
+    // MARK: Confetti: two cannons at the bottom corners; gravity and air bring it fluttering down.
+
+    private func makeConfetti(_ s: CGSize, _ scale: CGFloat) {
+        gravity = 1500
+        drag = 2.2
+        let colors = [UIColor(red: 1, green: 0.27, blue: 0.33, alpha: 1), UIColor(red: 1, green: 0.62, blue: 0.1, alpha: 1),
+                      UIColor(red: 1, green: 0.85, blue: 0.2, alpha: 1), UIColor(red: 0.3, green: 0.85, blue: 0.4, alpha: 1),
+                      UIColor(red: 0.2, green: 0.6, blue: 1, alpha: 1), UIColor(red: 0.62, green: 0.4, blue: 1, alpha: 1),
+                      UIColor(red: 1, green: 0.4, blue: 0.75, alpha: 1), UIColor(red: 0.2, green: 0.85, blue: 0.85, alpha: 1)]
+        var images: [UIImage] = []
+        for c in colors {
+            images.append(Art.piece(c, CGSize(width: 7, height: 12), round: false, scale: scale))
+            images.append(Art.piece(c, CGSize(width: 5, height: 15), round: false, scale: scale))
+            images.append(Art.piece(c, CGSize(width: 8, height: 8), round: true, scale: scale))
+        }
+        for i in 0..<150 {
+            guard let img = images.randomElement() else { continue }
+            let fromLeft = i % 2 == 0
+            let tilt = Self.r(0.18, 0.62)   // from straight up, toward the middle
+            let speed = Self.r(1700, 2700)
+            var p = Particle(layer: layer(img),
+                             x: fromLeft ? -6 : s.width + 6, y: s.height * Self.r(0.8, 0.9),
+                             vx: (fromLeft ? 1 : -1) * sin(tilt) * speed, vy: -cos(tilt) * speed,
+                             delay: Self.rt(0, 0.12), life: Self.rt(1.9, 2.3), size: Self.r(0.8, 1.2))
+            p.angle = Self.r(0, .pi * 2)
+            p.spin = Self.r(-7, 7)
+            p.flipSpeed = Self.r(6, 14)
+            p.flipPhase = Self.r(0, .pi * 2)
+            p.sway = Self.r(4, 16)
+            p.swayFreq = Self.r(4, 8)
+            p.swayPhase = Self.r(0, .pi * 2)
+            parts.append(p)
+        }
+    }
+
+    // MARK: Balloons: a bunch rising from below, swaying on their strings.
+
+    private func makeBalloons(_ s: CGSize, _ scale: CGFloat) {
+        gravity = -320   // lift
+        drag = 0.15
+        let colors = [UIColor(red: 0.96, green: 0.22, blue: 0.3, alpha: 1), UIColor(red: 0.2, green: 0.55, blue: 1, alpha: 1),
+                      UIColor(red: 1, green: 0.78, blue: 0.15, alpha: 1), UIColor(red: 0.25, green: 0.8, blue: 0.45, alpha: 1),
+                      UIColor(red: 0.65, green: 0.4, blue: 1, alpha: 1), UIColor(red: 1, green: 0.45, blue: 0.7, alpha: 1)]
+        let images = colors.map { Art.balloon($0, scale: scale) }
+        let count = 11
+        for i in 0..<count {
+            let img = images[i % images.count]
+            let lane = (CGFloat(i) + 0.5) / CGFloat(count)
+            var p = Particle(layer: layer(img, anchor: CGPoint(x: 0.5, y: 0.28)),
+                             x: s.width * lane + Self.r(-14, 14), y: s.height + Self.r(70, 190),
+                             vx: Self.r(-20, 20), vy: -Self.r(300, 430),
+                             delay: Self.rt(0, 0.35), life: Self.rt(1.95, 2.1), size: Self.r(0.8, 1.15))
+            p.sway = Self.r(12, 28)
+            p.swayFreq = Self.r(2, 3.2)
+            p.swayPhase = Self.r(0, .pi * 2)
+            parts.append(p)
+        }
+    }
+
+    // MARK: Sparkles: glints thrown out from where the message goes, then twinkles all over.
+
+    private func makeSparkles(_ s: CGSize, _ scale: CGFloat) {
+        gravity = 0
+        drag = 2.6
+        let colors = [UIColor(red: 1, green: 0.84, blue: 0.35, alpha: 1), UIColor.white,
+                      UIColor(red: 1, green: 0.95, blue: 0.7, alpha: 1), UIColor(red: 0.85, green: 0.93, blue: 1, alpha: 1)]
+        let images = colors.map { Art.star($0, scale: scale) }
+        let origin = CGPoint(x: s.width * 0.62, y: s.height * 0.8)
+        for _ in 0..<16 {
+            let dir = Self.r(0, .pi * 2), speed = Self.r(320, 760)
+            var p = Particle(layer: layer(images.randomElement()!),
+                             x: origin.x, y: origin.y,
+                             vx: cos(dir) * speed, vy: sin(dir) * speed,
+                             delay: Self.rt(0, 0.05), life: Self.rt(0.7, 1.0), size: Self.r(0.35, 0.7))
+            p.spin = Self.r(-4, 4)
+            parts.append(p)
+        }
+        for _ in 0..<46 {
+            var p = Particle(layer: layer(images.randomElement()!),
+                             x: s.width * Self.r(0.08, 0.92), y: s.height * Self.r(0.12, 0.8),
+                             vx: Self.r(-15, 15), vy: -Self.r(20, 60),
+                             delay: Self.rt(0.05, 1.05), life: Self.rt(0.5, 0.9), size: Self.r(0.45, 1.3))
+            p.angle = Self.r(-0.4, 0.4)
+            p.spin = Self.r(-3, 3)
+            parts.append(p)
+        }
+    }
+}
+
+// MARK: - The pictures
+
+@MainActor
+private enum Art {
+    private static func format(_ scale: CGFloat) -> UIGraphicsImageRendererFormat {
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = scale
+        f.opaque = false
+        return f
+    }
+
+    /// A filled SF Symbol drawn in one colour into a plain bitmap.
+    static func symbol(_ name: String, color: UIColor, point: CGFloat, scale: CGFloat) -> UIImage? {
         let config = UIImage.SymbolConfiguration(pointSize: point, weight: .regular)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = scale
         guard let img = UIImage(systemName: name, withConfiguration: config)?
-            .withTintColor(color, renderingMode: .alwaysOriginal) else {
-            // A symbol this system does not have: a plain dot, so the effect still shows.
-            let side = point * 0.8
-            return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
-                color.setFill()
-                UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: side, height: side)).fill()
-            }
-        }
-        return UIGraphicsImageRenderer(size: img.size, format: format).image { _ in
+            .withTintColor(color, renderingMode: .alwaysOriginal) else { return nil }
+        return UIGraphicsImageRenderer(size: img.size, format: format(scale)).image { _ in
             img.draw(in: CGRect(origin: .zero, size: img.size))
         }
     }
 
-    /// One confetti piece: a small rounded strip.
-    private static func piece(_ color: UIColor, scale: CGFloat) -> UIImage {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = scale
-        let size = CGSize(width: 8, height: 13)
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+    /// One confetti piece: a strip, a square or a dot.
+    static func piece(_ color: UIColor, _ size: CGSize, round: Bool, scale: CGFloat) -> UIImage {
+        UIGraphicsImageRenderer(size: size, format: format(scale)).image { _ in
             color.setFill()
-            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 2).fill()
+            let r = CGRect(origin: .zero, size: size)
+            (round ? UIBezierPath(ovalIn: r) : UIBezierPath(roundedRect: r, cornerRadius: 1.5)).fill()
         }
+    }
+
+    /// A shiny balloon with its knot and a curling string.
+    static func balloon(_ color: UIColor, scale: CGFloat) -> UIImage {
+        let w: CGFloat = 54, bodyH: CGFloat = 66, stringH: CGFloat = 48
+        let size = CGSize(width: w, height: bodyH + 6 + stringH)
+        return UIGraphicsImageRenderer(size: size, format: format(scale)).image { ctx in
+            let cg = ctx.cgContext
+            let bodyRect = CGRect(x: 1, y: 1, width: w - 2, height: bodyH)
+            // String first, so the knot covers its top.
+            let string = UIBezierPath()
+            string.move(to: CGPoint(x: w / 2, y: bodyH + 5))
+            string.addCurve(to: CGPoint(x: w / 2 + 2, y: size.height - 1),
+                            controlPoint1: CGPoint(x: w / 2 - 9, y: bodyH + 5 + stringH * 0.35),
+                            controlPoint2: CGPoint(x: w / 2 + 10, y: bodyH + 5 + stringH * 0.65))
+            UIColor(white: 0.6, alpha: 0.85).setStroke()
+            string.lineWidth = 1.2
+            string.stroke()
+            // The body: lit from the top left.
+            cg.saveGState()
+            UIBezierPath(ovalIn: bodyRect).addClip()
+            let light = mix(color, .white, 0.45), dark = mix(color, .black, 0.25)
+            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                  colors: [light.cgColor, color.cgColor, dark.cgColor] as CFArray,
+                                  locations: [0, 0.5, 1]) {
+                cg.drawRadialGradient(g, startCenter: CGPoint(x: w * 0.36, y: bodyH * 0.3), startRadius: 0,
+                                      endCenter: CGPoint(x: w * 0.5, y: bodyH * 0.5), endRadius: w * 0.72,
+                                      options: [.drawsAfterEndLocation])
+            }
+            cg.restoreGState()
+            // A soft shine.
+            UIColor(white: 1, alpha: 0.5).setFill()
+            UIBezierPath(ovalIn: CGRect(x: w * 0.2, y: bodyH * 0.13, width: w * 0.17, height: bodyH * 0.22)).fill()
+            // The knot.
+            let knot = UIBezierPath()
+            knot.move(to: CGPoint(x: w / 2 - 4.5, y: bodyH + 6))
+            knot.addLine(to: CGPoint(x: w / 2 + 4.5, y: bodyH + 6))
+            knot.addLine(to: CGPoint(x: w / 2, y: bodyH - 1))
+            knot.close()
+            dark.setFill()
+            knot.fill()
+        }
+    }
+
+    /// A four-pointed sparkle with curved sides, a soft glow and a white heart.
+    static func star(_ color: UIColor, scale: CGFloat) -> UIImage {
+        let side: CGFloat = 40
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format(scale)).image { ctx in
+            let cg = ctx.cgContext
+            let c = CGPoint(x: side / 2, y: side / 2)
+            if let glow = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                     colors: [color.withAlphaComponent(0.5).cgColor, color.withAlphaComponent(0).cgColor] as CFArray,
+                                     locations: [0, 1]) {
+                cg.drawRadialGradient(glow, startCenter: c, startRadius: 0, endCenter: c, endRadius: side * 0.42, options: [])
+            }
+            let R = side * 0.48, k = R * 0.12
+            let tips = [CGPoint(x: c.x, y: c.y - R), CGPoint(x: c.x + R, y: c.y),
+                        CGPoint(x: c.x, y: c.y + R), CGPoint(x: c.x - R, y: c.y)]
+            let pulls = [CGPoint(x: c.x + k, y: c.y - k), CGPoint(x: c.x + k, y: c.y + k),
+                         CGPoint(x: c.x - k, y: c.y + k), CGPoint(x: c.x - k, y: c.y - k)]
+            let star = UIBezierPath()
+            star.move(to: tips[0])
+            for i in 0..<4 { star.addQuadCurve(to: tips[(i + 1) % 4], controlPoint: pulls[i]) }
+            star.close()
+            color.setFill()
+            star.fill()
+            UIColor(white: 1, alpha: 0.95).setFill()
+            UIBezierPath(ovalIn: CGRect(x: c.x - 2.5, y: c.y - 2.5, width: 5, height: 5)).fill()
+        }
+    }
+
+    /// `a` moved toward `b` by `f` (0...1), in plain RGB.
+    private static func mix(_ a: UIColor, _ b: UIColor, _ f: CGFloat) -> UIColor {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        a.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        b.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        return UIColor(red: r1 + (r2 - r1) * f, green: g1 + (g2 - g1) * f, blue: b1 + (b2 - b1) * f, alpha: 1)
     }
 }
