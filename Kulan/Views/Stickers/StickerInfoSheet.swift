@@ -52,39 +52,11 @@ struct StickerInfoSheet: View {
     private var isMine: Bool { sticker.source == .mine }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                CloseXButton(diameter: 44) { dismiss() }
-            }
-            .padding(.horizontal, 16).padding(.top, 14)
-
+        Group {
             if showPack || startOnPack, let pack {
-                packGrid(pack)
+                packPage(pack)
             } else {
-                bigSticker
-                    .frame(width: 200, height: 200)
-                    .padding(.top, 4)
-                if !isMine {
-                    Text("\(pack?.title ?? "Stickers") · Fariin")
-                        .font(.system(size: 15)).foregroundStyle(.secondary)
-                        .padding(.top, 14)
-                }
-                VStack(spacing: 0) {
-                    row(favorite ? "Remove from Favorites" : "Add to Favorites", favorite ? "star.slash" : "star") {
-                        toggleFavorite()
-                    }
-                    // A custom sticker has the Favorites row only (owner 2026-10-19: Edit Sticker removed).
-                    if !isMine, pack != nil {
-                        Divider().padding(.leading, 56)
-                        row("View sticker pack", "square.grid.2x2") {
-                            if let onViewPack { onViewPack() } else { withAnimation(.easeInOut(duration: 0.25)) { showPack = true } }
-                        }
-                    }
-                }
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .padding(.horizontal, 16).padding(.top, 18)
-                Spacer(minLength: 12)
+                stickerPage
             }
         }
         .onAppear {
@@ -96,6 +68,41 @@ struct StickerInfoSheet: View {
         }
         .presentationDetents(showPack || startOnPack ? [.large] : [.height(isMine ? 390 : 470)])
         .presentationDragIndicator(.hidden)
+    }
+
+    /// The one sticker, big, with its Favorites / View sticker pack rows.
+    private var stickerPage: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                CloseXButton(diameter: 44) { dismiss() }
+            }
+            .padding(.horizontal, 16).padding(.top, 14)
+
+            bigSticker
+                .frame(width: 200, height: 200)
+                .padding(.top, 4)
+            if !isMine {
+                Text("\(pack?.title ?? "Stickers") · Fariin")
+                    .font(.system(size: 15)).foregroundStyle(.secondary)
+                    .padding(.top, 14)
+            }
+            VStack(spacing: 0) {
+                row(favorite ? "Remove from Favorites" : "Add to Favorites", favorite ? "star.slash" : "star") {
+                    toggleFavorite()
+                }
+                // A custom sticker has the Favorites row only (owner 2026-10-19: Edit Sticker removed).
+                if !isMine, pack != nil {
+                    Divider().padding(.leading, 56)
+                    row("View sticker pack", "square.grid.2x2") {
+                        if let onViewPack { onViewPack() } else { withAnimation(.easeInOut(duration: 0.25)) { showPack = true } }
+                    }
+                }
+            }
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .padding(.horizontal, 16).padding(.top, 18)
+            Spacer(minLength: 12)
+        }
     }
 
     /// A built-in sticker plays; a custom one is its still PNG, the same picture its chat row draws.
@@ -154,48 +161,120 @@ struct StickerInfoSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func packGrid(_ pack: StickerPack) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(pack.title).font(.system(size: 20, weight: .semibold)).padding(.horizontal, 20)
-            ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
-                    ForEach(pack.stickers) { s in
-                        Button { onSend(s); dismiss() } label: {
-                            StickerPlayerRep(sticker: s, side: 80).aspectRatio(1, contentMode: .fit)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Send sticker \(s.emoji)")
+    // ⛔ THE PACK PAGE — owner 2026-11-20: no flat header or footer strips cutting the grid. Laid out
+    // as the reference app's pack sheet: a round glass X on the left, the title centred, a round glass
+    // "..." on the right; five stickers a row scrolling UNDER the buttons (a soft edge, no band) and
+    // under one floating glass capsule at the foot: "Remove N Stickers" in red, or "Add N Stickers".
+    private func packPage(_ pack: StickerPack) -> some View {
+        let added = StickerStore.shared.isAdded(pack.id)
+        return ScrollView {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 5), spacing: 4) {
+                ForEach(pack.stickers) { s in
+                    Button { onSend(s); dismiss() } label: {
+                        StickerPlayerRep(sticker: s, side: 72).aspectRatio(1, contentMode: .fit)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Send sticker \(s.emoji)")
                 }
-                .padding(.horizontal, 16)
             }
-            // owner 2026-10-27: the same Add / Remove the keyboard's pack sheet has (StickerPackSheet),
-            // so a pack seen in a chat can be added, or removed, from here.
-            packButton(pack)
-                .padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 12)
+            .padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 12)
+        }
+        .scrollIndicators(.hidden)
+        .packSoftEdges()
+        .packEdgeBar(.top, fadesBehind: true, packHeader(pack, added: added))
+        .packEdgeBar(.bottom, fadesBehind: false, packButton(pack, added: added))
+    }
+
+    /// X on the left, the title in the middle (one line), "..." on the right. Nothing under it.
+    private func packHeader(_ pack: StickerPack, added: Bool) -> some View {
+        ZStack {
+            Text(pack.title)
+                .font(.system(size: 17, weight: .semibold))
+                .lineLimit(1)
+                .padding(.horizontal, 64)
+            HStack {
+                CloseXButton(diameter: 44) { dismiss() }
+                Spacer()
+                Menu {
+                    // Only what a pack can do today: add it, or remove it. (No pack link exists yet.)
+                    if added {
+                        Button(role: .destructive) { setPack(pack, added: false) } label: {
+                            Label("Remove from my stickers", systemImage: "minus.circle")
+                        }
+                    } else {
+                        Button { setPack(pack, added: true) } label: {
+                            Label("Add to my stickers", systemImage: "plus.circle")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .liquidGlass(Circle(), interactive: true)
+                        .contentShape(Circle())
+                }
+                // Plain, like the X: the menu's own button style draws a fade over the glass.
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .accessibilityLabel("More")
+            }
+        }
+        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
+    }
+
+    /// The floating glass capsule at the foot, 32pt in from each side.
+    private func packButton(_ pack: StickerPack, added: Bool) -> some View {
+        let n = pack.stickers.count
+        let noun = n == 1 ? "Sticker" : "Stickers"
+        return Button { setPack(pack, added: !added) } label: {
+            Text(added ? "Remove \(n) \(noun)" : "Add \(n) \(noun)")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(added ? Color.red : Color.fariinAction)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity).frame(height: 50)
+                .liquidGlass(Capsule(), interactive: true)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 32).padding(.top, 6).padding(.bottom, 10)
+    }
+
+    /// Same add / remove as before (the keyboard's pack sheet does the same): change it, then close.
+    private func setPack(_ pack: StickerPack, added: Bool) {
+        StickerStore.shared.setAdded(pack.id, added)
+        dismiss()
+    }
+}
+
+private extension View {
+    /// A bar the grid scrolls under. iOS 26: a scroll-edge bar, so the system draws its soft blurred
+    /// edge behind the buttons. Older iOS: a plain inset, with our own fading material at the top.
+    @ViewBuilder
+    func packEdgeBar<C: View>(_ edge: VerticalEdge, fadesBehind: Bool, _ bar: C) -> some View {
+        if #available(iOS 26.0, *) {
+            self.safeAreaBar(edge: edge) { bar }
+        } else if fadesBehind {
+            self.safeAreaInset(edge: edge, spacing: 0) {
+                bar.background(
+                    Rectangle().fill(.ultraThinMaterial)
+                        .mask(LinearGradient(colors: [.black, .black, .clear],
+                                             startPoint: edge == .top ? .top : .bottom,
+                                             endPoint: edge == .top ? .bottom : .top))
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false))
+            }
+        } else {
+            self.safeAreaInset(edge: edge, spacing: 0) { bar }
         }
     }
 
-    @ViewBuilder private func packButton(_ pack: StickerPack) -> some View {
-        if StickerStore.shared.isAdded(pack.id) {
-            Button { StickerStore.shared.setAdded(pack.id, false); dismiss() } label: {
-                Text("Remove from my stickers")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity).frame(height: 50)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+    /// The soft (blurred, no line) scroll edge on iOS 26; nothing to do below it.
+    @ViewBuilder
+    func packSoftEdges() -> some View {
+        if #available(iOS 26.0, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .all)
         } else {
-            Button { StickerStore.shared.setAdded(pack.id, true); dismiss() } label: {
-                Text("Add to my stickers")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.onFariinAction)
-                    .frame(maxWidth: .infinity).frame(height: 50)
-                    .background(Capsule().fill(Color.fariinAction))
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
+            self
         }
     }
 }
