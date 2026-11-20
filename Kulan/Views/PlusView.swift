@@ -88,7 +88,7 @@ struct PlusView: View {
               detail: "Dress your messages in picture bubbles from the Anime, Gen Z, Cute, Careers, Sport and Everyday packs. The other person sees them too."),
         .init(id: "sharedWallpaper", icon: "ic_wallpaper", title: "Shared Wallpaper",
               subtitle: "Set a chat wallpaper both of you see.",
-              detail: "Set one wallpaper for a chat, and the other person sees it too."),
+              detail: "Pick a wallpaper and tap Set for Both: the chat changes for you and for them, and you both see a note that it changed."),
         .init(id: "sendEffects", icon: "sparkles", system: true, title: "Send Effects",
               subtitle: "Send messages with hearts, confetti, balloons or sparkles.",
               detail: "Send a message with a short animation: hearts, confetti, balloons or sparkles."),

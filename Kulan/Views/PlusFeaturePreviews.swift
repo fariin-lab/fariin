@@ -590,7 +590,7 @@ private struct PlusPreviewScene: View {
         case "animatedAvatar": AnimatedAvatarScene(s: s)
         case "storyRewatch": RewatchScene(s: s)
         case "pictureBubbles": PictureBubblesScene(s: s)
-        case "sharedWallpaper": WallpaperScene(s: s)
+        case "sharedWallpaper": WallpaperScene(s: s, round: round)
         case "sendEffects": SendEffectsScene(s: s, round: round)
         case "chatKey": ChatKeyScene(s: s)
         case "gifts": GiftScene(s: s)
@@ -1328,52 +1328,476 @@ private struct PictureBubblesScene: View {
     }
 }
 
-/// Shared Wallpaper: your phone and theirs side by side; the wallpaper spreads over your chat and,
-/// a moment later, over theirs.
+/// Shared Wallpaper: the real flow, on the real screens (owner 2026-11-20: the two phones with a
+/// blue and a dark background did not explain it). The chat with Hodan on the plain dark
+/// background; a tap on the header opens its menu and "Change Wallpaper"; the wallpaper sheet rises
+/// (its strip of wallpapers, the Bubble Color row, the bottom button); the finger picks a colourful
+/// wallpaper, the bottom bar turns into "Set for Me" / "Set for Both" with the Plus star, and the
+/// finger taps Set for Both. The sheet closes, the chat fades to the wallpaper and the notice pill
+/// says "You set a new wallpaper for this chat". Then Hodan's phone slides in and the same
+/// wallpaper and "Ayaan set a new wallpaper for this chat" arrive there. Hold, loop.
+/// The story needs more room than one shared loop, so this scene plays over TWO of them (`round`
+/// picks the half). Every step is read from the clock. Reduce Motion: the end, both phones changed.
 private struct WallpaperScene: View {
     let s: Double
-    @Environment(\.colorScheme) private var scheme
+    let round: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The mini chat's measures, in points: the screen, the header's tap, the menu row, the sheet
+    /// (its strip of tiles and its bottom bar), and where Hodan's smaller phone stands.
+    private enum Geo {
+        static let screen = CGSize(width: 200, height: 316)
+        static let header = CGPoint(x: 100, y: 30)
+        static let menuRow = CGPoint(x: 100, y: 70)
+        static let menuWidth: CGFloat = 150
+        static let menuRowHeight: CGFloat = 34
+        static let sheetHeight: CGFloat = 200
+        static var sheetTop: CGFloat { screen.height - sheetHeight }
+        static let tileSize = CGSize(width: 36, height: 50)
+        static let tileGap: CGFloat = 6
+        static let tileLead: CGFloat = 12
+        static let tileCount = 5
+        /// The colourful wallpaper the finger picks.
+        static let picked = 2
+        /// The strip's centre line, in the sheet.
+        static let tileRowY: CGFloat = 78
+        /// The bottom bar's centre line, in the sheet.
+        static let barY: CGFloat = 172
+        static let barPad: CGFloat = 10
+        static let barGap: CGFloat = 6
+        static let barHeight: CGFloat = 30
+        static var buttonWidth: CGFloat { (screen.width - barPad * 2 - barGap) / 2 }
+        static func tileCenterX(_ i: Int) -> CGFloat {
+            tileLead + tileSize.width / 2 + CGFloat(i) * (tileSize.width + tileGap)
+        }
+        static var stripWidth: CGFloat {
+            CGFloat(tileCount) * tileSize.width + CGFloat(tileCount - 1) * tileGap
+        }
+        /// The picked tile and the Set for Both button, in the screen's points.
+        static var pickedTile: CGPoint { CGPoint(x: tileCenterX(picked), y: sheetTop + tileRowY) }
+        static var bothButton: CGPoint {
+            CGPoint(x: barPad + buttonWidth + barGap + buttonWidth / 2, y: sheetTop + barY)
+        }
+        /// Your phone steps left and a little back; Hodan's comes in at the right, smaller and lower.
+        static let mineShift: CGFloat = -54
+        static let mineShrink: CGFloat = 0.06
+        static let theirScale: CGFloat = 0.72
+        static let theirShift: CGFloat = 88
+        static let theirDrop: CGFloat = 34
+        static let theirStart: CGFloat = 260
+    }
+
+    /// Two shared loops long.
+    private static let length = PlusMotion.loop * 2
+    /// Everything goes back here, while the scene is faded out.
+    private static let reset = length - 0.5
+    /// The Reduce Motion frame: both phones changed, both notes showing.
+    private static let still = 8.0
+
+    /// One stop of the finger: from the stop before, it glides here by `t` seconds.
+    private struct Stop {
+        let t: Double
+        let p: CGPoint
+    }
+
+    /// Where the finger is at each moment: on the header, on "Change Wallpaper", on the colourful
+    /// tile, on Set for Both. Between two stops it glides; on one point it rests.
+    private static let path: [Stop] = [
+        Stop(t: 0.0, p: Geo.header), Stop(t: 1.0, p: Geo.header),
+        Stop(t: 1.4, p: Geo.menuRow), Stop(t: 2.2, p: Geo.menuRow),
+        Stop(t: 2.8, p: Geo.pickedTile), Stop(t: 3.5, p: Geo.pickedTile),
+        Stop(t: 4.0, p: Geo.bothButton),
+    ]
+
+    /// The other wallpapers in the strip (two corners each), around the picked one.
+    private static let otherTiles: [[UInt]] = [
+        [0x2E7D6B, 0x1B4F72],
+        [0xE6CA0F, 0x971111],
+        [0x3A3A40, 0x1C1C20],
+    ]
+
+    /// The Bubble Color row's swatches.
+    private static let swatches: [UInt] = [0x0A84FF, 0x8E5CF6, 0xF2558F, 0xFF9F0A, 0x30C76A, 0x3AC7D0]
+
+    /// Seconds into this scene's own loop.
+    private var clock: Double {
+        if reduceMotion { return Self.still }
+        return Double(round % 2) * PlusMotion.loop + s
+    }
+
+    /// 0 outside `a ..< b`, rising to 1 halfway and back to 0: one press, drawn from the clock.
+    private static func bump(_ s: Double, _ a: Double, _ b: Double) -> Double {
+        guard s > a, s < b, b > a else { return 0 }
+        return sin(Double.pi * (s - a) / (b - a))
+    }
+
+    /// The finger's point at `k`, along `path`.
+    private static func finger(at k: Double) -> CGPoint {
+        var p = path[0].p
+        for i in 1..<path.count {
+            let a = path[i - 1]
+            let b = path[i]
+            let x = CGFloat(plusRamp(k, a.t, b.t))
+            if x <= 0 { break }
+            p = CGPoint(x: a.p.x + (b.p.x - a.p.x) * x, y: a.p.y + (b.p.y - a.p.y) * x)
+        }
+        return p
+    }
 
     var body: some View {
-        let mine = s >= 1.0 && s < PlusMotion.reset
-        let theirs = s >= 1.3 && s < PlusMotion.reset
-        HStack(alignment: .top, spacing: 14) {
-            phone(label: "You", seed: 1, name: "Hodan", on: mine)
-            phone(label: "Hodan", seed: 0, name: "Ayaan", on: theirs)
+        let k = clock
+        let reset = Self.reset
+        let live = k < reset
+        // 0.6 tap on the header, 0.75 the menu opens, 1.5 tap on Change Wallpaper, 1.75 the sheet
+        // rises, 3.0 tap on the colourful tile, 4.1 tap on Set for Both, 4.3 the sheet closes,
+        // 4.45 the chat fades to the wallpaper, 4.95 the note, 5.6 Hodan's phone slides in,
+        // 6.4 the wallpaper arrives there, 6.9 its note. Held until the reset.
+        let menuOpen = k >= 0.75 && k < 1.7
+        let rowLit = k >= 1.55 && k < 1.7
+        let sheetUp = k >= 1.75 && k < 4.3
+        let picked = k >= 3.12 && live
+        let bothLit = k >= 4.12 && k < 4.3
+        let mineOn = k >= 4.45 && live
+        let minePill = k >= 4.95 && live
+        let theirsIn = k >= 5.6 && live
+        let theirsOn = k >= 6.4 && live
+        let theirsPill = k >= 6.9 && live
+        let press: Double = Self.bump(k, 0.6, 0.85) + Self.bump(k, 1.5, 1.75)
+            + Self.bump(k, 3.0, 3.25) + Self.bump(k, 4.08, 4.33)
+        let fingerOpacity = plusRamp(k, 0.2, 0.4) * (1 - plusRamp(k, 4.5, 4.8))
+        let fade = live ? 1 - plusRamp(k, reset - 0.3, reset) : plusRamp(k, reset + 0.1, Self.length)
+        let slide: CGFloat = theirsIn ? 1 : 0
+        let slideMotion: Animation? = theirsIn ? PlusMotion.settle : nil
+        let theirX = Geo.theirShift + (1 - slide) * Geo.theirStart
+        let mineTop = -Geo.screen.height * (1 - Geo.mineShrink) / 2 - 12
+        let theirTop = Geo.theirDrop - Geo.screen.height * Geo.theirScale / 2 - 12
+        ZStack {
+            phone(seed: 1, name: "Hodan", mine: true, wall: mineOn, pill: minePill) {
+                menu(lit: rowLit)
+                    .scaleEffect(menuOpen ? 1 : 0.3, anchor: .top)
+                    .opacity(menuOpen ? 1 : 0)
+                    .animation(menuOpen ? PlusMotion.pop : PlusMotion.settle, value: menuOpen)
+                    .position(Geo.menuRow)
+                sheet(picked: picked, bothLit: bothLit)
+                    .offset(y: sheetUp ? 0 : Geo.sheetHeight + 24)
+                    .animation(PlusMotion.settle, value: sheetUp)
+                    .position(x: Geo.screen.width / 2, y: Geo.sheetTop + Geo.sheetHeight / 2)
+                tapMark(pressed: press)
+                    .opacity(fingerOpacity)
+                    .position(Self.finger(at: k))
+            }
+            .scaleEffect(1 - Geo.mineShrink * slide)
+            .offset(x: Geo.mineShift * slide)
+            .animation(slideMotion, value: theirsIn)
+
+            phone(seed: 0, name: "Ayaan", mine: false, wall: theirsOn, pill: theirsPill) {
+                EmptyView()
+            }
+            .scaleEffect(Geo.theirScale)
+            .offset(x: theirX, y: Geo.theirDrop)
+            .opacity(Double(slide))
+            .animation(slideMotion, value: theirsIn)
+
+            caption("You")
+                .offset(x: Geo.mineShift, y: mineTop)
+                .opacity(Double(slide))
+                .animation(slideMotion, value: theirsIn)
+            caption("Hodan")
+                .offset(x: theirX, y: theirTop)
+                .opacity(Double(slide))
+                .animation(slideMotion, value: theirsIn)
         }
-        .padding(.top, 20)
+        .opacity(fade)
     }
 
-    private var wallpaper: LinearGradient {
-        // The aqua wallpaper's corner colours, light and dark.
-        let hexes: [UInt] = scheme == .dark ? [0x0B4F7A, 0x05305A] : [0x3DA1FD, 0x0590F7]
-        return LinearGradient(colors: hexes.map { Color(hex: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
+    /// Whose phone it is, over it once both show. In the stage's own colours, not the dark phone's,
+    /// so it reads in light mode too.
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .fixedSize()
     }
 
-    private func phone(label: String, seed: Int, name: String, on: Bool) -> some View {
-        VStack(spacing: 8) {
-            Text(label)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-            PlusScreenSlice(width: 150, radius: 24, top: 0) {
-                ZStack(alignment: .top) {
-                    wallpaper
-                        .mask {
-                            Circle()
-                                .frame(width: 420, height: 420)
-                                .scaleEffect(on ? 1 : 0.02)
-                        }
-                        .opacity(on ? 1 : 0)
-                    VStack(spacing: 5) {
-                        MiniChatHeader(seed: seed, name: name, compact: true)
-                        MiniBubble(text: "New wallpaper", mine: false, time: "9:40", compact: true)
-                        MiniBubble(text: "Both of us see it", mine: true, compact: true)
-                    }
-                    .padding(.horizontal, 8)
+    /// One phone's chat: the plain dark background, the wallpaper fading in over it, the header,
+    /// two bubbles, the notice pill and the composer, with `overlay` (the menu, the sheet, the
+    /// finger) on top. `mine` is your phone; on Hodan's the bubbles swap sides.
+    private func phone<Overlay: View>(seed: Int, name: String, mine: Bool, wall: Bool, pill: Bool,
+                                      @ViewBuilder overlay: () -> Overlay) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+        let words: [String] = mine ? ["You set a new wallpaper", "for this chat"]
+                                   : ["Ayaan set a new wallpaper", "for this chat"]
+        let top = overlay()
+        return ZStack(alignment: .topLeading) {
+            Theme.bg(true)
+            Self.wallpaper(1)
+                .opacity(wall ? 1 : 0)
+                .animation(wall ? PlusMotion.blend : nil, value: wall)
+            VStack(spacing: 6) {
+                MiniChatHeader(seed: seed, name: name)
+                VStack(spacing: 6) {
+                    MiniBubble(text: "How are you?", mine: !mine, time: "9:40")
+                    MiniBubble(text: "Good, you?", mine: mine)
+                    notice(words)
+                        .scaleEffect(pill ? 1 : 0.6)
+                        .opacity(pill ? 1 : 0)
+                        .animation(pill ? PlusMotion.pop : nil, value: pill)
+                        .padding(.top, 6)
                 }
-                .animation(PlusMotion.settle, value: on)
+                .padding(.horizontal, 10)
+                Spacer(minLength: 0)
+                composer
+            }
+            .frame(width: Geo.screen.width, height: Geo.screen.height)
+            top
+        }
+        .frame(width: Geo.screen.width, height: Geo.screen.height)
+        .clipShape(shape)
+        .overlay(shape.stroke(Color.white.opacity(0.10), lineWidth: 1))
+        // The chat is drawn dark in both modes, like the story editor's preview.
+        .environment(\.colorScheme, .dark)
+        .shadow(color: .black.opacity(0.25), radius: 18, x: 0, y: 8)
+    }
+
+    /// The colourful wallpaper the finger picks, at `k` of the phone's size (the tile is small).
+    private static func wallpaper(_ k: CGFloat) -> some View {
+        LinearGradient(colors: [Color(hex: 0xFF8A65), Color(hex: 0xE5578F),
+                                Color(hex: 0x7B5CE6), Color(hex: 0x3AA0E8)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay {
+                ZStack {
+                    Circle()
+                        .fill(Color(hex: 0xFFD36E).opacity(0.55))
+                        .frame(width: 140 * k, height: 140 * k)
+                        .blur(radius: 30 * k)
+                        .offset(x: -60 * k, y: -90 * k)
+                    Circle()
+                        .fill(Color(hex: 0x37D0C4).opacity(0.45))
+                        .frame(width: 160 * k, height: 160 * k)
+                        .blur(radius: 34 * k)
+                        .offset(x: 70 * k, y: 110 * k)
+                }
+            }
+            .clipped()
+    }
+
+    /// The notice pill, one capsule per line, as the chat draws a two-line notice.
+    private func notice(_ lines: [String]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(lines.indices, id: \.self) { i in
+                Text(lines[i])
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background {
+                        ZStack {
+                            Capsule().fill(.ultraThinMaterial)
+                            Capsule().fill(Color.black.opacity(0.30))
+                        }
+                    }
             }
         }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// The composer at the chat's foot: the attach button and the message field, in glass.
+    private var composer: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "plus")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .liquidGlass(Circle())
+            Text("Message")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.white.opacity(0.5))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .liquidGlass(Capsule())
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 12)
+    }
+
+    /// The header's menu, opened under it, at its "Change Wallpaper" row.
+    private func menu(lit: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return HStack(spacing: 8) {
+            Image("ic_wallpaper")
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 13, height: 13)
+            Text("Change Wallpaper")
+                .font(.system(size: 11.5))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12)
+        .frame(width: Geo.menuWidth, height: Geo.menuRowHeight)
+        .background(lit ? Color.white.opacity(0.14) : Color.clear)
+        .background {
+            ZStack {
+                shape.fill(.ultraThinMaterial)
+                shape.fill(Color(white: 0.11).opacity(0.72))
+            }
+        }
+        .clipShape(shape)
+        .overlay(shape.stroke(Color.white.opacity(0.10), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.35), radius: 14, x: 0, y: 6)
+    }
+
+    /// The wallpaper sheet, small: the grabber, the X and "Chat Wallpaper", the strip of wallpapers
+    /// (None ringed until the pick), the Bubble Color row, and the bottom bar, which turns from
+    /// "Choose Wallpaper from Photos" into "Set for Me" / "Set for Both" once a wallpaper is picked.
+    private func sheet(picked: Bool, bothLit: Bool) -> some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 22, bottomLeadingRadius: 0,
+                                           bottomTrailingRadius: 0, topTrailingRadius: 22,
+                                           style: .continuous)
+        let w = Geo.screen.width
+        return ZStack(alignment: .topLeading) {
+            shape.fill(Color(white: 0.11))
+            Capsule()
+                .fill(Color.white.opacity(0.25))
+                .frame(width: 30, height: 4)
+                .position(x: w / 2, y: 7)
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 26, height: 26)
+                .liquidGlass(Circle())
+                .position(x: 25, y: 31)
+            Text("Chat Wallpaper")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .fixedSize()
+                .position(x: w / 2, y: 31)
+            HStack(spacing: Geo.tileGap) {
+                ForEach(0..<Geo.tileCount, id: \.self) { i in
+                    tile(i, selected: picked ? i == Geo.picked : i == 0)
+                }
+            }
+            .fixedSize()
+            .position(x: Geo.tileLead + Geo.stripWidth / 2, y: Geo.tileRowY)
+            Text("Bubble Color")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .fixedSize()
+                .position(x: 42, y: 118)
+            HStack(spacing: 8) {
+                ForEach(Self.swatches.indices, id: \.self) { i in
+                    Circle()
+                        .fill(Color(hex: Self.swatches[i]))
+                        .frame(width: 16, height: 16)
+                }
+            }
+            .fixedSize()
+            .position(x: w / 2, y: 138)
+            ZStack {
+                photosButton
+                    .opacity(picked ? 0 : 1)
+                bothButtons(lit: bothLit)
+                    .opacity(picked ? 1 : 0)
+            }
+            .animation(picked ? PlusMotion.blend : nil, value: picked)
+            .position(x: w / 2, y: Geo.barY)
+        }
+        .frame(width: w, height: Geo.sheetHeight)
+        .clipShape(shape)
+        .shadow(color: .black.opacity(0.4), radius: 16, x: 0, y: -2)
+    }
+
+    /// One wallpaper tile; the picked one wears the ring and the tick at once, as in the sheet.
+    private func tile(_ i: Int, selected: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return Self.tileFill(i)
+            .frame(width: Geo.tileSize.width, height: Geo.tileSize.height)
+            .clipShape(shape)
+            .overlay {
+                if selected { shape.stroke(Color.white, lineWidth: 2) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 10))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.black, .white)
+                        .padding(3)
+                }
+            }
+    }
+
+    /// What a tile shows: None first, then wallpapers, the colourful one at `Geo.picked`.
+    @ViewBuilder private static func tileFill(_ i: Int) -> some View {
+        if i == 0 {
+            ZStack {
+                Theme.bg(true)
+                VStack(spacing: 2) {
+                    Image(systemName: "slash.circle")
+                        .font(.system(size: 10))
+                    Text("None")
+                        .font(.system(size: 7, weight: .medium))
+                }
+                .foregroundStyle(Color.white.opacity(0.55))
+            }
+        } else if i == Geo.picked {
+            wallpaper(Geo.tileSize.width / Geo.screen.width)
+        } else {
+            LinearGradient(colors: otherTiles[(i - 1) % otherTiles.count].map { Color(hex: $0) },
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
+
+    /// The bottom bar before a pick.
+    private var photosButton: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "photo.on.rectangle.angled")
+            Text("Choose Wallpaper from Photos")
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(.white)
+        .frame(width: Geo.screen.width - Geo.barPad * 2, height: Geo.barHeight)
+        .liquidGlass(Capsule())
+    }
+
+    /// The bottom bar after a pick: "Set for Me", and "Set for Both" in the Plus blue with the white
+    /// Plus star after the words (the locked look a non-member sees).
+    private func bothButtons(lit: Bool) -> some View {
+        HStack(spacing: Geo.barGap) {
+            Text("Set for Me")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .frame(width: Geo.buttonWidth, height: Geo.barHeight)
+                .liquidGlass(Capsule())
+            HStack(spacing: 4) {
+                Text("Set for Both")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+                PlusPreviewArt.whiteStar(10)
+            }
+            .foregroundStyle(.white)
+            .frame(width: Geo.buttonWidth, height: Geo.barHeight)
+            .liquidGlass(Capsule(), tint: Color(hex: 0x3DA1FD))
+            .brightness(lit ? 0.12 : 0)
+        }
+    }
+
+    /// The finger: a soft white circle that shrinks a little and brightens while it presses.
+    private func tapMark(pressed: Double) -> some View {
+        Circle()
+            .fill(Color.white.opacity(0.42 + 0.2 * pressed))
+            .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 1.5))
+            .frame(width: 28, height: 28)
+            .scaleEffect(1 - 0.18 * CGFloat(pressed))
+            .shadow(color: .black.opacity(0.25), radius: 4, x: 0, y: 2)
     }
 }
 
