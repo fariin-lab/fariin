@@ -432,7 +432,7 @@ final class CallKitManager: NSObject {
     /// nothing new. A call id seen here for the first time gets a fresh UUID, remembered, so the
     /// ring push that trails its cancel lands on the same one and shows nothing either.
     func discardPush(callId: String, completion: @escaping () -> Void) {
-        let uuid: UUID
+        var uuid: UUID
         if let held = heldRing, held.callId == callId {
             uuid = held.uuid   // still live in CallKit: "already exists", nothing new is shown
         } else if let known = knownUUID(for: callId) {
@@ -441,6 +441,12 @@ final class CallKitManager: NSObject {
             uuid = UUID()
             rememberUUID(uuid, for: callId)
         }
+        // Another 1:1 call is up (a redial ringing, or a call in progress) and this push is for an
+        // older call: its own UUID is ENDED, and iOS takes a report under an ended UUID as a new
+        // incoming call, a second call screen over the live one. Reported under the live call's
+        // UUID instead: "already exists", still the report PushKit needs, nothing new is shown, and
+        // reportGroupDiscard never ends it (it ends only a UUID that is not activeUUID).
+        if let live = liveOtherCallUUID(for: callId) { uuid = live }
         reportGroupDiscard(uuid: uuid) { [weak self] in
             self?.releaseHeldRing(callId: callId)
             completion()
@@ -458,8 +464,19 @@ final class CallKitManager: NSObject {
         }
         guard activeCallId != callId, let old = reportedUUIDs[callId],
               Date().timeIntervalSince(old.at) < 300 else { return false }
-        reportGroupDiscard(uuid: old.uuid, completion: completion)
+        // Another call is up: the old UUID is ended and would show as a new call over it (see
+        // discardPush). Land on the live call instead.
+        reportGroupDiscard(uuid: liveOtherCallUUID(for: callId) ?? old.uuid, completion: completion)
         return true
+    }
+
+    /// The UUID of a DIFFERENT 1:1 call that is live in CallKit now (ringing or in progress), or
+    /// nil. A push for an older call is reported onto it so iOS shows nothing new. Not used when
+    /// this call id's own ring is still held (that held call is live and is the right landing).
+    private func liveOtherCallUUID(for callId: String) -> UUID? {
+        if let held = heldRing, held.callId == callId { return nil }
+        guard let live = activeUUID, activeCallId != callId else { return nil }
+        return live
     }
 
     /// Audit M-004, 2026-10-07: the caller hung up before an answer and the server sent a cancel

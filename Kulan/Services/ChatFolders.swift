@@ -527,7 +527,11 @@ final class ChatFoldersStore {
         // Nothing but All Chats: the server needs a list, and that list is just All Chats.
         let list = folders.isEmpty ? [ChatFolder.allChats] : folders
         var payload: [String: Any] = ["folders": list.map(\.dict)]
-        if let baseAt { payload["baseUpdatedAt"] = baseAt }
+        // Always send a base. With none (the server list never arrived here: offline, still loading,
+        // a reinstall) 0 means "I have seen nothing": the server refuses with STALE whenever it
+        // holds a list, and mergeRemote keeps this phone's additions next to the other phone's
+        // folders. Sending no base at all would overwrite every folder saved from another phone.
+        payload["baseUpdatedAt"] = baseAt ?? 0
         do {
             let r = try await Functions.functions(region: "me-central1")
                 .httpsCallable("plusFoldersSet").call(payload)

@@ -2225,7 +2225,8 @@ struct ChatsView: View {
     @ViewBuilder private var folderBarLayer: some View {
         if chatFolders.active && !selecting && !searchPresented {
             ChatFolderBar(folders: chatFolders.folders, selected: chatFolders.selectedId,
-                          stats: folderCountMemo.stats(list: repo.conversations, version: repo.listVersion,
+                          stats: folderCountMemo.stats(list: repo.conversations, official: officialChannel.listEntry,
+                                                       version: repo.listVersion,
                                                        folders: chatFolders.folders, me: me),
                           actions: folderBarActions,
                           onSelect: { chatFolders.select($0) })
@@ -2236,7 +2237,15 @@ struct ChatsView: View {
     /// ones never show), through the same writes as a chat's own menu.
     private var folderBarActions: ChatFolderBarActions {
         ChatFolderBarActions(
-            markRead: { f in f.kind == .all ? markAllRead() : markFolderRead(f) },
+            markRead: { f in
+                guard f.kind == .all else { markFolderRead(f); return }
+                markAllRead()
+                // The chip counts the official channel's row (as the list shows it); markAllRead
+                // reads repo.conversations only, so the row is read here as well.
+                if let o = officialChannel.listEntry, !o.isBlockedByMe(me), o.hasUnreadMark(me) {
+                    Task { await ChatService.resetUnread(o.id) }
+                }
+            },
             mute: { f, hours in muteFolder(f, hours: hours) },
             unmute: { f in unmuteFolder(f) },
             edit: { f in path.append(ChatFolderRoute.edit(f)) },
@@ -2244,10 +2253,12 @@ struct ChatsView: View {
     }
 
     /// The chats a folder shows now, by the chat list's own rules (not cleared, not archived, not an
-    /// incoming request).
+    /// incoming request). The official channel's row is in the list but not in `repo.conversations`,
+    /// so it is added here as the list adds it.
     private func folderChats(_ f: ChatFolder) -> [Conversation] {
         let nowMs = Date().timeIntervalSince1970 * 1000
-        return repo.conversations.filter { c in
+        let all = repo.conversations + [officialChannel.listEntry].compactMap { $0 }
+        return all.filter { c in
             !c.isCleared(me) && !c.isArchived(me)
                 && MessageRequests.stance(c, myUid: me) != .incoming
                 && (Flags.groupsEnabled || !c.isGroup)

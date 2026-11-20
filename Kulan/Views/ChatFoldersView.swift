@@ -656,12 +656,16 @@ struct ChatFolderBar: View {
 /// Badge rule (gap G11, decided): the chip counts unread CHATS, never muted ones, the same rule as
 /// the Chats tab badge, whatever the folder's Include Muted switch says.
 final class ChatFolderCountMemo {
-    private var key: (Int, [ChatFolder], String)?
+    private var key: (Int, [ChatFolder], String, Conversation?)?
     private var value: [String: ChatFolderStats] = [:]
 
+    /// `list` is the chat list's conversations; `official` is the official channel's row, which the
+    /// list shows next to them (it is not in `repo.conversations`), so it is counted here too.
     @MainActor
-    func stats(list: [Conversation], version: Int, folders: [ChatFolder], me: String) -> [String: ChatFolderStats] {
-        if let k = key, k.0 == version, k.1 == folders, k.2 == me { return value }
+    func stats(list: [Conversation], official: Conversation?, version: Int, folders: [ChatFolder],
+               me: String) -> [String: ChatFolderStats] {
+        if let k = key, k.0 == version, k.1 == folders, k.2 == me, k.3 == official { return value }
+        let list = list + [official].compactMap { $0 }
         let now = Date().timeIntervalSince1970 * 1000
         let shown = list.filter { c in
             !c.isCleared(me) && !c.isArchived(me)
@@ -681,7 +685,7 @@ final class ChatFolderCountMemo {
             }
             out[f.id] = s
         }
-        key = (version, folders, me)
+        key = (version, folders, me, official)
         value = out
         return out
     }
