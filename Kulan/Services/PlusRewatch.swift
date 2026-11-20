@@ -22,10 +22,33 @@ enum PlusRewatch {
         PlusStore.shared.visible && PlusStore.shared.state("storyRewatch") == .on
     }
 
-    /// The numbers already in hand for a story ([:] when none or the feature is not on).
+    /// The numbers already in hand for a story ([:] when none or the feature is not on). Falls back
+    /// to the last answer kept on this phone, so a reopened sheet draws the chips at once and the
+    /// server's answer only corrects them (owner 2026-11-20: they appeared late).
     static func counts(_ storyId: String) -> [String: Int] {
         guard shows else { return [:] }
-        return store[storyId]?.counts ?? [:]
+        if let held = store[storyId]?.counts { return held }
+        return disk()[storyId] ?? [:]
+    }
+
+    private static func diskKey() -> String? {
+        guard let me = AuthService.shared.uid, !me.isEmpty else { return nil }
+        return "plusRewatch.v1." + me
+    }
+    private static func disk() -> [String: [String: Int]] {
+        guard let k = diskKey() else { return [:] }
+        return (UserDefaults.standard.dictionary(forKey: k) as? [String: [String: Int]]) ?? [:]
+    }
+    /// Keeps the newest 30 stories' numbers (stories last a day or two; this stays tiny).
+    private static func save(_ storyId: String, _ counts: [String: Int]) {
+        guard let k = diskKey() else { return }
+        var d = disk()
+        d[storyId] = counts
+        var order = (UserDefaults.standard.stringArray(forKey: k + ".order") ?? []).filter { $0 != storyId }
+        order.append(storyId)
+        while order.count > 30 { d[order.removeFirst()] = nil }
+        UserDefaults.standard.set(d, forKey: k)
+        UserDefaults.standard.set(order, forKey: k + ".order")
     }
 
     /// Asks the server for a story's numbers, unless asked within the last 20 seconds. `done` runs on
@@ -56,12 +79,17 @@ enum PlusRewatch {
                 }
             }
             store[storyId] = (Date(), next)
-            if old != next { done(next) }
+            save(storyId, next)
+            if old != next || old == nil { done(next) }
         }
     }
 
     /// Sign-out or account switch.
     static func clear() {
+        if let k = diskKey() {
+            UserDefaults.standard.removeObject(forKey: k)
+            UserDefaults.standard.removeObject(forKey: k + ".order")
+        }
         store = [:]
         inFlight = []
     }

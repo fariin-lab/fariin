@@ -1258,10 +1258,12 @@ struct StoryViewerRowContent: View {
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
         }
-        .foregroundStyle(PlusBadgeStyle.color)
+        // Owner 2026-11-20: black icon and number on a solid grey capsule (was Plus blue on a
+        // blurry blue tint). The viewers panel is always dark, so the grey reads clearly on it.
+        .foregroundStyle(Color.black)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(Capsule().fill(PlusBadgeStyle.color.opacity(0.18)))
+        .background(Capsule().fill(Color(white: 0.80)))
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rewatch == 1 ? "Watched again once" : "Watched again \(rewatch) times")

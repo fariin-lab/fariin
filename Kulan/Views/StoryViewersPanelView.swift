@@ -242,6 +242,9 @@ final class StoryViewersPanelView: UIView {
     init(storyId: String) {
         self.storyId = storyId
         super.init(frame: .zero)
+        // Rewatch numbers asked the moment the panel exists, not after the viewer list lands (owner
+        // 2026-11-20: the chips came in late). `askRewatch` then finds them already in hand.
+        if OfficialStoryViews.rawId(storyId) == nil { PlusRewatch.refresh(storyId) { _ in } }
         // ALWAYS DARK (owner 2026-08-05: "search in viewer plz make it dark mode always"). Inherited
         // from the sheet in practice, set here as well so a panel is correct on its own terms — the
         // SYSTEM pieces (the search field's text, placeholder, loupe and cursor, the table's scroll
