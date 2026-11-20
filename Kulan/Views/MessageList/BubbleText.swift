@@ -20,6 +20,35 @@ enum BubbleText {
     // was the main scroll-jank source before the migration.
     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
     private static let mentionRegex = try? NSRegularExpression(pattern: "@([A-Za-z0-9_]{3,24})")
+    /// #hashtag: '#' then letters (any script), digits or '_', not glued to a word before it
+    /// ("a#b" is no tag). Digits-only ("#1") is refused in `tagRanges`.
+    private static let hashtagRegex = try? NSRegularExpression(
+        pattern: "(?<![\\p{L}\\p{M}\\p{N}_#])#[\\p{L}\\p{M}\\p{N}_]+")
+    /// $cashtag: '$' then 1-8 ASCII letters ($BTC, $aapl), not glued to a word before it and not
+    /// running on into more letters or digits, so "$100" and "$ABCDEFGHI" are no tags.
+    private static let cashtagRegex = try? NSRegularExpression(
+        pattern: "(?<![\\p{L}\\p{M}\\p{N}_$])\\$[A-Za-z]{1,8}(?![\\p{L}\\p{N}_])")
+
+    /// The #hashtag and $cashtag ranges in `text` (the reference app's rules), UTF-16.
+    static func tagRanges(in text: String) -> [NSRange] {
+        guard text.contains("#") || text.contains("$") else { return [] }
+        let ns = text as NSString
+        let whole = NSRange(location: 0, length: ns.length)
+        var out: [NSRange] = []
+        if text.contains("#"), let re = hashtagRegex {
+            for m in re.matches(in: text, range: whole) {
+                // At least one letter or underscore after '#': "#2024" stays plain text.
+                let tail = ns.substring(with: NSRange(location: m.range.location + 1, length: m.range.length - 1))
+                if tail.unicodeScalars.contains(where: { $0 == "_" || CharacterSet.letters.contains($0) }) {
+                    out.append(m.range)
+                }
+            }
+        }
+        if text.contains("$"), let re = cashtagRegex {
+            for m in re.matches(in: text, range: whole) { out.append(m.range) }
+        }
+        return out
+    }
 
     /// A link range the renderer turned into a tappable run, so the cell can hit-test taps without
     /// re-running the detector.
@@ -60,6 +89,16 @@ enum BubbleText {
             let boldFont = UIFont.systemFont(ofSize: BubbleMetrics.bodyFont.pointSize, weight: .semibold)
             for r in TextFormat.normalized(t.bold, length: ns.length) {
                 out.addAttribute(.font, value: boldFont, range: r)
+            }
+        }
+
+        // #hashtags and $cashtags in a channel post (owner 2026-11-20): the link colour, no line,
+        // and NOT a LinkRun, so a tap falls through to the bubble's own tap and long-press. First,
+        // so the search highlight, links, @names and Format > Link below all paint over a tag.
+        if t.tags {
+            let tagColor: UIColor = styledLink ?? (isMe ? .white : .systemBlue)
+            for r in tagRanges(in: full) where r.location + r.length <= ns.length {
+                out.addAttribute(.foregroundColor, value: tagColor, range: r)
             }
         }
 
