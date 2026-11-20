@@ -598,8 +598,17 @@ struct ChatFolderBar: View {
     let stats: [String: ChatFolderStats]
     let actions: ChatFolderBarActions
     let onSelect: (String) -> Void
+    /// ⛔ THE CHAT LIST CARD JOINS THE TABS' PANEL (owner 2026-11-20, screenshots: two glass bars
+    /// stacked). The reference app's header: one glass panel, the tab row on top and, under a
+    /// full-width hairline, the card; radius 20 then (a capsule with the tabs alone); the card grows
+    /// in from height 0 and fades in, and leaves the same way. nil = the tabs alone. While the tabs
+    /// show, the chat list does not draw its own card (`ChatsView.listTopCard`).
+    var card: ChatCard? = nil
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
+    /// The tab row's height, for the capsule's radius when there is no card.
+    @State private var rowHeight: CGFloat = 0
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -628,7 +637,44 @@ struct ChatFolderBar: View {
     /// has a 4pt border and the capsule clips, so 3).
     private static let liftGrow: CGFloat = 3
 
+    /// The panel's corners: the reference app's 20 with a card under the tabs, else a capsule
+    /// (half the row's height; a large radius is clamped to that before the first measure).
+    private var panelShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: card == nil ? (rowHeight > 0 ? rowHeight / 2 : 999) : 20,
+                         style: .continuous)
+    }
+
     var body: some View {
+        VStack(spacing: 0) {
+            tabRow
+            if let card {
+                VStack(spacing: 0) {
+                    // Full width, one pixel, the list's separator colour (as the reference app).
+                    Rectangle()
+                        .fill(Color(uiColor: .separator))
+                        .frame(height: 1 / max(displayScale, 1))
+                        .accessibilityHidden(true)
+                    ChatCardContent(card: card,
+                                    onTap: { ChatCards.perform(card) },
+                                    onClose: { ChatCardsStore.shared.dismiss(card.id, uid: AuthService.shared.uid ?? "") })
+                }
+                // The panel grows (its clip shows more of the card as it does) while the card fades.
+                .transition(.opacity)
+            }
+        }
+        // The card stays inside the panel while the panel's height moves.
+        .clipShape(panelShape)
+        .modifier(FolderBarCapsule(shape: panelShape))
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        // In step with the list's inset (`setFolderBarInset`, 0.32 s ease in-out).
+        .animation(.smooth(duration: 0.32), value: card)
+        .onChange(of: selected) { _, _ in hop() }
+    }
+
+    /// The tabs themselves: one row, fitted or scrolled.
+    private var tabRow: some View {
         ViewThatFits(in: .horizontal) {
             FolderTabsFitLayout {
                 ForEach(folders) { f in tab(f, fill: true) }
@@ -640,12 +686,10 @@ struct ChatFolderBar: View {
         }
         .padding(4)
         .clipShape(Capsule())
-        .modifier(FolderBarCapsule())
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
         .dynamicTypeSize(...Self.typeCap)
-        .onChange(of: selected) { _, _ in hop() }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+            if abs(h - rowHeight) > 0.5 { rowHeight = h }
+        }
     }
 
     /// The tabs do not fit: natural widths, scrolled, the selected one kept in the middle.
@@ -927,12 +971,15 @@ private struct FolderTabFrames: PreferenceKey {
 /// The one capsule behind all tabs: regular glass on iOS 26 (not interactive: the tabs are the
 /// controls), a solid raised capsule with a soft shadow before it.
 private struct FolderBarCapsule: ViewModifier {
+    /// A capsule with the tabs alone, radius 20 with the chat list card under them.
+    let shape: RoundedRectangle
+
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: Capsule())
+            content.glassEffect(.regular, in: shape)
         } else {
             content.background(
-                Capsule()
+                shape
                     .fill(Color(uiColor: .secondarySystemGroupedBackground))
                     .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
             )

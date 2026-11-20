@@ -1570,6 +1570,11 @@ struct ChatsView: View {
     /// The tab row's real height, measured (Dynamic Type moves it). Only the bar's own content
     /// sets it; the table's inset never feeds back into the bar's size.
     @State private var folderBarMeasured: CGFloat = 0
+    /// The chat list card for now (`ChatCards.pick`): only on the All list with no search. Drawn
+    /// by the table, or inside the folder tabs' panel while the tabs show.
+    private var listTopCard: ChatCard? {
+        ChatCards.pick(uid: me, hidden: chatFilter != 0 || folderFilterOn || !searchTrimmed.isEmpty || searchPresented)
+    }
     /// The chosen folder other than All Chats, or nil (no folders, All Chats, or Plus not on).
     private var folderFilter: ChatFolder? { chatFolders.current }
     private var folderFilterOn: Bool { folderFilter != nil }
@@ -2268,7 +2273,10 @@ struct ChatsView: View {
                                                        folders: chatFolders.folders, me: me),
                           actions: folderBarActions,
                           // Any tab, All Chats too, clears the menu's filter (see `menuFilterSection`).
-                          onSelect: { chatFilter = 0; chatFolders.select($0) })
+                          onSelect: { chatFilter = 0; chatFolders.select($0) },
+                          // One panel with the tabs (owner 2026-11-20). Not in Select mode, as the
+                          // list's own card (`ChatListTable` drops it there too).
+                          card: selecting ? nil : listTopCard)
                 .transition(.move(edge: .top).combined(with: .opacity))
                 // No backing of our own (owner 2026-11-20): rows pass behind the one glass capsule
                 // under the system scroll edge, as before. The table makes the tabs' room itself
@@ -2966,7 +2974,9 @@ struct ChatsView: View {
             onOpenActivity: { path.append(ActivityRoute.page) },
             activityPinned: ActivityStore.shared.pinned,
             onToggleActivityPin: { ActivityStore.shared.setPinned(!ActivityStore.shared.pinned) },
-            topCard: ChatCards.pick(uid: me, hidden: chatFilter != 0 || folderFilterOn || !searchTrimmed.isEmpty || searchPresented),
+            // While the folder tabs show, the card is drawn inside their panel instead (owner
+            // 2026-11-20, `ChatFolderBar.card`), so the list has none of its own.
+            topCard: chatFolders.active ? nil : listTopCard,
             // The Plus folder tabs over the list (owner 2026-11-20): room for them.
             folderBarHeight: folderBarInset,
             // The rows cross-fade when the folder changes (or a menu filter does).
