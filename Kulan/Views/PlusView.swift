@@ -112,7 +112,7 @@ struct PlusView: View {
 
     /// The grey line under a feature's title, with the real pinned-chat limit when there is one.
     private func subtitle(_ f: Feature) -> String {
-        if f.id == "morePins", let n = store.pinnedChats {
+        if f.id == "morePins", let n = store.plusPinLimit {
             return "Pin up to \(n) chats at the top of your chat list."
         }
         return f.subtitle
@@ -622,7 +622,7 @@ private struct PlusFeatureSheet: View {
             TabView(selection: $page) {
                 ForEach(features) { f in
                     PlusFeaturePageView(id: f.id, title: f.title, detail: f.detail,
-                                        active: f.id == page, pins: store.pinnedChats)
+                                        active: f.id == page, pins: store.plusPinLimit)
                         .tag(f.id)
                 }
             }

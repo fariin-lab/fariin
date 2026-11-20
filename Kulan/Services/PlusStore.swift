@@ -29,8 +29,19 @@ final class PlusStore {
     private(set) var until: Date?
     /// Feature id -> state. Ids the server sends as "off" are kept as `.off`, never listed.
     private(set) var features: [String: State] = [:]
-    /// How many chats may be pinned.
+    /// How many chats may be pinned (this account's allowance now).
     private(set) var pinnedChats: Int?
+    /// The plusConfig pin numbers without and with Plus (server 2026-11-20 sends both; nil from an
+    /// older server). A locked account's `pinnedChats` is the free number, so the Plus number for
+    /// the limit sheet and the Plus page comes from here.
+    private(set) var pinnedChatsFree: Int?
+    private(set) var pinnedChatsPlus: Int?
+    /// The number of chats Plus lets this account pin, never below the panel's free limit; nil when
+    /// not known (an older server and the feature not on for this account).
+    var plusPinLimit: Int? {
+        let n = pinnedChatsPlus ?? (state("morePins") == .on ? pinnedChats : nil)
+        return n.map { Swift.max($0, AppLimits.shared.pinnedChatsMax) }
+    }
     /// Gift lengths in months the panel offers (plusConfig giftMonths), smallest first.
     private(set) var giftMonths: [Int] = []
     /// Uids known to have Plus, from `plusBadges`.
@@ -112,6 +123,8 @@ final class PlusStore {
         if until != nil { until = nil }
         if !features.isEmpty { features = [:] }
         if pinnedChats != nil { pinnedChats = nil }
+        if pinnedChatsFree != nil { pinnedChatsFree = nil }
+        if pinnedChatsPlus != nil { pinnedChatsPlus = nil }
         if !giftMonths.isEmpty { giftMonths = [] }
         if purchasesOn { purchasesOn = false }
         if subscription != nil { subscription = nil }
@@ -284,6 +297,8 @@ final class PlusStore {
         }
         let limits = reply["limits"] as? [String: Any]
         let pins = (limits?["pinnedChats"] as? NSNumber)?.intValue
+        let pinsFree = (limits?["pinnedChatsFree"] as? NSNumber)?.intValue
+        let pinsPlus = (limits?["pinnedChatsPlus"] as? NSNumber)?.intValue
         let months = ((reply["giftMonths"] as? [Any]) ?? [])
             .compactMap { ($0 as? NSNumber)?.intValue }
             .filter { $0 >= 1 && $0 <= 36 }
@@ -312,6 +327,8 @@ final class PlusStore {
         refreshPlus()
         if features != feats { features = feats }
         if pinnedChats != pins { pinnedChats = pins }
+        if pinnedChatsFree != pinsFree { pinnedChatsFree = pinsFree }
+        if pinnedChatsPlus != pinsPlus { pinnedChatsPlus = pinsPlus }
         if !visible { visible = true }
 
         // Badge answers age: after 30 minutes the next draw asks again (the badges on screen stay
