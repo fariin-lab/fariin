@@ -195,10 +195,16 @@ final class TagPostsLoader {
     /// The server's exact total; nil until it says.
     private(set) var count: Int?
     private(set) var loadingMore = false
+    /// A next page failed: the list shows a Retry row at its end until it is tapped.
+    private(set) var moreFailed = false
+    /// Several empty pages in a row with more still on the server (the server skips posts the
+    /// person cannot see): paging stops for this scroll and a "Show More" row offers the rest.
+    private(set) var stalled = false
     private var next: String?
     private var done = false
-    private var moreFailed = false
     private var started = false
+    /// Empty pages fetched straight after each other before stopping to wait for the person.
+    private static let emptyPageCap = 5
 
     init(tag: String, scope: String) {
         self.tag = tag
@@ -219,38 +225,67 @@ final class TagPostsLoader {
         next = nil
         done = false
         moreFailed = false
+        stalled = false
         Task { await load(first: true) }
     }
 
-    /// The next page, near the end of the list. Only while idle and not done.
+    /// The next page, near the end of the list. Only while idle and not done. A failed page waits
+    /// for the Retry row (`retryMore`), so a dead network is not asked on every scroll.
     func loadMore() {
         guard phase == .ready, !loadingMore, !done, !moreFailed, next != nil else { return }
         loadingMore = true
+        stalled = false
         Task { await load(first: false) }
+    }
+
+    /// The Retry row at the end of the list, after a next page failed.
+    func retryMore() {
+        moreFailed = false
+        loadMore()
     }
 
     private func load(first: Bool) async {
         defer { loadingMore = false }
+        var replace = first
+        var cursor: String? = first ? nil : next
+        var emptyRun = 0
         do {
-            let d = try await TagPosts.fetch(tag: tag, scope: scope, cursor: first ? nil : next)
-            switch d["state"] as? String ?? "on" {
-            case "locked": phase = .locked; return
-            case "off": phase = .off; return
-            default: break
+            while true {
+                let d = try await TagPosts.fetch(tag: tag, scope: scope, cursor: cursor)
+                switch d["state"] as? String ?? "on" {
+                case "locked": phase = .locked; return
+                case "off": phase = .off; return
+                default: break
+                }
+                let page = TagPosts.results(d)
+                if let n = (d["count"] as? NSNumber)?.intValue { count = max(0, n) }
+                // Merged, each post once, newest first.
+                var seen = Set((replace ? [] : results).map(\.id))
+                let fresh = page.filter { seen.insert($0.id).inserted }
+                var merged = (replace ? [] : results) + fresh
+                merged.sort { $0.message.createdAt > $1.message.createdAt }
+                results = merged
+                replace = false
+                next = d["next"] as? String
+                // Only the server's own end (no `next`) or the exact count ends the list. A page
+                // can come back empty with `next` set: the server looked at a batch of entries and
+                // none were for this person (not followed, a private or hidden channel).
+                if next == nil || (count.map { results.count >= $0 } ?? false) { done = true }
+                if fresh.isEmpty, !done {
+                    emptyRun += 1
+                    if emptyRun < Self.emptyPageCap {
+                        cursor = next
+                        continue
+                    }
+                    stalled = true
+                }
+                break
             }
-            let page = TagPosts.results(d)
-            if let n = (d["count"] as? NSNumber)?.intValue { count = max(0, n) }
-            // Merged, each post once, newest first.
-            var seen = Set(results.map(\.id))
-            let fresh = page.filter { seen.insert($0.id).inserted }
-            var merged = (first ? [] : results) + fresh
-            merged.sort { $0.message.createdAt > $1.message.createdAt }
-            results = merged
-            next = d["next"] as? String
-            if page.isEmpty || next == nil || (count.map { results.count >= $0 } ?? false) { done = true }
             phase = .ready
         } catch {
-            if first { phase = .failed } else { moreFailed = true }
+            // A first page that never drew a row is the whole tab's failure; anything after
+            // is the end row's Retry.
+            if first && results.isEmpty { phase = .failed } else { moreFailed = true; phase = .ready }
         }
     }
 }
@@ -391,10 +426,22 @@ private struct TagPostsPage: View {
                     .transition(.opacity)
             }
             if loader.phase == .ready && loader.results.isEmpty {
-                message(title: "No Results", body: TagPosts.emptyText(loader.tag), retry: false)
+                if loader.moreFailed {
+                    message(title: "Couldn't load posts", body: nil, button: "Retry") { loader.retryMore() }
+                } else if loader.stalled {
+                    message(title: "No Results Yet", body: nil, button: "Show More") { loader.loadMore() }
+                } else if !loader.loadingMore {
+                    message(title: "No Results", body: TagPosts.emptyText(loader.tag))
+                }
             }
             if loader.phase == .failed {
-                message(title: "Couldn't load posts", body: nil, retry: true)
+                message(title: "Couldn't load posts", body: nil, button: "Retry") { loader.retry() }
+            }
+            // The end of the list when paging stopped: a failed page, or empty pages in a row.
+            if loader.phase == .ready && !loader.results.isEmpty && !loader.loadingMore
+                && (loader.moreFailed || loader.stalled) {
+                endRow(failed: loader.moreFailed)
+                    .transition(.opacity)
             }
         }
         .animation(.easeOut(duration: 0.2), value: loader.phase)
@@ -402,7 +449,8 @@ private struct TagPostsPage: View {
         .onChange(of: active) { _, on in if on { loader.start() } }
     }
 
-    private func message(title: String, body: String?, retry: Bool) -> some View {
+    private func message(title: String, body: String?, button: String? = nil,
+                         action: @escaping () -> Void = {}) -> some View {
         VStack(spacing: 8) {
             Text(title)
                 .font(.system(size: 20, weight: .semibold))
@@ -412,8 +460,8 @@ private struct TagPostsPage: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
-            if retry {
-                Button("Retry") { loader.retry() }
+            if let button {
+                Button(button, action: action)
                     .font(.system(size: 17, weight: .semibold))
                     .padding(.top, 6)
             }
@@ -423,6 +471,26 @@ private struct TagPostsPage: View {
         .liquidGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// A glass row at the bottom: "Couldn't load more" with Retry, or Show More after empty pages.
+    private func endRow(failed: Bool) -> some View {
+        HStack(spacing: 12) {
+            if failed {
+                Text("Couldn't load more")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+            }
+            Button(failed ? "Retry" : "Show More") {
+                if failed { loader.retryMore() } else { loader.loadMore() }
+            }
+            .font(.system(size: 15, weight: .semibold))
+        }
+        .padding(.horizontal, 18)
+        .frame(height: 44)
+        .liquidGlass(Capsule())
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 }
 
@@ -589,9 +657,42 @@ private struct TagResultsList: UIViewRepresentable {
         private var drawnWidth: CGFloat = 0
         private var drawnDark = false
 
+        private var observing = false
+
+        /// Rebuilds the drawn rows and reloads the ones that now look different (a card's
+        /// skeleton bars becoming the card). Rows not drawn yet build fresh when they show.
+        @objc private func cardsChanged() {
+            guard let cv, !drawn.isEmpty else { return }
+            let width = drawnWidth
+            var changed: [IndexPath] = []
+            for (i, r) in results.enumerated() {
+                guard let old = drawn[r.id] else { continue }
+                drawn[r.id] = nil
+                guard let fresh = row(r, width: width) else { continue }
+                if fresh.model != old.model {
+                    changed.append(IndexPath(item: 1, section: i))
+                } else {
+                    drawn[r.id] = old
+                }
+            }
+            guard !changed.isEmpty else { return }
+            UIView.performWithoutAnimation {
+                cv.reloadItems(at: changed)
+                cv.collectionViewLayout.invalidateLayout()
+            }
+        }
+
         func update(results new: [TagPostResult], hostCid: String, dark: Bool) {
             let oldIds = results.map(\.id)
             let newIds = new.map(\.id)
+            if !observing {
+                // A quoted post's card (and a group card) lands after the row was drawn as loading
+                // bars: redraw the rows whose look changed, as the chat does. A selector observer
+                // goes away with the coordinator by itself.
+                observing = true
+                NotificationCenter.default.addObserver(self, selector: #selector(cardsChanged),
+                                                       name: .groupCardsChanged, object: nil)
+            }
             let restyled = dark != self.dark || hostCid != self.hostCid
             self.hostCid = hostCid
             self.dark = dark

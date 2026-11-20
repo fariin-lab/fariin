@@ -54,6 +54,8 @@ struct MediaPlan {
     var caption: CGRect?
     var captionText: CGRect?
     var captionAttr: NSAttributedString?
+    /// The caption's tappable runs (links, @names, #tags), in `captionAttr`'s ranges.
+    var captionLinks: [BubbleText.LinkRun] = []
     var captionMetaOnOwnLine: Bool
     /// The footer. On a captioned bubble it lives in the caption row like any other meta; on a bare
     /// photo it floats on the picture in its own dark capsule, which is why it has a background
@@ -81,6 +83,8 @@ struct AlbumPlan {
     var caption: CGRect?
     var captionText: CGRect?
     var captionAttr: NSAttributedString?
+    /// The caption's tappable runs (links, @names, #tags), in `captionAttr`'s ranges.
+    var captionLinks: [BubbleText.LinkRun] = []
     var captionMetaOnOwnLine: Bool
     var metaCapsule: CGRect?
 }
@@ -2002,6 +2006,7 @@ enum MessageRowLayout {
             plan.caption = r.block
             plan.captionText = r.text
             plan.captionAttr = r.attr
+            plan.captionLinks = r.links
             plan.captionMetaOnOwnLine = true
             metaRect = r.meta
             linkPlan = r.link
@@ -2013,6 +2018,7 @@ enum MessageRowLayout {
             plan.caption = r.block
             plan.captionText = r.text
             plan.captionAttr = r.attr
+            plan.captionLinks = r.links
             plan.captionMetaOnOwnLine = r.metaOnOwnLine
             metaRect = r.meta
             innerY = r.block.maxY
@@ -2223,6 +2229,7 @@ enum MessageRowLayout {
             plan.caption = r.block
             plan.captionText = r.text
             plan.captionAttr = r.attr
+            plan.captionLinks = r.links
             plan.captionMetaOnOwnLine = true
             metaRect = r.meta
             linkPlan = r.link
@@ -2234,6 +2241,7 @@ enum MessageRowLayout {
             plan.caption = r.block
             plan.captionText = r.text
             plan.captionAttr = r.attr
+            plan.captionLinks = r.links
             plan.captionMetaOnOwnLine = r.metaOnOwnLine
             metaRect = r.meta
             innerY = r.block.maxY
@@ -3572,6 +3580,7 @@ enum MessageRowLayout {
 
     private struct CaptionResult {
         var block: CGRect; var text: CGRect; var attr: NSAttributedString
+        var links: [BubbleText.LinkRun]
         var metaOnOwnLine: Bool; var meta: CGRect
     }
 
@@ -3602,11 +3611,13 @@ enum MessageRowLayout {
         bottom += 10
         return CaptionResult(block: CGRect(x: 0, y: top, width: bubbleW, height: bottom - top),
                              text: CGRect(x: inset, y: textTop, width: avail, height: size.height),
-                             attr: built.body, metaOnOwnLine: built.metaOnOwnLine, meta: metaRect)
+                             attr: built.body, links: built.links,
+                             metaOnOwnLine: built.metaOnOwnLine, meta: metaRect)
     }
 
     private struct QuotedCaptionResult {
         var block: CGRect; var text: CGRect?; var attr: NSAttributedString?
+        var links: [BubbleText.LinkRun]
         var meta: CGRect; var link: LinkPreviewPlan
     }
 
@@ -3623,12 +3634,14 @@ enum MessageRowLayout {
         var y = top + 8
         var textRect: CGRect?
         var attr: NSAttributedString?
+        var links: [BubbleText.LinkRun] = []
         if let caption, !caption.text.isEmpty {
             let built = BubbleText.build(caption, meta: meta, isMe: b.isMe, textColor: textColor,
                                          accent: accent, textAvail: avail)
             let size = BubbleText.size(built.body, width: avail)
             textRect = CGRect(x: inset, y: y, width: avail, height: size.height)
             attr = built.body
+            links = built.links
             y += size.height + 6
         }
         // A photo post's quote: the compact card, picture beside the words.
@@ -3641,7 +3654,7 @@ enum MessageRowLayout {
                               width: metaSize.width, height: metaSize.height)
         y += metaSize.height + BubbleMetrics.vPad
         return QuotedCaptionResult(block: CGRect(x: 0, y: top, width: bubbleW, height: y - top),
-                                   text: textRect, attr: attr, meta: metaRect, link: link)
+                                   text: textRect, attr: attr, links: links, meta: metaRect, link: link)
     }
 
     /// The footer floating on a picture in its own dark capsule: 7pt padding inside, 7pt in from
