@@ -294,8 +294,10 @@ struct AvatarVideoLayer: UIViewRepresentable {
 
 // MARK: - Making the clip
 
-/// Square, centre-cropped, at most 10 seconds from `start`, no sound, 480 x 480 H.264 mp4, plus its
-/// first frame as the still.
+/// Square, at most 10 seconds, no sound, 480 x 480 H.264 mp4, plus its first frame as the still.
+/// The square and the time window are the ones chosen in `AvatarVideoEditor`; without them it is the
+/// centred square from the start. The phone makes the finished clip: the server stores the bytes as
+/// they come and never crops or trims.
 enum AvatarVideoMaker {
     struct Clip {
         let file: URL
@@ -310,14 +312,18 @@ enum AvatarVideoMaker {
         (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
     }
 
-    static func make(from source: URL, start: Double = 0) async throws -> Clip {
+    /// `range` is in the source's own seconds (cut to 10 s). `crop` is the chosen square as fractions
+    /// of the picture as it is SHOWN (rotation applied): x, y, width, height all 0...1.
+    static func make(from source: URL, range chosen: CMTimeRange? = nil, crop: CGRect? = nil) async throws -> Clip {
         let asset = AVURLAsset(url: source)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw MakeError.unreadable }
         let (natural, transform) = try await track.load(.naturalSize, .preferredTransform)
         let total = try await asset.load(.duration).seconds
         guard total.isFinite, total > 0 else { throw MakeError.unreadable }
-        let begin = max(0, min(start, total))
-        let length = min(AvatarVideo.maxSeconds, total - begin)
+        let start = chosen.map { $0.start.seconds } ?? 0
+        let wanted = chosen.map { $0.duration.seconds } ?? AvatarVideo.maxSeconds
+        let begin = max(0, min(start.isFinite ? start : 0, total))
+        let length = min(AvatarVideo.maxSeconds, total - begin, wanted.isFinite ? wanted : AvatarVideo.maxSeconds)
         guard length >= 0.5 else { throw MakeError.tooShort }
         let range = CMTimeRange(start: CMTime(seconds: begin, preferredTimescale: 600),
                                 duration: CMTime(seconds: length, preferredTimescale: 600))
@@ -329,15 +335,24 @@ enum AvatarVideoMaker {
         else { throw MakeError.unreadable }
         try videoTrack.insertTimeRange(range, of: track, at: .zero)
 
-        // The picture as it is shown (rotation applied), its centred square, scaled to 480.
+        // The picture as it is shown (rotation applied), the chosen square (or the centred one),
+        // scaled to 480.
         let shown = CGRect(origin: .zero, size: natural).applying(transform)
         let w = abs(shown.width), h = abs(shown.height)
-        let square = min(w, h)
-        guard square > 0 else { throw MakeError.unreadable }
+        let fullSquare = min(w, h)
+        guard fullSquare > 0 else { throw MakeError.unreadable }
+        var square = fullSquare
+        var cropX = (w - fullSquare) / 2
+        var cropY = (h - fullSquare) / 2
+        if let crop, crop.width > 0, crop.height > 0 {
+            // One side for both axes (the editor's circle is round), never past the picture.
+            square = max(16, min(fullSquare, crop.width * w, crop.height * h))
+            cropX = max(0, min(w - square, crop.minX * w))
+            cropY = max(0, min(h - square, crop.minY * h))
+        }
         let scale = side / square
         let place = transform
-            .concatenating(CGAffineTransform(translationX: -shown.minX - (w - square) / 2,
-                                             y: -shown.minY - (h - square) / 2))
+            .concatenating(CGAffineTransform(translationX: -shown.minX - cropX, y: -shown.minY - cropY))
             .concatenating(CGAffineTransform(scaleX: scale, y: scale))
         let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
         layer.setTransform(place, at: .zero)
@@ -373,55 +388,10 @@ enum AvatarVideoMaker {
     }
 }
 
-/// A picked video waiting for the trimmer.
+/// A picked video waiting for the avatar editor.
 struct TrimItem: Identifiable {
     let id = UUID()
     let url: URL
-}
-
-/// Apple's own video trimmer, held to 10 seconds. Hands back the trimmed file, or cancels.
-struct AvatarVideoTrimmer: UIViewControllerRepresentable {
-    let url: URL
-    var onDone: (URL) -> Void
-    var onCancel: () -> Void
-
-    func makeUIViewController(context: Context) -> UIVideoEditorController {
-        let editor = UIVideoEditorController()
-        editor.videoPath = url.path
-        editor.videoMaximumDuration = AvatarVideo.maxSeconds
-        editor.videoQuality = .typeHigh
-        editor.delegate = context.coordinator
-        return editor
-    }
-
-    func updateUIViewController(_ controller: UIVideoEditorController, context: Context) {}
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    final class Coordinator: NSObject, UIVideoEditorControllerDelegate, UINavigationControllerDelegate {
-        let parent: AvatarVideoTrimmer
-        /// The editor can report a save twice; only the first counts.
-        private var finished = false
-        init(_ parent: AvatarVideoTrimmer) { self.parent = parent }
-
-        func videoEditorController(_ editor: UIVideoEditorController, didSaveEditedVideoToPath editedVideoPath: String) {
-            guard !finished else { return }
-            finished = true
-            parent.onDone(URL(fileURLWithPath: editedVideoPath))
-        }
-
-        func videoEditorControllerDidCancel(_ editor: UIVideoEditorController) {
-            guard !finished else { return }
-            finished = true
-            parent.onCancel()
-        }
-
-        func videoEditorController(_ editor: UIVideoEditorController, didFailWithError error: Error) {
-            guard !finished else { return }
-            finished = true
-            parent.onCancel()
-        }
-    }
 }
 
 // MARK: - Setting and removing
