@@ -17,12 +17,22 @@ import Foundation
 enum StoryMentions {
     static let previewText = "Mentioned in a story"
 
-    static func send(storyId: String, caption: String, thumbUrl: String, recipients: Set<String>, me: String) {
-        guard caption.contains("@"), !storyId.isEmpty, !me.isEmpty,
-              let re = try? NSRegularExpression(pattern: "@([A-Za-z][A-Za-z0-9_.]{0,29})") else { return }
+    /// The @names in a caption, lowercased. The same pattern the viewer draws them with.
+    static func handles(in caption: String) -> Set<String> {
+        guard caption.contains("@"),
+              let re = try? NSRegularExpression(pattern: "@([A-Za-z][A-Za-z0-9_.]{0,29})") else { return [] }
         let ns = caption as NSString
-        let handles = Set(re.matches(in: caption, range: NSRange(location: 0, length: ns.length))
+        return Set(re.matches(in: caption, range: NSRange(location: 0, length: ns.length))
             .map { ns.substring(with: $0.range(at: 1)).lowercased() })
+    }
+
+    /// `recipientTokens`: the audience as the story document holds it (hashed, `StoryAudienceToken`),
+    /// for a caption edited after posting, when the uid list the post resolved is long gone.
+    /// `skipping`: names the caption already had before the edit; they were told at posting.
+    static func send(storyId: String, caption: String, thumbUrl: String, recipients: Set<String>, me: String,
+                     recipientTokens: Set<String> = [], skipping: Set<String> = []) {
+        guard !storyId.isEmpty, !me.isEmpty else { return }
+        let handles = Self.handles(in: caption).subtracting(skipping)
         guard !handles.isEmpty else { return }
         Task.detached(priority: .utility) {
             var sent = Set<String>()
@@ -35,11 +45,13 @@ enum StoryMentions {
                 Task { @MainActor in DiagLog.add("MENTION# story=\(storyId.prefix(6)) \(line)") }
                 #endif
             }
-            log("names=\(handles.count) audience=\(recipients.count)")
+            log("names=\(handles.count) audience=\(recipients.count + recipientTokens.count)")
             for h in handles {
                 guard let u = await ChatService.findByHandle(h) else { log("@\(h) not found"); continue }   // never me
                 guard u.id != me, !sent.contains(u.id) else { continue }
-                guard recipients.contains(u.id) else { log("@\(h) not in audience"); continue }
+                guard recipients.contains(u.id) || recipientTokens.contains(StoryAudienceToken.token(u.id)) else {
+                    log("@\(h) not in audience"); continue
+                }
                 guard !BlockList.snapshot.contains(u.id) else { log("@\(h) blocked"); continue }
                 // ⛔ ONLY INTO A CHAT WE ALREADY HAVE — owner 2026-10-16: never a first message to
                 // somebody I have never chatted with, never a new chat. The app's one meaning of

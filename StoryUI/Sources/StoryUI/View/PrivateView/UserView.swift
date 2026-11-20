@@ -122,9 +122,12 @@ struct UserView: View {
     /// places. Others' stories keep Hide Stories and Report (App Store 1.2; the host files the doc).
     private var moreItems: [StoryMoreMenu.Item] {
         var out: [StoryMoreMenu.Item] = []
-        // My own story, a group story I posted included: fix the caption (owner 2026-10-27).
+        // My own story, a group story I posted included: fix the caption (owner 2026-10-27), or
+        // add one to a story posted without (owner 2026-11-20).
         if StoryCaptionEditSeam.canEditCurrent {
-            out.append(.init(title: "Edit Caption", systemImage: "pencil") {
+            let has = StoryCaptionEditSeam.hasCaption
+            out.append(.init(title: has ? "Edit Caption" : "Add Caption",
+                             systemImage: has ? "pencil" : "text.badge.plus") {
                 NotificationCenter.default.post(name: .init("storyActionEditCaption"), object: nil)
             })
         }
