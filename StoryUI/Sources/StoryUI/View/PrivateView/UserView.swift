@@ -122,19 +122,17 @@ struct UserView: View {
     /// places. Others' stories keep Hide Stories and Report (App Store 1.2; the host files the doc).
     private var moreItems: [StoryMoreMenu.Item] {
         var out: [StoryMoreMenu.Item] = []
-        // My own story, a group story I posted included: fix the caption (owner 2026-10-27), or
-        // add one to a story posted without (owner 2026-11-20).
+        // ⛔ EDIT STORY (owner 2026-11-20, the reference app's own-story menu): my own story, a group
+        // story I posted included, opens in the story editor. It replaced Edit / Add Caption. On my
+        // own ring it sits after the audience item and before Save.
+        var editStory: StoryMoreMenu.Item? = nil
         if StoryCaptionEditSeam.canEditCurrent {
-            let has = StoryCaptionEditSeam.hasCaption
-            out.append(.init(title: has ? "Edit Caption" : "Add Caption",
-                             systemImage: has ? "pencil" : "text.badge.plus") {
-                NotificationCenter.default.post(name: .init("storyActionEditCaption"), object: nil)
+            editStory = StoryMoreMenu.Item(title: "Edit Story", systemImage: "pencil", action: {
+                NotificationCenter.default.post(name: .init("storyActionEditStory"), object: nil)
             })
         }
+        if !isMyStory, let editStory { out.append(editStory) }
         if isMyStory {
-            out.append(.init(title: "Save", systemImage: "square.and.arrow.down") {
-                NotificationCenter.default.post(name: .init("storyActionSave"), object: nil)
-            })
             // ⚠️ THE SECOND LINE IS THE AUDIENCE THIS STORY ACTUALLY WENT TO, and it is the same
             // string the pill under the name is showing — `storyAudienceTitle` on the host side, which
             // the badge already carries. One source, so the menu and the header can never name the
@@ -149,6 +147,10 @@ struct UserView: View {
                     NotificationCenter.default.post(name: .init("storyActionEditViewers"), object: nil)
                 })
             }
+            if let editStory { out.append(editStory) }
+            out.append(.init(title: "Save", systemImage: "square.and.arrow.down") {
+                NotificationCenter.default.post(name: .init("storyActionSave"), object: nil)
+            })
             // ⛔ SHARE ONLY ON A STORY ANYBODY CAN ALREADY REACH — his 2026-08-18 rule, and it is
             // the same reasoning that took Forward off this menu entirely.
             //

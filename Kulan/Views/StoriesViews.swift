@@ -1307,7 +1307,13 @@ struct StoryViewer: View {
     /// rather than a flag because the sheet edits THAT story: same id, same posting time, same
     /// media. See `ShareStorySheet.editing`.
     @State private var editViewers: Story?
-    @State private var editCaption: Story?          // "…" → Edit / Add Caption (owner 2026-11-20)
+    /// "…" → Edit Story (owner 2026-11-20): the story editor is up over the story, or its media is
+    /// being fetched for it. Both hold the story still (`sheetUp`).
+    @State private var editStoryUp = false
+    @State private var editStoryLoading = false
+    /// Stories edited in this sitting, by id: the viewer is fed `groups` once, so the new media,
+    /// revision and caption show from here (`models`, `currentStory`) until it closes.
+    @State private var storyOverride: [String: Story] = [:]
     /// A caption edited over this viewer, by story id, until this sitting ends. The viewer is fed
     /// `groups` once and never re-fed for a field change (see `audienceOverride`), so the new words
     /// show at once from here; the listener carries them to the repository underneath.
@@ -1779,7 +1785,10 @@ struct StoryViewer: View {
         UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.keyWindow?.safeAreaInsets.bottom }.max() ?? 0
     }
-    private var currentStory: Story? { groups.flatMap(\.stories).first { $0.id == currentStoryId } }
+    private var currentStory: Story? {
+        // An Edit Story save in this sitting wins over the copy the viewer was handed.
+        groups.flatMap(\.stories).first { $0.id == currentStoryId }.map { storyOverride[$0.id] ?? $0 }
+    }
 
     /// 2026-09-24 decision D20: which stories the live watch covers. Not my own (my delete already
     /// has its path, and a placeholder has no document), not a one-time story (opening it takes me
@@ -1817,7 +1826,7 @@ struct StoryViewer: View {
     // with the 09-11 pass-on work and neither was added here, so the story ran on under them; under
     // the composer that was the whole "repost is frozen" report (see `StoryComposerPresenter`).
     private var sheetUp: Bool {
-        shareImg != nil || forwardImg != nil || confirmDelete || profileSheet != nil || myPostedUp || officialInfoUp || editViewers != nil || editCaption != nil
+        shareImg != nil || forwardImg != nil || confirmDelete || profileSheet != nil || myPostedUp || officialInfoUp || editViewers != nil || editStoryUp || editStoryLoading
             || repostUp || repostLoading || shareURL != nil || ownRepostGone || photosDenied
             // ⛔ The group page from the header (owner 2026-10-26: it closed by itself after a few
             // seconds). It was not on this list, so the story ran on under it, reached its end and
@@ -1984,7 +1993,9 @@ struct StoryViewer: View {
                                   isGoldVerified: Self.storyBadge(g).gold),
                 isMine: g.isMine,   // drives the "…" menu: my story shows Delete, others show Hide Stories
                 hasOwnerBar: Self.hasOwnerBar(g),   // owner and admins of a group (owner 2026-10-25)
-                stories: g.stories.map { s in
+                stories: g.stories.map { raw in
+                    // Edit Story: the edited copy (new media, revision, caption), same id.
+                    let s = storyOverride[raw.id] ?? raw
                     // ⚠️ HOISTED OUT OF THE CALL BELOW, and it is not a tidy-up. That initialiser
                     // takes twenty-odd arguments and already sits at the type-checker's limit —
                     // this file has had to be split for it twice. `canPassOn` is read three times
@@ -2205,7 +2216,7 @@ struct StoryViewer: View {
             // INSIDE the sheet. Both layers share `viewersProgress`, so the drag and the release
             // spring stay perfectly in sync.
             if showViewers { viewersSheetLayer }
-            // "…" → Edit / Add Caption: the caption pill over the dimmed story (owner 2026-11-20).
+            // "…" → Edit Story's listener (owner 2026-11-20); the editor itself is presented over this.
             captionEditLayer
             // The first-time guide (owner 2026-10-20). Draws nothing once Got it was tapped. Its X
             // leaves the whole viewer by the viewer's own close (flight home, else plain close).
@@ -2213,65 +2224,110 @@ struct StoryViewer: View {
         }
     }
 
-    /// "…" → EDIT CAPTION / ADD CAPTION (owner 2026-11-20, the reference app's own-story menu).
+    /// "…" → EDIT STORY (owner 2026-11-20, the reference app's own-story "Edit Story"). It replaced
+    /// Edit Caption / Add Caption; `StoryCaptionEditor` is no longer opened from here.
     ///
-    /// The caption pill over the dimmed story (`StoryCaptionEditor`). `editCaption` being set is on
-    /// `sheetUp`, so the story is held while it is up and resumes when it goes. The listener lives
-    /// here rather than in the action chains, which are at the type checker's limit.
+    /// The listener lives here rather than in the action chains, which are at the type checker's limit.
     private var captionEditLayer: some View {
-        ZStack {
-            Color.clear.allowsHitTesting(false)
-            if let s = editCaption {
-                let before = captionOverride[s.id] ?? s.caption
-                StoryCaptionEditor(initial: before,
-                                   onCancel: { editCaption = nil },
-                                   onDone: { text in
-                                       editCaption = nil
-                                       applyCaptionEdit(s, from: before, to: text)
-                                   })
-                .transition(.opacity)
+        Color.clear
+            .allowsHitTesting(false)
+            .onReceive(NotificationCenter.default.publisher(for: .init("storyActionEditStory"))) { _ in
+                // Re-checked on LIVE state: the menu is the part a modified client replaces.
+                guard let s = currentStory, canEditCaption(s) else { return }
+                beginEditStory(s)
             }
-        }
-        .animation(.easeOut(duration: 0.2), value: editCaption?.id)
-        .onReceive(NotificationCenter.default.publisher(for: .init("storyActionEditCaption"))) { _ in
-            // Re-checked on LIVE state: the menu is the part a modified client replaces.
-            guard let s = currentStory, canEditCaption(s) else { return }
-            editCaption = s
-        }
     }
 
-    /// Mine, really up, and not a story whose words are somebody else's: Fariin's official stories
+    /// Mine, really up, and not a story whose picture is somebody else's: Fariin's official stories
     /// are not mine to edit here, a placeholder has no document yet, a repost carries another
-    /// person's story (owner 2026-11-20: own stories only), and a welcome card is the app's.
+    /// person's story (owner 2026-11-20: own stories only), a welcome card is the app's, and an
+    /// expired story is about to go.
     private func canEditCaption(_ s: Story) -> Bool {
         !me.isEmpty && s.authorUid == me
             && OfficialStoryViews.rawId(s.id) == nil
             && !StoriesService.isPending(s.id)
             && s.repostOf == nil
             && !s.isWelcome
+            && s.expiresAt > ServerClock.now
     }
 
-    /// The new words show at once (`captionOverride`, pushed into the open pages), then the write.
-    /// A refused write puts the old words back and says so.
-    private func applyCaptionEdit(_ s: Story, from before: String, to text: String) {
-        guard text != before else { return }
-        captionOverride[s.id] = text
-        // Removing the caption counts as an edit too.
-        let wasEdited = captionEditedLocally.contains(s.id)
-        captionEditedLocally.insert(s.id)
-        StoryCaptionEditSeam.hasCaption = !text.isEmpty
-        refeedBucket(holding: s.id)
-        Task { @MainActor in
-            do {
-                try await StoriesService.shared.updateStoryCaption(s, from: before, to: text)
-            } catch {
-                captionOverride[s.id] = before
-                if !wasEdited { captionEditedLocally.remove(s.id) }
-                if currentStoryId == s.id { StoryCaptionEditSeam.hasCaption = !before.isEmpty }
-                refeedBucket(holding: s.id)
-                flashSentToast("Couldn't update the caption. Check your connection and try again.")
+    /// ⛔ EDIT STORY OPENS THE STORY EDITOR ON THE STORY THAT IS UP. With this phone's saved layers
+    /// (`StorySourceStore`) they are live again; otherwise the posted picture, or the posted clip
+    /// copied to a file, is the one item. The editor fades in over the paused story (`editStoryUp` is
+    /// on `sheetUp`) and Done replaces the story in place; `applyStoryEdit` shows the result at once.
+    private func beginEditStory(_ story: Story) {
+        guard !editStoryLoading, !editStoryUp else { return }
+        // The story as it stands after any edit in this sitting (its media, revision and caption).
+        let s = storyOverride[story.id] ?? story
+        let caption = captionOverride[s.id] ?? s.caption
+        let owner = me
+        editStoryLoading = true
+        Task {
+            let restored = await StorySourceStore.loadAsync(storyId: s.id, owner: owner)
+            var poster: UIImage?
+            var clip: URL?
+            if restored == nil {
+                if s.isVideo {
+                    clip = await Self.editableClip(s.mediaUrl)
+                    poster = await Self.storyImage(s.previewUrl)
+                } else {
+                    poster = await Self.storyImage(s.mediaUrl)
+                }
+            }
+            await MainActor.run {
+                editStoryLoading = false
+                let seed = StoryEditSeed(story: s, caption: caption, restored: restored,
+                                         onSaved: { updated in applyStoryEdit(updated) })
+                let editor: StoryEditorView
+                if let restored {
+                    editor = StoryEditorView(source: restored.item.image, editing: seed)
+                } else if s.isVideo, let clip {
+                    editor = StoryEditorView(source: poster ?? UIImage(), sourceVideo: .init(url: clip), editing: seed)
+                } else if !s.isVideo, let poster {
+                    editor = StoryEditorView(source: poster, editing: seed)
+                } else {
+                    flashSentToast("Could not load that story")
+                    return
+                }
+                editStoryUp = true
+                StoryComposerPresenter.present(editor, fade: true, onDismissed: { editStoryUp = false })
             }
         }
+    }
+
+    /// The posted clip as a local file the editor can play, trim and re-export: the viewer's cached
+    /// copy when it has one, else a download. Off the main thread.
+    private static func editableClip(_ mediaUrl: String) async -> URL? {
+        guard let remote = URL(string: mediaUrl), !mediaUrl.isEmpty else { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> URL? in
+            let fm = FileManager.default
+            let tmp = fm.temporaryDirectory
+            // Earlier edits' copies are done with after an hour; nothing else removes them.
+            if let old = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: [.contentModificationDateKey]) {
+                for f in old where f.lastPathComponent.hasPrefix("storyedit-") {
+                    let m = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                    if let m, Date().timeIntervalSince(m) > 3600 { try? fm.removeItem(at: f) }
+                }
+            }
+            let local = tmp.appendingPathComponent("storyedit-\(UUID().uuidString).mp4")
+            if let cached = StoryVideoFile.cached(for: remote), (try? fm.copyItem(at: cached, to: local)) != nil {
+                return local
+            }
+            guard let (file, resp) = try? await URLSession.shared.download(from: remote),
+                  (resp as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? true,
+                  (try? fm.moveItem(at: file, to: local)) != nil else { return nil }
+            return local
+        }.value
+    }
+
+    /// Saved: the edited story replaces the one this viewer was handed (same id), in the open pages
+    /// at once. The snapshot listener brings the same values to the repository underneath.
+    private func applyStoryEdit(_ s: Story) {
+        storyOverride[s.id] = s
+        captionOverride[s.id] = s.caption
+        if s.editedAt != nil || s.captionEditedAt != nil { captionEditedLocally.insert(s.id) }
+        if currentStoryId == s.id { StoryCaptionEditSeam.hasCaption = !s.caption.isEmpty }
+        refeedBucket(holding: s.id)
     }
 
     /// Push one bucket's fresh items into the mounted pages (`StoryItemsReconcile`): the pages are
@@ -2549,8 +2605,8 @@ struct StoryViewer: View {
         // writes to the story that is already up — no upload, no second story, no new id. The same
         // three guards the library's own flag carries, re-asserted on LIVE state here because the
         // menu is the part a modified client replaces.
-        // "…" → Edit Caption / Add Caption (owner 2026-11-20; added 2026-10-27, off 2026-10-28).
-        // Its listener sits on `captionEditLayer` (type-check limit on this chain).
+        // "…" → Edit Story (owner 2026-11-20; it replaced Edit / Add Caption). Its listener sits on
+        // `captionEditLayer` (type-check limit on this chain).
         .onChange(of: currentStoryId, initial: true) { _, _ in
             let s = currentStory
             StoryCaptionEditSeam.canEditCurrent = s.map { canEditCaption($0) } ?? false
@@ -5363,8 +5419,9 @@ struct StoryViewer: View {
                                       authorName: authorName,
                                       storyId: creditStoryId,
                                       // A repost of a repost carries the reposter's media, not the
-                                      // original's: never copied on the server.
-                                      modified: story.repostOf != nil,
+                                      // original's: never copied on the server. Nor an EDITED original
+                                      // (Edit Story): the server copy takes the first upload's files.
+                                      modified: story.repostOf != nil || (story.mediaRev ?? 0) > 0,
                                       card: true,
                                       groupId: groupCredit?.id, groupPhoto: groupCredit?.photo))
                 // ⚠️ FULL SCREEN, NOT A SHEET — the composer is a full-screen editor everywhere else
@@ -5442,7 +5499,7 @@ struct StoryViewer: View {
                                                           // The composer decides: card by
                                                           // default, full screen on a tap.
                                                           storyId: creditStoryId,
-                                                          modified: story.repostOf != nil, card: true,
+                                                          modified: story.repostOf != nil || (story.mediaRev ?? 0) > 0, card: true,
                                                           groupId: group?.id, groupPhoto: group?.photo),
                                     repostAvatar: avatar,
                                     onPosted: { flashSentToast("Reposted") },
@@ -5776,7 +5833,7 @@ struct StoryViewer: View {
     private func headerTime(_ s: Story) -> String {
         if s.isWelcome { return "" }
         let time = timeAgo(s.createdAt)
-        let edited = s.captionEditedAt != nil || captionEditedLocally.contains(s.id)
+        let edited = s.captionEditedAt != nil || s.editedAt != nil || captionEditedLocally.contains(s.id)
         return edited ? time + " \u{00B7} edited" : time
     }
 

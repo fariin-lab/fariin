@@ -3573,6 +3573,8 @@ final class StoriesService {
     /// story the server has actually forgotten.
     @discardableResult
     func deleteStory(_ id: String) async -> Bool {
+        // Edit Story's layers for it, kept on this phone, go with it (`StorySourceStore`).
+        StorySourceStore.forget(id)
         // Delete the Storage media FIRST (while the doc still exists, so rules pass), then the
         // doc — else an early delete (before expiry) leaks the media forever (cleanup only
         // handles EXPIRED docs). Read the doc's REAL mediaPath: videos live at video.mp4 +

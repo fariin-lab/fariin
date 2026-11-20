@@ -96,7 +96,7 @@ enum StorySourceStore {
         var expiresAt: Date?
     }
 
-    private static let queue = DispatchQueue(label: "fariin.storySource", qos: .utility)
+    private static let queue = DispatchQueue(label: "fariin.storySource", qos: .userInitiated)
     /// A clip bigger than this is not kept: the phone's room matters more than editing layers again.
     private static let maxVideoBytes = 300 * 1024 * 1024
 
@@ -255,6 +255,15 @@ enum StorySourceStore {
     }
 
     // MARK: - Reading
+
+    /// `load`, off the main thread.
+    static func loadAsync(storyId: String, owner: String) async -> Restored? {
+        await withCheckedContinuation { (c: CheckedContinuation<Restored?, Never>) in
+            queue.async {
+                c.resume(returning: load(storyId: storyId, owner: owner))
+            }
+        }
+    }
 
     /// The story's layers, if this phone posted it and kept them. Blocking file reads: call it off
     /// the main thread.

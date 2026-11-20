@@ -501,9 +501,12 @@ final class StoryZoomContainerVC: UIViewController {
 /// like any other presentation; `onDismissed` reports every way out — Post, Discard, the X, or the
 /// stage being torn down underneath — so the viewer can put its flag down.
 enum StoryComposerPresenter {
-    static func present<Content: View>(_ content: Content, onDismissed: @escaping () -> Void) {
+    /// `fade`: in and out as a cross-fade instead of the slide, for Edit Story (owner 2026-11-20:
+    /// the editor fades in over the paused story, no zoom, and fades out as the story resumes).
+    static func present<Content: View>(_ content: Content, fade: Bool = false, onDismissed: @escaping () -> Void) {
         guard let top = topController() else { onDismissed(); return }
         let vc = StoryComposerHostVC(rootView: AnyView(content))
+        if fade { vc.modalTransitionStyle = .crossDissolve }
         vc.onDismissed = onDismissed
         top.present(vc, animated: true)
     }

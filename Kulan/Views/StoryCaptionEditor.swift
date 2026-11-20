@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 
+// UNUSED since 2026-11-20: "…" → Edit Story (the full story editor, `StoryEditSeed`) replaced it; kept until Edit Story ships.
 // ⛔ EDIT OR ADD A POSTED STORY'S CAPTION, the reference app's way (owner 2026-11-20; first built as
 // a form sheet 2026-10-27, taken off the menu 2026-10-28, back now in this shape).
 //
