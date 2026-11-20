@@ -31,7 +31,12 @@ struct HoldToCopy: ViewModifier {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 16).frame(height: 34)
+                            // A solid backing under the glass (owner 2026-11-20): the clear glass let the
+                            // @username and the link pill under it show through, so it read as sitting
+                            // behind them.
+                            .background(Capsule().fill(Color(.secondarySystemBackground)))
                             .liquidGlass(Capsule(), interactive: true)
+                            .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -42,7 +47,7 @@ struct HoldToCopy: ViewModifier {
                     .accessibilityLabel(copied ? "Copied" : "Copy \(text)")
                 }
             }
-            .zIndex(shown ? 1 : 0)
+            .zIndex(shown ? 100 : 0)
             .onDisappear { hideTask?.cancel(); shown = false; copied = false }
     }
 
