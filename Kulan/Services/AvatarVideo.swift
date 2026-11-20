@@ -20,9 +20,11 @@ import FirebaseFunctions
 /// with the feature on. The profiles read rule decides who may fetch the file: the people who may
 /// see the photo.
 ///
-/// WHERE IT PLAYS: the big pictures only, the profile page header and the chat header, muted and
-/// looping, over the still. Never in chat-list rows (battery and data). Viewers may be anyone; they
-/// see a moving picture and nothing of Plus.
+/// WHERE IT PLAYS: the profile page header and the chat header, muted and looping, over the still.
+/// And since 2026-11-20 (owner) the chat-list rows too, through `ListAvatarVideos`, which keeps that
+/// cheap: at most 4 players, on-screen rows only, nothing new while scrolling, the still in Low
+/// Power Mode and with Reduce Motion. Viewers may be anyone; they see a moving picture and nothing
+/// of Plus.
 ///
 /// PLUS ENDING: the server turns `on` off, the still stays, nothing is deleted. The app plays only
 /// while `on` is true, so it needs no Plus answer of its own about anybody.
@@ -189,10 +191,23 @@ final class AvatarVideoPlayerView: UIView {
     private var loadedKey: String?
     private var observers: [NSObjectProtocol] = []
 
+    /// Fraction of the height where the clip starts to give way to what is under it (the poster's
+    /// blurred bottom); nil = shown whole. A Core Animation mask, because the poster's blur is a
+    /// Metal shader and a UIKit view cannot be drawn through one (SwiftUI paints its yellow
+    /// "cannot render" box with the red no-entry sign there instead).
+    var fadeStart: CGFloat? {
+        didSet {
+            guard fadeStart != oldValue else { return }
+            setNeedsLayout()
+        }
+    }
+    private var fadeMask: CAGradientLayer?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isUserInteractionEnabled = false
+        clipsToBounds = true
         alpha = 0
         playerLayer.videoGravity = .resizeAspectFill
         let center = NotificationCenter.default
@@ -211,6 +226,29 @@ final class AvatarVideoPlayerView: UIView {
 
     deinit {
         for o in observers { NotificationCenter.default.removeObserver(o) }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let start = fadeStart else {
+            if fadeMask != nil { layer.mask = nil; fadeMask = nil }
+            return
+        }
+        let m = fadeMask ?? CAGradientLayer()
+        if fadeMask == nil {
+            m.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+            m.startPoint = CGPoint(x: 0.5, y: 0)
+            m.endPoint = CGPoint(x: 0.5, y: 1)
+            fadeMask = m
+            layer.mask = m
+        }
+        let s = max(0, min(1, start))
+        let end = min(1, s + max(0.05, (1 - s) * 0.35))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        m.frame = bounds
+        m.locations = [0, NSNumber(value: Double(s)), NSNumber(value: Double(end))]
+        CATransaction.commit()
     }
 
     /// Someone's video, fetched when needed. nil (or `on == false`) shows nothing, so the still stays.
@@ -282,14 +320,315 @@ struct AvatarVideoLayer: UIViewRepresentable {
     var video: AvatarVideo? = nil
     /// A local clip instead (Edit Profile preview). Wins over `uid`/`video`.
     var file: URL? = nil
+    /// See `AvatarVideoPlayerView.fadeStart`.
+    var fadeStart: CGFloat? = nil
 
     func makeUIView(context: Context) -> AvatarVideoPlayerView { AvatarVideoPlayerView(frame: .zero) }
 
     func updateUIView(_ view: AvatarVideoPlayerView, context: Context) {
+        view.fadeStart = fadeStart
         if let file { view.show(file: file) } else { view.show(uid: uid, video: video) }
     }
 
     static func dismantleUIView(_ view: AvatarVideoPlayerView, coordinator: ()) { view.stop() }
+}
+
+// MARK: - Small pictures in lists
+
+/// The chat list's round photos that may move (owner 2026-11-20: a video picture showed a still in
+/// the list). One coordinator decides, for every list clip at once, which may hold a player:
+///
+/// - only views in a window, not hidden, and on screen; a cell leaving the screen or being reused
+///   lets its player go (`release(inside:)` from the cell, `didMoveToWindow` for the rest);
+/// - at most `maxPlaying`, the most visible first, then the highest on screen;
+/// - SCROLLING: the players already running keep running while the list moves at an ordinary pace
+///   (a 480 x 480 H.264 clip decodes on the hardware decoder, which costs the main thread nothing),
+///   but no NEW player is made until the list is nearly still, because making one (item, looper,
+///   layer) is the part that runs on the main thread. A fast flick pauses them all: the rows are a
+///   blur and pausing keeps the frame, so nothing flashes;
+/// - in the background they pause; in Low Power Mode or with Reduce Motion every player goes and the
+///   still shows (and no clip is downloaded for the list).
+///
+/// The file comes from `AvatarVideoCache`, the same one the chat header and profile use, so a person
+/// is fetched once whichever screen asks first.
+@MainActor
+final class ListAvatarVideos {
+    static let shared = ListAvatarVideos()
+
+    static let maxPlaying = 4
+    /// Points per second. Above `fastSpeed` everything pauses; below `startSpeed` new players may start.
+    static let fastSpeed: CGFloat = 1200
+    static let startSpeed: CGFloat = 250
+
+    private enum Motion { case still, moving, fast }
+
+    private let views = NSHashTable<ListAvatarVideoView>.weakObjects()
+    private var motion: Motion = .still
+    private var lastOffset: CGFloat = 0
+    private var lastTime: CFTimeInterval = 0
+    private var lastRefresh: CFTimeInterval = 0
+    private var refreshQueued = false
+    private var inBackground = false
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        inBackground = UIApplication.shared.applicationState == .background
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                ListAvatarVideos.shared.inBackground = true
+                ListAvatarVideos.shared.refresh()
+            }
+        })
+        observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification,
+                                            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                ListAvatarVideos.shared.inBackground = false
+                ListAvatarVideos.shared.setNeedsRefresh()
+            }
+        })
+        // Posted on any thread; `.main` brings it here.
+        observers.append(center.addObserver(forName: .NSProcessInfoPowerStateDidChange,
+                                            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ListAvatarVideos.shared.setNeedsRefresh() }
+        })
+        observers.append(center.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification,
+                                            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ListAvatarVideos.shared.setNeedsRefresh() }
+        })
+    }
+
+    func register(_ view: ListAvatarVideoView) {
+        views.add(view)
+        setNeedsRefresh()
+    }
+
+    func unregister(_ view: ListAvatarVideoView) {
+        views.remove(view)
+        setNeedsRefresh()
+    }
+
+    /// A cell going off screen or being reused: its clip lets the player go at once.
+    func release(inside container: UIView) {
+        for v in views.allObjects where v.isDescendant(of: container) { v.release() }
+        setNeedsRefresh()
+    }
+
+    /// Every scroll step of a list holding these views.
+    func noteScroll(_ scrollView: UIScrollView) {
+        let now = CACurrentMediaTime()
+        let y = scrollView.contentOffset.y
+        let dt = now - lastTime
+        let speed: CGFloat = (dt > 0 && dt < 0.5) ? abs(y - lastOffset) / CGFloat(dt) : 0
+        lastOffset = y
+        lastTime = now
+        let next: Motion
+        switch motion {
+        // Hysteresis, so one uneven frame does not flip players on and off.
+        case .fast: next = speed > Self.fastSpeed / 2 ? .fast : (speed < Self.startSpeed ? .still : .moving)
+        default: next = speed > Self.fastSpeed ? .fast : (speed < Self.startSpeed ? .still : .moving)
+        }
+        if next != motion {
+            motion = next
+            refresh()
+        } else if now - lastRefresh > 0.25 {
+            refresh()   // rows came on screen or left it
+        }
+    }
+
+    /// The list stopped (drag ended with no flick, deceleration ended, scroll-to-top).
+    func noteScrollEnded() {
+        motion = .still
+        lastTime = 0
+        refresh()
+    }
+
+    func setNeedsRefresh() {
+        guard !refreshQueued else { return }
+        refreshQueued = true
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { ListAvatarVideos.shared.refresh() }
+        }
+    }
+
+    private func refresh() {
+        refreshQueued = false
+        lastRefresh = CACurrentMediaTime()
+        let all = views.allObjects
+        if ProcessInfo.processInfo.isLowPowerModeEnabled || UIAccessibility.isReduceMotionEnabled {
+            for v in all { v.release() }
+            return
+        }
+        if inBackground {
+            for v in all { v.pause() }
+            return
+        }
+        var ranked: [(view: ListAvatarVideoView, shown: CGFloat, top: CGFloat)] = []
+        for v in all {
+            guard v.hasClip, let place = v.onScreen() else { v.release(); continue }
+            ranked.append((v, place.fraction, place.top))
+        }
+        ranked.sort { $0.shown != $1.shown ? $0.shown > $1.shown : $0.top < $1.top }
+        for (i, e) in ranked.enumerated() {
+            if i >= Self.maxPlaying {
+                e.view.release()
+            } else {
+                switch motion {
+                case .fast: e.view.pause()
+                case .moving: e.view.resume()
+                case .still: e.view.activate()
+                }
+            }
+        }
+    }
+}
+
+/// One list row's clip: transparent until its first frame is ready, then fades in over the still
+/// (which is that same first frame). Holds a player only while `ListAvatarVideos` lets it.
+final class ListAvatarVideoView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+
+    private var uid: String?
+    private var video: AvatarVideo?
+    private var fileURL: URL?
+    private var loading: Task<Void, Never>?
+    private var player: AVQueuePlayer?
+    private var looper: AVPlayerLooper?
+    private var readyObservation: NSKeyValueObservation?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        alpha = 0
+        playerLayer.videoGravity = .resizeAspectFill
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = min(bounds.width, bounds.height) / 2
+    }
+
+    var hasClip: Bool { uid != nil && video?.on == true }
+
+    /// Whose clip this is; nil shows nothing. The same clip again changes nothing.
+    func show(uid: String?, video: AvatarVideo?) {
+        guard uid != self.uid || video != self.video else { return }
+        release()
+        loading?.cancel()
+        loading = nil
+        fileURL = nil
+        self.uid = uid
+        self.video = video
+        ListAvatarVideos.shared.setNeedsRefresh()
+    }
+
+    /// Where it is: the share of it on screen and its top, or nil when it cannot be seen at all.
+    func onScreen() -> (fraction: CGFloat, top: CGFloat)? {
+        guard let window, bounds.width > 0, bounds.height > 0 else { return nil }
+        var v: UIView? = self
+        while let cur = v {
+            if cur.isHidden || (cur !== self && cur.alpha < 0.01) { return nil }
+            v = cur.superview
+        }
+        let r = convert(bounds, to: window)
+        let seen = r.intersection(window.bounds)
+        guard !seen.isNull, seen.width > 0, seen.height > 0 else { return nil }
+        return ((seen.width * seen.height) / (r.width * r.height), r.minY)
+    }
+
+    /// Plays, making the player (and fetching the file) when needed.
+    func activate() {
+        if let p = player {
+            if p.rate == 0 { p.play() }
+            return
+        }
+        if let url = fileURL {
+            start(url)
+            return
+        }
+        guard loading == nil, let uid, let video, video.on else { return }
+        let v = video.v
+        loading = Task { @MainActor [weak self] in
+            let url = await AvatarVideoCache.shared.file(uid: uid, v: v)
+            guard !Task.isCancelled, let self, self.uid == uid, self.video?.v == v else { return }
+            self.loading = nil
+            self.fileURL = url
+            if url != nil { ListAvatarVideos.shared.setNeedsRefresh() }
+        }
+    }
+
+    /// Plays a player it already has; makes nothing new.
+    func resume() {
+        if let p = player, p.rate == 0 { p.play() }
+    }
+
+    /// Holds the frame it shows.
+    func pause() {
+        player?.pause()
+    }
+
+    /// Lets the player go; the still under it shows. The file stays known for next time.
+    func release() {
+        guard player != nil || alpha > 0 else { return }
+        readyObservation = nil
+        looper?.disableLooping()
+        looper = nil
+        player?.pause()
+        player = nil
+        playerLayer.player = nil
+        alpha = 0
+    }
+
+    private func start(_ url: URL) {
+        let item = AVPlayerItem(url: url)
+        let p = AVQueuePlayer()
+        p.isMuted = true
+        p.preventsDisplaySleepDuringVideoPlayback = false
+        p.allowsExternalPlayback = false
+        looper = AVPlayerLooper(player: p, templateItem: item)
+        player = p
+        playerLayer.player = p
+        readyObservation = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            DispatchQueue.main.async {
+                guard let self, self.player === p else { return }
+                UIView.animate(withDuration: 0.25) { self.alpha = 1 }
+            }
+        }
+        p.play()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            release()
+            ListAvatarVideos.shared.unregister(self)
+        } else {
+            ListAvatarVideos.shared.register(self)
+        }
+    }
+}
+
+/// SwiftUI: a list row's clip over its still, round. Draws nothing until it has a frame.
+struct ListAvatarVideoLayer: UIViewRepresentable {
+    let uid: String
+    let video: AvatarVideo
+
+    func makeUIView(context: Context) -> ListAvatarVideoView { ListAvatarVideoView(frame: .zero) }
+
+    func updateUIView(_ view: ListAvatarVideoView, context: Context) {
+        view.show(uid: uid, video: video)
+    }
+
+    static func dismantleUIView(_ view: ListAvatarVideoView, coordinator: ()) {
+        view.show(uid: nil, video: nil)
+    }
 }
 
 // MARK: - Making the clip

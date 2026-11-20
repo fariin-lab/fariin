@@ -5064,6 +5064,18 @@ struct ChatRow: View, Equatable {
             && l.voiceUnplayed == r.voiceUnplayed
     }
 
+    /// A person's chat whose photo shows and who has a video picture on: whose, and which clip.
+    /// Reads `AvatarVideoIndex` (observable), so the row redraws when the answer lands. Same rule as
+    /// the chat header: only while a photo shows (the clip has the photo's own audience).
+    private var rowVideo: (uid: String, video: AvatarVideo)? {
+        guard !conv.isGroup, !conv.isChannel, !OfficialChannel.isOfficial(conv.id),
+              !conv.leaksBlocked(me),
+              let photo = conv.displayPhoto(me), !photo.isEmpty else { return nil }
+        let uid = conv.otherUid(me)
+        guard !uid.isEmpty, let video = AvatarVideoIndex.shared.playable(uid) else { return nil }
+        return (uid, video)
+    }
+
     private var voiceDraftLabel: String {
         let s = Int(voiceDraftSecs)
         return String(format: "%d:%02d", s / 60, s % 60)
@@ -5760,6 +5772,16 @@ struct ChatRow: View, Equatable {
                     AvatarView(name: conv.displayName(me), photoUrl: conv.displayPhoto(me),
                                size: photoSize)
                         .avatarSquircle(conv.isChannel)
+                        // Fariin Plus animatedAvatar in the list (owner 2026-11-20): the person's
+                        // video over their still, inside the same circle, so the story ring and the
+                        // layout are untouched. `ListAvatarVideos` decides when it may play.
+                        .overlay {
+                            if let rv = rowVideo {
+                                ListAvatarVideoLayer(uid: rv.uid, video: rv.video)
+                                    .clipShape(Circle())
+                                    .allowsHitTesting(false)
+                            }
+                        }
                 }
             }
                 // THIS CIRCLE IS THE STORY'S DOOR: opening from here grows the viewer out of it, and

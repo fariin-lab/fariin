@@ -2274,20 +2274,31 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         guard !decelerate else { return }   // the flick is still running; wait for it
+        ListAvatarVideos.shared.noteScrollEnded()
         flushDeferredState()
     }
 
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { flushDeferredState() }
-    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { flushDeferredState() }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        ListAvatarVideos.shared.noteScrollEnded()
+        flushDeferredState()
+    }
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        ListAvatarVideos.shared.noteScrollEnded()
+        flushDeferredState()
+    }
     /// The status-bar tap. It ends in `didEndScrollingAnimation` on its own, but only when the list
     /// was not already at the top — so it needs its own flush for the case where nothing moves.
-    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { flushDeferredState() }
+    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+        ListAvatarVideos.shared.noteScrollEnded()
+        flushDeferredState()
+    }
 
     /// The chat list card holds still on top while the rows scroll (`ChatListCardHeader.pin`).
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard let table = scrollView as? UITableView else { return }
         topCardHeader.pin(table)
         noteScrolledUnder(table)
+        ListAvatarVideos.shared.noteScroll(table)   // video pictures: nothing new while moving fast
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -2304,6 +2315,11 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// 2026-09-24 feature-audit: the last CHAT row, whichever section holds it. With every chat on
     /// screen pinned the unpinned section is empty, its "last row" was -1, and nothing could ever
     /// ask for the older chats behind them.
+    /// A row off screen: its video picture's player goes at once (`ListAvatarVideos`).
+    func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        ListAvatarVideos.shared.release(inside: cell)
+    }
+
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         let last: (section: Int, row: Int)
         if !state.unpinned.isEmpty {
@@ -2599,6 +2615,12 @@ private final class ChatListCell: UITableViewCell {
     /// Mixing them under one identifier is how a recycled cell ends up holding the wrong hosting
     /// configuration for a frame.
     static let personReuseId = "ChatListPersonCell"
+
+    /// A reused row lets its video picture's player go before it shows somebody else.
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        ListAvatarVideos.shared.release(inside: self)
+    }
 
     /// ⛔ THE CELL'S BACKGROUND IS DECIDED HERE, ON EVERY STATE CHANGE, AND NOWHERE ELSE — his
     /// report, 2026-09-05 off build 733: after swiping a row, the row keeps a grey or coloured
