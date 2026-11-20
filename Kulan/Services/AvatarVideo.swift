@@ -783,9 +783,12 @@ enum AvatarVideoMaker {
         guard total.isFinite, total > 0 else { throw MakeError.unreadable }
         let start = chosen.map { $0.start.seconds } ?? 0
         let wanted = chosen.map { $0.duration.seconds } ?? AvatarVideo.maxSeconds
-        let begin = max(0, min(start.isFinite ? start : 0, total))
+        // The editor's times are rounded to 1/600 s on the way here, and a file's length need not be a
+        // whole number of those. So the start never lands closer than 0.5 s to the end, and the
+        // shortest window is allowed a couple of milliseconds of that rounding.
+        let begin = max(0, min(start.isFinite ? start : 0, total - min(0.5, total)))
         let length = min(AvatarVideo.maxSeconds, total - begin, wanted.isFinite ? wanted : AvatarVideo.maxSeconds)
-        guard length >= 0.5 else { throw MakeError.tooShort }
+        guard length >= 0.5 - 0.002 else { throw MakeError.tooShort }
         let range = CMTimeRange(start: CMTime(seconds: begin, preferredTimescale: 600),
                                 duration: CMTime(seconds: length, preferredTimescale: 600))
 

@@ -151,6 +151,12 @@ private final class EffectWindow: UIWindow {
         var top = UIWindow.Level.alert.rawValue
         for other in scene.windows where other !== w && !other.isHidden { top = max(top, other.windowLevel.rawValue) }
         w.windowLevel = UIWindow.Level(rawValue: top + 1)
+        // The app's own Light/Dark choice lives on its main window (set there by the Appearance
+        // setting), not on the screen. A new window would follow the system instead, so the effect
+        // copies the app window's style and draws its art for the chat actually on screen.
+        let host = scene.windows.first(where: { $0 !== w && !($0 is EffectWindow) && $0.isKeyWindow && $0.windowLevel == .normal })
+            ?? scene.windows.first(where: { $0 !== w && !($0 is EffectWindow) && $0.windowLevel == .normal })
+        if let host { w.overrideUserInterfaceStyle = host.traitCollection.userInterfaceStyle }
         w.frame = scene.coordinateSpace.bounds
         w.backgroundColor = .clear
         w.isOpaque = false
@@ -390,7 +396,9 @@ private final class EffectPlayer: NSObject {
     private func begin() {
         let size = window.bounds.size
         let scale = max(window.traitCollection.displayScale, window.windowScene?.screen.scale ?? 2, 1)
-        dark = window.traitCollection.userInterfaceStyle == .dark
+        dark = window.overrideUserInterfaceStyle == .unspecified
+            ? window.traitCollection.userInterfaceStyle == .dark
+            : window.overrideUserInterfaceStyle == .dark
         switch effect {
         case .hearts: makeHearts(size, scale)
         case .confetti: makeConfetti(size, scale)

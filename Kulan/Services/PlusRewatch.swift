@@ -16,6 +16,9 @@ enum PlusRewatch {
     /// storyId -> (when asked, viewer uid -> repeat views).
     private static var store: [String: (at: Date, counts: [String: Int])] = [:]
     private static var inFlight: Set<String> = []
+    /// Everyone who asked while a call for that story was already running. All of them hear the
+    /// answer, not only the first asker (the panel asks from init, then again when its list lands).
+    private static var waiting: [String: [@MainActor ([String: Int]) -> Void]] = [:]
 
     /// Should the chips be drawn (and asked for) on this account at all.
     static var shows: Bool {
@@ -57,19 +60,27 @@ enum PlusRewatch {
         guard shows, !storyId.isEmpty, !storyId.contains("/"),
               let me = AuthService.shared.uid, !me.isEmpty else { return }
         if let held = store[storyId], Date().timeIntervalSince(held.at) < 20 { return }
-        guard !inFlight.contains(storyId) else { return }
+        guard !inFlight.contains(storyId) else {
+            waiting[storyId, default: []].append(done)
+            return
+        }
         inFlight.insert(storyId)
+        waiting[storyId] = [done]
         Task { @MainActor in
-            defer { inFlight.remove(storyId) }
+            defer {
+                inFlight.remove(storyId)
+                waiting[storyId] = nil
+            }
             let r = try? await Functions.functions(region: "me-central1")
                 .httpsCallable("plusStoryRewatch").call(["storyId": storyId])
             // Another account by now, or the feature went away: show nothing.
             guard AuthService.shared.uid == me, shows else { return }
             let old = store[storyId]?.counts
             // No answer (offline, an error): keep what is held, and wait the same 20 seconds before
-            // asking again, so a sheet whose list keeps moving does not ask on every change.
+            // asking again, so a sheet whose list keeps moving does not ask on every change. Nothing
+            // held yet means the copy on this phone, never an empty answer that would hide it.
             guard let d = r?.data as? [String: Any] else {
-                store[storyId] = (Date(), old ?? [:])
+                store[storyId] = (Date(), old ?? disk()[storyId] ?? [:])
                 return
             }
             var next: [String: Int] = [:]
@@ -80,7 +91,9 @@ enum PlusRewatch {
             }
             store[storyId] = (Date(), next)
             save(storyId, next)
-            if old != next || old == nil { done(next) }
+            if old != next || old == nil {
+                for cb in waiting[storyId] ?? [] { cb(next) }
+            }
         }
     }
 
@@ -92,5 +105,6 @@ enum PlusRewatch {
         }
         store = [:]
         inFlight = []
+        waiting = [:]
     }
 }
