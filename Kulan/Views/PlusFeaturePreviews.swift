@@ -2,103 +2,42 @@ import SwiftUI
 import UIKit
 
 // FARIIN PLUS, THE PICTURES (owner 2026-11-20). The Plus page's header star and the live preview of
-// each feature inside the feature sheet's box. Everything is drawn here in SwiftUI from the app's
-// own pieces (the Plus star, the Plus icons, the Plus bubble colours): no photos, no people.
+// each feature inside the feature sheet's box, drawn from the app's own pieces (the Plus star, the
+// Plus icons, the Plus bubble colours): no photos, no people. The 3D star is in PlusStarScene.swift.
 // Reduce Motion: every loop stops on a still frame that still shows the feature.
-
-/// The four-point sparkle, for the header's particles.
-struct PlusSparkleShape: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let c = CGPoint(x: r.midX, y: r.midY)
-        let w = r.width / 2, h = r.height / 2
-        let k: CGFloat = 0.22
-        p.move(to: CGPoint(x: c.x, y: c.y - h))
-        p.addQuadCurve(to: CGPoint(x: c.x + w, y: c.y), control: CGPoint(x: c.x + w * k, y: c.y - h * k))
-        p.addQuadCurve(to: CGPoint(x: c.x, y: c.y + h), control: CGPoint(x: c.x + w * k, y: c.y + h * k))
-        p.addQuadCurve(to: CGPoint(x: c.x - w, y: c.y), control: CGPoint(x: c.x - w * k, y: c.y + h * k))
-        p.addQuadCurve(to: CGPoint(x: c.x, y: c.y - h), control: CGPoint(x: c.x - w * k, y: c.y - h * k))
-        p.closeSubpath()
-        return p
-    }
-}
 
 // MARK: - The header
 
-/// The Plus page's header picture: the big star turning slowly in 3D with a shine passing over it,
-/// a soft glow behind, and small sparkles twinkling around it.
+/// The Plus page's header picture: the 3D Plus star (`PlusStarScene`) over a soft glow.
+/// The glow is a radial gradient that is fully clear well inside its frame, so it never shows an
+/// edge against the page (the list row clips to its frame).
 struct PlusHeaderArt: View {
-    var starSize: CGFloat = 120
+    var height: CGFloat = 236
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    /// The header is on screen: the star renders only then.
+    @State private var onScreen = true
+    @State private var introDone = false
 
     var body: some View {
+        let dark = colorScheme == .dark
         ZStack {
-            Circle()
-                .fill(PlusBadgeStyle.color.opacity(0.32))
-                .frame(width: starSize * 1.25, height: starSize * 1.25)
-                .blur(radius: 38)
-            if !reduceMotion {
-                PlusSparkles()
-            }
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { ctx in
-                star(t: reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate)
-            }
+            RadialGradient(stops: [
+                .init(color: PlusBadgeStyle.color.opacity(dark ? 0.34 : 0.18), location: 0),
+                .init(color: PlusBadgeStyle.color.opacity(dark ? 0.12 : 0.06), location: 0.5),
+                .init(color: PlusBadgeStyle.color.opacity(0), location: 1),
+            ], center: .center, startRadius: 0, endRadius: height * 0.42)
+            .allowsHitTesting(false)
+            PlusStarScene(active: onScreen && scenePhase == .active, still: reduceMotion, dark: dark,
+                          intro: !introDone, onIntro: { introDone = true })
         }
         .frame(maxWidth: .infinity)
-        .frame(height: starSize + 70)
-        .accessibilityHidden(true)
-    }
-
-    private func star(t: Double) -> some View {
-        // A shine band crosses the star every 4 seconds, then rests.
-        let cycle = (t / 4).truncatingRemainder(dividingBy: 1)
-        let sweep = CGFloat(min(1, cycle / 0.45))
-        return PlusBadgeImage(size: starSize)
-            .overlay {
-                LinearGradient(colors: [.white.opacity(0), .white.opacity(0.75), .white.opacity(0)],
-                               startPoint: .leading, endPoint: .trailing)
-                    .frame(width: starSize * 0.35)
-                    .rotationEffect(.degrees(20))
-                    .offset(x: (sweep * 2 - 1) * starSize * 0.9)
-                    .opacity(cycle < 0.45 ? 1 : 0)
-                    .mask(PlusBadgeImage(size: starSize))
-            }
-            .rotation3DEffect(.degrees(sin(t * 0.9) * 26), axis: (x: 0, y: 1, z: 0), perspective: 0.45)
-            .rotation3DEffect(.degrees(sin(t * 0.63) * 7), axis: (x: 1, y: 0, z: 0), perspective: 0.45)
-            .shadow(color: PlusBadgeStyle.color.opacity(0.45), radius: 18)
-    }
-}
-
-/// Small sparkles in the Plus blue that fade in and out while drifting slowly upward.
-private struct PlusSparkles: View {
-    /// Fixed spots (as fractions of the area), sizes and phases, so the field looks the same each time.
-    private static let seeds: [(x: CGFloat, y: CGFloat, size: CGFloat, phase: Double)] = [
-        (0.12, 0.30, 9, 0.0), (0.22, 0.72, 6, 0.35), (0.30, 0.15, 7, 0.7), (0.80, 0.22, 10, 0.15),
-        (0.88, 0.62, 7, 0.55), (0.70, 0.85, 6, 0.9), (0.18, 0.50, 5, 0.25), (0.92, 0.40, 5, 0.8),
-        (0.38, 0.88, 6, 0.45), (0.64, 0.10, 6, 0.6), (0.06, 0.80, 7, 0.1), (0.76, 0.50, 4, 0.4),
-    ]
-
-    var body: some View {
-        GeometryReader { geo in
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
-                let t = ctx.date.timeIntervalSinceReferenceDate
-                ZStack {
-                    ForEach(0..<Self.seeds.count, id: \.self) { i in
-                        let s = Self.seeds[i]
-                        // Each sparkle lives 3 seconds: fades in, out, and drifts up 14pt meanwhile.
-                        let life = (t / 3 + s.phase).truncatingRemainder(dividingBy: 1)
-                        let glow = sin(life * .pi)
-                        PlusSparkleShape()
-                            .fill(PlusBadgeStyle.color)
-                            .frame(width: s.size, height: s.size)
-                            .scaleEffect(CGFloat(0.6 + 0.4 * glow))
-                            .opacity(glow * 0.9)
-                            .position(x: s.x * geo.size.width,
-                                      y: s.y * geo.size.height - CGFloat(life) * 14)
-                    }
-                }
-            }
+        .frame(height: height)
+        .onScrollVisibilityChange(threshold: 0.05) { visible in
+            onScreen = visible
         }
+        .accessibilityHidden(true)
     }
 }
 
