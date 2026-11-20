@@ -93,13 +93,12 @@ public enum StoryGroupStaffSeam {
     public static var noReport: ((String) -> Bool)?
 }
 
-/// May the viewer edit the caption of the story on screen? The host sets it as the story changes:
-/// true when I posted it, a group story included (owner 2026-10-27, back 2026-11-20). The menu posts
-/// "storyActionEditCaption".
+/// May the viewer edit the story on screen? The host sets it as the story changes: true when I
+/// posted it, a group story included. The menu offers "Edit Story" (owner 2026-11-20, it replaced
+/// Edit Caption / Add Caption) and posts "storyActionEditStory".
 public enum StoryCaptionEditSeam {
     public static var canEditCurrent = false
-    /// Does that story have a caption now? The menu says "Edit Caption" when it does and
-    /// "Add Caption" when it does not, as the reference app does.
+    /// Does that story have a caption now? Kept for the host; the menu no longer reads it.
     public static var hasCaption = false
 }
 

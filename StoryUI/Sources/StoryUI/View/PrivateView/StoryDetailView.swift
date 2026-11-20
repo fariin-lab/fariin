@@ -1260,7 +1260,10 @@ private extension StoryDetailView {
             // them at once, and two items that somehow shared a url would share one view and one
             // claim: the second would open with the player parked at the end of the first, on a
             // full bar, with the end already consumed and no way forward.
-            .id(story.id)
+            // ...AND ITS MEDIA URL TOO, since Edit Story (owner 2026-11-20): an edit keeps the id and
+            // swaps the clip, and a player built for the old file would go on playing it. Still one
+            // view per item; it is only rebuilt when that item's file is replaced.
+            .id(story.id + "|" + story.mediaURL)
             .onAppear {
                 // The item's own duration refines the declared one through the session, read on the
                 // tick. Nothing to plumb: `start` only marks the item ready so the bar may move.
