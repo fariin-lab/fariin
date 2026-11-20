@@ -141,6 +141,9 @@ struct PlusView: View {
                             .listRowBackground(Color.clear)
                             .listRowInsets(EdgeInsets())
                     }
+                    // The list's own top gap before its first section came on top of the bar's
+                    // height, leaving a big empty band over the star (owner 2026-11-20): take it away.
+                    .listSectionSpacing(0)
                     if selling { plansSection }
                     manageSection
                     if !shown.isEmpty {
@@ -163,6 +166,7 @@ struct PlusView: View {
                     if selling { restoreSection }
                 }
                 .listSectionSpacing(20)
+                .contentMargins(.top, 0, for: .scrollContent)
                 // The bar's title fades in only once the header's big title has scrolled under it.
                 .onScrollGeometryChange(for: Bool.self) { geo in
                     geo.contentOffset.y + geo.contentInsets.top > PlusPageHeader.titleBottom
