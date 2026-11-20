@@ -89,11 +89,9 @@ final class PlusVisitors {
     @ObservationIgnored private var facesFor: String?
     @ObservationIgnored private var facesAskedAt = Date.distantPast
 
-    /// ⚠️ Asks for the first page WITHOUT marking it seen. The server marks everything seen only when
-    /// the call has no cursor, so this passes a cursor later than any visit can be: the answer starts
-    /// at the newest visit, exactly like the first page, and the blue number stays. Rows only come
+    /// Asks with `peek: true` (server 2026-11-20, plus-srv-1120 1ca8bef4): the newest 3 visitors and
+    /// nothing marked seen, so the blue number stays until the list itself is opened. Rows only come
     /// back with Plus ('on'); 'locked' / 'off' leave the eye icon.
-    private static let newestCursor = "9999999999999999_zzzzzzzz"
 
     /// The latest faces, at most once every 5 minutes unless `force`. Settings calls this when it
     /// shows; the visitors page hands over its own first page through `noteLatest`.
@@ -112,7 +110,7 @@ final class PlusVisitors {
         facesAskedAt = Date()
         Task { @MainActor [weak self] in
             let r = try? await Functions.functions(region: "me-central1")
-                .httpsCallable("plusVisitorsList").call(["cursor": Self.newestCursor])
+                .httpsCallable("plusVisitorsList").call(["peek": true])
             guard let self, self.facesFor == me, AuthService.shared.uid == me,
                   let d = r?.data as? [String: Any] else { return }
             var uids: [String] = []
