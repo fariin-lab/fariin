@@ -42,370 +42,1413 @@ struct PlusHeaderArt: View {
 }
 
 // MARK: - The feature previews
+//
+// ⛔ REDESIGN, owner 2026-11-20 (build 1236): "All preview features of Fariin Plus look ugly, basic
+// and AI slop; make professional ones." Each preview is now a piece of the real Fariin screen where
+// the feature lives (the chat list row, the chat bubbles, the story ring, the viewers sheet, the
+// Chat Key card, the folder chips, the picture bubbles), standing on a soft stage that melts into the sheet, and playing
+// the feature once per loop. No letters in circles: faces are the app's own avatar gradients with
+// soft light shapes, like an out-of-focus photo. No photos, no people.
 
-/// A live picture of one Plus feature, sized to fill the feature sheet's box.
+/// ONE MOTION SYSTEM for all thirteen previews. Every preview plays one loop of `loop` seconds that
+/// shows its feature happening, holds the result, puts things back at `reset`, and starts again.
+/// Everything that moves uses one of these three curves.
+enum PlusMotion {
+    /// A piece moving into its place: a row, a thumb, a card.
+    static let settle = Animation.spring(response: 0.55, dampingFraction: 0.86)
+    /// A small mark arriving: a star, a pin, a count.
+    static let pop = Animation.spring(response: 0.38, dampingFraction: 0.66)
+    /// A colour or a picture changing.
+    static let blend = Animation.easeInOut(duration: 0.5)
+    /// Each preview's loop, in seconds.
+    static let loop: Double = 5.2
+    /// Where every loop puts things back, just before it starts again.
+    static let reset: Double = 4.8
+}
+
+/// 0 before `a`, 1 after `b`, eased in between.
+private func plusRamp(_ s: Double, _ a: Double, _ b: Double) -> Double {
+    guard b > a else { return s >= b ? 1 : 0 }
+    let x = min(1, max(0, (s - a) / (b - a)))
+    return x * x * (3 - 2 * x)
+}
+
+/// A steady number in 0..<1 for particle `k`: the same on every frame, so nothing flickers.
+private func plusSeeded(_ k: Int, _ salt: Int) -> Double {
+    let x = sin(Double(k) * 12.9898 + Double(salt) * 78.233) * 43758.5453
+    return x - x.rounded(.down)
+}
+
+/// A live picture of one Plus feature, filling the top of its page in the feature sheet. Only the
+/// page in view plays (the others hold their first frame and use no clock), and it starts from the
+/// beginning each time it comes into view. Reduce Motion: one still frame where the feature has
+/// already happened.
 struct PlusFeaturePreview: View {
     let id: String
     /// The real pinned-chat limit, when the server sent one.
     var pins: Int?
+    /// The page in view.
+    var active: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
+    @State private var startedAt = Date()
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { ctx in
-            content(t: reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityHidden(true)
-    }
-
-    @ViewBuilder private func content(t: Double) -> some View {
-        switch id {
-        case "badge": badge(t)
-        case "storyExpiry": storyExpiry(t)
-        case "appIcons": appIcons(t)
-        case "morePins": morePins(t)
-        case "profileVisitors": visitors(t)
-        case "animatedAvatar": animatedAvatar(t)
-        case "storyRewatch": rewatch(t)
-        case "bubbleStyles": bubbles(t)
-        case "sharedWallpaper": wallpaper(t)
-        case "sendEffects": effects(t)
-        case "chatKey": chatKey(t)
-        case "gifts": gift(t)
-        case "chatFolders": folders(t)
-        default: PlusBadgeImage(size: 64)
-        }
-    }
-
-    // MARK: Pieces
-
-    private static let faces: [(String, Color)] = [
-        ("A", Color(hex: 0xFF9F0A)), ("H", Color(hex: 0x30B0C7)), ("M", Color(hex: 0x7D5CFF)),
-        ("S", Color(hex: 0x34C759)), ("Y", Color(hex: 0xFF5E7A)),
-    ]
-
-    private func face(_ i: Int, size: CGFloat = 30) -> some View {
-        let f = Self.faces[i % Self.faces.count]
-        return Circle()
-            .fill(f.1.gradient)
-            .frame(width: size, height: size)
-            .overlay(Text(f.0).font(.system(size: size * 0.45, weight: .semibold)).foregroundStyle(.white))
-    }
-
-    /// A grey stand-in for a line of text.
-    private func line(_ width: CGFloat, height: CGFloat = 7) -> some View {
-        Capsule().fill(Color.secondary.opacity(0.25)).frame(width: width, height: height)
-    }
-
-    /// One chat-list row: a face, a name, a grey preview line, and whatever goes on the right.
-    private func chatRow<Trailing: View>(_ i: Int, name: String, star: Bool = false,
-                                         @ViewBuilder trailing: () -> Trailing) -> some View {
-        HStack(spacing: 10) {
-            face(i)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 4) {
-                    Text(name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                    if star { PlusBadgeImage(size: 13) }
-                }
-                line(90)
+        PlusStage {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !active)) { ctx in
+                let now = clock(at: ctx.date)
+                PlusPreviewScene(id: id, s: now.s, round: now.round)
             }
-            Spacer(minLength: 6)
-            trailing()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Color(.secondarySystemGroupedBackground),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityHidden(true)
+        .onAppear { startedAt = Date() }
+        .onChange(of: active) { _, on in
+            if on { startedAt = Date() }
+        }
     }
 
-    private func bubble(_ text: String, mine: Bool, fill: AnyShapeStyle? = nil, ink: Color? = nil) -> some View {
-        Text(text)
-            .font(.system(size: 14))
-            .foregroundStyle(ink ?? (mine ? Color.white : Color.primary))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(fill ?? (mine ? AnyShapeStyle(PlusBadgeStyle.color) : AnyShapeStyle(Color(.secondarySystemGroupedBackground))),
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    /// Seconds into the loop, and how many loops have played.
+    private func clock(at now: Date) -> (s: Double, round: Int) {
+        if reduceMotion { return (PlusPreviewScene.still(id), 0) }
+        guard active else { return (0, 0) }
+        let t = max(0, now.timeIntervalSince(startedAt))
+        return (t.truncatingRemainder(dividingBy: PlusMotion.loop), Int(t / PlusMotion.loop))
+    }
+}
+
+/// The stage every preview stands on: the sheet's own grey with a soft light of the Plus blue from
+/// the top, melting into the sheet's colour at the bottom, so there is no box edge anywhere.
+private struct PlusStage<Content: View>: View {
+    let content: Content
+    @Environment(\.colorScheme) private var scheme
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
     }
 
-    /// The Plus star in white, for places that sit on the Plus blue.
-    private func whiteStar(_ side: CGFloat) -> some View {
+    var body: some View {
+        let dark = scheme == .dark
+        let sheet = Color(uiColor: .systemBackground)
+        ZStack {
+            Color(uiColor: .secondarySystemBackground)
+            RadialGradient(colors: [PlusBadgeStyle.color.opacity(dark ? 0.26 : 0.13), PlusBadgeStyle.color.opacity(0)],
+                           center: .top, startRadius: 10, endRadius: 340)
+            LinearGradient(stops: [.init(color: sheet.opacity(0), location: 0.45),
+                                   .init(color: sheet, location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+            content
+        }
+        .clipped()
+    }
+}
+
+/// A piece of a phone screen rising from the bottom of the stage: the app's own page colour, the
+/// rounded top corners of a screen, a soft shadow, and the bottom fading into the stage.
+private struct PlusScreenSlice<Content: View>: View {
+    var width: CGFloat
+    var radius: CGFloat
+    var top: CGFloat
+    var fill: Color?
+    let content: Content
+    @Environment(\.colorScheme) private var scheme
+
+    init(width: CGFloat = 288, radius: CGFloat = 34, top: CGFloat = 34, fill: Color? = nil,
+         @ViewBuilder content: () -> Content) {
+        self.width = width
+        self.radius = radius
+        self.top = top
+        self.fill = fill
+        self.content = content()
+    }
+
+    var body: some View {
+        let dark = scheme == .dark
+        let shape = UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: 0,
+                                           bottomTrailingRadius: 0, topTrailingRadius: radius,
+                                           style: .continuous)
+        content
+            .frame(width: width)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(fill ?? Theme.bg(dark))
+            .clipShape(shape)
+            .overlay(shape.stroke(Color.primary.opacity(dark ? 0.14 : 0.06), lineWidth: 1))
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                         .init(color: .black, location: 0.7),
+                                         .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
+            .shadow(color: .black.opacity(dark ? 0.5 : 0.10), radius: 22, x: 0, y: 8)
+            .padding(.top, top)
+    }
+}
+
+/// The app's own marks and pictures, made once.
+@MainActor
+private enum PlusPreviewArt {
+    /// Fariin's own icon, for the official channel's face and the home screen.
+    static let appIcon: UIImage? = UIImage(named: "icon-1024") ?? primaryIcon()
+    /// The five Plus icons, in the picker's order.
+    static let plusIcons: [UIImage?] = PlusAppIcons.all.map { UIImage(named: $0.name) }
+    /// The verified seal at the chat list's 15pt slot (`VerifiedMark`'s own drawing and measure).
+    static let tick: UIImage = VerifiedMark.badge(size: 15 * VerifiedMark.scale, blue: VerifiedMark.blue,
+                                                  weight: VerifiedMark.weight)
+
+    private static func primaryIcon() -> UIImage? {
+        guard let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+              let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+              let files = primary["CFBundleIconFiles"] as? [String],
+              let last = files.last else { return nil }
+        return UIImage(named: last)
+    }
+
+    /// The Plus star at a name, drawn the way `PlusBadge` draws it in a `side` slot.
+    static func star(_ side: CGFloat) -> some View {
+        PlusBadgeImage(size: side * VerifiedMark.scale * PlusBadgeStyle.artScale)
+            .frame(width: side, height: side)
+    }
+
+    /// The verified seal in the chat list's 15pt slot.
+    static func verified() -> some View {
+        Image(uiImage: tick).frame(width: 15, height: 15)
+    }
+
+    /// The Plus star in white, for places on the Plus blue.
+    static func whiteStar(_ side: CGFloat) -> some View {
         Image("ic_plus_badge").renderingMode(.template).resizable().scaledToFit()
             .foregroundStyle(.white)
             .frame(width: side, height: side)
     }
+}
 
-    /// 0...1, rising and falling once every `period` seconds.
-    private func wave(_ t: Double, _ period: Double) -> Double {
-        (sin(t / period * 2 * .pi) + 1) / 2
-    }
+// MARK: Shared pieces (the real screens' look, at the previews' size)
 
-    // MARK: Each feature
+/// A face without a person in it: one of the app's own avatar gradients (`AvatarPalette`) with two
+/// soft light shapes, like an out-of-focus photo. `seed` picks the gradient; -1 is Fariin's own icon
+/// (the official channel).
+private struct MiniFace: View {
+    let seed: Int
+    var size: CGFloat = 44
 
-    private func badge(_ t: Double) -> some View {
-        VStack(spacing: 8) {
-            chatRow(0, name: "You", star: true) { Text("9:41").font(.caption2).foregroundStyle(.secondary) }
-                .scaleEffect(CGFloat(1 + 0.03 * wave(t, 2.4)))
-            chatRow(1, name: "Hodan") { Text("9:30").font(.caption2).foregroundStyle(.secondary) }
-                .opacity(0.7)
-        }
-    }
-
-    private func storyExpiry(_ t: Double) -> some View {
-        let hours = [6, 12, 24, 48]
-        let pick = reduceMotion ? 3 : Int(t / 1.6) % hours.count
-        return VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .stroke(AngularGradient(colors: [PlusBadgeStyle.color, Color(hex: 0x7D5CFF), PlusBadgeStyle.color],
-                                            center: .center, angle: .zero), lineWidth: 3)
-                    .frame(width: 66, height: 66)
-                face(0, size: 56)
-            }
-            HStack(spacing: 6) {
-                ForEach(0..<hours.count, id: \.self) { i in
-                    Text("\(hours[i]) h")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(i == pick ? Color.white : Color.primary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(i == pick ? AnyShapeStyle(PlusBadgeStyle.color) : AnyShapeStyle(Color(.secondarySystemGroupedBackground)),
-                                    in: Capsule())
+    var body: some View {
+        Group {
+            if seed < 0 {
+                if let icon = PlusPreviewArt.appIcon {
+                    Image(uiImage: icon).resizable().scaledToFill()
+                } else {
+                    Color.black
                 }
-            }
-            .animation(.easeInOut(duration: 0.25), value: pick)
-        }
-    }
-
-    private func appIcons(_ t: Double) -> some View {
-        let icons = PlusAppIcons.all
-        let lifted = reduceMotion ? 1 : Int(t / 1.2) % icons.count
-        return HStack(spacing: 10) {
-            ForEach(0..<icons.count, id: \.self) { i in
-                iconTile(icons[i].name)
-                    .frame(width: 46, height: 46)
-                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    .shadow(color: .black.opacity(i == lifted ? 0.25 : 0.1), radius: i == lifted ? 6 : 2, y: 2)
-                    .offset(y: i == lifted ? -8 : 0)
-                    .scaleEffect(i == lifted ? 1.08 : 1)
+            } else {
+                art
             }
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.7), value: lifted)
-    }
-
-    @ViewBuilder private func iconTile(_ name: String) -> some View {
-        if let ui = UIImage(named: name) {
-            Image(uiImage: ui).resizable().scaledToFill()
-        } else {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(PlusBadgeStyle.color.gradient)
-                .overlay(whiteStar(22))
-        }
-    }
-
-    private func morePins(_ t: Double) -> some View {
-        // The pins land one by one, then the loop starts again.
-        let shownPins = reduceMotion ? 3 : min(3, Int(t / 0.7) % 6 + 1)
-        let names = ["Family", "Hodan", "Work", "Yusuf"]
-        return VStack(spacing: 6) {
-            ForEach(0..<names.count, id: \.self) { i in
-                chatRow(i, name: names[i]) {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .rotationEffect(.degrees(45))
-                        .foregroundStyle(PlusBadgeStyle.color)
-                        .opacity(i < shownPins ? 1 : 0)
-                        .scaleEffect(i < shownPins ? 1 : 0.3)
-                }
-            }
-        }
-        .scaleEffect(0.86)
-        .animation(.spring(response: 0.35, dampingFraction: 0.65), value: shownPins)
-    }
-
-    private func visitors(_ t: Double) -> some View {
-        let times = ["2 min ago", "1 h ago", "Yesterday"]
-        let names = ["Amina", "Hassan", "Sagal"]
-        let step = reduceMotion ? 3 : Int(t / 0.8) % 6 + 1
-        return VStack(spacing: 7) {
-            ForEach(0..<names.count, id: \.self) { i in
-                chatRow(i, name: names[i]) {
-                    Text(times[i]).font(.caption2).foregroundStyle(.secondary)
-                }
-                .opacity(i < step ? 1 : 0)
-                .offset(y: i < step ? 0 : 8)
-            }
-        }
-        .animation(.easeOut(duration: 0.35), value: step)
-    }
-
-    private func animatedAvatar(_ t: Double) -> some View {
-        ZStack {
-            Circle()
-                .fill(AngularGradient(colors: [Color(hex: 0x7D5CFF), PlusBadgeStyle.color, Color(hex: 0x30B0C7),
-                                               Color(hex: 0xFF5E7A), Color(hex: 0x7D5CFF)],
-                                      center: .center, angle: .degrees(t * 50)))
-                .frame(width: 104, height: 104)
-            Circle()
-                .fill(.white.opacity(0.25))
-                .frame(width: 40, height: 40)
-                .offset(x: CGFloat(sin(t * 1.3)) * 24, y: CGFloat(cos(t * 0.9)) * 18)
-                .blur(radius: 10)
-            Text("Y")
-                .font(.system(size: 42, weight: .semibold))
-                .foregroundStyle(.white)
-        }
-        .frame(width: 104, height: 104)
+        .frame(width: size, height: size)
         .clipShape(Circle())
-        .scaleEffect(CGFloat(1 + 0.04 * wave(t, 2.2)))
-        .overlay(alignment: .bottomTrailing) {
-            Image(systemName: "play.fill")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 26, height: 26)
-                .background(PlusBadgeStyle.color, in: Circle())
-                .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
-        }
+        .overlay(Circle().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
     }
 
-    private func rewatch(_ t: Double) -> some View {
-        let count = reduceMotion ? 3 : Int(t / 1.4) % 3 + 2
-        return VStack(spacing: 8) {
-            chatRow(2, name: "Maryan") {
+    private var art: some View {
+        let colors = AvatarPalette.gradients[seed % AvatarPalette.gradients.count]
+        return ZStack {
+            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+            Circle()
+                .fill(.white.opacity(0.22))
+                .frame(width: size * 0.95, height: size * 0.95)
+                .offset(x: size * 0.34, y: size * 0.4)
+            Circle()
+                .fill(.white.opacity(0.16))
+                .frame(width: size * 0.42, height: size * 0.42)
+                .offset(x: -size * 0.2, y: -size * 0.2)
+        }
+    }
+}
+
+/// A screen's large title, as the chat list draws "Chats".
+private struct MiniLargeTitle: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 24, weight: .bold))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 6)
+    }
+}
+
+/// An inline title, for a pushed page or a sheet, with the app's own icon before it.
+private struct MiniInlineTitle: View {
+    let text: String
+    var icon: String? = nil
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let icon {
+                Image(icon).renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 16, height: 16)
+            }
+            Text(text).font(.system(size: 15, weight: .semibold))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 16)
+        .padding(.bottom, 10)
+    }
+}
+
+/// One chat-list row: the face, the name with its marks, the time, the last message and whatever
+/// sits at the row's end (a pin), with the list's hairline under it.
+private struct MiniChatRow<Marks: View, Accessory: View>: View {
+    let seed: Int
+    let name: String
+    let preview: String
+    let time: String
+    var divider: Bool
+    let marks: Marks
+    let accessory: Accessory
+
+    init(seed: Int, name: String, preview: String, time: String, divider: Bool = true,
+         @ViewBuilder marks: () -> Marks, @ViewBuilder accessory: () -> Accessory) {
+        self.seed = seed
+        self.name = name
+        self.preview = preview
+        self.time = time
+        self.divider = divider
+        self.marks = marks()
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        HStack(spacing: 11) {
+            MiniFace(seed: seed, size: 44)
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 3) {
-                    Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .bold))
-                    Text("\(count)").font(.system(size: 13, weight: .semibold)).contentTransition(.numericText())
+                    Text(name)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    marks
+                    Spacer(minLength: 6)
+                    Text(time)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
                 }
-                .foregroundStyle(PlusBadgeStyle.color)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(PlusBadgeStyle.color.opacity(0.14), in: Capsule())
+                HStack(spacing: 6) {
+                    Text(preview)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    accessory
+                }
             }
-            chatRow(3, name: "Abdi") {
-                Image(systemName: "eye").font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .overlay(alignment: .bottom) {
+            if divider {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 0.5)
+                    .padding(.leading, 69)
             }
-            .opacity(0.7)
         }
-        .animation(.snappy, value: count)
     }
+}
 
-    private func bubbles(_ t: Double) -> some View {
-        let styles = PlusBubbles.all
-        let i = reduceMotion ? 0 : Int(t / 2) % max(1, styles.count)
-        let look = styles.isEmpty ? nil : styles[i].look(scheme == .dark)
-        let fill: AnyShapeStyle? = look.map { l in
-            AnyShapeStyle(LinearGradient(colors: l.fill.map { Color(hex: $0) },
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-        }
-        let ink = look.map { Color(hex: $0.text) }
-        return VStack(spacing: 8) {
-            bubble("Did you see the new look?", mine: false)
-            bubble("Yes, my bubbles have it now", mine: true, fill: fill, ink: ink)
-            bubble(styles.isEmpty ? "Plus" : styles[i].name, mine: true, fill: fill, ink: ink)
-        }
-        .animation(.easeInOut(duration: 0.5), value: i)
-    }
+/// A chat's header: the back arrow, the name with "online" under it, the face on the right.
+private struct MiniChatHeader: View {
+    let seed: Int
+    let name: String
+    var compact = false
 
-    private func wallpaper(_ t: Double) -> some View {
+    var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(hex: 0x30B0C7).opacity(0.55), Color(hex: 0x7D5CFF).opacity(0.55)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-                .hueRotation(.degrees(wave(t, 6) * 40))
-            ForEach(0..<8, id: \.self) { k in
-                Image(systemName: k % 2 == 0 ? "leaf.fill" : "sparkle")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.white.opacity(0.35))
-                    .position(x: CGFloat(30 + (k * 53) % 260), y: CGFloat(20 + (k * 37) % 130))
+            HStack {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: compact ? 11 : 15, weight: .semibold))
+                Spacer()
+                MiniFace(seed: seed, size: compact ? 20 : 30)
             }
-            VStack(spacing: 8) {
-                bubble("Look at our new wallpaper", mine: false)
-                bubble("I see it too", mine: true)
+            VStack(spacing: 0) {
+                Text(name).font(.system(size: compact ? 11 : 14, weight: .semibold))
+                Text("online").font(.system(size: compact ? 9 : 11)).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 14)
         }
+        .padding(.horizontal, compact ? 10 : 14)
+        .padding(.top, compact ? 10 : 14)
+        .padding(.bottom, compact ? 4 : 6)
+    }
+}
+
+/// A chat bubble: the chat's own colours (`Theme.defaultBubble`, `Theme.received`), the tail corner
+/// tucked in, the time inside. `fill` and `ink` draw a Plus style's gradient and its text colour.
+private struct MiniBubble: View {
+    let text: String
+    let mine: Bool
+    var time: String = "9:41"
+    var fill: [Color]? = nil
+    var ink: Color? = nil
+    var compact = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        let base = mine ? Theme.defaultBubble(dark) : Theme.received(dark)
+        let colors = fill ?? [base, base]
+        let textColor = ink ?? (mine ? Color.white : Color.primary)
+        let r: CGFloat = compact ? 12 : 17
+        let shape = UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: mine ? r : 5,
+                                           bottomTrailingRadius: mine ? 5 : r, topTrailingRadius: r,
+                                           style: .continuous)
+        HStack(alignment: .lastTextBaseline, spacing: compact ? 4 : 6) {
+            Text(text).font(.system(size: compact ? 10 : 14))
+            Text(time).font(.system(size: compact ? 7 : 10)).opacity(0.65).monospacedDigit()
+        }
+        .foregroundStyle(textColor)
+        .padding(.horizontal, compact ? 8 : 12)
+        .padding(.vertical, compact ? 5 : 7)
+        .background(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing), in: shape)
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+}
+
+// MARK: The scenes
+
+/// Picks the scene for a feature id.
+private struct PlusPreviewScene: View {
+    let id: String
+    /// Seconds into the loop.
+    let s: Double
+    /// Loops played so far (Send Effects shows the next effect each time).
+    let round: Int
+
+    /// The Reduce Motion frame: a moment where the feature has already happened.
+    static func still(_ id: String) -> Double {
+        switch id {
+        case "storyExpiry": return 4.0       // 48 hours picked
+        case "appIcons": return 1.0          // the first Plus icon on the home screen
+        case "pictureBubbles": return 3.0    // a picture bubble on
+        case "sendEffects": return 2.2       // the effect in the air
+        case "chatFolders": return 1.5       // a folder picked
+        case "chatKey": return 4.0           // the own key typed
+        default: return 3.4
+        }
+    }
+
+    var body: some View {
+        switch id {
+        case "badge": BadgeScene(s: s)
+        case "storyExpiry": StoryLengthScene(s: s)
+        case "appIcons": AppIconsScene(s: s)
+        case "morePins": PinsScene(s: s)
+        case "profileVisitors": VisitorsScene(s: s)
+        case "animatedAvatar": AnimatedAvatarScene(s: s)
+        case "storyRewatch": RewatchScene(s: s)
+        case "pictureBubbles": PictureBubblesScene(s: s)
+        case "sharedWallpaper": WallpaperScene(s: s)
+        case "sendEffects": SendEffectsScene(s: s, round: round)
+        case "chatKey": ChatKeyScene(s: s)
+        case "gifts": GiftScene(s: s)
+        case "chatFolders": FoldersScene(s: s)
+        default: PlusBadgeImage(size: 64)
+        }
+    }
+}
+
+/// Plus Badge: the chat list, and the star lands beside your name with a light passing over the row.
+private struct BadgeScene: View {
+    let s: Double
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let on = s >= 0.7 && s < PlusMotion.reset
+        let sweep = plusRamp(s, 0.95, 1.9)
+        PlusScreenSlice {
+            VStack(spacing: 0) {
+                MiniLargeTitle(text: "Chats")
+                MiniChatRow(seed: 0, name: "Ayaan", preview: "Plus looks good on you", time: "9:41", marks: {
+                    PlusPreviewArt.star(15)
+                        .scaleEffect(on ? 1 : 0.2)
+                        .opacity(on ? 1 : 0)
+                        .animation(PlusMotion.pop, value: on)
+                }, accessory: { EmptyView() })
+                .overlay { shine(sweep) }
+                .clipped()
+                MiniChatRow(seed: -1, name: "Fariin", preview: "Welcome to Fariin Plus", time: "9:30", marks: {
+                    PlusPreviewArt.verified()
+                }, accessory: { EmptyView() })
+                MiniChatRow(seed: 3, name: "Liban", preview: "See you tomorrow", time: "Yesterday", marks: {
+                    EmptyView()
+                }, accessory: { EmptyView() })
+            }
+        }
+    }
+
+    /// One soft band of light crossing the row, once, as the star lands.
+    private func shine(_ p: Double) -> some View {
+        GeometryReader { geo in
+            LinearGradient(colors: [.white.opacity(0), .white.opacity(scheme == .dark ? 0.10 : 0.45), .white.opacity(0)],
+                           startPoint: .leading, endPoint: .trailing)
+                .frame(width: 90)
+                .rotationEffect(.degrees(16))
+                .offset(x: -90 + CGFloat(p) * (geo.size.width + 180))
+                .opacity(p > 0 && p < 1 ? 1 : 0)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Story Length: your story with its real ring; the ring grows as the time steps 6, 12, 24, 48 hours.
+private struct StoryLengthScene: View {
+    let s: Double
+    @Environment(\.colorScheme) private var scheme
+    private static let hours = [6, 12, 24, 48]
+
+    var body: some View {
+        let pick = s < 1.1 ? 0 : (s < 2.2 ? 1 : (s < 3.3 ? 2 : 3))
+        let h = Self.hours[pick]
+        PlusScreenSlice {
+            VStack(spacing: 0) {
+                MiniInlineTitle(text: "Your Story")
+                ZStack {
+                    Circle()
+                        .stroke(StoryRingView.seenColor(dark: scheme == .dark), lineWidth: 2)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(h) / 48)
+                        .stroke(StoryRingView.unseenGradient, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    MiniFace(seed: 1, size: 72)
+                }
+                .frame(width: 86, height: 86)
+                .padding(.top, 6)
+                Text("\(h) hours")
+                    .font(.system(size: 22, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .contentTransition(.numericText(value: Double(h)))
+                    .padding(.top, 14)
+                Text("before your story goes away")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
+                MiniSegmented(labels: ["6h", "12h", "24h", "48h"], index: pick)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 16)
+            }
+            .animation(PlusMotion.settle, value: pick)
+        }
+    }
+}
+
+/// The system's segmented control, small: a grey track and a lifted thumb sliding to the pick.
+private struct MiniSegmented: View {
+    let labels: [String]
+    let index: Int
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width / CGFloat(max(1, labels.count))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color(uiColor: .tertiarySystemFill))
+                Capsule()
+                    .fill(scheme == .dark ? Color(hex: 0x5A5A5E) : Color.white)
+                    .shadow(color: .black.opacity(0.12), radius: 3, x: 0, y: 1)
+                    .frame(width: w - 4, height: geo.size.height - 4)
+                    .offset(x: CGFloat(index) * w + 2)
+                HStack(spacing: 0) {
+                    ForEach(labels.indices, id: \.self) { i in
+                        Text(labels[i])
+                            .font(.system(size: 13, weight: i == index ? .semibold : .medium))
+                            .frame(width: w)
+                    }
+                }
+            }
+        }
+        .frame(height: 32)
+        .animation(PlusMotion.settle, value: index)
+    }
+}
+
+/// App Icons: a home screen, and Fariin's icon turns into each Plus icon in turn.
+private struct AppIconsScene: View {
+    let s: Double
+
+    var body: some View {
+        // 0 is Fariin's own icon, then the five Plus icons.
+        let beat = min(PlusAppIcons.all.count, Int(s / 0.85))
+        PlusScreenSlice(fill: Color(hex: 0x06305E)) {
+            ZStack(alignment: .top) {
+                LinearGradient(colors: [Color(hex: 0x06305E), Color(hex: 0x0A5FB4), Color(hex: 0x3DA1FD)],
+                               startPoint: .top, endPoint: .bottom)
+                VStack(spacing: 18) {
+                    ForEach(0..<2, id: \.self) { row in
+                        HStack(spacing: 18) {
+                            ForEach(0..<4, id: \.self) { col in
+                                if row == 0 && col == 1 {
+                                    fariinTile(beat)
+                                } else {
+                                    blankTile
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.top, 34)
+            }
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func icon(_ beat: Int) -> UIImage? {
+        if beat == 0 { return PlusPreviewArt.appIcon }
+        let i = beat - 1
+        return i < PlusPreviewArt.plusIcons.count ? PlusPreviewArt.plusIcons[i] : nil
+    }
+
+    private func fariinTile(_ beat: Int) -> some View {
+        VStack(spacing: 5) {
+            ZStack {
+                if let ui = icon(beat) {
+                    Image(uiImage: ui).resizable().scaledToFill()
+                        .id(beat)
+                        .transition(.asymmetric(insertion: .scale(scale: 0.6).combined(with: .opacity),
+                                                removal: .opacity))
+                } else {
+                    PlusBadgeStyle.color
+                        .overlay(PlusPreviewArt.whiteStar(24))
+                        .id(beat)
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: 52, height: 52)
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .shadow(color: .black.opacity(0.3), radius: 8, x: 0, y: 4)
+            .animation(PlusMotion.pop, value: beat)
+            Text("Fariin")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(height: 13)
+        }
+    }
+
+    /// Someone else's app: a frosted tile with its label as a soft line.
+    private var blankTile: some View {
+        VStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(.white.opacity(0.16))
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(.white.opacity(0.12), lineWidth: 0.5))
+                .frame(width: 52, height: 52)
+            Capsule()
+                .fill(.white.opacity(0.28))
+                .frame(width: 30, height: 4)
+                .frame(height: 13)
+        }
+    }
+}
+
+/// More Pinned Chats: a chat lifts out of the list, rises to the pinned ones at the top, and its
+/// pin drops into place.
+private struct PinsScene: View {
+    let s: Double
+    @Environment(\.colorScheme) private var scheme
+
+    private struct Chat {
+        let name: String
+        let preview: String
+        let time: String
+    }
+    private static let chats: [Chat] = [
+        Chat(name: "Family", preview: "Mum: Dinner at 7", time: "9:41"),
+        Chat(name: "Hodan", preview: "On my way", time: "9:12"),
+        Chat(name: "Liban", preview: "Sounds good", time: "8:30"),
+        Chat(name: "Sagal", preview: "Can you send the photos?", time: "Mon"),
+    ]
+
+    var body: some View {
+        let lifted = s >= 0.9 && s < PlusMotion.reset
+        let moved = s >= 1.5 && s < PlusMotion.reset
+        let pinned = s >= 2.1 && s < PlusMotion.reset
+        let order = moved ? [3, 0, 1, 2] : [0, 1, 2, 3]
+        PlusScreenSlice {
+            VStack(spacing: 0) {
+                MiniLargeTitle(text: "Chats")
+                ForEach(order, id: \.self) { i in
+                    row(i, lifted: lifted, pinned: pinned)
+                }
+            }
+            .animation(PlusMotion.settle, value: moved)
+            .animation(PlusMotion.settle, value: lifted)
+            .animation(PlusMotion.pop, value: pinned)
+        }
+    }
+
+    private func row(_ i: Int, lifted: Bool, pinned: Bool) -> some View {
+        let c = Self.chats[i]
+        let isNew = i == 3
+        let showPin = i < 2 || (isNew && pinned)
+        let raised = isNew && lifted && !pinned
+        return MiniChatRow(seed: i + 2, name: c.name, preview: c.preview, time: c.time, marks: {
+            EmptyView()
+        }, accessory: {
+            Image("ic_pin_menu").renderingMode(.template).resizable().scaledToFit()
+                .frame(width: 13, height: 13)
+                .foregroundStyle(.secondary)
+                .rotationEffect(.degrees(isNew && !pinned ? -35 : 0))
+                .offset(y: isNew && !pinned ? -12 : 0)
+                .opacity(showPin ? 1 : 0)
+        })
+        .background(Theme.bg(scheme == .dark))
+        .scaleEffect(raised ? 1.03 : 1)
+        .shadow(color: .black.opacity(raised ? 0.16 : 0), radius: 10, x: 0, y: 4)
+        .zIndex(isNew ? 1 : 0)
+    }
+}
+
+/// Profile Visitors: the visitors list, and a new face slides in at the top.
+private struct VisitorsScene: View {
+    let s: Double
+
+    var body: some View {
+        let arrived = s >= 0.9 && s < PlusMotion.reset
+        PlusScreenSlice {
+            VStack(spacing: 0) {
+                MiniInlineTitle(text: "Visitors", icon: "ic_views")
+                Text("Last 30 days")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 4)
+                if arrived {
+                    visitor(seed: 6, name: "Nimco", when: "Just now")
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                visitor(seed: 1, name: "Hodan", when: "1 hour ago")
+                visitor(seed: 4, name: "Abdi", when: "Yesterday")
+                visitor(seed: 2, name: "Maryan", when: "3 days ago")
+            }
+            .animation(PlusMotion.settle, value: arrived)
+        }
+    }
+
+    private func visitor(seed: Int, name: String, when: String) -> some View {
+        HStack(spacing: 11) {
+            MiniFace(seed: seed, size: 38)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(.system(size: 15, weight: .semibold))
+                Text(when).font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 6)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
+}
+
+/// Animated Profile Picture: the profile's top, its picture moving like a short looping video.
+private struct AnimatedAvatarScene: View {
+    let s: Double
+
+    var body: some View {
+        let a = s / PlusMotion.loop * 2 * Double.pi
+        PlusScreenSlice {
+            VStack(spacing: 0) {
+                MovingAvatarArt(angle: a)
+                    .frame(width: 100, height: 100)
+                    .clipShape(Circle())
+                    .padding(.top, 30)
+                HStack(spacing: 4) {
+                    Text("Ayaan").font(.system(size: 20, weight: .semibold))
+                    PlusPreviewArt.star(18)
+                }
+                .padding(.top, 14)
+                Text("online")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
+                HStack(spacing: 22) {
+                    action("message.fill", "Message")
+                    action("phone.fill", "Call")
+                    action("video.fill", "Video")
+                }
+                .padding(.top, 18)
+            }
+        }
+    }
+
+    private func action(_ symbol: String, _ label: String) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 42, height: 42)
+                .background(Color(uiColor: .secondarySystemFill), in: Circle())
+            Text(label).font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The animated picture: soft shapes in the app's blues drifting on one closed path, so the loop
+/// has no seam.
+private struct MovingAvatarArt: View {
+    let angle: Double
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(hex: 0x0A3D91), PlusBadgeStyle.color],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            Circle()
+                .fill(Color(hex: 0x06B6D4))
+                .frame(width: 66, height: 66)
+                .offset(x: CGFloat(cos(angle)) * 24, y: CGFloat(sin(angle)) * 18)
+                .blur(radius: 14)
+            Circle()
+                .fill(Color(hex: 0x6366F1))
+                .frame(width: 58, height: 58)
+                .offset(x: CGFloat(cos(angle * 2 + 2)) * 20, y: CGFloat(sin(angle + 1)) * 22)
+                .blur(radius: 12)
+            Circle()
+                .fill(.white.opacity(0.5))
+                .frame(width: 26, height: 26)
+                .offset(x: CGFloat(sin(angle)) * 20, y: CGFloat(cos(angle * 2)) * 14)
+                .blur(radius: 8)
+        }
+    }
+}
+
+/// Story Rewatches: the story viewers sheet (always dark, like the real one); the rewatch chip
+/// appears beside a viewer and counts up when they come back again.
+private struct RewatchScene: View {
+    let s: Double
+
+    var body: some View {
+        let count = (s < 1.0 || s >= PlusMotion.reset) ? 0 : (s < 2.6 ? 1 : 2)
+        PlusScreenSlice(fill: Color(hex: 0x1C1C1E)) {
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Image("ic_views").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 16, height: 16)
+                    Text("Viewers").font(.system(size: 15, weight: .semibold))
+                    Text("24").font(.system(size: 15)).foregroundStyle(.white.opacity(0.5)).monospacedDigit()
+                    Spacer()
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .padding(.top, 18)
+                .padding(.bottom, 8)
+                viewer(seed: 1, name: "Hodan", when: count > 0 ? "Just now" : "2 min ago", again: count, liked: false)
+                viewer(seed: 4, name: "Abdi", when: "8 min ago", again: 0, liked: true)
+                viewer(seed: 5, name: "Sagal", when: "15 min ago", again: 3, liked: false)
+                viewer(seed: 7, name: "Liban", when: "1 hour ago", again: 0, liked: false)
+            }
+            .animation(PlusMotion.pop, value: count)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func viewer(seed: Int, name: String, when: String, again: Int, liked: Bool) -> some View {
+        HStack(spacing: 11) {
+            MiniFace(seed: seed, size: 38)
+                .overlay(alignment: .bottomTrailing) {
+                    if liked {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(Color(red: 1.0, green: 0.27, blue: 0.38))
+                            .frame(width: 16, height: 16)
+                            .liquidGlass(Circle())
+                            .offset(x: 4, y: 3)
+                    }
+                }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                Text(when)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .contentTransition(.opacity)
+            }
+            Spacer(minLength: 6)
+            if again > 0 {
+                RewatchChip(count: again)
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14))
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(width: 22)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
+}
+
+/// The viewers sheet's own rewatch chip (`StoryViewersSheetUIKit.rewatchChip`): the count in the Plus
+/// colour on a soft capsule of the same colour.
+private struct RewatchChip: View {
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .bold))
+            Text("\(count)")
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
+                .contentTransition(.numericText(value: Double(count)))
+        }
+        .foregroundStyle(PlusBadgeStyle.color)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(PlusBadgeStyle.color.opacity(0.18)))
+        .fixedSize()
+    }
+}
+
+/// Bubble Styles (Plus feature `pictureBubbles`, owner 2026-11-20): a chat, and your bubble turns
+/// into a real picture bubble (`PictureBubble`, the chat's own drawing) from one pack after another
+/// as the pack chips below move.
+private struct PictureBubblesScene: View {
+    let s: Double
+    @Environment(\.colorScheme) private var scheme
+    private static let packs: [PictureStyle.Pack] = [.anime, .genZ, .cute, .sport]
+
+    /// The first style of each pack shown, in the picker's order.
+    private static let styles: [PictureStyle] = packs.compactMap { pack in
+        PictureStyles.all.first { $0.group == pack }
+    }
+
+    var body: some View {
+        let styles = Self.styles
+        let beat = styles.isEmpty ? 0 : min(styles.count - 1, Int(s / 1.3))
+        PlusScreenSlice {
+            VStack(spacing: 7) {
+                MiniChatHeader(seed: 1, name: "Hodan")
+                MiniBubble(text: "Your bubbles look new", mine: false, time: "9:40")
+                ZStack(alignment: .trailing) {
+                    if beat < styles.count {
+                        PictureBubble(style: styles[beat], text: "Picture bubbles!", dark: scheme == .dark)
+                            .scaleEffect(0.8, anchor: .trailing)
+                            .id(styles[beat].id)
+                            .transition(.scale(scale: 0.85, anchor: .trailing).combined(with: .opacity))
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 64, alignment: .trailing)
+                HStack(spacing: 5) {
+                    ForEach(Self.packs.indices, id: \.self) { i in
+                        packChip(Self.packs[i].rawValue, on: i == beat)
+                    }
+                }
+                .padding(.top, 8)
+            }
+            .padding(.horizontal, 12)
+            .animation(PlusMotion.settle, value: beat)
+        }
+    }
+
+    /// The pack chip, drawn like the folder bar's chips: glass, the picked one filled.
+    private func packChip(_ name: String, on: Bool) -> some View {
+        Text(name)
+            .font(.system(size: 13, weight: on ? .semibold : .medium))
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(on ? Color(uiColor: .label) : Color(uiColor: .secondaryLabel))
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background {
+                if on { Capsule().fill(Color(uiColor: .tertiarySystemFill)) }
+            }
+            .liquidGlass(Capsule())
+    }
+}
+
+/// Shared Wallpaper: your phone and theirs side by side; the wallpaper spreads over your chat and,
+/// a moment later, over theirs.
+private struct WallpaperScene: View {
+    let s: Double
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let mine = s >= 1.0 && s < PlusMotion.reset
+        let theirs = s >= 1.3 && s < PlusMotion.reset
+        HStack(alignment: .top, spacing: 14) {
+            phone(label: "You", seed: 1, name: "Hodan", on: mine)
+            phone(label: "Hodan", seed: 0, name: "Ayaan", on: theirs)
+        }
+        .padding(.top, 20)
+    }
+
+    private var wallpaper: LinearGradient {
+        let w = WallpaperGradient.all.first { $0.id == "g-aqua" } ?? WallpaperGradient.all.first
+        let hexes = w.map { scheme == .dark ? $0.darkCorners : $0.lightCorners } ?? [0x3DA1FD, 0x0590F7]
+        return LinearGradient(colors: hexes.map { Color(hex: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    private func phone(label: String, seed: Int, name: String, on: Bool) -> some View {
+        VStack(spacing: 8) {
+            Text(label)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+            PlusScreenSlice(width: 150, radius: 24, top: 0) {
+                ZStack(alignment: .top) {
+                    wallpaper
+                        .mask {
+                            Circle()
+                                .frame(width: 420, height: 420)
+                                .scaleEffect(on ? 1 : 0.02)
+                        }
+                        .opacity(on ? 1 : 0)
+                    VStack(spacing: 5) {
+                        MiniChatHeader(seed: seed, name: name, compact: true)
+                        MiniBubble(text: "New wallpaper", mine: false, time: "9:40", compact: true)
+                        MiniBubble(text: "Both of us see it", mine: true, compact: true)
+                    }
+                    .padding(.horizontal, 8)
+                }
+                .animation(PlusMotion.settle, value: on)
+            }
+        }
+    }
+}
+
+/// Send Effects: the effect is picked, the message goes up into the chat, and the effect plays over
+/// it. Each loop shows the next of the four effects.
+private struct SendEffectsScene: View {
+    let s: Double
+    let round: Int
+
+    var body: some View {
+        let effects = SendEffect.allCases
+        let fx = effects[round % effects.count]
+        let choosing = s >= 0.2 && s < 1.0
+        let sent = s >= 1.0 && s < PlusMotion.reset
+        let p = min(1, max(0, (s - 1.3) / 2.2))
+        PlusScreenSlice {
+            ZStack(alignment: .top) {
+                VStack(spacing: 7) {
+                    MiniChatHeader(seed: 2, name: "Maryan")
+                    MiniBubble(text: "It's my birthday today", mine: false, time: "9:40")
+                    if sent {
+                        MiniBubble(text: "Happy birthday!", mine: true)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                    composer(text: sent ? nil : "Happy birthday!", effect: fx, choosing: choosing)
+                        .padding(.top, 6)
+                }
+                .padding(.horizontal, 12)
+                .animation(PlusMotion.settle, value: sent)
+                .animation(PlusMotion.pop, value: choosing)
+                EffectParticles(effect: fx, p: p)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    /// The composer: the field, the send button, and while sending is held, the effect picked above it.
+    private func composer(text: String?, effect: SendEffect, choosing: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(text ?? "Message")
+                .font(.system(size: 13))
+                .foregroundStyle(text == nil ? Color.secondary : Color.primary)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .background(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 1))
+            Image(systemName: "arrow.up")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Color.onFariinAction)
+                .frame(width: 32, height: 32)
+                .background(Color.fariinAction, in: Circle())
+                .scaleEffect(choosing ? 1.12 : 1)
+        }
+        .overlay(alignment: .topTrailing) {
+            if choosing {
+                Label(effect.title, systemImage: effect.symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .liquidGlass(Capsule())
+                    .offset(y: -40)
+                    .transition(.scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .opacity))
+            }
+        }
+    }
+}
+
+/// The effect over the chat: sixteen pieces on fixed seeds, moved by `p` (0 = not yet, 1 = done).
+private struct EffectParticles: View {
+    let effect: SendEffect
+    let p: Double
+
+    private struct Piece {
+        var x: CGFloat
+        var y: CGFloat
+        var scale: CGFloat
+        var angle: Double
+        var alpha: Double
+    }
+
+    private static let colors: [UInt] = [0x0590F7, 0xFF5E7A, 0xFF9F0A, 0x34C759, 0xFFD60A]
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                ForEach(0..<16, id: \.self) { k in
+                    let piece = Self.place(effect, k: k, p: p, w: geo.size.width, h: geo.size.height)
+                    glyph(k)
+                        .scaleEffect(piece.scale)
+                        .rotationEffect(.degrees(piece.angle))
+                        .opacity(piece.alpha)
+                        .position(x: piece.x, y: piece.y)
+                }
+            }
+        }
+        .opacity(p > 0 && p < 1 ? 1 : 0)
+    }
+
+    @ViewBuilder private func glyph(_ k: Int) -> some View {
+        let tint = Color(hex: Self.colors[k % Self.colors.count])
+        switch effect {
+        case .hearts:
+            Image(systemName: "heart.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(Color(hex: k % 3 == 0 ? 0xFF2D55 : 0xFF5E7A))
+        case .confetti:
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(tint)
+                .frame(width: 5, height: 10)
+        case .balloons:
+            Image(systemName: "balloon.fill")
+                .font(.system(size: 24))
+                .foregroundStyle(tint)
+        case .sparkles:
+            PlusSparkleShape()
+                .fill(k % 2 == 0 ? PlusBadgeStyle.color : Color(hex: 0xFFD60A))
+                .frame(width: 14, height: 14)
+        }
+    }
+
+    /// Where piece `k` is at `p`. Starts are staggered a little so the pieces do not move as one.
+    private static func place(_ effect: SendEffect, k: Int, p: Double, w: CGFloat, h: CGFloat) -> Piece {
+        let r1 = plusSeeded(k, 1), r2 = plusSeeded(k, 2), r3 = plusSeeded(k, 3)
+        let life = min(1, max(0, (p - r3 * 0.25) / 0.75))
+        let fade = life <= 0 ? 0 : (1 - life) * min(1, life * 6)
+        // The sent bubble's middle.
+        let ox = w * 0.72, oy: CGFloat = 112
+        let l = CGFloat(life)
+        switch effect {
+        case .hearts:
+            let x = ox + CGFloat(r2 - 0.5) * 140 * l + CGFloat(sin(life * 6 + r1 * 6)) * 8
+            let y = oy - l * CGFloat(70 + 70 * r1)
+            return Piece(x: x, y: y, scale: 0.5 + 0.6 * l, angle: (r2 - 0.5) * 30, alpha: fade)
+        case .confetti:
+            let a = r2 * 2 * Double.pi
+            let speed = CGFloat(80 + 90 * r1)
+            let x = ox + CGFloat(cos(a)) * speed * l
+            let y = oy + CGFloat(sin(a)) * speed * l * 0.7 + 150 * l * l
+            return Piece(x: x, y: y, scale: 1, angle: r1 * 720 * life, alpha: fade)
+        case .balloons:
+            let x = w * CGFloat(0.08 + 0.84 * r2) + CGFloat(sin(life * 5 + r1 * 6)) * 6
+            let y = h + 30 - l * (h + 80)
+            return Piece(x: x, y: y, scale: 0.7 + 0.5 * CGFloat(r1), angle: sin(life * 4 + r2 * 6) * 8, alpha: min(1, fade * 2))
+        case .sparkles:
+            let a = r2 * 2 * Double.pi
+            let dist = CGFloat(30 + 70 * r1)
+            let twinkle = sin(life * Double.pi)
+            return Piece(x: ox + CGFloat(cos(a)) * dist, y: oy + CGFloat(sin(a)) * dist * 0.8,
+                         scale: CGFloat(0.3 + 0.9 * twinkle), angle: life * 90, alpha: twinkle)
+        }
+    }
+}
+
+/// Own Chat Key: the Chat Key card; the random key is cleared and your own one is typed in.
+private struct ChatKeyScene: View {
+    let s: Double
+    private static let random = Array("482917")
+    private static let own = Array("246810")
+
+    var body: some View {
+        let digits = Self.digits(s)
+        let editing = s >= 1.0 && s < 2.9
+        let blink = Int(s * 2.5) % 2 == 0
+        let custom = s >= 1.6 && s < PlusMotion.reset
+        PlusScreenSlice(fill: Color(uiColor: .systemGroupedBackground)) {
+            VStack(spacing: 0) {
+                MiniInlineTitle(text: "Chat Key", icon: "ic_chat_key")
+                VStack(spacing: 12) {
+                    HStack(spacing: 2) {
+                        Text(Self.spaced(digits))
+                            .font(.system(size: 30, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                        Capsule()
+                            .fill(PlusBadgeStyle.color)
+                            .frame(width: 2.5, height: 30)
+                            .opacity(editing && blink ? 1 : 0)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .animation(PlusMotion.pop, value: digits)
+                    HStack(spacing: 8) {
+                        pill("Copy") { Image(systemName: "doc.on.doc") }
+                        pill("Share") { Image("ic_link_share").renderingMode(.template) }
+                    }
+                }
+                .padding(14)
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .padding(.horizontal, 14)
+                Text(custom ? "Your own Chat Key" : "A random Chat Key")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.opacity)
+                    .padding(.top, 8)
+                    .animation(PlusMotion.blend, value: custom)
+            }
+        }
+    }
+
+    private func pill<Icon: View>(_ title: String, @ViewBuilder icon: () -> Icon) -> some View {
+        Label { Text(title) } icon: { icon() }
+            .font(.system(size: 13, weight: .semibold))
+            .frame(maxWidth: .infinity)
+            .frame(height: 34)
+            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+    }
+
+    /// The random key until 1.0 s, cleared one digit at a time, then the own key typed one at a time.
+    private static func digits(_ s: Double) -> String {
+        if s < 1.0 || s >= PlusMotion.reset { return String(random) }
+        if s < 1.6 {
+            let keep = max(0, random.count - Int((s - 1.0) / 0.1))
+            return String(random.prefix(keep))
+        }
+        let typed = min(own.count, Int((s - 1.6) / 0.2) + 1)
+        return String(own.prefix(typed))
+    }
+
+    /// "482917" as "482 917", the way the Chat Key page shows it.
+    private static func spaced(_ d: String) -> String {
+        guard d.count > 3 else { return d }
+        return String(d.prefix(3)) + " " + String(d.dropFirst(3))
+    }
+}
+
+/// Gift Plus: a chat, the gift card goes up, its star turns as it opens, and the friend says thanks.
+private struct GiftScene: View {
+    let s: Double
+
+    var body: some View {
+        let sent = s >= 0.6 && s < PlusMotion.reset
+        let opened = s >= 1.5 && s < PlusMotion.reset
+        let thanks = s >= 2.6 && s < PlusMotion.reset
+        PlusScreenSlice {
+            VStack(spacing: 7) {
+                MiniChatHeader(seed: 5, name: "Sagal")
+                MiniBubble(text: "I got the job!", mine: false, time: "9:40")
+                if sent {
+                    GiftCard(opened: opened, s: s)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if thanks {
+                    MiniBubble(text: "Thank you, I love it!", mine: false, time: "9:42")
+                        .transition(.opacity.combined(with: .offset(y: 8)))
+                }
+            }
+            .padding(.horizontal, 12)
+            .animation(PlusMotion.settle, value: sent)
+            .animation(PlusMotion.settle, value: thanks)
+        }
+    }
+}
+
+/// The gift as it shows in the chat: the Plus blue with the white star, and what it is under it.
+private struct GiftCard: View {
+    let opened: Bool
+    let s: Double
+    @Environment(\.colorScheme) private var scheme
+    /// Where the three sparkles sit around the star.
+    private static let sparkX: [CGFloat] = [-48, 46, 30]
+    private static let sparkY: [CGFloat] = [-22, -26, 24]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                LinearGradient(colors: [Color(hex: 0x3DA1FD), PlusBadgeStyle.color, Color(hex: 0x0368C2)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                ForEach(0..<3, id: \.self) { k in
+                    let twinkle = (sin(s * 3 + Double(k) * 2.1) + 1) / 2
+                    PlusSparkleShape()
+                        .fill(.white)
+                        .frame(width: 9, height: 9)
+                        .scaleEffect(CGFloat(0.5 + 0.5 * twinkle))
+                        .opacity(opened ? 0.4 + 0.6 * twinkle : 0)
+                        .offset(x: Self.sparkX[k], y: Self.sparkY[k])
+                }
+                PlusPreviewArt.whiteStar(42)
+                    .scaleEffect(opened ? 1 : 0.7)
+                    .rotation3DEffect(.degrees(opened ? 360 : 0), axis: (x: 0, y: 1, z: 0))
+                    .animation(PlusMotion.settle, value: opened)
+            }
+            .frame(height: 92)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Fariin Plus").font(.system(size: 14, weight: .semibold))
+                Text("A gift for 12 months").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+        }
+        .frame(width: 186)
+        .background(Theme.received(scheme == .dark))
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
+}
 
-    private func effects(_ t: Double) -> some View {
-        let phase = reduceMotion ? 0.45 : (t / 1.8).truncatingRemainder(dividingBy: 1)
-        return ZStack {
-            bubble("Happy birthday!", mine: true)
-                .padding(.trailing, 12)
-            ForEach(0..<12, id: \.self) { k in
-                let angle = Double(k) / 12 * 2 * .pi
-                let dist = CGFloat(phase) * 80
-                Image(systemName: SendEffect.allCases[k % SendEffect.allCases.count].symbol)
-                    .font(.system(size: 13))
-                    .foregroundStyle(k % 3 == 0 ? Color(hex: 0xFF5E7A) : (k % 3 == 1 ? PlusBadgeStyle.color : Color(hex: 0xFF9F0A)))
-                    .offset(x: 70 + CGFloat(cos(angle)) * dist, y: CGFloat(sin(angle)) * dist * 0.7)
-                    .opacity(1 - phase)
-            }
-        }
+/// Chat Folders: the chat list with the real folder chips; the pick moves along and the chats
+/// below change to that folder's.
+private struct FoldersScene: View {
+    let s: Double
+
+    private struct Folder {
+        let name: String
+        let unread: Int
+        let rows: [(seed: Int, name: String, preview: String, time: String)]
     }
+    private static let folders: [Folder] = [
+        Folder(name: "All", unread: 0, rows: [(0, "Hodan", "On my way", "9:41"),
+                                              (3, "Team", "Liban: Notes are up", "9:20"),
+                                              (6, "Mum", "Call me later", "8:02")]),
+        Folder(name: "Family", unread: 3, rows: [(6, "Mum", "Call me later", "8:02"),
+                                                 (2, "Family", "Dad: Photos from today", "Mon"),
+                                                 (5, "Sagal", "Happy Friday", "Fri")]),
+        Folder(name: "Work", unread: 0, rows: [(3, "Team", "Liban: Notes are up", "9:20"),
+                                               (7, "Design", "New screens attached", "Tue"),
+                                               (1, "Abdi", "Meeting at 2?", "Mon")]),
+        Folder(name: "Friends", unread: 0, rows: [(0, "Hodan", "On my way", "9:41"),
+                                                  (4, "Yusuf", "Game tonight?", "Sun"),
+                                                  (2, "Nimco", "Ha, yes", "Sat")]),
+    ]
 
-    private func chatKey(_ t: Double) -> some View {
-        let digits = Array("204816")
-        let typed = reduceMotion ? digits.count : min(digits.count, Int(t / 0.45) % (digits.count + 4))
-        return VStack(spacing: 12) {
-            HStack(spacing: 6) {
-                Image("ic_chat_key").renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: 18, height: 18)
-                Text("Chat Key").font(.system(size: 14, weight: .semibold))
-            }
-            .foregroundStyle(PlusBadgeStyle.color)
-            HStack(spacing: 7) {
-                ForEach(0..<digits.count, id: \.self) { i in
-                    Text(i < typed ? String(digits[i]) : "")
-                        .font(.system(size: 22, weight: .semibold, design: .rounded))
-                        .frame(width: 34, height: 44)
-                        .background(Color(.secondarySystemGroupedBackground),
-                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(i == typed ? PlusBadgeStyle.color : .clear, lineWidth: 2))
+    var body: some View {
+        let beat = min(Self.folders.count - 1, Int(s / 1.3))
+        PlusScreenSlice {
+            VStack(spacing: 0) {
+                MiniLargeTitle(text: "Chats")
+                HStack(spacing: 5) {
+                    ForEach(Self.folders.indices, id: \.self) { i in
+                        chip(Self.folders[i], on: i == beat)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
+                ZStack(alignment: .top) {
+                    VStack(spacing: 0) {
+                        ForEach(Self.folders[beat].rows.indices, id: \.self) { j in
+                            let r = Self.folders[beat].rows[j]
+                            MiniChatRow(seed: r.seed, name: r.name, preview: r.preview, time: r.time, marks: {
+                                EmptyView()
+                            }, accessory: { EmptyView() })
+                        }
+                    }
+                    .id(beat)
+                    .transition(.opacity.combined(with: .offset(y: 6)))
                 }
             }
+            .animation(PlusMotion.settle, value: beat)
         }
     }
 
-    private func gift(_ t: Double) -> some View {
-        ZStack {
-            Image(systemName: "gift.fill")
-                .font(.system(size: 76))
-                .foregroundStyle(PlusBadgeStyle.color.gradient)
-                .rotationEffect(.degrees(sin(t * 3) * 4 * wave(t, 3)))
-            whiteStar(30)
-                .offset(x: 34, y: -36)
-                .scaleEffect(CGFloat(1 + 0.1 * wave(t, 1.6)))
+    /// The folder bar's chip (`ChatFolderBar`): glass, the picked one filled, its unread count.
+    private func chip(_ f: Folder, on: Bool) -> some View {
+        HStack(spacing: 4) {
+            Text(f.name)
+                .font(.system(size: 13, weight: on ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize()
+            if f.unread > 0 {
+                Text("\(f.unread)")
+                    .font(.system(size: 10, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(on ? Color.onFariinAction : Color(uiColor: .systemBackground))
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 16, minHeight: 16)
+                    .background(Capsule().fill(on ? Color.fariinAction : Color.secondary))
+            }
         }
-        .offset(y: CGFloat(-6 * wave(t, 1.5)))
+        .foregroundStyle(on ? Color(uiColor: .label) : Color(uiColor: .secondaryLabel))
+        .padding(.horizontal, 9)
+        .frame(height: 30)
+        .background {
+            if on { Capsule().fill(Color(uiColor: .tertiarySystemFill)) }
+        }
+        .liquidGlass(Capsule())
     }
+}
 
-    private func folders(_ t: Double) -> some View {
-        let tabs = ["All", "Family", "Work", "Friends"]
-        let pick = reduceMotion ? 1 : Int(t / 1.5) % tabs.count
-        return VStack(spacing: 8) {
-            HStack(spacing: 6) {
-                ForEach(0..<tabs.count, id: \.self) { i in
-                    Text(tabs[i])
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(i == pick ? Color.white : Color.primary)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(i == pick ? AnyShapeStyle(PlusBadgeStyle.color) : AnyShapeStyle(Color(.secondarySystemGroupedBackground)),
-                                    in: Capsule())
+// MARK: - The sheet's page
+
+/// One page of the feature sheet: the preview filling the top edge to edge, then the title and what
+/// the feature does. The words scroll on their own if a large text size needs the room, so the
+/// title is never covered.
+struct PlusFeaturePageView: View {
+    let id: String
+    let title: String
+    let detail: String
+    let active: Bool
+    var pins: Int?
+
+    var body: some View {
+        GeometryReader { geo in
+            let stage = min(380, max(250, geo.size.height * 0.6))
+            VStack(spacing: 0) {
+                PlusFeaturePreview(id: id, pins: pins, active: active)
+                    .frame(height: stage)
+                ScrollView {
+                    VStack(spacing: 10) {
+                        Text(title)
+                            .font(.title2.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(detail)
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 32)
+                    .padding(.top, 22)
+                    .padding(.bottom, 12)
                 }
-            }
-            chatRow(pick, name: ["Hodan", "Mum", "Team", "Yusuf"][pick]) {
-                Text("9:41").font(.caption2).foregroundStyle(.secondary)
-            }
-            chatRow(pick + 1, name: ["Abdi", "Dad", "Office", "Sagal"][pick]) {
-                Text("8:15").font(.caption2).foregroundStyle(.secondary)
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
-        .scaleEffect(0.92)
-        .animation(.easeInOut(duration: 0.25), value: pick)
+    }
+}
+
+/// The page indicator: a short window of dots around the page in view, the current one a small
+/// capsule, so thirteen pages never read as a long row.
+struct PlusPageIndicator: View {
+    let count: Int
+    let index: Int
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(0..<count, id: \.self) { i in
+                let d = abs(i - index)
+                let visible = d <= 3
+                let side: CGFloat = d == 3 ? 4 : 6
+                Capsule()
+                    .fill(i == index ? Color.primary : Color.secondary.opacity(0.4))
+                    .frame(width: i == index ? 18 : side, height: side)
+                    .padding(.horizontal, visible ? 3 : 0)
+                    .frame(width: visible ? nil : 0)
+                    .opacity(visible ? 1 : 0)
+            }
+        }
+        .frame(height: 8)
+        .animation(PlusMotion.settle, value: index)
+        .accessibilityElement()
+        .accessibilityLabel("Page \(index + 1) of \(count)")
     }
 }

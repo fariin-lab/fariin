@@ -28,6 +28,8 @@ struct PlusView: View {
     @State private var opened: Feature?
     /// The page has scrolled past the big "Fariin Plus" title: the bar shows its small title.
     @State private var titleShown = false
+    /// Bubble Styles is on for this account: its row opens the Bubble Styles page instead.
+    @State private var bubblePage = false
 
     init(asSheet: Bool = false) {
         self.asSheet = asSheet
@@ -71,9 +73,11 @@ struct PlusView: View {
         .init(id: "storyRewatch", icon: "arrow.clockwise", system: true, title: "Story Rewatches",
               subtitle: "See when someone watches your story again.",
               detail: "In your story's viewers list, a small number shows who came back and how many times."),
-        .init(id: "bubbleStyles", icon: "ic_chat_outline", title: "Bubble Styles",
-              subtitle: "Exclusive colours for your bubbles in one-to-one chats.",
-              detail: "Give your chat bubbles a colour only Plus members have. The other person sees it too."),
+        // Owner 2026-11-20: the Plus bubble feature is the PICTURE bubbles now (server id
+        // "pictureBubbles"); the three exclusive gradients ("bubbleStyles") are off on the server.
+        .init(id: "pictureBubbles", icon: "ic_chat_outline", title: "Bubble Styles",
+              subtitle: "Picture bubbles like Anime, Gen Z and Cute for your chats.",
+              detail: "Dress your messages in picture bubbles from the Anime, Gen Z, Cute, Careers, Sport and Everyday packs. The other person sees them too."),
         .init(id: "sharedWallpaper", icon: "ic_wallpaper", title: "Shared Wallpaper",
               subtitle: "Set a chat wallpaper both of you see.",
               detail: "Set one wallpaper for a chat, and the other person sees it too."),
@@ -131,7 +135,13 @@ struct PlusView: View {
                     if !shown.isEmpty {
                         Section {
                             ForEach(shown) { f in
-                                Button { opened = f } label: { row(f) }
+                                Button {
+                                    if f.id == "pictureBubbles", store.state(f.id) == .on {
+                                        bubblePage = true
+                                    } else {
+                                        opened = f
+                                    }
+                                } label: { row(f) }
                                     .tint(.primary)
                             }
                         } header: {
@@ -178,8 +188,19 @@ struct PlusView: View {
         }
         // A tap on a feature opens its page in a sheet; a sideways swipe moves to the next one.
         .sheet(item: $opened) { f in
-            PlusFeatureSheet(features: shown, start: f.id, store: store)
+            PlusFeatureSheet(features: shown, start: f.id, store: store, hasPlus: subscribed,
+                             subscribeTitle: (selling && selected != nil) ? subscribeTitle : nil,
+                             onSubscribe: {
+                                 guard let p = selected else { return }
+                                 Task {
+                                     // Let the sheet finish going down, so the App Store's own
+                                     // sheet has the screen to itself.
+                                     try? await Task.sleep(nanoseconds: 450_000_000)
+                                     await buy.purchase(p)
+                                 }
+                             })
         }
+        .navigationDestination(isPresented: $bubblePage) { BubbleStylesPage() }
         // Plus went away for this account while the page was open: so does the page.
         .onChange(of: store.visible) { _, isVisible in
             if !isVisible { dismiss() }
@@ -517,62 +538,58 @@ private struct PlusPageHeader: View {
     }
 }
 
-/// The feature sheet: one page per feature, swiped sideways like the reference app's premium
-/// sheet, each with a live preview of the feature, page dots and one button. A normal system sheet
-/// (system corners, drag indicator); the button only closes it, the page below does the buying.
+/// The feature sheet (owner 2026-11-20 redesign): a normal full-height system sheet, so the system
+/// draws its own corners and nothing sits inset like a card. One page per feature, swiped sideways;
+/// each opens on its live preview filling the top edge to edge, then the title and what the feature
+/// does (`PlusFeaturePageView`). A short page indicator and one button: "Got It", or the page's own
+/// Subscribe words while the page sells Plus (the sheet closes, then the purchase starts).
 private struct PlusFeatureSheet: View {
     let features: [PlusView.Feature]
-    let start: String
     let store: PlusStore
-    @State private var page: String = ""
+    /// This account has Plus: the button only closes the sheet.
+    let hasPlus: Bool
+    /// The Subscribe button's words while the page sells Plus; nil when it does not.
+    let subscribeTitle: String?
+    let onSubscribe: () -> Void
+    @State private var page: String
     @Environment(\.dismiss) private var dismiss
+
+    init(features: [PlusView.Feature], start: String, store: PlusStore, hasPlus: Bool,
+         subscribeTitle: String?, onSubscribe: @escaping () -> Void) {
+        self.features = features
+        self.store = store
+        self.hasPlus = hasPlus
+        self.subscribeTitle = subscribeTitle
+        self.onSubscribe = onSubscribe
+        _page = State(initialValue: start)
+    }
+
+    private var index: Int { features.firstIndex { $0.id == page } ?? 0 }
 
     var body: some View {
         VStack(spacing: 0) {
             TabView(selection: $page) {
                 ForEach(features) { f in
-                    VStack(spacing: 14) {
-                        PlusFeaturePreview(id: f.id, pins: store.pinnedChats)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 190)
-                            .background(PlusBadgeStyle.color.opacity(0.14),
-                                        in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-                            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                            .padding(.horizontal, 16)
-                            .padding(.top, 28)
-                        Text(f.title)
-                            .font(.title3.bold())
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
-                            .padding(.top, 8)
-                        Text(f.detail)
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 28)
-                        Spacer(minLength: 0)
-                    }
-                    .tag(f.id)
+                    PlusFeaturePageView(id: f.id, title: f.title, detail: f.detail,
+                                        active: f.id == page, pins: store.pinnedChats)
+                        .tag(f.id)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+            .ignoresSafeArea(edges: .top)
 
-            HStack(spacing: 7) {
-                ForEach(features) { f in
-                    Circle()
-                        .fill(f.id == page ? Color.primary : Color.secondary.opacity(0.35))
-                        .frame(width: 7, height: 7)
-                }
+            if features.count > 1 {
+                PlusPageIndicator(count: features.count, index: index)
+                    .padding(.top, 6)
+                    .padding(.bottom, 18)
             }
-            .animation(.easeInOut(duration: 0.2), value: page)
-            .padding(.bottom, 18)
-            .accessibilityHidden(true)
 
-            // The system's prominent Liquid Glass button in the Plus blue, standard 50pt.
-            Button { dismiss() } label: {
+            // The system's prominent Liquid Glass button in the Plus blue, at the standard large size.
+            Button(action: primary) {
                 Text(buttonTitle)
                     .font(.body.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: 36)
             }
@@ -580,17 +597,22 @@ private struct PlusFeatureSheet: View {
             .buttonBorderShape(.capsule)
             .controlSize(.large)
             .tint(PlusBadgeStyle.color)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 8)
         }
-        .onAppear { if page.isEmpty { page = start } }
-        .presentationDetents([.height(500)])
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        .presentationBackground(Color(uiColor: .systemBackground))
     }
 
+    private var selling: Bool { !hasPlus && subscribeTitle != nil }
+
     private var buttonTitle: String {
-        guard let f = features.first(where: { $0.id == page }) else { return "OK" }
-        if store.state(f.id) == .on { return "OK" }
-        return store.purchasesOn && !store.isPlus ? "Get Fariin Plus" : "Included in Fariin Plus"
+        selling ? (subscribeTitle ?? "Got It") : "Got It"
+    }
+
+    private func primary() {
+        dismiss()
+        if selling { onSubscribe() }
     }
 }
