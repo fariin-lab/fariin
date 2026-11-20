@@ -26,6 +26,8 @@ struct PlusView: View {
     @Environment(\.dismiss) private var dismiss
     /// The feature whose page the sheet opened on (a tap on its row).
     @State private var opened: Feature?
+    /// The page has scrolled past the big "Fariin Plus" title: the bar shows its small title.
+    @State private var titleShown = false
 
     init(asSheet: Bool = false) {
         self.asSheet = asSheet
@@ -143,6 +145,12 @@ struct PlusView: View {
                     if selling { restoreSection }
                 }
                 .listSectionSpacing(20)
+                // The bar's title fades in only once the header's big title has scrolled under it.
+                .onScrollGeometryChange(for: Bool.self) { geo in
+                    geo.contentOffset.y + geo.contentInsets.top > PlusPageHeader.titleBottom
+                } action: { _, past in
+                    withAnimation(.easeInOut(duration: 0.2)) { titleShown = past }
+                }
                 // The floating Subscribe button: the list keeps a bottom inset so its last rows
                 // scroll up above the button instead of staying hidden under it.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -155,6 +163,13 @@ struct PlusView: View {
         .navigationTitle("Fariin Plus")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text("Fariin Plus")
+                    .font(.headline)
+                    .opacity(titleShown || !store.visible ? 1 : 0)
+                    .accessibilityHidden(!(titleShown || !store.visible))
+            }
+            .sharedBackgroundVisibility(.hidden)
             if asSheet {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
@@ -455,17 +470,23 @@ private struct PlusPressStyle: ButtonStyle {
     }
 }
 
-/// The page's top: the turning star with its glow and sparkles, the title, the status line and,
-/// for someone without Plus, one line on what it is. The words rise and fade in once.
+/// The page's top: the 3D star with its glow, the title, the status line and, for someone
+/// without Plus, one line on what it is. The words rise and fade in once.
+/// The star has its own frame above the title (nothing overlaps it, no 3D transform on a SwiftUI
+/// layer that could draw over the words), so the title is never cut off.
 private struct PlusPageHeader: View {
+    static let artHeight: CGFloat = 236
+    static let topPadding: CGFloat = 4
+    /// Roughly where the big title ends, from the top of the list: the bar title shows after it.
+    static let titleBottom: CGFloat = topPadding + artHeight + 40
     let status: String
     let blurb: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
 
     var body: some View {
-        VStack(spacing: 4) {
-            PlusHeaderArt(starSize: 120)
+        VStack(spacing: 0) {
+            PlusHeaderArt(height: Self.artHeight)
             VStack(spacing: 6) {
                 Text("Fariin Plus")
                     .font(.title.bold())
@@ -485,6 +506,7 @@ private struct PlusPageHeader: View {
             .offset(y: appeared || reduceMotion ? 0 : 12)
         }
         .frame(maxWidth: .infinity)
+        .padding(.top, Self.topPadding)
         .padding(.bottom, 8)
         .onAppear {
             guard !appeared else { return }
