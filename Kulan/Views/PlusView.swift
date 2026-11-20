@@ -559,6 +559,10 @@ private struct PlusFeatureSheet: View {
     let subscribeTitle: String?
     let onSubscribe: () -> Void
     @State private var page: String
+    /// The tallest feature's words at this width and text size (all of them are measured, so the
+    /// sheet keeps one height while it pages), and the dots + button under the pages.
+    @State private var wordsHeight: CGFloat = 0
+    @State private var chromeHeight: CGFloat = 0
     @Environment(\.dismiss) private var dismiss
 
     init(features: [PlusView.Feature], start: String, store: PlusStore, hasPlus: Bool,
@@ -583,6 +587,19 @@ private struct PlusFeatureSheet: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+            // Measures every feature's words, unseen, at the pages' own width.
+            .background(alignment: .top) {
+                ZStack(alignment: .top) {
+                    ForEach(features) { f in
+                        PlusFeaturePageView.words(title: f.title, detail: f.detail)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wordsHeight = $0 }
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
             .ignoresSafeArea(edges: .top)
             // The round glass X, top-left, in the paged sheet too (gate spec 2026-11-20 §3).
             .overlay(alignment: .topLeading) {
@@ -591,31 +608,43 @@ private struct PlusFeatureSheet: View {
                     .padding(16)
             }
 
-            if features.count > 1 {
-                PlusPageIndicator(count: features.count, index: index)
-                    .padding(.top, 6)
-                    .padding(.bottom, 18)
-            }
+            VStack(spacing: 0) {
+                if features.count > 1 {
+                    PlusPageIndicator(count: features.count, index: index)
+                        .padding(.top, 6)
+                        .padding(.bottom, 18)
+                }
 
-            // The system's prominent Liquid Glass button in the Plus blue, at the standard large size.
-            Button(action: primary) {
-                Text(buttonTitle)
-                    .font(.body.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 36)
+                // The system's prominent Liquid Glass button in the Plus blue, at the standard large size.
+                Button(action: primary) {
+                    Text(buttonTitle)
+                        .font(.body.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 36)
+                }
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .tint(PlusBadgeStyle.color)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
             }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
-            .tint(PlusBadgeStyle.color)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 8)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chromeHeight = $0 }
         }
-        .presentationDetents([.large])
+        // Content-sized (owner 2026-11-20: the full-height sheet left a big empty gap above the dots):
+        // preview + the tallest words + dots + button. The system caps a height taller than the
+        // screen at full height, where the words scroll. Large until the first measure lands.
+        .presentationDetents([detent])
         .presentationDragIndicator(.visible)
         .presentationBackground(Color(uiColor: .systemBackground))
+    }
+
+    private var detent: PresentationDetent {
+        guard wordsHeight > 0, chromeHeight > 0 else { return .large }
+        return .height((PlusFeaturePageView.stage + wordsHeight + chromeHeight).rounded(.up) + 1)
     }
 
     private var selling: Bool { !hasPlus && subscribeTitle != nil }

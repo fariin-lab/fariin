@@ -204,6 +204,30 @@ private func plusSeeded(_ k: Int, _ salt: Int) -> Double {
     return x - x.rounded(.down)
 }
 
+/// Which step of a stepped scene is picked at `s`: one step every `step` seconds, back to the first
+/// at `PlusMotion.reset`.
+private func plusStep(_ s: Double, step: Double, count: Int) -> Int {
+    guard count > 0, s < PlusMotion.reset else { return 0 }
+    return min(count - 1, Int(s / step))
+}
+
+/// How visible step `i` of a stepped scene is at `s` (0 ... 1), straight from the clock.
+/// ⛔ Owner 2026-11-20: the swaps used `.id` + `.transition` inside the preview's TimelineView, and
+/// the outgoing rows were left showing through the new ones. Now every step is drawn from `s`: the
+/// outgoing one fades out first (`out` s), then the incoming one fades in (`fadeIn` s), so two steps
+/// never show together and at rest only the picked one is visible.
+private func plusStepOpacity(_ s: Double, index i: Int, count: Int, step: Double,
+                             out: Double = 0.12, fadeIn: Double = 0.25) -> Double {
+    let reset = PlusMotion.reset
+    let end = i >= count - 1 ? reset : min(Double(i + 1) * step, reset)
+    if i == 0 {
+        if s >= reset { return plusRamp(s, reset + out, reset + out + fadeIn) }
+        return 1 - plusRamp(s, end, end + out)
+    }
+    let start = Double(i) * step
+    return plusRamp(s, start + out, start + out + fadeIn) * (1 - plusRamp(s, end, end + out))
+}
+
 /// A live picture of one Plus feature, filling the top of its page in the feature sheet. Only the
 /// page in view plays (the others hold their first frame and use no clock), and it starts from the
 /// beginning each time it comes into view. Reduce Motion: one still frame where the feature has
@@ -698,7 +722,7 @@ private struct AppIconsScene: View {
 
     var body: some View {
         // 0 is Fariin's own icon, then the Plus icons the picker offers.
-        let beat = min(PlusAppIcons.offered.count, Int(s / 0.85))
+        let count = PlusAppIcons.offered.count + 1
         PlusScreenSlice(fill: Color(hex: 0x06305E)) {
             ZStack(alignment: .top) {
                 LinearGradient(colors: [Color(hex: 0x06305E), Color(hex: 0x0A5FB4), Color(hex: 0x3DA1FD)],
@@ -708,7 +732,7 @@ private struct AppIconsScene: View {
                         HStack(spacing: 18) {
                             ForEach(0..<4, id: \.self) { col in
                                 if row == 0 && col == 1 {
-                                    fariinTile(beat)
+                                    fariinTile(count: count)
                                 } else {
                                     blankTile
                                 }
@@ -728,25 +752,28 @@ private struct AppIconsScene: View {
         return i < PlusPreviewArt.plusIcons.count ? PlusPreviewArt.plusIcons[i] : nil
     }
 
-    private func fariinTile(_ beat: Int) -> some View {
+    private func fariinTile(count: Int) -> some View {
         VStack(spacing: 5) {
             ZStack {
-                if let ui = icon(beat) {
-                    Image(uiImage: ui).resizable().scaledToFill()
-                        .id(beat)
-                        .transition(.asymmetric(insertion: .scale(scale: 0.6).combined(with: .opacity),
-                                                removal: .opacity))
-                } else {
-                    PlusBadgeStyle.color
-                        .overlay(PlusPreviewArt.whiteStar(24))
-                        .id(beat)
-                        .transition(.opacity)
+                ForEach(0..<count, id: \.self) { i in
+                    let o = plusStepOpacity(s, index: i, count: count, step: 0.85)
+                    if o > 0.001 {
+                        Group {
+                            if let ui = icon(i) {
+                                Image(uiImage: ui).resizable().scaledToFill()
+                            } else {
+                                PlusBadgeStyle.color
+                                    .overlay(PlusPreviewArt.whiteStar(24))
+                            }
+                        }
+                        .scaleEffect(i == 0 ? 1 : 0.6 + 0.4 * o)
+                        .opacity(o)
+                    }
                 }
             }
             .frame(width: 52, height: 52)
             .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
             .shadow(color: .black.opacity(0.3), radius: 8, x: 0, y: 4)
-            .animation(PlusMotion.pop, value: beat)
             Text("Fariin")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.white)
@@ -1042,17 +1069,20 @@ private struct PictureBubblesScene: View {
 
     var body: some View {
         let styles = Self.styles
-        let beat = styles.isEmpty ? 0 : min(styles.count - 1, Int(s / 1.3))
+        let beat = plusStep(s, step: 1.3, count: styles.count)
         PlusScreenSlice {
             VStack(spacing: 7) {
                 MiniChatHeader(seed: 1, name: "Hodan")
                 MiniBubble(text: "Your bubbles look new", mine: false, time: "9:40")
+                // Every style drawn from the clock; only the picked one is visible at rest.
                 ZStack(alignment: .trailing) {
-                    if beat < styles.count {
-                        PictureBubble(style: styles[beat], text: "Picture bubbles!", dark: scheme == .dark)
-                            .scaleEffect(0.8, anchor: .trailing)
-                            .id(styles[beat].id)
-                            .transition(.scale(scale: 0.85, anchor: .trailing).combined(with: .opacity))
+                    ForEach(styles.indices, id: \.self) { i in
+                        let o = plusStepOpacity(s, index: i, count: styles.count, step: 1.3)
+                        if o > 0.001 {
+                            PictureBubble(style: styles[i], text: "Picture bubbles!", dark: scheme == .dark)
+                                .scaleEffect(0.8 * (0.85 + 0.15 * o), anchor: .trailing)
+                                .opacity(o)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 64, alignment: .trailing)
@@ -1062,9 +1092,9 @@ private struct PictureBubblesScene: View {
                     }
                 }
                 .padding(.top, 8)
+                .animation(PlusMotion.settle, value: beat)
             }
             .padding(.horizontal, 12)
-            .animation(PlusMotion.settle, value: beat)
         }
     }
 
@@ -1453,7 +1483,8 @@ private struct FoldersScene: View {
     ]
 
     var body: some View {
-        let beat = min(Self.folders.count - 1, Int(s / 1.3))
+        let count = Self.folders.count
+        let beat = plusStep(s, step: 1.3, count: count)
         PlusScreenSlice {
             VStack(spacing: 0) {
                 MiniLargeTitle(text: "Chats")
@@ -1465,20 +1496,27 @@ private struct FoldersScene: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
+                .animation(PlusMotion.settle, value: beat)
+                // Each folder's rows drawn from the clock: the old ones fade out before the new
+                // ones fade in, so no old row ever shows through a new one.
                 ZStack(alignment: .top) {
-                    VStack(spacing: 0) {
-                        ForEach(Self.folders[beat].rows.indices, id: \.self) { j in
-                            let r = Self.folders[beat].rows[j]
-                            MiniChatRow(seed: r.seed, name: r.name, preview: r.preview, time: r.time, marks: {
-                                EmptyView()
-                            }, accessory: { EmptyView() })
+                    ForEach(Self.folders.indices, id: \.self) { i in
+                        let o = plusStepOpacity(s, index: i, count: count, step: 1.3)
+                        if o > 0.001 {
+                            VStack(spacing: 0) {
+                                ForEach(Self.folders[i].rows.indices, id: \.self) { j in
+                                    let r = Self.folders[i].rows[j]
+                                    MiniChatRow(seed: r.seed, name: r.name, preview: r.preview, time: r.time, marks: {
+                                        EmptyView()
+                                    }, accessory: { EmptyView() })
+                                }
+                            }
+                            .opacity(o)
+                            .offset(y: (1 - o) * 6)
                         }
                     }
-                    .id(beat)
-                    .transition(.opacity.combined(with: .offset(y: 6)))
                 }
             }
-            .animation(PlusMotion.settle, value: beat)
         }
     }
 
@@ -1521,33 +1559,42 @@ struct PlusFeaturePageView: View {
     let active: Bool
     var pins: Int?
 
+    /// The preview's height. The sheet is sized to its content (owner 2026-11-20: no empty gap under
+    /// the words), so the preview has a fixed height and the sheet adds the words' measured height.
+    static let stage: CGFloat = 360
+
     var body: some View {
-        GeometryReader { geo in
-            let stage = min(380, max(250, geo.size.height * 0.6))
-            VStack(spacing: 0) {
-                PlusFeaturePreview(id: id, pins: pins, active: active)
-                    .frame(height: stage)
-                ScrollView {
-                    VStack(spacing: 10) {
-                        Text(title)
-                            .font(.title2.weight(.semibold))
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityAddTraits(.isHeader)
-                        Text(detail)
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 32)
-                    .padding(.top, 22)
-                    .padding(.bottom, 12)
-                }
-                .scrollBounceBehavior(.basedOnSize)
+        VStack(spacing: 0) {
+            PlusFeaturePreview(id: id, pins: pins, active: active)
+                .frame(height: Self.stage)
+            // Scrolls only when the sheet is capped (very long words, very large text).
+            ScrollView {
+                Self.words(title: title, detail: detail)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    /// The title and the words under the preview. The sheet measures this same view for every
+    /// feature, so its height matches what each page draws.
+    static func words(title: String, detail: String) -> some View {
+        VStack(spacing: 10) {
+            Text(title)
+                .font(.title2.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(detail)
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 32)
+        .padding(.top, 22)
+        .padding(.bottom, 12)
     }
 }
 
