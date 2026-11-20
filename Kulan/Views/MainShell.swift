@@ -2971,9 +2971,9 @@ struct ChatsView: View {
             // The Plus folder tabs over the list (owner 2026-11-20): room for them, and whether rows
             // are under the header so the tabs' backing shows.
             folderBarHeight: folderBarInset,
+            onScrolledUnder: { listScrolledUnder = $0 },
             // The rows cross-fade when the folder changes (or a menu filter does).
-            listKey: (chatFolders.current?.id ?? "") + "|\(chatFilter)",
-            onScrolledUnder: { listScrolledUnder = $0 }
+            listKey: (chatFolders.current?.id ?? "") + "|\(chatFilter)"
         )
     }
 
