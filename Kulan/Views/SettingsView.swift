@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import UIKit
+import AVFoundation   // CMTimeRange: the avatar video editor hands back its time window
 import FirebaseAuth
 import FirebaseFirestore
 import FirebaseFunctions
@@ -2237,7 +2238,7 @@ struct EditProfileView: View {
     @State private var pendingVideo: URL?
     @State private var showVideoPicker = false
     @State private var videoItem: PhotosPickerItem?
-    /// A picked video longer than 10 seconds, waiting for Apple's trimmer.
+    /// A picked video waiting for the avatar editor (framing + time window).
     @State private var trimCandidate: TrimItem?
     @State private var makingVideo = false
     @State private var showPlusPage = false
@@ -2670,37 +2671,33 @@ struct EditProfileView: View {
                                     onCancel: { cropCandidate = nil })
                     .ignoresSafeArea()
             }
-            // Fariin Plus animatedAvatar: a picked video. Ten seconds or less is made into the clip
-            // straight away; anything longer goes to Apple's trimmer first.
+            // Fariin Plus animatedAvatar: a picked video always opens the avatar editor (owner
+            // 2026-11-20): the person moves and zooms it inside the circle and picks up to 10 seconds.
+            // The clip is cut on the phone from exactly that.
             .onChange(of: videoItem) { _, item in
                 guard let item else { return }
                 makingVideo = true
                 Task {
                     let movie = try? await item.loadTransferable(type: PickedMovie.self)
-                    await MainActor.run { videoItem = nil }
-                    guard let movie else { await MainActor.run { makingVideo = false }; return }
-                    let seconds = await AvatarVideoMaker.duration(of: movie.url)
-                    if seconds > AvatarVideo.maxSeconds + 0.2,
-                       UIVideoEditorController.canEditVideo(atPath: movie.url.path) {
-                        await MainActor.run { makingVideo = false; trimCandidate = TrimItem(url: movie.url) }
-                    } else {
-                        await makeVideoClip(from: movie.url)
+                    await MainActor.run {
+                        videoItem = nil
+                        makingVideo = false
+                        if let movie { trimCandidate = TrimItem(url: movie.url) }
                     }
                 }
             }
             .fullScreenCover(item: $trimCandidate) { t in
-                AvatarVideoTrimmer(url: t.url,
-                                   onDone: { trimmed in
-                                       trimCandidate = nil
-                                       makingVideo = true
-                                       try? FileManager.default.removeItem(at: t.url)
-                                       Task { await makeVideoClip(from: trimmed) }
-                                   },
-                                   onCancel: {
-                                       trimCandidate = nil
-                                       try? FileManager.default.removeItem(at: t.url)
-                                   })
-                    .ignoresSafeArea()
+                AvatarVideoEditor(url: t.url,
+                                  onDone: { range, crop in
+                                      trimCandidate = nil
+                                      makingVideo = true
+                                      // `makeVideoClip` deletes the picked file when it is done.
+                                      Task { await makeVideoClip(from: t.url, range: range, crop: crop) }
+                                  },
+                                  onCancel: {
+                                      trimCandidate = nil
+                                      try? FileManager.default.removeItem(at: t.url)
+                                  })
             }
             .alert("Remove profile photo?", isPresented: $confirmRemovePhoto) {
                 Button("Cancel", role: .cancel) {}
@@ -2765,11 +2762,11 @@ struct EditProfileView: View {
         }
     }
 
-    /// Fariin Plus animatedAvatar: the picked (or trimmed) video made into the clip, held for Save.
-    /// Its first frame is the still, used for the circle and the header alike (already square).
-    private func makeVideoClip(from url: URL) async {
+    /// Fariin Plus animatedAvatar: the picked video cut to the editor's square and time window, held
+    /// for Save. Its first frame is the still, used for the circle and the header alike (square).
+    private func makeVideoClip(from url: URL, range: CMTimeRange, crop: CGRect) async {
         do {
-            let clip = try await AvatarVideoMaker.make(from: url)
+            let clip = try await AvatarVideoMaker.make(from: url, range: range, crop: crop)
             await MainActor.run {
                 pendingPhoto = clip.still
                 pendingPoster = clip.still
