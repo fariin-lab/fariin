@@ -28,8 +28,10 @@ struct PlusView: View {
     @State private var opened: Feature?
     /// The page has scrolled past the big "Fariin Plus" title: the bar shows its small title.
     @State private var titleShown = false
-    /// Subscribe tapped while nothing can be bought yet.
+    /// Subscribe tapped while payments are closed to this account.
     @State private var notOnSale = false
+    /// A Subscribe tap is loading the plans again after a failed load.
+    @State private var reloadingPlans = false
     /// Bubble Styles is on for this account: its row opens the Bubble Styles page instead.
     @State private var bubblePage = false
 
@@ -90,8 +92,8 @@ struct PlusView: View {
               subtitle: "Set a chat wallpaper both of you see.",
               detail: "Pick a wallpaper and tap Set for Both: the chat changes for you and for them, and you both see a note that it changed."),
         .init(id: "sendEffects", icon: "sparkles", system: true, title: "Send Effects",
-              subtitle: "Send messages with hearts, confetti, balloons or sparkles.",
-              detail: "Send a message with a short animation: hearts, confetti, balloons or sparkles."),
+              subtitle: "Send messages with hearts, confetti, balloons or fireworks.",
+              detail: "Send a message with a short animation: hearts, confetti, balloons or fireworks."),
         .init(id: "chatKey", icon: "ic_chat_key", title: "Own Chat Key",
               subtitle: "Choose your own Chat Key instead of a random one.",
               detail: "Pick your own Chat Key instead of the random 6-digit one Fariin makes for you."),
@@ -178,7 +180,7 @@ struct PlusView: View {
                 // scroll up above the button instead of staying hidden under it.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     // Owner 2026-11-20: the Subscribe button is always there for someone without Plus.
-                    // While the store is closed (payments off, or no plans loaded) a tap says so.
+                    // While payments are off a tap says so; while the plans load it waits.
                     if !subscribed { subscribeButton }
                 }
                 .alert("Not Available Yet", isPresented: $notOnSale) {
@@ -351,15 +353,22 @@ struct PlusView: View {
     /// The capsule pinned over the bottom of the list, filled with the Plus blue.
     private var subscribeButton: some View {
         Button {
-            guard selling, let p = selected else { notOnSale = true; return }
+            // Payments closed to this account: buying is not offered yet.
+            guard store.purchasesOn else { notOnSale = true; return }
+            guard selling else { return }
+            guard let p = selected else {
+                // Payments are on but the plans did not load: a tap loads them again.
+                retryPlans()
+                return
+            }
             Task { await buy.purchase(p) }
         } label: {
             ZStack {
                 Text(subscribeTitle)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .opacity(buy.busy ? 0 : 1)
-                if buy.busy { ProgressView().tint(.white) }
+                    .opacity(buttonWaiting ? 0 : 1)
+                if buttonWaiting { ProgressView().tint(.white) }
             }
             .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(.white)
@@ -369,11 +378,35 @@ struct PlusView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(PlusPressStyle())
-        .disabled(buy.busy)
+        .disabled(buttonWaiting)
         .shadow(color: PlusBadgeStyle.color.opacity(0.35), radius: 12, y: 4)
         .padding(.horizontal, 24)
         .padding(.vertical, 8)
-        .accessibilityLabel(buy.busy ? "Subscribing" : subscribeTitle)
+        .accessibilityLabel(buy.busy ? "Subscribing"
+                            : (loadingPlans ? "Loading plans" : subscribeTitle))
+    }
+
+    /// Payments are on and no plan is in hand yet because the App Store has not answered (first
+    /// load, or a retry from a tap): the button shows a spinner and waits.
+    private var loadingPlans: Bool {
+        store.purchasesOn && selected == nil && (!buy.loaded || reloadingPlans)
+    }
+
+    /// The button shows a spinner and takes no taps: a purchase is running or the plans are loading.
+    private var buttonWaiting: Bool { buy.busy || loadingPlans }
+
+    /// After a failed load (the App Store answered with no plans), a tap asks it again. If it still
+    /// has none, the person is told so instead of the button doing nothing.
+    private func retryPlans() {
+        guard store.purchasesOn, buy.loaded, !reloadingPlans else { return }
+        reloadingPlans = true
+        Task {
+            await buy.loadProducts()
+            reloadingPlans = false
+            if store.purchasesOn, buy.products.isEmpty {
+                buy.notice = "Subscriptions are not available right now. Please try again later."
+            }
+        }
     }
 
     private var subscribeTitle: String {
