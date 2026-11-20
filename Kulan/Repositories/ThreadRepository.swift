@@ -1622,7 +1622,7 @@ final class ThreadRepository {
                     // A guest refused (the group went private, or banned them) is not a session
                     // problem (owner 2026-10-21): it is never reported, only retried.
                     if !self.previewOnly {
-                        Task { @MainActor in SessionRecovery.noteRefusal(error, "chat") }
+                        Task { @MainActor in SessionRecovery.noteRefusal(error, "chat:" + String(self.cid.suffix(6))) }
                     }
                     self.retryStartSoon()
                     return
@@ -3170,7 +3170,7 @@ extension ThreadRepository {
             didInitialLoad = true
             listenerFailed = true
             if moderationLocked { return }
-            Task { @MainActor in SessionRecovery.noteRefusal(error, "chat") }
+            Task { @MainActor in SessionRecovery.noteRefusal(error, "chat:" + String(cid.suffix(6))) }
             retryStartSoon()
             return
         }
