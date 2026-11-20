@@ -273,8 +273,28 @@ final class ChatFoldersStore {
     var settingsShown: Bool { plus.visible && plus.state("chatFolders") != .off }
     /// Folders may be made, changed and shown.
     var featureOn: Bool { plus.visible && plus.state("chatFolders") == .on }
-    /// The chips replace the chat list's filter: the feature is on and there is more than All Chats.
-    var active: Bool { featureOn && folders.count > 1 }
+    /// The person has folders to show: the feature is on and there is more than All Chats. The
+    /// Chats menu then offers Show / Hide Folder Tabs in place of its filter list.
+    var hasFolders: Bool { featureOn && folders.count > 1 }
+    /// The tab row is on the chat list: folders to show and the tabs not hidden from the Chats menu
+    /// (owner 2026-11-20: tabs come by themselves with the first folder; the menu only shows or
+    /// hides them).
+    var active: Bool { hasFolders && !tabsHidden }
+    /// Hidden from the Chats menu. Per account on this phone; default shown.
+    private(set) var tabsHidden = false
+
+    func setTabsHidden(_ hidden: Bool) {
+        guard tabsHidden != hidden else { return }
+        tabsHidden = hidden
+        // Hidden tabs: the list is All Chats, never a folder that cannot be seen.
+        if hidden, selectedId != ChatFolder.allChats.id {
+            selectedId = ChatFolder.allChats.id
+            writeCache()
+        }
+        if let uid { UserDefaults.standard.set(hidden, forKey: Self.tabsHiddenKey(uid)) }
+    }
+
+    private static func tabsHiddenKey(_ uid: String) -> String { "chatFolderTabs.hidden." + uid }
 
     /// The chosen folder, nil for All Chats or while folders are not in use.
     var current: ChatFolder? {
@@ -305,7 +325,8 @@ final class ChatFoldersStore {
         // Every account's copy, not only the one in memory: a copy from an earlier launch may be on
         // the phone even when this launch never opened the folders.
         let defaults = UserDefaults.standard
-        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Self.cachePrefix) {
+        for key in defaults.dictionaryRepresentation().keys
+        where key.hasPrefix(Self.cachePrefix) || key.hasPrefix("chatFolderTabs.") {
             defaults.removeObject(forKey: key)
         }
         uid = nil
@@ -317,6 +338,7 @@ final class ChatFoldersStore {
         editSeq += 1
         if !folders.isEmpty { folders = [] }
         if selectedId != ChatFolder.allChats.id { selectedId = ChatFolder.allChats.id }
+        if tabsHidden { tabsHidden = false }
         saveError = nil
         notice = nil
     }
@@ -330,6 +352,8 @@ final class ChatFoldersStore {
         let cached = Self.readCache(me)
         folders = cached?.folders ?? []
         selectedId = cached?.selected ?? ChatFolder.allChats.id
+        tabsHidden = UserDefaults.standard.bool(forKey: Self.tabsHiddenKey(me))
+        if tabsHidden { selectedId = ChatFolder.allChats.id }
         dirty = cached?.dirty ?? false
         base = cached?.base ?? []
         baseAt = cached?.baseAt

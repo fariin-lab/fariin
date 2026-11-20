@@ -2208,24 +2208,15 @@ struct ChatsView: View {
     private var liveCallCid: String? { call.liveConversationId ?? LiveGroupCallCid.shared.cid }
 
 
-    /// Plus chat folders replace the filters in the menu too: the same list as the chips, in the
-    /// person's order (owner 2026-11-19). A property of its own to keep `avatarMenu` inside the
-    /// type-checker's budget.
-    private var folderMenuSection: some View {
-        Section("Show") {
-            Picker("", selection: Binding(get: { chatFolders.selectedId },
-                                          set: { chatFolders.select($0) })) {
-                ForEach(chatFolders.folders) { (f: ChatFolder) in
-                    Label { Text(f.name) } icon: { folderMenuIcon(f) }
-                        .tag(f.id)
-                }
-            }
-            .pickerStyle(.inline)
+    /// ⛔ THE MENU DOES NOT LIST THE FOLDERS — owner, 2026-11-20: the tabs are the folders, and
+    /// they come by themselves with the first folder. With folders to show, the menu's filter list
+    /// gives way to this one row, which shows or hides the tab row (hidden = All Chats). A property
+    /// of its own to keep `avatarMenu` inside the type-checker's budget.
+    private var folderTabsToggle: some View {
+        let hidden = chatFolders.tabsHidden
+        return Button { chatFolders.setTabsHidden(!hidden) } label: {
+            Label { Text(hidden ? "Show Folder Tabs" : "Hide Folder Tabs") } icon: { MenuIcon(system: "folder") }
         }
-    }
-
-    @ViewBuilder private func folderMenuIcon(_ f: ChatFolder) -> some View {
-        if f.icon.system { MenuIcon(system: f.icon.name) } else { MenuIcon(f.icon.name) }
     }
 
     /// The Plus chat folder chips over the list (owner 2026-11-19): only while folders are in use,
@@ -2351,8 +2342,8 @@ struct ChatsView: View {
             // choice of mine. Groups takes `person.2.fill`, which is the glyph this app already
             // means "a group" with (New Group in the compose sheet, the My Friends story audience);
             // he has no drawing of his own for it and asked for the one that already fits.
-            if chatFolders.active {
-                folderMenuSection
+            if chatFolders.hasFolders {
+                folderTabsToggle
             } else {
             Section("Show") {
                 Picker("", selection: $chatFilter) {
@@ -3785,7 +3776,7 @@ struct ChatsView: View {
             }
             // Folders in use replace the filter: the old filter goes back to All under them, and
             // is All again when Plus ends and the picker returns.
-            .onChange(of: chatFolders.active, initial: true) { _, on in if on { chatFilter = 0 } }
+            .onChange(of: chatFolders.hasFolders, initial: true) { _, on in if on { chatFilter = 0 } }
             .sheet(item: $profileGroup, onDismiss: {
                 // ⛔ A CHAT ASKED FOR FROM THIS SHEET OPENS ONCE THE SHEET HAS GONE (owner,
                 // 2026-10-12, third report: story > profile > the chat button > a page with the
