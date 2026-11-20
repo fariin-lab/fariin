@@ -163,6 +163,7 @@ struct PlusView: View {
                         } footer: {
                         }
                     }
+                    aboutSection
                     if selling { restoreSection }
                 }
                 .listSectionSpacing(20)
@@ -304,6 +305,30 @@ struct PlusView: View {
                 Text("Your Fariin Plus subscription is managed in Google Play on your Android phone.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// About Fariin Plus, under the features (owner 2026-11-20, the reference app's page has one):
+    /// what Plus is for, in our own words, then the footnote: terms for someone without Plus,
+    /// thanks and where to manage it for a member.
+    private var aboutSection: some View {
+        Section {
+            Text(subscribed
+                 ? "Thank you for supporting Fariin. All your Plus features are unlocked, and your support helps keep Fariin free for everyone."
+                 : "Fariin is free, and it stays free. Fariin Plus adds extras on top for people who want more, and it helps pay for the servers that keep Fariin running for everyone.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 4)
+        } header: {
+            Text("About Fariin Plus").textCase(nil)
+        } footer: {
+            if subscribed {
+                if store.subscription?.source == "appstore" {
+                    Text("You can change or cancel your plan any time in [your App Store subscriptions](https://apps.apple.com/account/subscriptions).")
+                }
+            } else if !selling {
+                Text("By subscribing to Fariin Plus you agree to the [Terms of Use](https://fariin.com/terms) and [Privacy Policy](https://fariin.com/privacy).")
             }
         }
     }
