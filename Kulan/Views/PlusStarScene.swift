@@ -1,3 +1,4 @@
+// No longer used (owner 2026-11-20): the Plus page header draws the vector star in PlusHeaderArt.
 import SwiftUI
 import UIKit
 import SceneKit

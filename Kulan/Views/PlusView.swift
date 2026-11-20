@@ -11,7 +11,7 @@ import StoreKit
 // while the server's purchases switch is "on" for this account AND it has no Plus yet. Off (the
 // default, and while 1.0 is in review) the page sells nothing. Subscribers see no plans and no
 // button, as in the reference app; an App Store subscriber gets Manage Subscription instead.
-// Page layout (owner 2026-11-20): the reference app's premium page: a big turning star, the plans
+// Page layout (owner 2026-11-20): the reference app's premium page: a compact Plus star, the plans
 // card, a floating capsule button, and the feature list with short titles and a grey line each.
 
 struct PlusView: View {
@@ -497,15 +497,16 @@ private struct PlusPressStyle: ButtonStyle {
     }
 }
 
-/// The page's top: the 3D star with its glow, the title, the status line and, for someone
+/// The page's top: the Plus star with its glow, the title, the status line and, for someone
 /// without Plus, one line on what it is. The words rise and fade in once.
-/// The star has its own frame above the title (nothing overlaps it, no 3D transform on a SwiftUI
-/// layer that could draw over the words), so the title is never cut off.
+/// Compact (owner 2026-11-20, build 1237: "the badge takes half the screen"): about 230pt from the
+/// top of the list to "What's Included", so the list shows above the fold.
+/// The star has its own frame above the title (nothing overlaps it), so the title is never cut off.
 private struct PlusPageHeader: View {
-    static let artHeight: CGFloat = 236
+    static let artHeight: CGFloat = 104
     static let topPadding: CGFloat = 4
     /// Roughly where the big title ends, from the top of the list: the bar title shows after it.
-    static let titleBottom: CGFloat = topPadding + artHeight + 40
+    static let titleBottom: CGFloat = topPadding + artHeight + 34
     let status: String
     let blurb: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -513,10 +514,10 @@ private struct PlusPageHeader: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PlusHeaderArt(height: Self.artHeight)
-            VStack(spacing: 6) {
+            PlusHeaderArt(height: Self.artHeight, side: 92)
+            VStack(spacing: 4) {
                 Text("Fariin Plus")
-                    .font(.title.bold())
+                    .font(.system(size: 28, weight: .bold))
                 Text(status)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -558,6 +559,10 @@ private struct PlusFeatureSheet: View {
     let subscribeTitle: String?
     let onSubscribe: () -> Void
     @State private var page: String
+    /// The tallest feature's words at this width and text size (all of them are measured, so the
+    /// sheet keeps one height while it pages), and the dots + button under the pages.
+    @State private var wordsHeight: CGFloat = 0
+    @State private var chromeHeight: CGFloat = 0
     @Environment(\.dismiss) private var dismiss
 
     init(features: [PlusView.Feature], start: String, store: PlusStore, hasPlus: Bool,
@@ -582,6 +587,19 @@ private struct PlusFeatureSheet: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+            // Measures every feature's words, unseen, at the pages' own width.
+            .background(alignment: .top) {
+                ZStack(alignment: .top) {
+                    ForEach(features) { f in
+                        PlusFeaturePageView.words(title: f.title, detail: f.detail)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wordsHeight = $0 }
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
             .ignoresSafeArea(edges: .top)
             // The round glass X, top-left, in the paged sheet too (gate spec 2026-11-20 §3).
             .overlay(alignment: .topLeading) {
@@ -590,31 +608,43 @@ private struct PlusFeatureSheet: View {
                     .padding(16)
             }
 
-            if features.count > 1 {
-                PlusPageIndicator(count: features.count, index: index)
-                    .padding(.top, 6)
-                    .padding(.bottom, 18)
-            }
+            VStack(spacing: 0) {
+                if features.count > 1 {
+                    PlusPageIndicator(count: features.count, index: index)
+                        .padding(.top, 6)
+                        .padding(.bottom, 18)
+                }
 
-            // The system's prominent Liquid Glass button in the Plus blue, at the standard large size.
-            Button(action: primary) {
-                Text(buttonTitle)
-                    .font(.body.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 36)
+                // The system's prominent Liquid Glass button in the Plus blue, at the standard large size.
+                Button(action: primary) {
+                    Text(buttonTitle)
+                        .font(.body.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 36)
+                }
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .tint(PlusBadgeStyle.color)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
             }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
-            .tint(PlusBadgeStyle.color)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 8)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chromeHeight = $0 }
         }
-        .presentationDetents([.large])
+        // Content-sized (owner 2026-11-20: the full-height sheet left a big empty gap above the dots):
+        // preview + the tallest words + dots + button. The system caps a height taller than the
+        // screen at full height, where the words scroll. Large until the first measure lands.
+        .presentationDetents([detent])
         .presentationDragIndicator(.visible)
         .presentationBackground(Color(uiColor: .systemBackground))
+    }
+
+    private var detent: PresentationDetent {
+        guard wordsHeight > 0, chromeHeight > 0 else { return .large }
+        return .height((PlusFeaturePageView.stage + wordsHeight + chromeHeight).rounded(.up) + 1)
     }
 
     private var selling: Bool { !hasPlus && subscribeTitle != nil }
