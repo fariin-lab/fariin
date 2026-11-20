@@ -976,8 +976,8 @@ private struct WallpaperScene: View {
     }
 
     private var wallpaper: LinearGradient {
-        let w = WallpaperGradient.all.first { $0.id == "g-aqua" } ?? WallpaperGradient.all.first
-        let hexes = w.map { scheme == .dark ? $0.darkCorners : $0.lightCorners } ?? [0x3DA1FD, 0x0590F7]
+        // The aqua wallpaper's corner colours, light and dark.
+        let hexes: [UInt] = scheme == .dark ? [0x0B4F7A, 0x05305A] : [0x3DA1FD, 0x0590F7]
         return LinearGradient(colors: hexes.map { Color(hex: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
