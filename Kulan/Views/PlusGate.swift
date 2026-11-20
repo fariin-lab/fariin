@@ -120,7 +120,7 @@ struct PlusGateSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PlusFeaturePreview(id: feature, pins: PlusStore.shared.pinnedChats, active: true)
+            PlusFeaturePreview(id: feature, pins: PlusStore.shared.plusPinLimit, active: true)
                 .frame(maxWidth: .infinity)
                 .aspectRatio(1, contentMode: .fit)
                 .clipped()

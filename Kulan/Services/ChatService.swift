@@ -5287,8 +5287,14 @@ enum ChatService {
                 // Plus visible with a Plus number above the free one (owner 2026-11-20, gate spec):
                 // the limit sheet with the Free N / Plus M bar instead of the alert. Locked: its
                 // button opens the Plus page; a Plus member at the Plus limit gets "Got It".
+                // The Plus number is the server's pinnedChatsPlus (a locked account's pinnedChats is
+                // the FREE number, so it was never the Plus one). Feature 'free' (state on without
+                // Plus): he already has the higher limit, so the plain alert, no upsell. An older
+                // server without the two numbers: the plain alert too.
                 let freeMax = AppLimits.shared.pinnedChatsMax
-                if plus.visible, plus.state("morePins") != .off, let plusMax = plus.pinnedChats, plusMax > freeMax {
+                let morePins = plus.state("morePins")
+                if plus.visible, plus.pinnedChatsFree != nil, let plusMax = plus.plusPinLimit, plusMax > freeMax,
+                   morePins == .locked || (morePins == .on && plus.isPlus) {
                     PlusGate.presentLimit(.pins, count: pinned, free: freeMax, plus: plusMax)
                     return true
                 }
