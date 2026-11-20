@@ -7551,6 +7551,21 @@ struct ThreadView: View {
         return true
     }
 
+    /// ⛔ NOTHING NEW GOES OUT OF AN OPEN EDIT (owner 2026-11-20, his own channel): he was editing a
+    /// post, tapped "+" and picked a photo; the photo went out as a NEW post and the edit sat there
+    /// unsaved. The reference app turns the edited message into that photo, but our server cannot:
+    /// an edit may change only `text`, `edited`, `edits`, `editedAt` and `fmt` (firestore.rules,
+    /// the author's edit branch), and the media fields are written once, at send. So while an edit
+    /// is open, "+", the camera, GIFs and stickers say so instead of sending; the edit stays open
+    /// with every word that was typed, and Save or the banner's X ends it as before.
+    private func mediaHeldBackWhileEditing() -> Bool {
+        guard editingMessage != nil else { return false }
+        restrictedNoticeTitle = "Finish Editing First"
+        restrictedNoticeText = "A photo or video can't be added to a message you're editing. Save or cancel the edit, then send it as a new message."
+        voiceRestricted = true
+        return true
+    }
+
     private func sendHeldBack(_ r: Conversation.Restrict?, _ kind: Conversation.SendKind) -> Bool {
         // Slow mode holds every kind back, not only typed text (audit 2026-10-20).
         if slowModeHeldBack() { return true }
@@ -12205,6 +12220,7 @@ struct ThreadView: View {
         // 2026-09-24 decision D-composer-5: a pasted picture opens the same approval the picker
         // does (one → the photo editor, several → the pager), after the keyboard is down, as "+".
         a.pasteImages = { imgs in
+            if mediaHeldBackWhileEditing() { return }
             if sendHeldBack(.sendPhotos, .photos) { return }
             let pick = Array(imgs.prefix(Limits.mediaPerMessage))
             AttachDraftCaption.text = ""
@@ -12217,6 +12233,7 @@ struct ThreadView: View {
         a.focusChanged = { inputFocused = $0 }
         a.barTouched = { composerTouch.last = Date() }
         a.attach = {
+            if mediaHeldBackWhileEditing() { return }   // owner 2026-11-20: never a new post out of an edit
             // owner 2026-10-18: an admin turned off both photos/videos and files for me (the admin
             // delete sheet's switches). The server refuses both, so say it here, like voice does.
             if isGroup, let conv = conversation {
@@ -12256,6 +12273,7 @@ struct ThreadView: View {
             }
         }
         a.gif = {
+            if mediaHeldBackWhileEditing() { return }
             if sendHeldBack(.sendStickers, .gifs) { return }
             // Same as "+", all the way — owner, 2026-08-25, build 681: "the keyboard goes away, but
             // the composer is still visible while the GIF sheet is opening… close the keyboard and
@@ -12279,6 +12297,7 @@ struct ThreadView: View {
         // The sticker panel's GIF Search (owner 2026-10-31): the panel goes down with the field and
         // the same GIF sheet comes up on its search. Closing it leaves the keyboard down.
         a.gifSearch = {
+            if mediaHeldBackWhileEditing() { return }
             if sendHeldBack(.sendStickers, .gifs) { return }
             gifPickerSearching = true
             inputFocused = false
@@ -12287,11 +12306,13 @@ struct ThreadView: View {
         // 2026-10-17 sticker keyboard: the panel sends in place (it stays up, as in the reference
         // app); the reply being written goes with the sticker and is then done.
         a.sendSticker = { s in
+            if mediaHeldBackWhileEditing() { return }
             if sendHeldBack(.sendStickers, .stickers) { return }
             StickerSend.send(s, cid: cid, replyTo: replyingTo?.id)
             if replyingTo != nil { replyingTo = nil }
         }
         a.sendGif = { g in   // the panel's own GIFs tab (2026-10-17)
+            if mediaHeldBackWhileEditing() { return }
             if sendHeldBack(.sendStickers, .gifs) { return }
             sendGif(g)
         }
@@ -12310,6 +12331,7 @@ struct ThreadView: View {
         }
         // The camera button in the field (2026-10-15), the way the GIF opens: keyboard first.
         a.camera = {
+            if mediaHeldBackWhileEditing() { return }
             if sendHeldBack(.sendPhotos, .photos) { return }
             // 2026-10-18, owner: "camera opens late" with the keyboard up. It waited for `didHide`, so
             // keyboard-down and camera-up played one after the other. The "+" / GIF timing now: 0.15 s
