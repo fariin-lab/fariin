@@ -896,10 +896,16 @@ enum PlusAppIcons {
     static let all: [(name: String, label: String)] = [
         ("icon-plus-black", "Plus Black"), ("icon-plus-blue", "Plus Blue"),
         ("icon-blush", "Blush"), ("icon-lavender", "Lavender"), ("icon-peach", "Peach"),
+        // The owner's 2026-11-20 set (chosen from the design rounds).
+        ("icon-plus-ocean", "Ocean"), ("icon-plus-graphite-line", "Graphite Line"), ("icon-plus-grape", "Grape"),
+        ("icon-plus-aurora", "Aurora"), ("icon-plus-night-sky", "Night Sky"),
+        ("icon-plus-obsidian", "Obsidian Blue"), ("icon-plus-prism", "Prism Blue"),
     ]
     /// ⛔ THE PICKER OFFERS ONLY THESE (owner 2026-11-20): Blush, Lavender and Peach are hidden, not
     /// deleted. Their files and Info.plist entries stay in the build, so anyone already on one keeps it.
-    static let offered: [(name: String, label: String)] = all.filter { ["icon-plus-black", "icon-plus-blue"].contains($0.name) }
+    /// 2026-11-20: the owner's new set replaces Plus Black and Plus Blue in the picker (those stay in
+    /// the build for anyone already using them).
+    static let offered: [(name: String, label: String)] = all.filter { $0.name.hasPrefix("icon-plus-") && !["icon-plus-black", "icon-plus-blue"].contains($0.name) }
     static let names: Set<String> = Set(all.map { $0.name })
 
     /// Plus ended (or the feature was switched off): someone still on a Plus icon goes back to the
@@ -933,10 +939,11 @@ struct AppIconPage: View {
     /// different logos does not look like it knows what it is.
     private let icons: [(name: String?, label: String)] = [
         // Black is the default (owner 2026-10-15); blue is an option like the rest.
-        (nil, "Black"), ("icon-bubble-blue", "Blue"), ("icon-graphite", "Graphite"),
-        // Crimson and Sand hidden from the picker (owner 2026-11-20); their files and Info.plist
+        // 2026-11-20 owner's set: Black (primary) and his five free picks. Blue, Graphite, Indigo,
+        // Emerald, Crimson and Sand are hidden from the picker, not deleted: their files and Info.plist
         // entries stay, so anyone already on one keeps it (shown with nothing ringed).
-        ("icon-indigo", "Indigo"), ("icon-emerald", "Emerald"),
+        (nil, "Black"), ("icon-classic", "Classic"), ("icon-midnight", "Midnight"),
+        ("icon-snow", "Snow"), ("icon-mint", "Mint"), ("icon-tangerine", "Tangerine"),
     ]
     // 4 across, so the set wraps onto a second row rather than being squeezed.
     private let cols = Array(repeating: GridItem(.flexible(), spacing: 18), count: 4)

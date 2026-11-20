@@ -122,6 +122,19 @@ targets:
             icon-blush:      { CFBundleIconFiles: [icon-blush] }
             icon-lavender:   { CFBundleIconFiles: [icon-lavender] }
             icon-peach:      { CFBundleIconFiles: [icon-peach] }
+            # Owner's 2026-11-20 set (free, then Plus).
+            icon-classic: { CFBundleIconFiles: [icon-classic] }
+            icon-midnight: { CFBundleIconFiles: [icon-midnight] }
+            icon-snow: { CFBundleIconFiles: [icon-snow] }
+            icon-mint: { CFBundleIconFiles: [icon-mint] }
+            icon-tangerine: { CFBundleIconFiles: [icon-tangerine] }
+            icon-plus-ocean: { CFBundleIconFiles: [icon-plus-ocean] }
+            icon-plus-graphite-line: { CFBundleIconFiles: [icon-plus-graphite-line] }
+            icon-plus-grape: { CFBundleIconFiles: [icon-plus-grape] }
+            icon-plus-aurora: { CFBundleIconFiles: [icon-plus-aurora] }
+            icon-plus-night-sky: { CFBundleIconFiles: [icon-plus-night-sky] }
+            icon-plus-obsidian: { CFBundleIconFiles: [icon-plus-obsidian] }
+            icon-plus-prism: { CFBundleIconFiles: [icon-plus-prism] }
         # iPad (2026-11-17, Apple's ITMS-90892 on every upload since the app runs on iPad): the same
         # icons, 152 px files named <name>@2x~ipad.png beside the iPhone ones.
         CFBundleIcons~ipad:
@@ -137,6 +150,18 @@ targets:
             icon-blush: { CFBundleIconFiles: [icon-blush] }
             icon-lavender: { CFBundleIconFiles: [icon-lavender] }
             icon-peach: { CFBundleIconFiles: [icon-peach] }
+            icon-classic: { CFBundleIconFiles: [icon-classic] }
+            icon-midnight: { CFBundleIconFiles: [icon-midnight] }
+            icon-snow: { CFBundleIconFiles: [icon-snow] }
+            icon-mint: { CFBundleIconFiles: [icon-mint] }
+            icon-tangerine: { CFBundleIconFiles: [icon-tangerine] }
+            icon-plus-ocean: { CFBundleIconFiles: [icon-plus-ocean] }
+            icon-plus-graphite-line: { CFBundleIconFiles: [icon-plus-graphite-line] }
+            icon-plus-grape: { CFBundleIconFiles: [icon-plus-grape] }
+            icon-plus-aurora: { CFBundleIconFiles: [icon-plus-aurora] }
+            icon-plus-night-sky: { CFBundleIconFiles: [icon-plus-night-sky] }
+            icon-plus-obsidian: { CFBundleIconFiles: [icon-plus-obsidian] }
+            icon-plus-prism: { CFBundleIconFiles: [icon-plus-prism] }
         # Export compliance: 2026-07-24 the account owner made the determination that Kulan
         # QUALIFIES FOR THE STANDARD EXEMPTION (uses standard, publicly-available crypto —
         # libsodium — and is offered as a mass-market app; France distribution = No). That was
