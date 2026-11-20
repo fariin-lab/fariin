@@ -4891,6 +4891,148 @@ enum ChatService {
         }
     }
 
+    /// What a media edit puts on a message: one photo (already the send-size JPEG) or one video
+    /// (already transcoded) with its poster frame.
+    enum EditMedia {
+        case photo(Data)
+        case video(Data, poster: Data, duration: Double, width: Double, height: Double)
+    }
+
+    /// ⛔ A PHOTO OR VIDEO PICKED WHILE EDITING BECOMES THAT MESSAGE'S MEDIA (owner 2026-11-20, as the
+    /// reference app does). The edited message (text, photo, video or album) takes the new media and
+    /// the composer's words as its caption; any media it had is replaced. It stays the SAME message:
+    /// one update of its document, flagged edited like a text edit, never a new message.
+    ///
+    /// Sealed exactly as a send of the same kind in this chat: a 1:1 chat's bytes are encrypted for
+    /// the pair, a sealed group's for its members (the same `enc` / `thumbEnc` fields the sends
+    /// write). The files get NEW names (`<id>-e<random>…enc`): Storage is create-only, and the
+    /// Storage delete rule still reads the message id before the first '-'. The old files go once
+    /// the edit has landed; a refused edit removes the new ones and leaves the message untouched.
+    /// Returns the new media address (the photo, or the clip).
+    @discardableResult
+    static func editMessageMedia(cid: String, messageId: String, media: EditMedia, caption: String,
+                                 group: [String]? = nil, bold: [NSRange] = [], links: [TextLink] = [],
+                                 progressId: String? = nil) async throws -> String {
+        let t = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        var resolved = await freshGroupMembers(cid, group)
+        if resolved == nil, !cid.contains("_") { resolved = try await groupDocMembers(cid) }
+        let members = resolved
+        let convRef = db.collection("conversations").document(cid)
+        let msgRef = convRef.collection("messages").document(messageId)
+        let snap = try await msgRef.getDocument()
+        let data = snap.data() ?? [:]
+        if data["deleted"] as? Bool == true { throw EditRefused.deleted }
+
+        func sealBytes(_ bytes: Data) async throws -> (Data, EncMeta) {
+            if let members {
+                let r = try await Crypto.shared.sealBytesForGroup(bytes, members: members, cid: cid)
+                return (r.cipher, r.meta)
+            }
+            let r = try await Crypto.shared.encryptBytes(cid, bytes)
+            return (r.cipher, r.meta)
+        }
+        func sealText(_ s: String) async -> String? {
+            let out: String?
+            if let members { out = try? await Crypto.shared.sealForGroup(s, members: members, cid: cid) }
+            else { out = try? await Crypto.shared.encryptForConversation(cid, s) }
+            guard let out, !out.isEmpty else { return nil }
+            return out
+        }
+
+        // The caption, its history entry and its bold/links: the text edit's own rules (editMessage).
+        let cipher: String
+        if t.isEmpty { cipher = "" }
+        else if let members { cipher = try await Crypto.shared.sealForGroup(t, members: members, cid: cid) }
+        else { cipher = try await Crypto.shared.encryptForConversation(cid, t) }
+        var update: [String: Any] = ["text": cipher, "edited": true, "editedAt": FieldValue.serverTimestamp()]
+        var edits = (data["edits"] as? [[String: Any]]) ?? []
+        if let current = data["text"] as? String {
+            let at = (data["editedAt"] as? Timestamp) ?? (data["createdAt"] as? Timestamp) ?? Timestamp(date: Date())
+            edits.append(["t": current, "at": at])
+        }
+        func size(_ e: [[String: Any]]) -> Int { e.reduce(cipher.utf8.count) { $0 + (($1["t"] as? String)?.utf8.count ?? 0) } }
+        while edits.count > 10 || (edits.count > 1 && size(edits) > 700_000) { edits.removeFirst() }
+        let isChannel = ConversationsRepository.shared.conversations.first { $0.id == cid }?.isChannel == true
+        if size(edits) <= 700_000 && !isChannel { update["edits"] = edits }
+        let fmt: String?
+        if let members { fmt = try await sealedFormat(bold, links: links, text: t, members: members, cid: cid) }
+        else { fmt = try await sealedPairFormat(bold, links: links, text: t, cid: cid) }
+        if let fmt { update["fmt"] = fmt } else if data["fmt"] != nil { update["fmt"] = FieldValue.delete() }
+
+        // The files the message points at now, removed once the edit has landed.
+        var oldUrls: [String] = ["imageUrl", "videoUrl", "thumbUrl"].compactMap { data[$0] as? String }
+        for item in (data["album"] as? [[String: Any]]) ?? [] {
+            oldUrls += ["imageUrl", "videoUrl"].compactMap { item[$0] as? String }
+        }
+        let tag = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10)).lowercased()
+        let base = "chat/\(cid)/\(messageId)-e\(tag)"
+        var uploaded: [String] = []
+        var clipToKeep: Data?
+        let newUrl: String
+        // An album's tiles and a forward's media key go with the old media. (`albumSizes` and a text's
+        // `linkPreview` stay: nothing reads either on a photo or video, and the rules allow only these.)
+        var stale = ["album", "origin"]
+        do {
+            switch media {
+            case .photo(let jpeg):
+                let (sealed, meta) = try await sealBytes(jpeg)
+                uploaded.append(base + ".enc")
+                let url = try await uploadEncrypted(sealed, to: base + ".enc", progressId: progressId)
+                update["type"] = "image"; update["imageUrl"] = url; update["enc"] = meta.asDict
+                if let ui = UIImage(data: jpeg) {
+                    DiskImageCache.shared.store(ui.preparingForDisplay() ?? ui, data: jpeg, for: url, owned: true)
+                    update["width"] = Double(ui.size.width); update["height"] = Double(ui.size.height)
+                    if let hash = BlurHash.encode(ui), let s = await sealText(hash) { update["blurhash"] = s }
+                }
+                if let tiny = inlineThumb(jpeg), let s = await sealText(tiny) { update["thumb"] = s }
+                stale += ["videoUrl", "thumbUrl", "thumbEnc", "duration"]
+                newUrl = url
+            case .video(let clip, let poster, let duration, let width, let height):
+                let (thSealed, thMeta) = try await sealBytes(poster)
+                uploaded.append(base + ".thumb.enc")
+                let thumbUrl = try await uploadEncrypted(thSealed, to: base + ".thumb.enc")
+                if let ui = UIImage(data: poster) { DiskImageCache.shared.store(ui, for: thumbUrl, owned: true) }
+                let (sealed, meta) = try await sealBytes(clip)
+                uploaded.append(base + ".mp4.enc")
+                let url = try await uploadEncrypted(sealed, to: base + ".mp4.enc", progressId: progressId)
+                update["type"] = "video"; update["thumbUrl"] = thumbUrl; update["thumbEnc"] = thMeta.asDict
+                update["videoUrl"] = url; update["enc"] = meta.asDict
+                update["duration"] = MediaDuration.clean(duration) ?? 0
+                update["width"] = width; update["height"] = height
+                if let ui = UIImage(data: poster), let hash = BlurHash.encode(ui), let s = await sealText(hash) {
+                    update["blurhash"] = s
+                }
+                if let tiny = inlineThumb(poster), let s = await sealText(tiny) { update["thumb"] = s }
+                stale.append("imageUrl")
+                clipToKeep = clip
+                newUrl = url
+            }
+            if update["blurhash"] == nil { stale.append("blurhash") }
+            if update["thumb"] == nil { stale.append("thumb") }
+            for k in stale where data[k] != nil { update[k] = FieldValue.delete() }
+            try await msgRef.updateData(update)
+        } catch {
+            for p in uploaded { try? await Storage.storage().reference(withPath: p).delete() }
+            throw error
+        }
+
+        // The sender's copy of the clip lives on this phone (the mailman model, see attachVideo).
+        if let clipToKeep { VideoCache.remove(messageId); VideoCache.store(clipToKeep, for: messageId) }
+        for u in oldUrls where u != newUrl {
+            guard let path = storagePath(ofDownloadURL: u), path.hasPrefix("chat/\(cid)/") else { continue }
+            try? await Storage.storage().reference(withPath: path).delete()
+        }
+        // The chat list: rebuilt from the message when it is the newest (a channel's is the server's).
+        if serverOwnsPreview(cid) { return newUrl }
+        await rewriteSummaryGuarded(convRef) {
+            let newest = try? await convRef.collection("messages")
+                .order(by: "createdAt", descending: true).limit(to: 1).getDocuments()
+            guard newest?.documents.first?.documentID == messageId else { return nil }
+            return await summaryOfNewest(convRef)
+        }
+        return newUrl
+    }
+
     /// A privacy pref (defaults ON when never set).
     static func pref(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 
