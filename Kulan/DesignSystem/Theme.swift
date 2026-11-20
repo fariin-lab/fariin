@@ -360,6 +360,23 @@ struct CloseXButton: View {
     }
 }
 
+/// A toolbar's "Cancel" as the round glass X (owner 2026-11-20: every top-bar Cancel in the app
+/// becomes this X). Same action and same leading place as the word it replaces; VoiceOver still
+/// says "Cancel". The item's own glass is hidden, or the X is drawn as a circle inside a circle.
+struct CloseXToolbarItem: ToolbarContent {
+    var placement: ToolbarItemPlacement = .topBarLeading
+    var disabled = false
+    let action: () -> Void
+    var body: some ToolbarContent {
+        ToolbarItem(placement: placement) {
+            CloseXButton(action: action)
+                .accessibilityLabel("Cancel")
+                .disabled(disabled)
+        }
+        .sharedBackgroundVisibility(.hidden)
+    }
+}
+
 /// One of our own icons inside a MENU row or a swipe button, sized to sit level with the system's
 /// SF Symbols beside it.
 ///

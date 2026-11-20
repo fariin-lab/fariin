@@ -3302,9 +3302,7 @@ struct ConnectEmailView: View {
             .navigationTitle("Connect Email")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
+                CloseXToolbarItem(placement: .cancellationAction) { dismiss() }
                 ToolbarItem(placement: .confirmationAction) {
                     if busy {
                         ProgressView()

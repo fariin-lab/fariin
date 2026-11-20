@@ -437,12 +437,9 @@ struct AnnouncementComposeView: View {
             .navigationTitle(editing ? "Edit Announcement" : "New Announcement")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    // Not while sending (audit 2026-09-24): closing mid-send left the write running
-                    // with nobody to show its error, so a failed picture upload vanished silently.
-                    Button("Cancel") { dismiss() }
-                        .disabled(sending)
-                }
+                // Not while sending (audit 2026-09-24): closing mid-send left the write running
+                // with nobody to show its error, so a failed picture upload vanished silently.
+                CloseXToolbarItem(disabled: sending) { dismiss() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(editing ? "Save" : (draft.isScheduled ? "Schedule" : "Send")) {
                         confirmSend = true
@@ -1087,7 +1084,7 @@ private struct AddAdminView: View {
             .navigationTitle("Add an Admin")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
+                CloseXToolbarItem { dismiss() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Add") { add() }
                         .fontWeight(.semibold)

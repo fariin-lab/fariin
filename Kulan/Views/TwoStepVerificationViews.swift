@@ -245,7 +245,7 @@ struct SetAdditionalPasswordView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
+            CloseXToolbarItem { dismiss() }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Save") { Task { await save() } }.disabled(!canSave).fontWeight(.semibold)
             }
@@ -326,7 +326,7 @@ struct DisableAdditionalPasswordView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
+            CloseXToolbarItem { dismiss() }
             ToolbarItem(placement: .topBarTrailing) {
                 // A spinner in the button's place while the server works, so a tap always shows.
                 if busy {

@@ -340,9 +340,7 @@ struct ChatFolderEditor: View {
         .interactiveDismissDisabled(dirty)
         .toolbar {
             if dirty {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") { confirmDiscard = true }
-                }
+                CloseXToolbarItem { confirmDiscard = true }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Save") { save() }
@@ -494,9 +492,7 @@ struct ChatFolderChatPicker: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") { dismiss() }
-                }
+                CloseXToolbarItem { dismiss() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { onDone(types, chats); dismiss() }
                         .fontWeight(.semibold)

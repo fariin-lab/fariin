@@ -72,7 +72,7 @@ struct LiveShareSheet: View {
             .navigationTitle("Share your location live")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                CloseXToolbarItem(placement: .cancellationAction) { dismiss() }
             }
             .onAppear { fetcher.request() }
         }

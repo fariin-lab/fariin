@@ -6947,7 +6947,7 @@ struct StoryForwardSheet: View {
             .navigationTitle("Forward to…")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
+                CloseXToolbarItem { dismiss() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(sending ? "Sending…" : "Send") { send() }
                         .disabled(selected.isEmpty || sending).fontWeight(.semibold)

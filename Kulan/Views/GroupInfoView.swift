@@ -3517,7 +3517,7 @@ struct ChooseNewOwnerSheet: View {
         .navigationTitle("Choose New Owner")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            CloseXToolbarItem(placement: .cancellationAction) { dismiss() }
         }
         .modifier(TransferPasswordAlert(isPresented: $showPassword, cid: cid, heir: picked?.id ?? "",
                                         name: picked?.name ?? "", leaving: true) { onTransferred() })

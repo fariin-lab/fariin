@@ -1144,7 +1144,7 @@ struct SchedulePostSheet: View {
             .navigationTitle("Schedule Post")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                CloseXToolbarItem(placement: .cancellationAction) { dismiss() }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Schedule") { onSchedule(when); dismiss() }.fontWeight(.semibold)
                 }

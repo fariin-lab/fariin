@@ -606,9 +606,7 @@ struct CallLinkNameEditor: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
-            }
+            CloseXToolbarItem(placement: .cancellationAction) { dismiss() }
             ToolbarItem(placement: .confirmationAction) {
                 if saving {
                     ProgressView()

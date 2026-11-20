@@ -194,7 +194,7 @@ private struct CustomTimePicker: View {
             .navigationTitle("Custom Time")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                CloseXToolbarItem(placement: .cancellationAction) { dismiss() }
                 ToolbarItem(placement: .confirmationAction) {
                     // BLUE, like every confirm on iOS and like the checkmark on the screen behind
                     // it (his ask). A toolbar confirmationAction draws in the label's own colour,
