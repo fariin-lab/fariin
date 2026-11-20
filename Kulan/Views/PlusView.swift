@@ -65,7 +65,7 @@ struct PlusView: View {
               detail: "A star next to your name in chats, lists and your profile, so people know you have Plus."),
         .init(id: "storyExpiry", icon: "ic_clock_outline", title: "Story Length",
               subtitle: "Keep a story up for 6, 12, 24 or 48 hours.",
-              detail: "Choose how many hours your story stays up: 6, 12, 24 or 48, instead of always one day."),
+              detail: "Pick how long your story stays up: 6, 12, 24 or 48 hours. Without Plus, stories stay 24 hours."),
         .init(id: "appIcons", icon: "app.badge", system: true, title: "App Icons",
               subtitle: "Pick a different Fariin icon for your home screen.",
               detail: "Pick one of the Plus icons for Fariin on your home screen."),
