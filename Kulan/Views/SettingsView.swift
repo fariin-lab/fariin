@@ -772,7 +772,11 @@ struct SettingsView: View {
                 HStack(spacing: 6) {
                     Text(profile.me?.name ?? "You")
                         .font(.title2.weight(.bold)).foregroundStyle(.primary)
-                    if let uid = profile.me?.id { VerifiedMark(uid: uid, size: 18, explains: true) }
+                    if let uid = profile.me?.id {
+                        VerifiedMark(uid: uid, size: 18, explains: true)
+                        // My own Plus star (owner 2026-11-20: others saw it, I did not).
+                        PlusBadge(uid: uid, size: 18, opensPage: true)
+                    }
                 }
                 if let h = profile.me?.handle, !h.isEmpty {
                     Text("@\(h)").font(.body).foregroundStyle(.secondary)   // owner 2026-10-10: one size, as My Profile

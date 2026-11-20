@@ -138,6 +138,9 @@ final class PlusStore {
     /// not asked about yet is queued for the next batch, and the badge appears when the answer lands.
     func showsBadge(_ uid: String) -> Bool {
         guard visible, !uid.isEmpty, features["badge"] != nil, features["badge"] != .off else { return false }
+        // Me: my own entitlement is already in hand (owner 2026-11-20: everyone else saw my star but
+        // my own screens did not, because my uid was never in the badge batch answer).
+        if uid == self.uid { return isPlus }
         if !asked.contains(uid) { want(uid) }
         return badges.contains(uid)
     }
