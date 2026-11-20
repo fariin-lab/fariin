@@ -169,7 +169,9 @@ struct BubbleStylesPage: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Bubble Style")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(true)
+        // Pushed from Settings or the Plus page (no chat): the normal back button (owner 2026-11-20).
+        // As a sheet over a chat (cid set): the round X.
+        .navigationBarBackButtonHidden(cid != nil)
         // Pushed from Settings, the edge swipe still goes back (owner 2026-11-07); hiding the back
         // button had turned it off. Like the X, it keeps nothing unsaved. In a sheet the stack has
         // one page, so the swipe never starts there.
@@ -177,11 +179,13 @@ struct BubbleStylesPage: View {
         .toolbar {
             // The app's round glass X in place of "Cancel" (owner 2026-11-07); same action. On 26
             // the toolbar's own glass is hidden or the X is drawn as a circle inside a circle.
-            if #available(iOS 26.0, *) {
-                ToolbarItem(placement: .topBarLeading) { CloseXButton { dismiss() }.accessibilityLabel("Cancel") }
-                    .sharedBackgroundVisibility(.hidden)
-            } else {
-                ToolbarItem(placement: .topBarLeading) { CloseXButton { dismiss() }.accessibilityLabel("Cancel") }
+            if cid != nil {
+                if #available(iOS 26.0, *) {
+                    ToolbarItem(placement: .topBarLeading) { CloseXButton { dismiss() }.accessibilityLabel("Cancel") }
+                        .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .topBarLeading) { CloseXButton { dismiss() }.accessibilityLabel("Cancel") }
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Save") { save() }
