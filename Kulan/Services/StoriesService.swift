@@ -3501,6 +3501,46 @@ final class StoriesService {
     }
 }
 
+/// ⛔ SOMEBODY ELSE'S "EVERYONE" STORIES, LISTED BY THE SERVER (2026-11-20). `publicStoriesList`
+/// reads `users/{uid}/publicStories` and leaves out what the caller may not see: stories the author
+/// hid from them (`hiddenTokens`), and everything when the author blocked them. Rules cannot filter
+/// a list per document, so a direct list here would show a hidden person the stories.
+/// Each item's `data` uses the mirror's field names, with `createdAt`/`expiresAt` turned back into
+/// `Timestamp`, so `parse` and the Glow grid read it unchanged. Nil when the call failed: the
+/// caller shows nothing then, never the unfiltered list. My OWN list is still read directly.
+enum PublicStoriesRemote {
+    struct Item {
+        let id: String
+        let data: [String: Any]
+    }
+
+    static func list(of uid: String) async -> [Item]? {
+        guard !uid.isEmpty, !uid.contains("/") else { return nil }
+        let result: HTTPSCallableResult
+        do {
+            result = try await Functions.functions(region: "me-central1")
+                .httpsCallable("publicStoriesList").call(["uid": uid])
+        } catch {
+            return nil
+        }
+        guard let rows = (result.data as? [String: Any])?["stories"] as? [[String: Any]] else { return nil }
+        return rows.compactMap { row -> Item? in
+            guard let id = row["id"] as? String, !id.isEmpty, !id.contains("/") else { return nil }
+            var data = row
+            data.removeValue(forKey: "id")
+            data.removeValue(forKey: "createdAtMs")
+            data.removeValue(forKey: "expiresAtMs")
+            if let ms = (row["createdAtMs"] as? NSNumber)?.doubleValue {
+                data["createdAt"] = Timestamp(date: Date(timeIntervalSince1970: ms / 1000))
+            }
+            if let ms = (row["expiresAtMs"] as? NSNumber)?.doubleValue {
+                data["expiresAt"] = Timestamp(date: Date(timeIntervalSince1970: ms / 1000))
+            }
+            return Item(id: id, data: data)
+        }
+    }
+}
+
 // Cold-start warm cache for the stories ROW (the chat-list trick): the last BUILT row is
 // persisted per-account and re-seeded synchronously on launch, so friends' cards render
 // immediately instead of ~1.7s late — a cold rebuild otherwise blocks on unknown-author
@@ -3747,18 +3787,21 @@ final class StoriesRepository {
         // `limit`, so a daily poster's mirror collection grew without end and EVERY profile visit
         // paid a document read per mirror that had ever existed, then threw almost all of them away
         // in the filter below. The filter stays as the belt; the query is what stops the bill.
+        // ⛔ 2026-11-20: LISTED BY THE SERVER, NOT BY THIS PHONE. The rules refuse a single read of
+        // a mirror by a person the author hid it from (Hide Story From) or blocked, but a LIST query
+        // cannot be filtered per document by rules, so a hidden person listing the collection still
+        // saw the stories. `publicStoriesList` does the list and drops what I may not see. If the
+        // call fails (offline, an older server) there is no ring: never fall back to the
+        // unfiltered list. One-shot, as before; the profile asks again each time it opens.
         let now = ServerClock.now
-        let snap = try? await db.collection("users").document(uid)
-            .collection("publicStories")
-            .whereField("expiresAt", isGreaterThan: Timestamp(date: now))
-            .limit(to: 50)
-            .getDocuments()
+        guard let items = await PublicStoriesRemote.list(of: uid) else { return nil }
+        // Second guard: the server already left these out, and does not send `hiddenTokens`.
         let myToken = StoryAudienceToken.token(me)
-        let open = snap?.documents.filter { ($0.data()["hiddenTokens"] as? [String])?.contains(myToken) != true }
+        let open = items.filter { ($0.data["hiddenTokens"] as? [String])?.contains(myToken) != true }
         // Only an Everyone story has a mirror, and the mirror carries no `audienceLabel` (the rule's
         // `hasOnly` would refuse it), so `parse` falls back to "friends" and Share, Copy Story Link
         // and Repost vanished from a public story opened off the profile or a link. Said here.
-        let stories = parse(open)
+        let stories = open.compactMap { parse(id: $0.id, data: $0.data, me: me) }
             .map { s -> Story in var s = s; s.audienceLabel = StoryAudienceTag.everyone.label; return s }
             .filter { $0.expiresAt > now }
             .sorted { $0.createdAt < $1.createdAt }

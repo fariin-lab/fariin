@@ -266,38 +266,57 @@ struct PostedStory: Identifiable, Equatable, Codable {
         }
 
         state = .loading
-        let db = FirestoreHub.db
-        do {
-            let snap = try await db.collection("users").document(uid)
-                .collection("publicStories")
-                // Live only, his requirement: "stories the user has posted that are still active".
-                .whereField("expiresAt", isGreaterThan: Timestamp(date: Date()))
-                .order(by: "expiresAt", descending: true)
-                .limit(to: 60)
-                .getDocuments()
-            // Hide Story From covers this grid too: a story whose mirror names me in `hiddenTokens`
-            // is left out, the same filter the profile ring applies (`publicStoryGroup`).
-            let myToken = StoryAudienceToken.token(AuthService.shared.uid ?? "")
-            let visible = snap.documents.filter {
-                ($0.data()["hiddenTokens"] as? [String])?.contains(myToken) != true
+        // ⛔ SOMEBODY ELSE'S GRID IS LISTED BY THE SERVER (2026-11-20). Rules cannot filter a list
+        // per document, so a direct list of their mirror showed a person the author hid stories from
+        // (or blocked) those stories anyway. `publicStoriesList` leaves them out. My own grid (only
+        // reached here when the repository has not loaded yet) still reads my mirror directly.
+        // A failed call is `.failed`, never the unfiltered list.
+        let me = AuthService.shared.uid ?? ""
+        let fetched: [PublicStoriesRemote.Item]
+        if uid == me {
+            let db = FirestoreHub.db
+            do {
+                let snap = try await db.collection("users").document(uid)
+                    .collection("publicStories")
+                    // Live only, his requirement: "stories the user has posted that are still active".
+                    .whereField("expiresAt", isGreaterThan: Timestamp(date: Date()))
+                    .order(by: "expiresAt", descending: true)
+                    .limit(to: 60)
+                    .getDocuments()
+                fetched = snap.documents.map { PublicStoriesRemote.Item(id: $0.documentID, data: $0.data()) }
+            } catch {
+                state = .failed
+                return
             }
-            let rows: [PostedStory] = visible.map { d in
-                let data = d.data()
-                return PostedStory(
-                    id: d.documentID,
-                    thumbUrl: (data["thumbUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                        ?? (data["mediaUrl"] as? String ?? ""),
-                    blurThumb: data["blurThumb"] as? String ?? "",
-                    createdAt: (data["createdAt"] as? Timestamp)?.dateValue() ?? Date(),
-                    expiresAt: (data["expiresAt"] as? Timestamp)?.dateValue() ?? Date(),
-                    isVideo: (data["type"] as? String) == "video",
-                    views: StoryViewCountCache.get(d.documentID),   // first-frame badge; see the cache
-                    audience: data["audience"] as? String ?? "everyone")
+        } else {
+            // Live only and newest first: the server returns them that way.
+            guard let items = await PublicStoriesRemote.list(of: uid) else {
+                state = .failed
+                return
             }
-            state = .loaded(rows)
-        } catch {
-            state = .failed
+            fetched = items
         }
+        // Hide Story From covers this grid too: a story whose mirror names me in `hiddenTokens`
+        // is left out, the same filter the profile ring applies (`publicStoryGroup`). The server
+        // already did it for somebody else's grid; this is the second guard.
+        let myToken = StoryAudienceToken.token(me)
+        let visible = fetched.filter {
+            uid == me || ($0.data["hiddenTokens"] as? [String])?.contains(myToken) != true
+        }
+        let rows: [PostedStory] = visible.map { d in
+            let data = d.data
+            return PostedStory(
+                id: d.id,
+                thumbUrl: (data["thumbUrl"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? (data["mediaUrl"] as? String ?? ""),
+                blurThumb: data["blurThumb"] as? String ?? "",
+                createdAt: (data["createdAt"] as? Timestamp)?.dateValue() ?? Date(),
+                expiresAt: (data["expiresAt"] as? Timestamp)?.dateValue() ?? Date(),
+                isVideo: (data["type"] as? String) == "video",
+                views: StoryViewCountCache.get(d.id),   // first-frame badge; see the cache
+                audience: data["audience"] as? String ?? "everyone")
+        }
+        state = .loaded(rows)
     }
 
     /// View counts, only for MY OWN stories and only once the rows exist.
