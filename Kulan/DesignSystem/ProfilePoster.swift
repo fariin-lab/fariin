@@ -497,20 +497,26 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
             }
         }
         .frame(width: photoSide, height: photoHeight)
-        // Fariin Plus animatedAvatar: the clip over the photo, under the same blur and fade, so the
-        // name and buttons sit on it exactly as they sit on the photo.
-        .overlay {
-            if video != nil {
-                AvatarVideoLayer(uid: videoUid, video: video)
-                    .frame(width: photoSide, height: photoHeight)
-            }
-        }
         .clipped()
         // THE PHOTO NEVER STOPS, IT ONLY LOSES ITS DETAIL. Fading a picture to a colour still ends
         // in a colour and the eye finds the line where it quit — reported twice. Blurring means the
         // bottom of the photo IS the background: same colours, same place, without the detail. It
         // begins at the top of the name, where the owner drew the line.
         .posterFadeBlur(startFraction: PosterGeometry.blurStart(width: heroSide), radius: 40)
+        // Fariin Plus animatedAvatar: the clip over the photo, AFTER the blur, never inside it.
+        // ⛔ The blur is a Metal `layerEffect`, and SwiftUI cannot draw a UIKit view through one: it
+        // paints its yellow box with a red no-entry sign instead, full size (owner 2026-11-20, @v's
+        // profile). So the clip sits on top, sharp down to where the blur begins and fading out
+        // below it onto the blurred still (its own first frame), and the page-colour veil below
+        // still covers both. The palette comes from that still (`noteAdaptive`), never from the clip.
+        .overlay {
+            if video != nil {
+                AvatarVideoLayer(uid: videoUid, video: video,
+                                 fadeStart: PosterGeometry.blurStart(width: heroSide))
+                    .frame(width: photoSide, height: photoHeight)
+                    .allowsHitTesting(false)
+            }
+        }
         // IT ARRIVES AT THE PAGE COLOUR. It used to fade to TRANSPARENT and let the page show
         // through, and a linear alpha ramp has a visible end — the eye finds the point where the
         // change stops, which is the line he could still feel. Painting the page's own colour over

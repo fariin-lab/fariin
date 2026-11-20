@@ -191,10 +191,23 @@ final class AvatarVideoPlayerView: UIView {
     private var loadedKey: String?
     private var observers: [NSObjectProtocol] = []
 
+    /// Fraction of the height where the clip starts to give way to what is under it (the poster's
+    /// blurred bottom); nil = shown whole. A Core Animation mask, because the poster's blur is a
+    /// Metal shader and a UIKit view cannot be drawn through one (SwiftUI paints its yellow
+    /// "cannot render" box with the red no-entry sign there instead).
+    var fadeStart: CGFloat? {
+        didSet {
+            guard fadeStart != oldValue else { return }
+            setNeedsLayout()
+        }
+    }
+    private var fadeMask: CAGradientLayer?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isUserInteractionEnabled = false
+        clipsToBounds = true
         alpha = 0
         playerLayer.videoGravity = .resizeAspectFill
         let center = NotificationCenter.default
@@ -213,6 +226,29 @@ final class AvatarVideoPlayerView: UIView {
 
     deinit {
         for o in observers { NotificationCenter.default.removeObserver(o) }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let start = fadeStart else {
+            if fadeMask != nil { layer.mask = nil; fadeMask = nil }
+            return
+        }
+        let m = fadeMask ?? CAGradientLayer()
+        if fadeMask == nil {
+            m.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+            m.startPoint = CGPoint(x: 0.5, y: 0)
+            m.endPoint = CGPoint(x: 0.5, y: 1)
+            fadeMask = m
+            layer.mask = m
+        }
+        let s = max(0, min(1, start))
+        let end = min(1, s + max(0.05, (1 - s) * 0.35))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        m.frame = bounds
+        m.locations = [0, NSNumber(value: Double(s)), NSNumber(value: Double(end))]
+        CATransaction.commit()
     }
 
     /// Someone's video, fetched when needed. nil (or `on == false`) shows nothing, so the still stays.
@@ -284,10 +320,13 @@ struct AvatarVideoLayer: UIViewRepresentable {
     var video: AvatarVideo? = nil
     /// A local clip instead (Edit Profile preview). Wins over `uid`/`video`.
     var file: URL? = nil
+    /// See `AvatarVideoPlayerView.fadeStart`.
+    var fadeStart: CGFloat? = nil
 
     func makeUIView(context: Context) -> AvatarVideoPlayerView { AvatarVideoPlayerView(frame: .zero) }
 
     func updateUIView(_ view: AvatarVideoPlayerView, context: Context) {
+        view.fadeStart = fadeStart
         if let file { view.show(file: file) } else { view.show(uid: uid, video: video) }
     }
 
