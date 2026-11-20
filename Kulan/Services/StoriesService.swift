@@ -180,6 +180,11 @@ struct Story: Identifiable, Hashable, Codable {
     /// A story made from a channel post ("Repost to Story", owner 2026-11-15): the post it shows.
     /// See `StoryPostLink`. Optional so the row cache from older builds decodes.
     var post: StoryPostLink.Ref? = nil
+    /// When the author last changed the caption after posting (owner 2026-11-20): the viewer header
+    /// reads "5m · edited" while it is set. Removing a caption counts too. Only `stories/{id}` carries
+    /// it; the public mirror's key list does not, so a story read off a profile shows no "edited".
+    /// Optional so the row cache from older builds decodes.
+    var captionEditedAt: Date? = nil
     /// The ring this story sits in for somebody else: the group's for a group story, else the author's.
     var ringKey: String {
         guard let g = groupId, !g.isEmpty else { return authorUid }
@@ -2916,7 +2921,12 @@ final class StoriesService {
         let me = uid
         guard !me.isEmpty, story.authorUid == me else { throw PostRefusal.notMine }
         let docRef = db.collection("stories").document(story.id)
-        try await docRef.updateData(["caption": caption])
+        // `captionEditedAt` is what puts "edited" after the time in the viewer header, for every
+        // viewer. The story rule has no key list, so the extra key is allowed. The mirror below is
+        // NOT given it: its rule is a `hasOnly` list without the key, and an unknown key there
+        // refuses the whole write.
+        try await docRef.updateData(["caption": caption,
+                                     "captionEditedAt": FieldValue.serverTimestamp()])
         // ⚠️ THE AUDIENCE IS READ FROM THE DOCUMENT, NOT FROM `story`. The viewer hands in the
         // snapshot it opened with, and Edit Viewers in the same viewer does not re-feed it: a story
         // moved to Everyone after opening still says "friends" here, so its new mirror kept the old
@@ -3902,7 +3912,8 @@ final class StoriesRepository {
                      groupId: (data["groupId"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                      groupName: data["groupName"] as? String,
                      groupPhoto: data["groupPhoto"] as? String,
-                     post: StoryPostLink.from(data["post"]))
+                     post: StoryPostLink.from(data["post"]),
+                     captionEditedAt: (data["captionEditedAt"] as? Timestamp)?.dateValue())
     }
 
     // Optimistically advance my LOCAL per-author watermark to the story just shown, so the

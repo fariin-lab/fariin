@@ -1312,6 +1312,9 @@ struct StoryViewer: View {
     /// `groups` once and never re-fed for a field change (see `audienceOverride`), so the new words
     /// show at once from here; the listener carries them to the repository underneath.
     @State private var captionOverride: [String: String] = [:]
+    /// Stories whose caption was changed in this sitting: "edited" shows after the time at once,
+    /// before the listener brings `captionEditedAt` back (owner 2026-11-20).
+    @State private var captionEditedLocally: Set<String> = []
     @State private var ownRepostGone = false            // the repost's original was mine and is gone
     @State private var photosDenied = false             // Save refused by Photos -> "open Settings" alert
     @State private var profileSheet: StoryGroup?        // tap the header → profile sheet OVER the story (paused)
@@ -2065,7 +2068,9 @@ struct StoryViewer: View {
                                                         // pill in its picture: the viewer draws it live.
                                                         chrome: postChrome(s, url: t.url))
                         },
-                        date: s.isWelcome ? "" : timeAgo(s.createdAt),
+                        // "5m · edited" once the author changed the caption after posting (owner
+                        // 2026-11-20), for everybody who watches it. See `headerTime`.
+                        date: headerTime(s),
                         isLiked: StoryPrefs.isStoryLiked(s.id),   // heart stays red on reopen
                         // This flag decides WHERE THE VIEWER OPENS. The rule that reads it lives in
                         // the library now (`StoryDetailView.resumeIndex`): where the person was left
@@ -2251,6 +2256,9 @@ struct StoryViewer: View {
     private func applyCaptionEdit(_ s: Story, from before: String, to text: String) {
         guard text != before else { return }
         captionOverride[s.id] = text
+        // Removing the caption counts as an edit too.
+        let wasEdited = captionEditedLocally.contains(s.id)
+        captionEditedLocally.insert(s.id)
         StoryCaptionEditSeam.hasCaption = !text.isEmpty
         refeedBucket(holding: s.id)
         Task { @MainActor in
@@ -2258,6 +2266,7 @@ struct StoryViewer: View {
                 try await StoriesService.shared.updateStoryCaption(s, from: before, to: text)
             } catch {
                 captionOverride[s.id] = before
+                if !wasEdited { captionEditedLocally.remove(s.id) }
                 if currentStoryId == s.id { StoryCaptionEditSeam.hasCaption = !before.isEmpty }
                 refeedBucket(holding: s.id)
                 flashSentToast("Couldn't update the caption. Check your connection and try again.")
@@ -5758,6 +5767,17 @@ struct StoryViewer: View {
         StoriesRepository.shared.markSeenLocally(s.ringKey, upTo: s.createdAt)
         guard receiptsSent.sent.insert(storyId).inserted else { return }
         Task { await StoriesService.shared.markViewed(s) }
+    }
+
+    /// The header's time line: "5m", or "5m · edited" once the caption was changed after posting
+    /// (`captionEditedAt` on the story, or an edit made in this sitting). Same Text, so same font and
+    /// colour as the time. Empty for a welcome card. Its own function so the item initializer above
+    /// stays inside the type-checker's budget.
+    private func headerTime(_ s: Story) -> String {
+        if s.isWelcome { return "" }
+        let time = timeAgo(s.createdAt)
+        let edited = s.captionEditedAt != nil || captionEditedLocally.contains(s.id)
+        return edited ? time + " \u{00B7} edited" : time
     }
 
     private func timeAgo(_ d: Date) -> String {
