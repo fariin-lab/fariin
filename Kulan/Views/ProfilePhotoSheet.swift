@@ -191,7 +191,8 @@ struct ProfilePhotoSheet: View {
                         Text("Choose Video")
                         Text("Fariin Plus")
                     } icon: {
-                        Image(systemName: "video")
+                        // Locked: the small lock in place of the camera (owner 2026-11-20).
+                        Image(systemName: videoState == .locked ? "lock" : "video")
                     }
                 }
             }

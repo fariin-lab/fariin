@@ -584,6 +584,8 @@ struct ChatPinPage: View {
                         HStack {
                             Text("Choose Your Own Key").foregroundStyle(.primary)
                             Spacer()
+                            // Locked (owner 2026-11-20): the small lock beside the tag.
+                            if !ChatPin.mayChooseOwn { PlusLockGlyph().foregroundStyle(.secondary) }
                             // The grey tag from the owner's screenshot.
                             Text("Fariin Plus")
                                 .font(.caption.weight(.semibold))

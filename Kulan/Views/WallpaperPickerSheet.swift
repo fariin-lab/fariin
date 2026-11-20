@@ -735,7 +735,11 @@ struct WallpaperPickerSheet: View {
                             .liquidGlass(Capsule(), interactive: true)
                     }
                     Button { setForBoth() } label: {
-                        Text("Set for Both")
+                        HStack(spacing: 6) {
+                            // Locked: the small Plus lock; the tap opens the Plus page (owner 2026-11-20).
+                            if bothState == .locked { PlusLockGlyph(size: 13) }
+                            Text("Set for Both")
+                        }
                             .fontWeight(.semibold).font(.system(size: 17))
                             .foregroundStyle(Color.white)
                             .frame(maxWidth: .infinity).frame(height: 50)
