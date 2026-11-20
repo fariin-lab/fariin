@@ -665,7 +665,9 @@ struct AvatarView: View {
         Group {
             if let image {
                 // Cached image -> instant, no AsyncImage reload flash; scaledToFill before clip.
-                Image(uiImage: image).resizable().scaledToFill()
+                // `.original`: a toolbar button (the Settings visitors faces) would otherwise
+                // draw the photo as a flat tinted shape.
+                Image(uiImage: image).renderingMode(.original).resizable().scaledToFill()
                     .transition(.opacity)
             } else {
                 fallback
@@ -710,7 +712,7 @@ struct AvatarView: View {
                         .foregroundStyle(.white)
                 }
             } else if let disc = AvatarPalette.placeholderDisc(size: size, dark: scheme == .dark) {
-                Image(uiImage: disc).resizable().scaledToFill()
+                Image(uiImage: disc).renderingMode(.original).resizable().scaledToFill()
             } else {
                 AvatarPalette.placeholderFill
             }

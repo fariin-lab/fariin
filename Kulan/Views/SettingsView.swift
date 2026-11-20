@@ -44,6 +44,28 @@ struct SettingsRowLabel: View {
     }
 }
 
+/// The latest profile visitors on the Settings button (owner 2026-11-20), the way the reference app
+/// stacks a short video's viewers: small round faces, each ringed in the page colour, overlapping,
+/// the newest (first) in front.
+struct VisitorFacesStack: View {
+    let faces: [PlusVisitors.Face]
+    private let size: CGFloat = 22
+    private let overlap: CGFloat = 8
+    private let ring: CGFloat = 1.5
+
+    var body: some View {
+        HStack(spacing: -overlap) {
+            ForEach(Array(faces.prefix(3).enumerated()), id: \.element.id) { i, f in
+                AvatarView(name: f.name, photoUrl: f.photoUrl, size: size)
+                    .padding(ring)
+                    .background(Circle().fill(Color(.systemBackground)))
+                    .zIndex(Double(faces.count - i))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// The Fariin Plus row: the Settings row's measures. Owner 2026-11-19: named "Subscription", the
 /// shooting star drawn in the text colour like the other row icons (white in dark mode).
 struct SettingsPlusRowLabel: View {
@@ -332,10 +354,20 @@ struct SettingsView: View {
     /// Narrow it pushes the page like a row would; wide it fills the right-hand column.
     private var visitorsButton: some View {
         let n = PlusVisitors.shared.newCount
+        let faces = PlusVisitors.shared.faces
         return Button {
             if wide { widePage = .visitors } else { narrowRestore = .visitors }
         } label: {
-            Image(systemName: "eye")
+            // Owner 2026-11-20: his closed eye with lashes; with visitors, the latest faces instead
+            // (the glass capsule widens to fit them).
+            Group {
+                if faces.isEmpty {
+                    Image("ic_eye_closed_lashes").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 24, height: 24)
+                } else {
+                    VisitorFacesStack(faces: faces)
+                }
+            }
                 .overlay(alignment: .topTrailing) {
                     if n > 0 {
                         Text(n > 99 ? "99+" : "\(n)")
@@ -643,8 +675,11 @@ struct SettingsView: View {
             // column's pages, so it cannot simply be selected there. It stays the full-screen cover.
             .fullScreenCover(isPresented: $showSearch) { SettingsSearchPage(onSignOut: onSignOut) }
             // The eye button's number: asked when Settings shows and when Plus appears for this account.
-            .task(id: PlusVisitors.shared.shows) { PlusVisitors.shared.refreshCount() }
-            .onAppear { PlusVisitors.shared.refreshCount() }
+            .task(id: PlusVisitors.shared.shows) {
+                PlusVisitors.shared.refreshCount()
+                PlusVisitors.shared.refreshFaces()
+            }
+            .onAppear { PlusVisitors.shared.refreshCount(); PlusVisitors.shared.refreshFaces() }
             // ⚠️ THE HONEST HALF OF AN OPTIMISTIC PHOTO, and it belongs on THIS screen rather than in
             // the sheet: the sheet has already closed by the time an upload can fail. The old picture
             // is back before this appears, which is why it says what happened rather than asking for
