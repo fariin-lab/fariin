@@ -924,7 +924,11 @@ enum MessageRowModelBuilder {
         if !qid.isEmpty { QuoteStore.shared.noteHost(qid, cid: cid, mid: mid) }
         // No server answer yet: the copy the message carries (2026-11-19, `QuoteCard.wire`) draws the
         // card at once instead of the bars. `card(_:)` still asks the server, whose answer wins.
-        guard !qid.isEmpty, let c = QuoteStore.shared.card(qid) ?? snap else {
+        // A "private" answer still being asked again (`isProvisionalPrivate`) does not replace the
+        // copy: the card would read private for a few seconds and then come back.
+        let served = qid.isEmpty ? nil : QuoteStore.shared.card(qid)
+        let keepCopy = snap != nil && QuoteStore.shared.isProvisionalPrivate(qid)
+        guard !qid.isEmpty, let c = (keepCopy ? snap : served) ?? snap else {
             // Drawn as skeleton bars, never as these words (owner 2026-11-10, `QuoteSkeleton`).
             return BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://\(qid)", title: QuoteSkeleton.title,
                                           desc: QuoteSkeleton.desc, host: "Quoted post", imageUrl: nil, imageEnc: nil)

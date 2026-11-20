@@ -56,11 +56,26 @@ final class MediaSend: ObservableObject {
 
     func register(_ clientId: String, _ task: Task<Void, Error>) { sendTasks[clientId] = task }
 
+    /// ⛔ FORWARDED BUBBLES (bug 9, 2026-11-20). The forward sheet adds every bubble at once and then
+    /// sends them one at a time, so items 2..n waited with no task filed here: the stuck-send sweep
+    /// called them failed, a reconnect's auto-retry sent them again, and the forward loop then sent
+    /// them too (two messages). Filed here up front as in flight until the loop is done with each
+    /// (`finish`). And they stay known as forwards: their bubble holds only a poster rebuilt from the
+    /// cache, so a retry must never send it as a new, untagged photo (`isForward`).
+    private var queuedForwards: Set<String> = []
+    private var forwardIds: Set<String> = []
+    func noteForwardQueued(_ clientId: String) {
+        queuedForwards.insert(clientId)
+        forwardIds.insert(clientId)
+    }
+    /// This bubble is a forward's copy (any state). Kept for the life of the process.
+    func isForward(_ clientId: String) -> Bool { forwardIds.contains(clientId) }
+
     /// Is a send for this clientId running in THIS process right now? Asked by the stuck-send sweep,
     /// which must never delete a message whose upload is simply taking a long time. False after a
     /// relaunch by definition: the task died with the process, which is exactly the case the sweep
     /// exists to clean up.
-    func isInFlight(_ clientId: String) -> Bool { sendTasks[clientId] != nil }
+    func isInFlight(_ clientId: String) -> Bool { sendTasks[clientId] != nil || queuedForwards.contains(clientId) }
     /// 2026-09-24 decision D17: is ANY media send running in this process? Clear Cache asks, so it
     /// leaves the staged upload files alone while one is.
     var anyInFlight: Bool { !sendTasks.isEmpty }
@@ -87,6 +102,7 @@ final class MediaSend: ObservableObject {
     /// The send finished, failed or was cleaned up: forget everything filed under its id.
     func finish(_ clientId: String) {
         sendTasks[clientId] = nil
+        queuedForwards.remove(clientId)
         cancelledSends.remove(clientId)
         announcedIds[clientId] = nil
         let prefix = "\(clientId)#"
