@@ -147,11 +147,17 @@ public enum StoryPrefetcher {
     ///
     /// The in-flight set is cleared too, or a url warmed by the session that just ended would be
     /// refused by `claim` for the rest of the process.
-    public static func cancelAll() {
+    ///
+    /// `stopTransfers` (sign-out only): also cancel the prefix downloads this table holds. Clearing the
+    /// table alone left them running after the wipe, writing the leaving account's clips back into
+    /// the cache and keeping a half-finished entry the next account's first open would wait on.
+    public static func cancelAll(stopTransfers: Bool = false) {
         lock.lock()
+        let tasks = stopTransfers ? running.values.map { $0.task } : []
         running.removeAll()
         inFlight.removeAll()
         lock.unlock()
+        for t in tasks { t.cancel() }
         CacheManager.cancelAllDownloads()
     }
 

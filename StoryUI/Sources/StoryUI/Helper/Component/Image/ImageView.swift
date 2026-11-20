@@ -28,6 +28,9 @@ struct ImageView: UIViewRepresentable {
     var cardCornerRadius: CGFloat = 0
     /// The author asked for this story not to be copied — see `CaptureShield`.
     var isCaptureProtected: Bool = false
+    /// The author's profile picture url, blurred as the loading cover when the story carries no
+    /// cover of its own. See `ImageLoader.seedPreviewBlur`.
+    var authorPhoto: String? = nil
     let imageIsLoaded: () -> Void
 
     func makeUIView(context: UIViewRepresentableContext<ImageView>) -> ImageLoader {
@@ -39,6 +42,7 @@ struct ImageView: UIViewRepresentable {
         // Every update, so it holds through a pause, a swipe either way and an automatic advance.
         uiView.isCaptureProtected = isCaptureProtected
         uiView.loadImageWithUrl(imageURL, previewURL: previewURL, blurThumb: blurThumb,
+                                authorPhoto: authorPhoto,
                                 imageIsLoaded: imageIsLoaded)
     }
 }

@@ -34,6 +34,8 @@ struct StoryVideoContent: UIViewRepresentable {
     /// update, not only on creation, because a view kept by `StoryItemViewStore` comes back already
     /// built and would otherwise carry the last story's answer.
     let isCaptureProtected: Bool
+    /// The author's profile picture url: the cover of last resort when the story has none of its own.
+    var authorPhoto: String? = nil
 
     func makeUIView(context: Context) -> StoryItemVideoView {
         // A STORED VIEW COMES BACK WITH ITS PLAYER AND ITS POSITION. This is the collapsed-sheet
@@ -53,7 +55,8 @@ struct StoryVideoContent: UIViewRepresentable {
         let view = StoryItemVideoView(storyId: storyId,
                                       storyURL: URL(string: storyURL),
                                       poster: posterURL,
-                                      blurThumb: blurThumb)
+                                      blurThumb: blurThumb,
+                                      authorPhoto: authorPhoto)
         view.isCaptureProtected = isCaptureProtected
         view.attach(to: session)
         return view

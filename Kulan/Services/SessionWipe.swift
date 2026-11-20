@@ -273,7 +273,7 @@ enum SessionWipe {
         URLCache.shared.removeAllCachedResponses()
         // The tray's own downloads first (audit M19 check): a clip that landed after the wipe was
         // written back into the story cache, under the next account.
-        StoryPrefetcher.cancelAll()
+        StoryPrefetcher.cancelAll(stopTransfers: true)
         StoryStorage.removeAll()
         // The story cards and covers in the image cache, which a plain Sign Out otherwise keeps.
         DiskImageCache.shared.removeStoryEntries()

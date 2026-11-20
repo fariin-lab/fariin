@@ -1227,7 +1227,9 @@ private extension StoryDetailView {
                       // the black card between one item and the next. See `ImageView.blurThumb`.
                       blurThumb: story.blurThumb,
                       cardCornerRadius: (story.config.storyType != .plain() || model.isMine || model.hasOwnerBar) ? cardRadius : 0,
-                      isCaptureProtected: story.isCaptureProtected) {
+                      isCaptureProtected: story.isCaptureProtected,
+                      // The last floor for a story with no cover of its own (never black).
+                      authorPhoto: model.user.image) {
                 start(index: index)
             }
             // ⚠️ NOTHING HAPPENS HERE ANY MORE, AND THAT IS THE POINT. This branch used to carry an
@@ -1250,7 +1252,8 @@ private extension StoryDetailView {
                 posterURL: story.previewURL,
                 blurThumb: story.blurThumb,
                 session: video,
-                isCaptureProtected: story.isCaptureProtected
+                isCaptureProtected: story.isCaptureProtected,
+                authorPhoto: model.user.image
             )
             // ⚠️ KEYED ON THE STORY'S ID, NOT ITS URL. Four places have to agree about what "this
             // clip" means — this identity, the view store, the session's claim and the carousel
