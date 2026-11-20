@@ -563,6 +563,10 @@ struct ChatFolderBar: View {
     let actions: ChatFolderBarActions
     let onSelect: (String) -> Void
 
+    /// The row's whole height: a 34pt chip plus 6 above and below. The chat list's table makes
+    /// exactly this much room under the header for it (`ChatListTable.folderBarHeight`).
+    static let slotHeight: CGFloat = 46
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
@@ -576,6 +580,7 @@ struct ChatFolderBar: View {
                 withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
             }
         }
+        .frame(height: Self.slotHeight)
     }
 
     private func chip(_ f: ChatFolder) -> some View {
@@ -648,6 +653,35 @@ struct ChatFolderBar: View {
                 Label { Text("Edit Folder") } icon: { MenuIcon(system: "pencil", ink: .label) }
             }
         }
+    }
+}
+
+/// The header's backing behind the folder tabs (owner 2026-11-20: rows readable through and between
+/// the glass pills while scrolling). The tabs sit in the header area, so rows going under them get
+/// the bar material, from the top of the screen down through the tabs and fading out just below
+/// them, like the navigation bar's own soft edge. Shown only while rows are under the header: at
+/// rest the list starts below the tabs and the header looks as it did without them.
+struct ChatFolderBarBacking: View {
+    let visible: Bool
+    /// The soft edge under the tabs.
+    static let fade: CGFloat = 10
+
+    var body: some View {
+        Rectangle()
+            .fill(.bar)
+            .mask {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.fade)
+                }
+            }
+            .padding(.bottom, -Self.fade)
+            .ignoresSafeArea(.container, edges: .top)
+            .opacity(visible ? 1 : 0)
+            .animation(.easeOut(duration: 0.2), value: visible)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
