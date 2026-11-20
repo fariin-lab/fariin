@@ -1148,7 +1148,7 @@ final class ChatComposerView: UIView {
                 ])
             case .effects:
                 sendButton.menu = UIMenu(title: "Send with Effect", children: SendEffect.allCases.map { effect in
-                    UIAction(title: effect.title, image: UIImage(systemName: effect.symbol)) { [weak self] _ in
+                    UIAction(title: effect.title, image: effect.menuImage) { [weak self] _ in
                         // The same fly-out as a tap; the effect id rides this one call, nothing is
                         // stored first, so no timing between the menu closing and the send matters.
                         self?.noteTextSend()
