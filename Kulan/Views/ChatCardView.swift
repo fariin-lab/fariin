@@ -14,6 +14,24 @@ struct ChatCardView: View {
     var onResize: () -> Void = {}
 
     var body: some View {
+        ChatCardContent(card: card, onTap: onTap, onClose: onClose, onResize: onResize)
+            .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+    }
+}
+
+/// The card's inside with no glass and no outer margin: picture, text, X or arrow. Drawn on its
+/// own glass by `ChatCardView`, or inside the folder tabs' panel under the tab row
+/// (`ChatFolderBar.card`, owner 2026-11-20: one panel, as the reference app does).
+struct ChatCardContent: View {
+    let card: ChatCard
+    let onTap: () -> Void
+    let onClose: () -> Void
+    var onResize: () -> Void = {}
+
+    var body: some View {
         HStack(spacing: 12) {
             if let image = card.image { ChatCardPicture(url: image, onFail: onResize) }
             ChatCardText(card: card)
@@ -27,10 +45,6 @@ struct ChatCardView: View {
         .onTapGesture(perform: onTap)
         .accessibilityAddTraits(.isButton)
         .overlay(alignment: .trailing) { trailing }
-        .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
         // Links inside the text open the way the card's own link does.
         .environment(\.openURL, OpenURLAction { url in ChatCards.open(url); return .handled })
         .tint(Color.fariinAction)

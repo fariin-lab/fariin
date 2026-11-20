@@ -223,6 +223,13 @@ enum ChatCards {
         }
     }
 
+    /// The card's tap from SwiftUI (the card inside the folder tabs' panel), which has no
+    /// controller of its own: the app's top one presents.
+    @MainActor static func perform(_ card: ChatCard) {
+        guard let vc = WebLink.topViewController() else { return }
+        perform(card, from: vc)
+    }
+
     /// A card's link, or a link inside its text (owner 2026-11-13): https in the in-app browser,
     /// fariin:// inside the app. Any other scheme does nothing.
     @MainActor static func open(_ url: URL) {
