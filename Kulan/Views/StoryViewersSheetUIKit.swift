@@ -1173,6 +1173,7 @@ struct StoryViewerRowContent: View {
     /// FARIIN PLUS, STORY REWATCH (owner 2026-11-19): how many times this person came back to the
     /// story. 0 draws nothing; only ever non-zero for a Plus author (see `PlusRewatch`).
     var rewatch: Int = 0
+    @State private var rewatchTip = false
     /// A group story's admin who did not post it (owner 2026-10-23): the list only, no "…" menu.
     var readOnly: Bool = false
 
@@ -1221,7 +1222,23 @@ struct StoryViewerRowContent: View {
                     .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.5))
             }
             Spacer()
-            if rewatch > 0 { rewatchChip }
+            if rewatch > 0 {
+                // A tap explains the chip in a small bubble (owner 2026-11-20), instead of opening
+                // the profile like the rest of the row.
+                Button { rewatchTip = true } label: { rewatchChip }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $rewatchTip, arrowEdge: .top) {
+                        Text(rewatch == 1
+                             ? "\(viewer.name) watched your story again."
+                             : "\(viewer.name) watched your story \(rewatch) more times.")
+                            .font(.footnote)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 240, alignment: .leading)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .presentationCompactAdaptation(.popover)
+                    }
+            }
             if !readOnly {
                 Menu {
                     rowActions
