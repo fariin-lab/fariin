@@ -1024,6 +1024,11 @@ extension LocalMessageDB {
             return m.callVideo ? "📹 Video call" : "📞 Call"
         default:
             if m.text.isEmpty, m.quoteId != nil { return "Quoted post" }
+            // The shared wallpaper notice reads as ChatService wrote the preview (owner 2026-11-20).
+            if type == "system" {
+                if m.text.hasSuffix(" " + ChatService.pairWallpaperSetAction) { return "Wallpaper changed" }
+                if m.text.hasSuffix(" " + ChatService.pairWallpaperRemovedAction) { return "Wallpaper removed" }
+            }
             return m.text
         }
     }

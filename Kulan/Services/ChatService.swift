@@ -1283,8 +1283,10 @@ enum ChatService {
     /// A system-event message: PLAINTEXT (membership/rename events aren't private content),
     /// shown centered in the thread. Also updates the chat-list preview.
     /// `extra` rides on the message document beside the text, for notices that carry a value the
-    /// reader's phone needs in order to word the line itself.
-    private static func writeSystemMessage(cid: String, text: String, extra: [String: Any] = [:]) async throws {
+    /// reader's phone needs in order to word the line itself. `preview`, when given, is the chat
+    /// list's line instead of the sentence (the shared wallpaper's "Wallpaper changed").
+    private static func writeSystemMessage(cid: String, text: String, extra: [String: Any] = [:],
+                                           preview: String? = nil) async throws {
         let convRef = db.collection("conversations").document(cid)
         let msgRef = convRef.collection("messages").document()
         let batch = db.batch()
@@ -1297,11 +1299,27 @@ enum ChatService {
         doc.merge(extra) { _, new in new }
         batch.setData(doc, forDocument: msgRef)
         batch.updateData([
-            "lastMessage": text,
+            "lastMessage": preview ?? text,
             "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
         ], forDocument: convRef)
         try await batch.commit()
+    }
+
+    /// SHARED WALLPAPER NOTICE (owner 2026-11-20, Fariin Plus `sharedWallpaper`): when one person sets
+    /// or removes the wallpaper both of them see, both get a small pill in the chat saying why it
+    /// changed. Written by the setter's phone right after `plusSharedWallpaper` succeeds, exactly as
+    /// the Restricted chat line is: a plain `type: "system"` notice signed by me, with no secret in
+    /// it (only my name and the fact), so the chat's end-to-end encryption is untouched. The pill
+    /// is worded per reader ("You ..." / "<Name> ...") in `MessageRowModelBuilder`; the chat list
+    /// shows "Wallpaper changed" / "Wallpaper removed". One line per change: the caller skips it
+    /// when the same wallpaper was set again, and a removal only when the server removed one.
+    static let pairWallpaperSetAction = "set a new wallpaper for this chat"
+    static let pairWallpaperRemovedAction = "removed the chat wallpaper"
+    static func notePairWallpaper(cid: String, removed: Bool) async {
+        let action = removed ? pairWallpaperRemovedAction : pairWallpaperSetAction
+        try? await writeSystemMessage(cid: cid, text: "\(myName()) \(action)",
+                                      preview: removed ? "Wallpaper removed" : "Wallpaper changed")
     }
 
     /// Encrypt + send a text message and bump the conversation. Throws

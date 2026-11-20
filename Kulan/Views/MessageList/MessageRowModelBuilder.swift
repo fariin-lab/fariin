@@ -1127,6 +1127,13 @@ enum MessageRowModelBuilder {
         return actions.first { text.hasSuffix(" " + $0) }
     }
 
+    /// The shared wallpaper sentences (`ChatService.notePairWallpaper`) minus the writer's name.
+    /// Nil for any other notice.
+    private static func pairWallpaperAction(_ text: String) -> String? {
+        [ChatService.pairWallpaperSetAction, ChatService.pairWallpaperRemovedAction]
+            .first { text.hasSuffix(" " + $0) }
+    }
+
     /// 2026-10-19: a group notice I wrote ("adnan removed Ali") reads "You removed Ali" on my phone,
     /// the same swap the Restricted Chat and timer lines make. The stored sentence starts with the
     /// name my phone had when it wrote it, so the swap happens only when the text still starts with
@@ -1172,6 +1179,14 @@ enum MessageRowModelBuilder {
                                  onWallpaper: ctx.onWallpaper, wallpaperBlur: ctx.wallpaperBlur,
                                  actions: live ? [NoticeAction(id: Self.restrictReject, title: "Reject"),
                                                   NoticeAction(id: Self.restrictAccept, title: "Accept")] : [])
+            }
+            // SHARED WALLPAPER (owner 2026-11-20, Fariin Plus `sharedWallpaper`): worded per reader
+            // the same way, "You set a new wallpaper for this chat" on the setter's phone and
+            // "<Name> set ..." on the other's. A plain pill like the other notices, no icon.
+            if let action = pairWallpaperAction(m.text) {
+                let who = m.authorId == ctx.me ? "You" : ctx.nameFor(m.authorId)
+                return NoticeRow(text: "\(who) \(action)", symbol: nil, style: .pill, tapTargetId: nil,
+                                 onWallpaper: ctx.onWallpaper, wallpaperBlur: ctx.wallpaperBlur)
             }
             // A request to turn Restricted chat off answers from its own notice, as in the
             // reference app (`ThreadView` reads this target and offers Turn Off / Keep On).

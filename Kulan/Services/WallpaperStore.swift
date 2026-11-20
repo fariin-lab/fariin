@@ -904,6 +904,8 @@ enum ChatWallpapers {
         pairPending[cid] = w
         version &+= 1
         Task { @MainActor in
+            // What the chat carried before, so setting the same wallpaper again writes no notice.
+            let before = self.pairShared[cid]?.w
             do {
                 var jpeg: Data? = nil
                 if let image {
@@ -923,6 +925,10 @@ enum ChatWallpapers {
                 self.pairNoteSeen[cid] = s.at
                 self.pairLastShown.removeValue(forKey: cid)
                 self.persistPairs()
+                // The pill both people see ("You set a new wallpaper for this chat"), owner 2026-11-20.
+                if before != s.w {
+                    Task { await ChatService.notePairWallpaper(cid: cid, removed: false) }
+                }
             } catch {
                 let ns = error as NSError
                 DiagLog.add("PAIRWP# set failed: \(ns.domain) \(ns.code) \(error.localizedDescription)")
@@ -943,6 +949,8 @@ enum ChatWallpapers {
                     self.pairLastShown.removeValue(forKey: cid)
                     self.persistPairs()
                     self.version &+= 1
+                    // Only when the server took one off: one notice per change (owner 2026-11-20).
+                    Task { await ChatService.notePairWallpaper(cid: cid, removed: true) }
                 }
             } catch {
                 let ns = error as NSError
