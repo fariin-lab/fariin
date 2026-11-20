@@ -84,7 +84,7 @@ final class StoryViewersPanelView: UIView {
     }
 
     /// LOCKED STORY REWATCH (owner 2026-11-20): an account that can see Plus but does not have it
-    /// gets one quiet line under its own viewers, with a lock; a tap opens the Plus page. The same
+    /// gets one quiet line under its own viewers, with the Plus star; a tap opens the Plus page. The same
     /// stories that would carry the chips, and never on the Replies tab. A tap opens the feature's sheet.
     private func updateRewatchHint() {
         let wants = PlusStore.shared.visible && PlusStore.shared.state("storyRewatch") == .locked
@@ -98,9 +98,11 @@ final class StoryViewersPanelView: UIView {
         let box = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 52))
         box.autoresizingMask = [.flexibleWidth]
         var cfg = UIButton.Configuration.plain()
-        cfg.image = UIImage(systemName: "lock.fill",
-                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
-        cfg.imagePadding = 6
+        // The Plus star after the words (owner 2026-11-20: the star marks a locked Plus feature,
+        // never a lock). Flat and `.alwaysOriginal`, so the button's grey does not tint it.
+        cfg.image = PlusBadgeStyle.flatImage(side: 15)
+        cfg.imagePlacement = .trailing
+        cfg.imagePadding = 5
         var title = AttributedString("See who watched your story again")
         title.font = UIFont.preferredFont(forTextStyle: .footnote)
         cfg.attributedTitle = title

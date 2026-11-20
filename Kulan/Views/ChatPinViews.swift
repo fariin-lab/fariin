@@ -398,18 +398,13 @@ struct ChatPinEntrySheet: View {
 /// Behind "Chat Key" in the Chats title menu and Privacy › Messages. Shows the pin this phone set,
 /// with Copy and Share; says "set on another device" when it cannot; offers Set, Change and Remove.
 struct ChatPinPage: View {
-    /// "Choose Your Own Key" with the grey Fariin Plus tag; `locked` adds the small lock.
+    /// "Choose Your Own Key"; `locked` puts the Plus star beside the words (owner 2026-11-20: the
+    /// star, not a text tag or a lock, marks a Plus feature; a Plus member sees no mark at all).
     private func chooseOwnKeyLabel(locked: Bool) -> some View {
-        HStack {
+        HStack(spacing: 6) {
             Text("Choose Your Own Key").foregroundStyle(.primary)
+            if locked { PlusLockedMark() }
             Spacer()
-            if locked { PlusLockGlyph().foregroundStyle(.secondary) }
-            // The grey tag from the owner's screenshot.
-            Text("Fariin Plus")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(Color(.tertiarySystemFill)))
         }
         .contentShape(Rectangle())
     }

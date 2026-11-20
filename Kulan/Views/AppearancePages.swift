@@ -1017,18 +1017,8 @@ struct AppIconPage: View {
                                         .offset(x: 7, y: -7)
                                 }
                             }
-                            // Locked (gate spec §9): a 16pt round lock, bottom-right, white on blur.
-                            .overlay(alignment: .bottomTrailing) {
-                                if icon.starred && !plusUnlocked {
-                                    Image(systemName: "lock.fill")
-                                        .font(.system(size: 8, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 16, height: 16)
-                                        .background(.ultraThinMaterial, in: Circle())
-                                        .environment(\.colorScheme, .dark)
-                                        .padding(4)
-                                }
-                            }
+                            // Locked: no lock badge (owner 2026-11-20); the corner star above
+                            // already marks a Plus icon, and a tap opens the locked-feature sheet.
                         Text(icon.label).font(.caption)
                             .foregroundStyle(current == icon.name ? Color.fariinAction : .secondary)
                     }

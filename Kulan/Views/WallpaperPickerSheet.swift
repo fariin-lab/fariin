@@ -736,9 +736,18 @@ struct WallpaperPickerSheet: View {
                     }
                     Button { setForBoth() } label: {
                         HStack(spacing: 6) {
-                            // Locked: the small Plus lock; the tap opens the Plus page (owner 2026-11-20).
-                            if bothState == .locked { PlusLockGlyph(size: 13) }
                             Text("Set for Both")
+                            // Locked: the Plus star after the words, white like them because the
+                            // button is Plus blue (a blue star would vanish on it); the tap opens
+                            // the locked-feature sheet (owner 2026-11-20). A Plus member sees none.
+                            if bothState == .locked {
+                                Image("ic_plus_badge")
+                                    .renderingMode(.template)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 17, height: 17)
+                                    .accessibilityLabel("Fariin Plus")
+                            }
                         }
                             .fontWeight(.semibold).font(.system(size: 17))
                             .foregroundStyle(Color.white)
@@ -905,14 +914,8 @@ struct WallpaperPickerSheet: View {
                 if isOn { shape.strokeBorder(Theme.accent(dark), lineWidth: 2.5) }
             }
             .overlay(alignment: .topTrailing) {
-                if locked {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
-                        .background(Circle().fill(.black.opacity(0.45)))
-                        .padding(8)
-                }
+                // Locked: the Plus star in the corner on a small round backing (owner 2026-11-20).
+                if locked { PlusCornerMark(size: 20).padding(8) }
             }
         }
         .buttonStyle(.plain)

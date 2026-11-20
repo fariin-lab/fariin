@@ -58,13 +58,12 @@ struct ChatsSettingsView: View {
             if folders.settingsShown {
                 Section {
                     NavigationLink { ChatFoldersPage() } label: {
-                        HStack {
+                        HStack(spacing: 6) {
                             Text("Chat Folders")
+                            if !folders.featureOn { PlusLockedMark() }
                             Spacer()
                             if folders.featureOn && folders.folders.count > 1 {
                                 Text("\(folders.folders.count)").foregroundStyle(.secondary)
-                            } else if !folders.featureOn {
-                                PlusLockGlyph().foregroundStyle(.secondary)
                             }
                         }
                     }

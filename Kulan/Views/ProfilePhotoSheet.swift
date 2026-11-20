@@ -183,16 +183,20 @@ struct ProfilePhotoSheet: View {
         Menu {
             Button { choose(.camera) } label: { Label("Camera", systemImage: "camera") }
             Button { choose(.library) } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
-            // Fariin Plus animatedAvatar: "Choose Video" with the small Plus line under it (the
-            // approved look). Locked opens the Plus page from the presenter, like Set for Both.
+            // Fariin Plus animatedAvatar. Locked opens the locked-feature sheet from the presenter,
+            // like Set for Both.
             if videoState != .off {
                 Button { choose(.video) } label: {
                     Label {
                         Text("Choose Video")
-                        Text("Fariin Plus")
                     } icon: {
-                        // Locked: the small lock in place of the camera (owner 2026-11-20).
-                        Image(systemName: videoState == .locked ? "lock" : "video")
+                        // Locked: the Plus star in place of the camera, no "Plus" words; a Plus
+                        // member sees the plain camera (owner 2026-11-20).
+                        if videoState == .locked, let star = PlusBadgeStyle.menuImage {
+                            Image(uiImage: star).renderingMode(.original)
+                        } else {
+                            Image(systemName: "video")
+                        }
                     }
                 }
             }
