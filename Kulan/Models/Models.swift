@@ -369,7 +369,9 @@ enum InlineThumbCache {
 
     static func image(id: String, base64: String?) -> UIImage? {
         guard let base64, !base64.isEmpty else { return nil }
-        if let hit = cache.object(forKey: id as NSString) { return hit }
+        // The thumbnail is part of the key: a media edit gives the same row a new picture.
+        let key = "\(id)|\(base64.hashValue)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
         guard let data = Data(base64Encoded: base64), let raw = UIImage(data: data) else { return nil }
         // ⛔ FORCE THE BITMAP DECODE. `UIImage(data:)` is lazy: it parses the header and defers the
         // actual pixels until something draws it — which is the main thread, mid-scroll, in the
@@ -380,7 +382,7 @@ enum InlineThumbCache {
         // which is a whole frame at 120Hz. Text averaged 0.5ms. The picture rows were the only
         // thing in the chat that could drop a frame on its own.
         let img = raw.preparingForDisplay() ?? raw
-        cache.setObject(img, forKey: id as NSString)
+        cache.setObject(img, forKey: key)
         return img
     }
 
@@ -392,7 +394,7 @@ enum InlineThumbCache {
     /// `NSCache` is thread-safe and `UIImage` decoding off the main thread is the ordinary way to do
     /// this, so warming is just calling the same function early, somewhere that is not a frame.
     static func warm(id: String, base64: String?) {
-        guard let base64, !base64.isEmpty, cache.object(forKey: id as NSString) == nil else { return }
+        guard let base64, !base64.isEmpty else { return }
         _ = image(id: id, base64: base64)
     }
 }
@@ -590,6 +592,9 @@ struct Message: Identifiable, Equatable, Codable {
     /// broken-tile bug the tombstone comment already warns about. The chat bubble asks
     /// `isPendingImage` instead; nothing else needs to know.
     var uploading: Bool = false
+    /// My media edit is still going up (owner 2026-11-20): the bubble wears the upload ring. Set only
+    /// by `ThreadRepository`'s edit overlay, never stored (not in `CodingKeys`).
+    var mediaEditUploading: Bool = false
     var clientTs: Date? = nil               // sender's tap time (ms epoch on the wire) — display order is send order
     /// WHEN THE DISAPPEARING TIMER TAKES THIS MESSAGE, or nil for a chat with no timer and for every
     /// message sent before the timer was made real (2026-08-21).

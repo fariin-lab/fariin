@@ -1931,7 +1931,8 @@ struct ThreadView: View {
         }
         // ALL-video multi from the main picker → the multi-video editor (single-editor page + rail).
         .fullScreenCover(item: $multiVideoApprove) { wrap in
-            VideoApprovalView(clips: wrap.clips, onSendMulti: { urls, caption, hd in
+            VideoApprovalView(clips: wrap.clips, onSendMulti: { picked, caption, hd in
+                let urls = oneIfEditing(picked)
                 Task {
                     var cap = caption
                     for u in urls { await sendVideo(from: u, caption: cap, hd: hd); cap = "" }
@@ -7574,17 +7575,142 @@ struct ThreadView: View {
 
     /// ⛔ NOTHING NEW GOES OUT OF AN OPEN EDIT (owner 2026-11-20, his own channel): he was editing a
     /// post, tapped "+" and picked a photo; the photo went out as a NEW post and the edit sat there
-    /// unsaved. The reference app turns the edited message into that photo, but our server cannot:
-    /// an edit may change only `text`, `edited`, `edits`, `editedAt` and `fmt` (firestore.rules,
-    /// the author's edit branch), and the media fields are written once, at send. So while an edit
-    /// is open, "+", the camera, GIFs and stickers say so instead of sending; the edit stays open
-    /// with every word that was typed, and Save or the banner's X ends it as before.
-    private func mediaHeldBackWhileEditing() -> Bool {
-        guard editingMessage != nil else { return false }
+    /// unsaved. Now, as in the reference app, a photo or video picked while editing (the "+" sheet,
+    /// the camera, a paste) BECOMES the edited message's media and the typed words its caption
+    /// (`takeMediaEdit`, `ChatService.editMessageMedia`). `media: true` asks for exactly that door,
+    /// open when the message can take media (text, photo, video, album). Everything else (GIFs,
+    /// stickers, files, location, polls, or media onto a file/poll/location/contact message) still
+    /// says so instead of sending; the edit stays open with every word that was typed.
+    private func mediaHeldBackWhileEditing(media: Bool = false) -> Bool {
+        guard let e = editingMessage else { return false }
+        if media, Self.takesMediaEdit(e) { return false }
         restrictedNoticeTitle = "Finish Editing First"
-        restrictedNoticeText = "A photo or video can't be added to a message you're editing. Save or cancel the edit, then send it as a new message."
+        restrictedNoticeText = media
+            ? "This message can't take a photo or video. Save or cancel the edit, then send it as a new message."
+            : "Only a photo or video can be added to a message you're editing. Save or cancel the edit, then send this as a new message."
         voiceRestricted = true
         return true
+    }
+
+    /// A message a picked photo or video can replace the media of (or add media to): plain text, a
+    /// photo, a video or an album. A file, poll, location or contact card keeps what it is.
+    static func takesMediaEdit(_ m: Message) -> Bool {
+        if m.isImage || m.isVideo || m.isAlbum { return true }
+        guard (m.type ?? "text") == "text", m.poll == nil, !m.isFeatureMarker else { return false }
+        return !m.text.hasPrefix(Message.contactMarker) && !m.text.hasPrefix(Message.locationMarker)
+    }
+
+    /// The open edit a picked photo or video is about to land on, with the words as typed (and their
+    /// bold and links). Edit mode closes here, as Save closes it; nil when no edit is open.
+    struct MediaEditTaken {
+        let msg: Message
+        let typed: String
+        let bold: [NSRange]
+        let links: [TextLink]
+        /// The typed formatting goes with the caption only when the caption is still those words.
+        func spans(for caption: String) -> ([NSRange], [TextLink]) {
+            caption.trimmingCharacters(in: .whitespacesAndNewlines) == typed ? (bold, links) : ([], [])
+        }
+    }
+
+    @MainActor private func takeMediaEdit() -> MediaEditTaken? {
+        guard let e = editingMessage else { return nil }
+        let typed = input
+        let taken = MediaEditTaken(msg: e, typed: typed.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   bold: ComposerFormat.bold(for: typed), links: ComposerFormat.links(for: typed))
+        AttachDraftCaption.text = ""
+        withAnimation(.easeInOut(duration: 0.2)) { editingMessage = nil }
+        restoreDraft()   // the pre-edit draft comes back, as after Save
+        return taken
+    }
+
+    private static let mediaEditFailed = "Couldn't change the photo or video. The message is as it was for both of you."
+
+    /// The photo picked while editing goes onto the edited message (see `takeMediaEdit`).
+    private func editMediaPhoto(_ data: Data, caption: String, quality: PhotoQuality, edit t: MediaEditTaken) async {
+        let e = t.msg
+        let ok = await MainActor.run { canEdit(repo.items.first(where: { $0.id == e.id }) ?? e) }
+        guard ok else { await MainActor.run { sendError = Self.mediaEditFailed }; return }
+        let preview = await Task.detached(priority: .userInitiated) {
+            ChatService.sendJPEG(data, quality: quality)
+        }.value
+        let size = UIImage(data: preview)?.size ?? CGSize(width: 1, height: 1)
+        let (bold, links) = t.spans(for: caption)
+        let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mid = e.id, ring = e.clientId, members = isGroup ? groupMembers : nil
+        await MainActor.run {
+            editPendingIds.insert(mid)
+            repo.showMediaEditLocally(mid, kind: "image", preview: preview, width: Double(size.width),
+                                      height: Double(size.height), duration: nil, text: text, bold: bold, links: links)
+        }
+        var landed: String?
+        do {
+            landed = try await ChatService.editMessageMedia(cid: cid, messageId: mid, media: .photo(preview), caption: text,
+                                                            group: members, bold: bold, links: links, progressId: ring)
+        } catch { debugLog("editMessageMedia (photo) failed:", error) }
+        await finishMediaEdit(mid, url: landed)
+    }
+
+    /// The video picked while editing goes onto the edited message: compressed as a send is, then
+    /// uploaded and written as one edit. The bubble shows its poster and the ring meanwhile.
+    private func editMediaVideo(_ url: URL, caption: String, hd: Bool, edit t: MediaEditTaken) async {
+        let e = t.msg
+        let ok = await MainActor.run { canEdit(repo.items.first(where: { $0.id == e.id }) ?? e) }
+        guard ok, let poster = await VideoTranscoder.poster(url) else {
+            try? FileManager.default.removeItem(at: url)
+            await MainActor.run { sendError = Self.mediaEditFailed }
+            return
+        }
+        let (bold, links) = t.spans(for: caption)
+        let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mid = e.id, ring = e.clientId, members = isGroup ? groupMembers : nil
+        await MainActor.run {
+            editPendingIds.insert(mid)
+            repo.showMediaEditLocally(mid, kind: "video", preview: poster.jpeg, width: poster.width, height: poster.height,
+                                      duration: poster.duration, text: text, bold: bold, links: links)
+            if let ring { UploadProgress.shared.stage(ring, from: 0, span: 0.3) }
+        }
+        let compressing: @Sendable (Double) -> Void = { f in
+            guard let ring else { return }
+            Task { @MainActor in UploadProgress.shared.report(ring, f) }
+        }
+        let wantHD = hd || ChatService.highQualitySends
+        var exported = await VideoTranscoder.prepare(url, hd: wantHD, progress: compressing)
+        if wantHD, let big = exported, big.data.count > Limits.videoMessageBytes {
+            exported = await VideoTranscoder.prepare(url, hd: false, progress: compressing)
+        }
+        try? FileManager.default.removeItem(at: url)
+        await MainActor.run { if let ring { UploadProgress.shared.stage(ring, from: 0.3, span: 0.7) } }
+        var landed: String?
+        if let prepared = exported, prepared.data.count <= Limits.videoMessageBytes {
+            do {
+                landed = try await ChatService.editMessageMedia(
+                    cid: cid, messageId: mid,
+                    media: .video(prepared.data, poster: poster.jpeg, duration: poster.duration,
+                                  width: poster.width, height: poster.height),
+                    caption: text, group: members, bold: bold, links: links, progressId: ring)
+            } catch { debugLog("editMessageMedia (video) failed:", error) }
+        }
+        await finishMediaEdit(mid, url: landed)
+    }
+
+    /// The media edit's write came back: the overlay stays until the stored copy has the new media,
+    /// or goes at once with the rollback message when it was refused.
+    private func finishMediaEdit(_ mid: String, url: String?) async {
+        await MainActor.run {
+            _ = editPendingIds.remove(mid)
+            repo.endLocalMediaEdit(mid, url: url)
+            if url == nil { sendError = Self.mediaEditFailed }
+        }
+    }
+
+    /// While an edit is open only ONE picked item can become the message's media; the rest are
+    /// dropped (their copied clips removed) and a toast says so.
+    private func oneIfEditing(_ urls: [URL]) -> [URL] {
+        guard editingMessage != nil, urls.count > 1 else { return urls }
+        for u in urls.dropFirst() { try? FileManager.default.removeItem(at: u) }
+        showJumpToast("Only the first one replaces the message's media")
+        return [urls[0]]
     }
 
     private func sendHeldBack(_ r: Conversation.Restrict?, _ kind: Conversation.SendKind) -> Bool {
@@ -7712,7 +7838,8 @@ struct ThreadView: View {
                     if mediaHeldBackInSheet([.videos]) { return }
                     openAttachVideo(poster: poster, assetId: assetId, load: load)
                 },
-                onSendVideos: { urls, caption in
+                onSendVideos: { picked, caption in
+                    let urls = oneIfEditing(picked)
                     if mediaHeldBackInSheet([.videos], parts: urls.count) { return }
                     showAttachPanel = false
                     // SELECT + Send → send each selected video directly (no editor). The caption rides
@@ -7759,6 +7886,7 @@ struct ThreadView: View {
                 // The bubble the sheet posted on the Send tap, from its own grid thumbnails.
                 onOptimisticGroup: { thumbs, isVideo, caption, clientId in
                     showAttachPanel = false
+                    if editingMessage != nil { return }   // an edit takes the media, no new bubble
                     let previews = thumbs.map { $0.jpegData(compressionQuality: 0.7) ?? Data() }
                     repo.addPending(Message(localAlbum: previews, caption: caption, authorId: me,
                                             clientId: clientId, sendState: .sending,
@@ -7894,7 +8022,8 @@ struct ThreadView: View {
         // Multi-VIDEO editor OVER the sheet (all-video selections): the single video editor's exact page
         // + the thumbnail rail. Sends each clip in order; the caption rides once, on the first.
         .fullScreenCover(item: $panelMultiVideo) { wrap in
-            VideoApprovalView(clips: wrap.clips, onSendMulti: { urls, caption, hd in
+            VideoApprovalView(clips: wrap.clips, onSendMulti: { picked, caption, hd in
+                let urls = oneIfEditing(picked)
                 Task {
                     var cap = caption
                     for u in urls { await sendVideo(from: u, caption: cap, hd: hd); cap = "" }
@@ -8229,6 +8358,13 @@ struct ThreadView: View {
     private func attachTile(_ icon: String, _ label: String, closesSheet: Bool = true, badge: String? = nil,
                             _ action: @escaping () -> Void) -> some View {
         Button {
+            // While editing, GIF / Files / Location / Poll would send something new: the sheet goes
+            // down and says so instead (owner 2026-11-20).
+            if editingMessage != nil {
+                attachAfterClose = { _ = mediaHeldBackWhileEditing() }
+                showAttachPanel = false
+                return
+            }
             // A page that lives INSIDE the sheet (Location) opens in place; anything else opens once
             // the sheet is really gone (its `onDismiss`), not after a guessed 0.35s.
             guard closesSheet else { action(); return }
@@ -8375,6 +8511,8 @@ struct ThreadView: View {
     private func sendDocument(_ url: URL) async {
         // Demo: as sendPhoto — no local representation for media, so no-op (audit).
         if DemoMode.isDemoConversation(cid) { return }
+        // A file never goes out of an open edit (owner 2026-11-20); only a photo or video replaces media.
+        if editingMessage != nil { await MainActor.run { _ = mediaHeldBackWhileEditing() }; return }
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         // Check the size BEFORE materializing the whole file (attributes, not a full read).
@@ -9402,6 +9540,14 @@ struct ThreadView: View {
     /// ten without each needing their own clamp. The caption rides the FIRST chunk only, the way a
     /// caption belongs to one message.
     private func sendAlbum(_ images: [UIImage], caption: String, hd: Bool) async {
+        // While editing, the first photo alone replaces the message's media (owner 2026-11-20).
+        if editingMessage != nil {
+            if let d = images.first?.jpegData(compressionQuality: hd ? 0.95 : 0.85) {
+                if images.count > 1 { await MainActor.run { showJumpToast("Only the first one replaces the message's media") } }
+                await sendPhoto(d, caption: caption, quality: PhotoQuality(hd: hd))
+            }
+            return
+        }
         await takeAttachDraft(caption: caption)
         let datas = images.compactMap { $0.jpegData(compressionQuality: hd ? 0.95 : 0.85) }
         guard !datas.isEmpty else { return }
@@ -9521,11 +9667,18 @@ struct ThreadView: View {
             if let posted { await MainActor.run { repo.removePending(clientId: posted) } }
             return
         }
-        await takeAttachDraft(caption: caption)
+        // While editing, the first item alone replaces the message's media (owner 2026-11-20); it
+        // takes the single-media path below, which sees the open edit.
+        let editing = editingMessage != nil
+        if editing, ordered.count > 1 {
+            for case .video(let url, _, _) in ordered.dropFirst() { try? FileManager.default.removeItem(at: url) }
+            await MainActor.run { showJumpToast("Only the first one replaces the message's media") }
+        }
+        if !editing { await takeAttachDraft(caption: caption) }
         // A lone item → the normal single-media send (keeps the existing UX). That path posts its own
         // bubble, so retire the group bubble first — otherwise it would sit "sending" forever (this
         // happens when several were picked but only one survived the resolve).
-        if ordered.count == 1 {
+        if ordered.count == 1 || (editing && !ordered.isEmpty) {
             if let posted { await MainActor.run { repo.removePending(clientId: posted) } }
             switch ordered[0] {
             case .image(let ui):
@@ -9798,6 +9951,11 @@ struct ThreadView: View {
         // is text-only), so short-circuit rather than run a real upload against a person who does
         // not exist — it would only hang or fail (audit).
         if DemoMode.isDemoConversation(cid) { return }
+        // Picked while editing: it becomes the edited message's photo (owner 2026-11-20).
+        if let edit = await takeMediaEdit() {
+            await editMediaPhoto(data, caption: caption, quality: quality, edit: edit)
+            return
+        }
         await takeAttachDraft(caption: caption)
         // A view-once photo never carries a quote; the bar stays for the next send.
         let quote: String?
@@ -10755,6 +10913,11 @@ struct ThreadView: View {
         // the picked/recorded clip, which every other exit from this function also does.
         if DemoMode.isDemoConversation(cid) {
             try? FileManager.default.removeItem(at: url)
+            return
+        }
+        // Picked while editing: it becomes the edited message's video (owner 2026-11-20).
+        if let edit = await takeMediaEdit() {
+            await editMediaVideo(url, caption: caption, hd: hd, edit: edit)
             return
         }
         await takeAttachDraft(caption: caption)
@@ -11882,6 +12045,7 @@ struct ThreadView: View {
     /// under it). Only the banner's X is a request to put the keys away; nothing else is.
     private func cancelEdit(keepKeyboard: Bool = false) {
         withAnimation(.easeInOut(duration: 0.2)) { editingMessage = nil }
+        AttachDraftCaption.text = ""   // the edit's words were offered as a caption; not any more
         restoreDraft()   // bring back whatever was drafted before the edit began (no phantom typing)
         if !keepKeyboard { inputFocused = false }
     }
@@ -11945,6 +12109,7 @@ struct ThreadView: View {
             }
         }
         withAnimation(.easeInOut(duration: 0.2)) { editingMessage = nil }
+        AttachDraftCaption.text = ""   // see cancelEdit
         restoreDraft()   // the pre-edit draft (if any) was never sent — restore it (no phantom typing)
         // ⛔ SAVE LEAVES THE KEYBOARD AS SEND DOES (owner 2026-11-15: "the keyboard closes by
         // itself" while editing a message or a photo/video caption). This line used to be
@@ -12251,10 +12416,11 @@ struct ThreadView: View {
         // 2026-09-24 decision D-composer-5: a pasted picture opens the same approval the picker
         // does (one → the photo editor, several → the pager), after the keyboard is down, as "+".
         a.pasteImages = { imgs in
-            if mediaHeldBackWhileEditing() { return }
+            if mediaHeldBackWhileEditing(media: true) { return }
             if sendHeldBack(.sendPhotos, .photos) { return }
-            let pick = Array(imgs.prefix(Limits.mediaPerMessage))
-            AttachDraftCaption.text = ""
+            // While editing only one picture can become the message's media, captioned with the edit.
+            let pick = Array(imgs.prefix(editingMessage != nil ? 1 : Limits.mediaPerMessage))
+            AttachDraftCaption.text = editingMessage != nil ? input.trimmingCharacters(in: .whitespacesAndNewlines) : ""
             inputFocused = false
             keyboard.onceHidden {
                 if pick.count == 1 { editImage = EditImageWrap(image: pick[0]) }
@@ -12264,7 +12430,7 @@ struct ThreadView: View {
         a.focusChanged = { inputFocused = $0 }
         a.barTouched = { composerTouch.last = Date() }
         a.attach = {
-            if mediaHeldBackWhileEditing() { return }   // owner 2026-11-20: never a new post out of an edit
+            if mediaHeldBackWhileEditing(media: true) { return }   // owner 2026-11-20: never a new post out of an edit
             // owner 2026-10-18: an admin turned off both photos/videos and files for me (the admin
             // delete sheet's switches). The server refuses both, so say it here, like voice does.
             if isGroup, let conv = conversation {
@@ -12279,7 +12445,8 @@ struct ThreadView: View {
             // words become the caption of whatever is picked. Not an edit in progress, and not text
             // too long for one bubble: a caption cannot split, so that stays in the field.
             let typed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-            AttachDraftCaption.text = editingMessage == nil && typed.count <= 2500 ? typed : ""
+            // While editing, the words being edited become the picked media's caption (owner 2026-11-20).
+            AttachDraftCaption.text = editingMessage != nil || typed.count <= 2500 ? typed : ""
             // ⛔ ONE DISMISSAL, THEN WAIT FOR THE SYSTEM TO SAY IT IS DOWN — owner, 2026-08-25:
             // tapping "+" with the keyboard up made the keyboard and the composer "fight", and the
             // sheet arrived over the mess. The focus flag is the one route to the responder now
@@ -12362,8 +12529,9 @@ struct ThreadView: View {
         }
         // The camera button in the field (2026-10-15), the way the GIF opens: keyboard first.
         a.camera = {
-            if mediaHeldBackWhileEditing() { return }
+            if mediaHeldBackWhileEditing(media: true) { return }
             if sendHeldBack(.sendPhotos, .photos) { return }
+            if editingMessage != nil { AttachDraftCaption.text = input.trimmingCharacters(in: .whitespacesAndNewlines) }
             // 2026-10-18, owner: "camera opens late" with the keyboard up. It waited for `didHide`, so
             // keyboard-down and camera-up played one after the other. The "+" / GIF timing now: 0.15 s
             // into the keyboard's fall when it was up, at once when it was not.

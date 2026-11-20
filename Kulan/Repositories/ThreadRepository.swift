@@ -395,6 +395,22 @@ final class ThreadRepository {
     /// spans, when it was made, and whether the server has said yes (then it stays only until the
     /// stored copy carries the same words, or 30 s). See `showEditLocally`.
     private var localEdits: [String: (text: String, bold: [[Int]]?, at: Date, confirmed: Bool, links: [TextLink])] = [:]
+    /// A media edit on its way (owner 2026-11-20): the bubble shows the picked photo or video and its
+    /// caption at once, with the upload ring, over the stored message. `url` is the new media address
+    /// once the write is in; the overlay stays until the stored copy carries it (or 30 s).
+    private struct MediaEditOverlay {
+        var kind: String
+        var preview: Data
+        var width: Double
+        var height: Double
+        var duration: Double?
+        var text: String
+        var bold: [[Int]]?
+        var links: [TextLink]
+        var at: Date
+        var url: String?
+    }
+    private var localMediaEdits: [String: MediaEditOverlay] = [:]
     // clientId -> my link card while its attach write is on the way (see showLocalCard).
     private var localCards: [String: Message.LinkPreviewData] = [:]
     private var droppedCards: Set<String> = []   // attach settled without a card: never shown again
@@ -1143,6 +1159,43 @@ final class ThreadRepository {
         }
         localEdits.removeValue(forKey: id)
         rebuild()
+    }
+
+    /// Optimistic media edit: the bubble becomes the picked photo (`kind` "image") or video ("video",
+    /// `preview` its poster) with the new caption, wearing the upload ring.
+    @discardableResult
+    func showMediaEditLocally(_ id: String, kind: String, preview: Data, width: Double, height: Double,
+                              duration: Double?, text: String, bold: [NSRange], links: [TextLink]) -> Bool {
+        guard let m = byId[id], !m.deleted else { return false }
+        localMediaEdits[id] = MediaEditOverlay(kind: kind, preview: preview, width: width, height: height,
+                                               duration: duration, text: text, bold: TextFormat.spans(bold),
+                                               links: links, at: Date(), url: nil)
+        rebuild()
+        return true
+    }
+
+    /// The media edit's write came back: `url` is the new media address, nil when it was refused (the
+    /// overlay goes and the untouched message is drawn again).
+    func endLocalMediaEdit(_ id: String, url: String?) {
+        guard var e = localMediaEdits[id] else { return }
+        if let url, let m = byId[id], m.imageUrl != url, m.videoUrl != url {
+            e.url = url
+            e.at = Date()
+            localMediaEdits[id] = e
+            rebuild()
+            return
+        }
+        localMediaEdits.removeValue(forKey: id)
+        rebuild()
+    }
+
+    /// Someone else replaced a video I may already hold (a media edit): the copy kept under the
+    /// message id is the old clip, so it goes and the new one downloads as usual. My own edit stores
+    /// its new clip itself (`ChatService.editMessageMedia`).
+    private static func dropStaleClip(_ old: Message?, _ new: Message) {
+        guard let was = old?.videoUrl, !was.isEmpty, was != new.videoUrl,
+              new.authorId != ChatService.uid else { return }
+        VideoCache.remove(new.id)
     }
     /// The stored message already carries the edit: the same words AND the same bold (normalized,
     /// so the same bold written in another order or split reads as equal). A bold-only edit has
@@ -1939,7 +1992,7 @@ final class ThreadRepository {
                 guard let self else { return }
                 // Drop this batch if a NEWER snapshot already committed (out-of-order completion).
                 guard seq >= self.committedSeq else { return }
-                for (id, m) in built { self.byId[id] = m; self.rawReactions[id] = sigs[id] ?? "" }
+                for (id, m) in built { Self.dropStaleClip(self.byId[id], m); self.byId[id] = m; self.rawReactions[id] = sigs[id] ?? "" }
                 self.commitSnapshot(docs, seq: seq, fromCache: fromCache, redecrypt: redecrypt)
             }
         }
@@ -2433,6 +2486,31 @@ final class ThreadRepository {
                 return c
             }
         }
+        // Media edits on their way (see `showMediaEditLocally`).
+        if !localMediaEdits.isEmpty {
+            localMediaEdits = localMediaEdits.filter { id, e in
+                guard let m = byId[id], !m.deleted else { return false }
+                guard let url = e.url else { return true }
+                return m.imageUrl != url && m.videoUrl != url && Date().timeIntervalSince(e.at) < 30
+            }
+            msgs = msgs.map { m in
+                guard let e = localMediaEdits[m.id], !m.deleted else { return m }
+                var c = m
+                c.type = e.kind
+                c.localImageData = e.preview
+                c.imageUrl = nil; c.videoUrl = nil; c.thumbUrl = nil; c.thumbEnc = nil; c.enc = nil
+                c.album = []; c.albumSizes = []; c.localAlbum = []; c.localAlbumIsVideo = []
+                c.linkPreview = nil
+                c.blurhash = nil; c.thumb = nil
+                c.width = e.width; c.height = e.height; c.duration = e.duration
+                c.text = e.text
+                c.boldSpans = e.bold
+                c.linkSpans = e.links.isEmpty ? nil : e.links
+                c.edited = true
+                c.mediaEditUploading = e.url == nil
+                return c
+            }
+        }
         // My own link card while its attach write is on the way (see `showLocalCard`). Dropped the
         // moment the server copy carries one.
         if !localCards.isEmpty {
@@ -2885,6 +2963,7 @@ final class ThreadRepository {
         rawReactions.removeAll()
         locallyDeleted.removeAll()
         localEdits.removeAll()
+        localMediaEdits.removeAll()
         lastDocs = []   // or a key arriving later re-decrypts the old window back onto the screen
         committedWindow = []; committedWindowFromServer = false
         chDocs = [:]
@@ -3508,7 +3587,7 @@ extension ThreadRepository {
             chDocs[id] = nil
         }
         guard !chRepliesOverlay.isEmpty else {
-            for (id, p) in posts where byId[id] != p { byId[id] = p }
+            for (id, p) in posts where byId[id] != p { Self.dropStaleClip(byId[id], p); byId[id] = p }
             return
         }
         // A Replies switch set here (audit C3) stays over the store's copy until that copy carries
@@ -3524,7 +3603,7 @@ extension ThreadRepository {
                     shown.setPostRepliesSwitch(o.off)
                 }
             }
-            if byId[id] != shown { byId[id] = shown }
+            if byId[id] != shown { Self.dropStaleClip(byId[id], shown); byId[id] = shown }
         }
         chRepliesOverlay = chRepliesOverlay.filter { posts[$0.key] != nil }
     }

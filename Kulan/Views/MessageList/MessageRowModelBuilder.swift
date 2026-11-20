@@ -643,7 +643,7 @@ enum MessageRowModelBuilder {
             pixelHeight: m.height,
             durationText: duration,
             caption: caption,
-            uploading: m.sendState == .sending || m.uploadingLive,
+            uploading: m.sendState == .sending || m.uploadingLive || m.mediaEditUploading,
             sendFailed: m.sendState == .failed,
             clientId: m.clientId,
             cancellable: m.authorId == ctx.me && m.sendState == .sending,
