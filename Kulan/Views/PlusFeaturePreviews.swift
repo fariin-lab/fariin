@@ -185,8 +185,8 @@ private struct PlusScreenSlice<Content: View>: View {
 private enum PlusPreviewArt {
     /// Fariin's own icon, for the official channel's face and the home screen.
     static let appIcon: UIImage? = UIImage(named: "icon-1024") ?? primaryIcon()
-    /// The five Plus icons, in the picker's order.
-    static let plusIcons: [UIImage?] = PlusAppIcons.all.map { UIImage(named: $0.name) }
+    /// The Plus icons the picker offers, in its order (owner 2026-11-20: Plus Black and Plus Blue).
+    static let plusIcons: [UIImage?] = PlusAppIcons.offered.map { UIImage(named: $0.name) }
     /// The verified seal at the chat list's 15pt slot (`VerifiedMark`'s own drawing and measure).
     static let tick: UIImage = VerifiedMark.badge(size: 15 * VerifiedMark.scale, blue: VerifiedMark.blue,
                                                   weight: VerifiedMark.weight)
@@ -572,8 +572,8 @@ private struct AppIconsScene: View {
     let s: Double
 
     var body: some View {
-        // 0 is Fariin's own icon, then the five Plus icons.
-        let beat = min(PlusAppIcons.all.count, Int(s / 0.85))
+        // 0 is Fariin's own icon, then the Plus icons the picker offers.
+        let beat = min(PlusAppIcons.offered.count, Int(s / 0.85))
         PlusScreenSlice(fill: Color(hex: 0x06305E)) {
             ZStack(alignment: .top) {
                 LinearGradient(colors: [Color(hex: 0x06305E), Color(hex: 0x0A5FB4), Color(hex: 0x3DA1FD)],

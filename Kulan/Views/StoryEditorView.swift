@@ -2846,9 +2846,9 @@ struct StoryEditorView: View {
     }
 
     /// The same ring for an account that can see Plus but does not have it: the panel's hours, a
-    /// small lock on its corner, and a tap opens the Plus page instead of the list.
+    /// small lock on its corner, and a tap opens the feature's Plus sheet instead of the list.
     private var storyLifetimeLocked: some View {
-        Button { PlusStore.presentUpsell() } label: {
+        Button { PlusStore.presentLocked(feature: "storyExpiry") } label: {
             ZStack {
                 Circle()
                     .strokeBorder(style: StrokeStyle(lineWidth: 1.3, dash: [2, 1.7]))

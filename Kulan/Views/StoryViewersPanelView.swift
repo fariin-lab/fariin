@@ -85,7 +85,7 @@ final class StoryViewersPanelView: UIView {
 
     /// LOCKED STORY REWATCH (owner 2026-11-20): an account that can see Plus but does not have it
     /// gets one quiet line under its own viewers, with a lock; a tap opens the Plus page. The same
-    /// stories that would carry the chips, and never on the Replies tab.
+    /// stories that would carry the chips, and never on the Replies tab. A tap opens the feature's sheet.
     private func updateRewatchHint() {
         let wants = PlusStore.shared.visible && PlusStore.shared.state("storyRewatch") == .locked
             && !viewers.isEmpty && !viewersReadOnly && !showingReplies
@@ -107,7 +107,7 @@ final class StoryViewersPanelView: UIView {
         cfg.baseForegroundColor = UIColor.white.withAlphaComponent(0.6)
         let button = UIButton(configuration: cfg)
         button.accessibilityLabel = "See who watched your story again, Fariin Plus"
-        button.addAction(UIAction { _ in PlusStore.presentUpsell() }, for: .touchUpInside)
+        button.addAction(UIAction { _ in PlusStore.presentLocked(feature: "storyRewatch") }, for: .touchUpInside)
         button.frame = box.bounds
         button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         box.addSubview(button)

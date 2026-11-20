@@ -293,7 +293,7 @@ struct WallpaperPickerSheet: View {
             NavigationStack { PlusView(asSheet: true) }
         }
         .alert("Fariin Plus", isPresented: $pictureNote) {
-            Button("Learn More") { showPlusPage = true }
+            Button("Learn More") { PlusStore.presentLocked(feature: "pictureBubbles", after: 0.35) }
             Button("Not Now", role: .cancel) {}
         } message: {
             Text("Picture bubble styles are part of Fariin Plus. Colors stay free for everyone.")
@@ -668,7 +668,7 @@ struct WallpaperPickerSheet: View {
     /// "Set for Both": shown at once, sent to the server for both people. This phone's own pick is
     /// left as it was before the sheet opened, so removing the shared one later brings it back.
     private func setForBoth() {
-        guard bothState == .on else { showPlusPage = true; return }
+        guard bothState == .on else { PlusStore.presentLocked(feature: "sharedWallpaper"); return }
         committed = true
         store.publishPairWallpaper(selected, for: cid, me: ChatService.uid)   // pending: drawn at once
         if pairPreview { store.endGroupEdit(cid) }

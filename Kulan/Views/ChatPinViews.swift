@@ -398,6 +398,22 @@ struct ChatPinEntrySheet: View {
 /// Behind "Chat Key" in the Chats title menu and Privacy › Messages. Shows the pin this phone set,
 /// with Copy and Share; says "set on another device" when it cannot; offers Set, Change and Remove.
 struct ChatPinPage: View {
+    /// "Choose Your Own Key" with the grey Fariin Plus tag; `locked` adds the small lock.
+    private func chooseOwnKeyLabel(locked: Bool) -> some View {
+        HStack {
+            Text("Choose Your Own Key").foregroundStyle(.primary)
+            Spacer()
+            if locked { PlusLockGlyph().foregroundStyle(.secondary) }
+            // The grey tag from the owner's screenshot.
+            Text("Fariin Plus")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Color(.tertiarySystemFill)))
+        }
+        .contentShape(Rectangle())
+    }
+
     /// ⛔ ONE PAGE, ONE FLOW, EVERY DOOR (owner 2026-11-05): the Chats menu, Settings › Chats and
     /// Privacy › Messages all land here. With no key, "Create Chat Key" shows the explainer, and "Got it"
     /// starts the count-up and makes the key. `autoCreate` is the Privacy door, which has already
@@ -567,8 +583,8 @@ struct ChatPinPage: View {
             // chooses the key; without it, the Fariin Plus page.
             if ChatPin.showsChooseOwn {
                 Section {
-                    NavigationLink {
-                        if ChatPin.mayChooseOwn {
+                    if ChatPin.mayChooseOwn {
+                        NavigationLink {
                             ChooseChatKeyPage {
                                 isSet = true
                                 mine = ChatPin.mine
@@ -577,24 +593,17 @@ struct ChatPinPage: View {
                                 failure = ""
                                 ChatPinPage.syncMessagesMode(keyExists: true)
                             }
-                        } else {
-                            PlusView()
+                        } label: {
+                            chooseOwnKeyLabel(locked: false)
                         }
-                    } label: {
-                        HStack {
-                            Text("Choose Your Own Key").foregroundStyle(.primary)
-                            Spacer()
-                            // Locked (owner 2026-11-20): the small lock beside the tag.
-                            if !ChatPin.mayChooseOwn { PlusLockGlyph().foregroundStyle(.secondary) }
-                            // The grey tag from the owner's screenshot.
-                            Text("Fariin Plus")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(Capsule().fill(Color(.tertiarySystemFill)))
+                        .disabled(generating || rolling)
+                    } else {
+                        // Locked (owner 2026-11-20): the feature's Plus sheet, not a pushed page.
+                        Button { PlusStore.presentLocked(feature: "chatKey") } label: {
+                            chooseOwnKeyLabel(locked: true)
                         }
+                        .disabled(generating || rolling)
                     }
-                    .disabled(generating || rolling)
                 } footer: {
                     Text("Fariin makes a random 6-digit key for you, different from everyone else's.")
                 }

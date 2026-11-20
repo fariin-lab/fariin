@@ -468,7 +468,8 @@ struct PlusBadgeImage: View {
 
 /// ⛔ A LOCKED PLUS FEATURE IS SHOWN, NEVER HIDDEN (owner 2026-11-20, @waraa1 "can't see many Fariin
 /// Plus features"). The reference app's way: `.off` hides the entry point; `.locked` shows it where a
-/// Plus member finds it, with a small lock, and a tap opens the Plus page; `.on` works. The server
+/// Plus member finds it, with a small lock, and a tap opens that feature's sheet (`presentLocked`);
+/// `.on` works. The server
 /// still refuses a locked account on its own; this only decides what the screen shows.
 extension PlusStore {
     /// True when the feature's entry point belongs on screen (`.locked` or `.on`).
@@ -480,12 +481,20 @@ extension PlusStore {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             guard let top = WebLink.topViewController() else { return }
             // Already showing the Plus page: a second one would stack on it.
-            if let host = top as? UIHostingController<AnyView>, host.view.tag == PlusUpsellTag.value { return }
+            if top.view.tag == PlusUpsellTag.value { return }
             let host = UIHostingController(rootView: AnyView(NavigationStack { PlusView(asSheet: true) }))
             host.view.tag = PlusUpsellTag.value
             host.modalPresentationStyle = .pageSheet
             top.present(host, animated: true)
         }
+    }
+
+    /// THE ONE WAY A LOCKED FEATURE ANSWERS A TAP (owner 2026-11-20): that feature's gate sheet
+    /// (`PlusGate.present`: live preview, title, words, a round X), whose button closes it and opens
+    /// the Plus page. Not an alert, not the whole Plus page at once. `delay` lets a menu, alert or
+    /// sheet finish closing first.
+    static func presentLocked(feature: String, after delay: TimeInterval = 0) {
+        PlusGate.present(feature: feature, source: feature, after: delay)
     }
 }
 

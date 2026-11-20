@@ -39,10 +39,12 @@ final class PlusVisitors {
         }
     }
 
-    /// Does the eye button belong in Settings for this account right now.
+    /// Does the eye button belong in Settings for this account right now. ⛔ ONLY WITH PLUS ON
+    /// (owner 2026-11-20, the one exception to "locked stays visible"): a locked account finds
+    /// Profile Visitors in the Plus page's list, never as a Settings button.
     var shows: Bool {
         let plus = PlusStore.shared
-        return plus.visible && plus.state("profileVisitors") != .off
+        return plus.visible && plus.state("profileVisitors") == .on
     }
 
     /// Asks for the number again, at most once a minute unless `force`.
