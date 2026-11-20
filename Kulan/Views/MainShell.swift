@@ -2252,7 +2252,8 @@ struct ChatsView: View {
     /// of its own to keep `avatarMenu` inside the type-checker's budget.
     private var folderTabsToggle: some View {
         let hidden = chatFolders.tabsHidden
-        return Button { chatFolders.setTabsHidden(!hidden) } label: {
+        // Smooth, not a pop (owner 2026-11-20): the bar slides and fades, the list follows.
+        return Button { withAnimation(.smooth(duration: 0.32)) { chatFolders.setTabsHidden(!hidden) } } label: {
             Label { Text(hidden ? "Show Folder Tabs" : "Hide Folder Tabs") } icon: { MenuIcon(system: "folder") }
         }
     }
@@ -2268,6 +2269,7 @@ struct ChatsView: View {
                           actions: folderBarActions,
                           // Any tab, All Chats too, clears the menu's filter (see `menuFilterSection`).
                           onSelect: { chatFilter = 0; chatFolders.select($0) })
+                .transition(.move(edge: .top).combined(with: .opacity))
                 // No backing of our own (owner 2026-11-20): rows pass behind the one glass capsule
                 // under the system scroll edge, as before. The table makes the tabs' room itself
                 // (`folderBarInset`).

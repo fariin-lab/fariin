@@ -832,7 +832,13 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// through `ChatListSelfSizingTable.adjustedContentInsetDidChange`, as for any inset change.
     func setFolderBarInset(_ h: CGFloat) {
         guard abs(additionalSafeAreaInsets.top - h) > 0.5 else { return }
-        additionalSafeAreaInsets.top = h
+        // On screen, the list moves with the tab bar's slide (Show/Hide Folder Tabs) instead of
+        // jumping; before it is on screen, set at once.
+        guard view.window != nil else { additionalSafeAreaInsets.top = h; return }
+        UIView.animate(withDuration: 0.32, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+            self.additionalSafeAreaInsets.top = h
+            self.view.layoutIfNeeded()
+        }
     }
 
     /// The last `ChatListTable.listKey`, nil before the first update.
