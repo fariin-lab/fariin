@@ -2847,8 +2847,28 @@ struct StoryEditorView: View {
 
     /// The same ring for an account that can see Plus but does not have it: the panel's hours, a
     /// small Plus star on its corner, and a tap opens the feature's Plus sheet instead of the list.
+    /// Owner 2026-11-20: the same list opens for him too. The free length (the panel's hours) is
+    /// ticked and usable; every other length carries the Plus star and opens the feature's sheet.
     private var storyLifetimeLocked: some View {
-        Button { PlusStore.presentLocked(feature: "storyExpiry") } label: {
+        Menu {
+            Section {
+                ForEach([6, 12, 24, 48], id: \.self) { h in
+                    if h == Limits.storyExpiryHours {
+                        Button {} label: { Label("\(h) Hours", systemImage: "checkmark") }
+                    } else {
+                        Button { PlusStore.presentLocked(feature: "storyExpiry") } label: {
+                            if let star = PlusBadgeStyle.menuImage {
+                                Label { Text("\(h) Hours") } icon: { Image(uiImage: star) }
+                            } else {
+                                Text("\(h) Hours")
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("Choose how long the story will be visible.")
+            }
+        } label: {
             ZStack {
                 Circle()
                     .strokeBorder(style: StrokeStyle(lineWidth: 1.3, dash: [2, 1.7]))
@@ -2865,7 +2885,7 @@ struct StoryEditorView: View {
             .frame(width: 32, height: 40)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .menuOrder(.fixed)
         .accessibilityLabel("Story length, Fariin Plus")
     }
 
