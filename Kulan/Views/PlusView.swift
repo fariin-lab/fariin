@@ -171,7 +171,15 @@ struct PlusView: View {
         }
         // The plans load only once the server has opened payments to this account.
         .task(id: store.purchasesOn) {
-            if store.purchasesOn, !buy.loaded { await buy.loadProducts() }
+            // Load (again) while the list is empty: one failed load (offline, a store hiccup) must
+            // not leave the page on "not available" for the rest of the session.
+            var tries = 0
+            while store.purchasesOn, buy.products.isEmpty, tries < 4, !Task.isCancelled {
+                if tries > 0 { try? await Task.sleep(nanoseconds: 5_000_000_000) }
+                guard !Task.isCancelled else { break }
+                await buy.loadProducts()
+                tries += 1
+            }
         }
         .manageSubscriptionsSheet(isPresented: $managing)
         .onChange(of: managing) { _, open in
@@ -220,15 +228,23 @@ struct PlusView: View {
         }
     }
 
+    /// A paid store subscription that is still running (its own end ahead). Plus from a gift or a
+    /// grant keeps `subscribed` true while an old, expired store record may still be sent along.
+    private var paidRunning: Bool {
+        guard let s = store.subscription else { return false }
+        guard let end = s.until else { return store.isPlus }
+        return end > Date()
+    }
+
     /// Subscribers: Manage Subscription for an App Store one; a word about Google Play for a Play one.
     @ViewBuilder private var manageSection: some View {
-        if subscribed, store.subscription?.source == "appstore" {
+        if paidRunning, store.subscription?.source == "appstore" {
             Section {
                 Button("Manage Subscription") { managing = true }
             } footer: {
                 if let words = renewWarning { Text(words) }
             }
-        } else if subscribed, store.subscription?.source == "play" {
+        } else if paidRunning, store.subscription?.source == "play" {
             Section {
                 Text("Your Fariin Plus subscription is managed in Google Play on your Android phone.")
                     .font(.footnote)

@@ -86,6 +86,9 @@ struct WallpaperPickerSheet: View {
     private let pairPreview: Bool
     /// The Fariin Plus page, from "Set for Both" when this account may see Plus but has no Plus.
     @State private var showPlusPage = false
+    /// The Fariin Plus note for a locked picture style tapped in the Bubble Styles row (the same
+    /// note the See all page shows).
+    @State private var pictureNote = false
     init(cid: String, globalOnly: Bool = false, sharedGroup: Bool = false, channel: Bool = false) {
         self.cid = cid
         self.globalOnly = globalOnly
@@ -288,6 +291,12 @@ struct WallpaperPickerSheet: View {
         }
         .sheet(isPresented: $showPlusPage) {
             NavigationStack { PlusView(asSheet: true) }
+        }
+        .alert("Fariin Plus", isPresented: $pictureNote) {
+            Button("Learn More") { showPlusPage = true }
+            Button("Not Now", role: .cancel) {}
+        } message: {
+            Text("Picture bubble styles are part of Fariin Plus. Colors stay free for everyone.")
         }
         // Selecting a wallpaper OR a colour LIVE-PREVIEWS it on the chat behind, but nothing is SAVED
         // until Apply. Closing without Apply reverts both to the originals.
@@ -868,7 +877,14 @@ struct WallpaperPickerSheet: View {
         // A colour picked here shows the row with nothing ringed: Apply will put the style away.
         let isOn = !colourTapped && bubbleStyleId == s.id
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let locked = BubbleStyles.pictureLocked(s)
         return Button {
+            // A picture style that is Fariin Plus for this account: the Plus note, as on See all.
+            if locked {
+                Haptics.impact(.light)
+                pictureNote = true
+                return
+            }
             guard !isOn, BubbleStyles.mayUse(s) else { return }
             colourTapped = false       // the style comes back; Apply leaves it on
             chatStyleId = s.id         // this chat's own pick, the key Save writes on the full page
@@ -884,9 +900,19 @@ struct WallpaperPickerSheet: View {
             .overlay {
                 if isOn { shape.strokeBorder(Theme.accent(dark), lineWidth: 2.5) }
             }
+            .overlay(alignment: .topTrailing) {
+                if locked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(.black.opacity(0.45)))
+                        .padding(8)
+                }
+            }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(s.name)
+        .accessibilityLabel(locked ? "\(s.name), Fariin Plus" : s.name)
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 

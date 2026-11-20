@@ -204,7 +204,7 @@ struct BubbleStylesPage: View {
                  ? "Picture bubble styles are part of Fariin Plus. Colors stay free for everyone."
                  : "This style is part of Fariin Plus, coming soon. The free styles are ready to use now.")
         }
-        .sheet(isPresented: $showPlus) { NavigationStack { PlusView() } }
+        .sheet(isPresented: $showPlus) { NavigationStack { PlusView(asSheet: true) } }
     }
 
     /// The sheet's height, the Replies sheet's (`PostReplies`). Settings pushes the page full height.
