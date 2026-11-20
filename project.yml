@@ -115,6 +115,13 @@ targets:
             icon-emerald:  { CFBundleIconFiles: [icon-emerald] }
             icon-crimson:  { CFBundleIconFiles: [icon-crimson] }
             icon-sand:     { CFBundleIconFiles: [icon-sand] }
+            # Fariin Plus icons (feature appIcons, 2026-11-19). Same loose-PNG form as the rest on
+            # purpose: mixing asset-catalog alternates into a hand-written CFBundleIcons is untested here.
+            icon-plus-black: { CFBundleIconFiles: [icon-plus-black] }
+            icon-plus-blue:  { CFBundleIconFiles: [icon-plus-blue] }
+            icon-blush:      { CFBundleIconFiles: [icon-blush] }
+            icon-lavender:   { CFBundleIconFiles: [icon-lavender] }
+            icon-peach:      { CFBundleIconFiles: [icon-peach] }
         # iPad (2026-11-17, Apple's ITMS-90892 on every upload since the app runs on iPad): the same
         # icons, 152 px files named <name>@2x~ipad.png beside the iPhone ones.
         CFBundleIcons~ipad:
@@ -125,6 +132,11 @@ targets:
             icon-emerald: { CFBundleIconFiles: [icon-emerald] }
             icon-crimson: { CFBundleIconFiles: [icon-crimson] }
             icon-sand: { CFBundleIconFiles: [icon-sand] }
+            icon-plus-black: { CFBundleIconFiles: [icon-plus-black] }
+            icon-plus-blue: { CFBundleIconFiles: [icon-plus-blue] }
+            icon-blush: { CFBundleIconFiles: [icon-blush] }
+            icon-lavender: { CFBundleIconFiles: [icon-lavender] }
+            icon-peach: { CFBundleIconFiles: [icon-peach] }
         # Export compliance: 2026-07-24 the account owner made the determination that Kulan
         # QUALIFIES FOR THE STANDARD EXEMPTION (uses standard, publicly-available crypto —
         # libsodium — and is offered as a mass-market app; France distribution = No). That was

@@ -35,6 +35,19 @@ final class PlusStore {
     private(set) var giftMonths: [Int] = []
     /// Uids known to have Plus, from `plusBadges`.
     private(set) var badges: Set<String> = []
+    /// The server's payments switch (plusConfig purchases) is "on" for this account: the Plus page
+    /// may show the plans. Off (the default, and while 1.0 is in review): nothing is sold.
+    private(set) var purchasesOn = false
+    /// This account's store subscription as the server knows it; nil when there is none.
+    private(set) var subscription: Subscription?
+
+    struct Subscription: Equatable {
+        /// "appstore" or "play".
+        let source: String
+        let status: String?
+        let autoRenew: Bool?
+        let until: Date?
+    }
 
     @ObservationIgnored private var uid: String?
     /// Bumped only when the account changes: an answer asked for under another account is dropped.
@@ -100,6 +113,9 @@ final class PlusStore {
         if !features.isEmpty { features = [:] }
         if pinnedChats != nil { pinnedChats = nil }
         if !giftMonths.isEmpty { giftMonths = [] }
+        if purchasesOn { purchasesOn = false }
+        if subscription != nil { subscription = nil }
+        PlusPurchases.shared.deactivate()
         clearBadges()
     }
 
@@ -162,6 +178,12 @@ final class PlusStore {
     }
 
     // MARK: - plusState
+
+    /// Ask the server again now (after a purchase, a restore, or the manage-subscription sheet).
+    func refresh() {
+        guard uid != nil else { return }
+        fetch()
+    }
 
     private func watchApp() {
         guard observers.isEmpty else { return }
@@ -227,10 +249,13 @@ final class PlusStore {
                 self.appliedSeq = mine
                 self.lastFetchAt = Date()
                 self.apply(reply)
+                // A real answer: a Plus icon kept after Plus ended goes back to the default.
+                PlusAppIcons.enforce()
             } else if notForUs {
                 self.appliedSeq = mine
                 self.lastFetchAt = Date()
                 self.hide()
+                PlusAppIcons.enforce()
             } else if let at = self.lastFetchAt, Date().timeIntervalSince(at) < PlusStore.staleAfter {
                 // No answer (offline, a server error): keep what we have for now.
             } else {
@@ -260,6 +285,22 @@ final class PlusStore {
             .compactMap { ($0 as? NSNumber)?.intValue }
             .filter { $0 >= 1 && $0 <= 36 }
         let gifts = Array(Set(months)).sorted()
+        let buyOn = (reply["purchases"] as? String) == "on"
+        var sub: Subscription?
+        if let raw = reply["sub"] as? [String: Any], let source = raw["source"] as? String {
+            sub = Subscription(source: source, status: raw["status"] as? String,
+                               autoRenew: raw["autoRenew"] as? Bool,
+                               until: ((raw["until"] as? NSNumber)?.doubleValue).map { Date(timeIntervalSince1970: $0 / 1000) })
+        }
+        // Payments: StoreKit is touched only from here, and only while the server says so (or an
+        // App Store subscription is already tied to this account, so its renewals still reach us).
+        if buyOn || sub?.source == "appstore" {
+            PlusPurchases.shared.activate()
+        } else {
+            PlusPurchases.shared.deactivate()
+        }
+        if subscription != sub { subscription = sub }
+        if purchasesOn != buyOn { purchasesOn = buyOn }
 
         serverPlus = plus
         if giftMonths != gifts { giftMonths = gifts }

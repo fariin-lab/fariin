@@ -1558,6 +1558,15 @@ struct ChatsView: View {
     /// Find Channels from the empty Channels filter (owner 2026-10-31: an empty page gives one next step).
     @State private var showFindChannelsFromEmpty = false
     @State private var chatFilter = 0   // 0 = all, 1 = unread
+    /// FARIIN PLUS CHAT FOLDERS (owner 2026-11-19, Services/ChatFolders.swift). @Observable. While
+    /// `active` (Plus visible, `chatFolders` on, more than All Chats saved) the folder chips over the
+    /// list REPLACE the filter picker and `chatFilter` stays 0; everyone else's list is untouched.
+    /// When Plus ends the folders are kept and the picker comes back.
+    private var chatFolders = ChatFoldersStore.shared
+    @State private var folderCountMemo = ChatFolderCountMemo()
+    /// The chosen folder other than All Chats, or nil (no folders, All Chats, or Plus not on).
+    private var folderFilter: ChatFolder? { chatFolders.current }
+    private var folderFilterOn: Bool { folderFilter != nil }
     private var chatFilterName: String? {
         switch chatFilter {
         case 1: return "Unread"
@@ -1869,13 +1878,13 @@ struct ChatsView: View {
 
     /// 2026-09-24 feature-audit: a search or a filter other than All has to see EVERY chat, so the
     /// repository keeps paging until there is nothing older (see `needWholeList`).
-    private var needsWholeList: Bool { chatFilter != 0 || !searchTrimmed.isEmpty }
+    private var needsWholeList: Bool { chatFilter != 0 || folderFilterOn || !searchTrimmed.isEmpty }
 
     /// 2026-09-24 feature-audit: the list is empty only for now. Older chats are still being fetched
     /// for a search or filter, or the All list's newest page held nothing to show (all of it
     /// archived or cleared) and there is more behind it. Holds back the empty state meanwhile.
     private var olderChatsPending: Bool {
-        repo.loadingWholeList || (chatFilter == 0 && searchTrimmed.isEmpty && repo.canLoadOlder)
+        repo.loadingWholeList || (chatFilter == 0 && !folderFilterOn && searchTrimmed.isEmpty && repo.canLoadOlder)
     }
 
     /// Found people who are NOT already a row above. Somebody you chat with matching the query is
@@ -2106,7 +2115,8 @@ struct ChatsView: View {
         let key = ChatListVisibleMemo.Key(list: repo.listVersion, official: official, leaving: leaving,
                                           drafts: drafts, voiceDrafts: Set(AudioRecorder.draftIndex.keys),
                                           live: live, search: chatSearch, filter: chatFilter, me: me,
-                                          groupsOn: Flags.groupsEnabled, policy: MsgPolicy.shared.revision)
+                                          groupsOn: Flags.groupsEnabled, policy: MsgPolicy.shared.revision,
+                                          folder: folderFilter)
         if visibleMemo.key == key { return visibleMemo.value }
         let made = makeVisible(all: all, official: official, leaving: leaving, live: live)
         visibleMemo.key = key
@@ -2166,6 +2176,11 @@ struct ChatsView: View {
             default: return true
             }
         }
+        // The chosen Plus chat folder (nil for everyone without folders: nothing changes for them).
+        if let folder = folderFilter {
+            let nowMs = Date().timeIntervalSince1970 * 1000
+            out = out.filter { (c: Conversation) -> Bool in folder.contains(c, me: me, nowMs: nowMs) }
+        }
         return out.sorted { (a: Conversation, b: Conversation) -> Bool in
             // A call you are ON outranks a pin. It is the one thing in the list that is
             // happening RIGHT NOW, and it goes back to where it was the moment it ends —
@@ -2188,6 +2203,101 @@ struct ChatsView: View {
     /// re-sorted it) on every member join, mute, camera toggle and toast of a minimised call.
     private var liveCallCid: String? { call.liveConversationId ?? LiveGroupCallCid.shared.cid }
 
+
+    /// Plus chat folders replace the filters in the menu too: the same list as the chips, in the
+    /// person's order (owner 2026-11-19). A property of its own to keep `avatarMenu` inside the
+    /// type-checker's budget.
+    private var folderMenuSection: some View {
+        Section("Show") {
+            Picker("", selection: Binding(get: { chatFolders.selectedId },
+                                          set: { chatFolders.select($0) })) {
+                ForEach(chatFolders.folders) { (f: ChatFolder) in
+                    Label { Text(f.name) } icon: { folderMenuIcon(f) }
+                        .tag(f.id)
+                }
+            }
+            .pickerStyle(.inline)
+        }
+    }
+
+    @ViewBuilder private func folderMenuIcon(_ f: ChatFolder) -> some View {
+        if f.icon.system { MenuIcon(system: f.icon.name) } else { MenuIcon(f.icon.name) }
+    }
+
+    /// The Plus chat folder chips over the list (owner 2026-11-19): only while folders are in use,
+    /// and not while selecting or searching. Everyone else gets nothing here.
+    @ViewBuilder private var folderBarLayer: some View {
+        if chatFolders.active && !selecting && !searchPresented {
+            ChatFolderBar(folders: chatFolders.folders, selected: chatFolders.selectedId,
+                          stats: folderCountMemo.stats(list: repo.conversations, version: repo.listVersion,
+                                                       folders: chatFolders.folders, me: me),
+                          actions: folderBarActions,
+                          onSelect: { chatFolders.select($0) })
+        }
+    }
+
+    /// A chip's long-press menu (gap G1). Each acts on the chats the folder shows now (archived
+    /// ones never show), through the same writes as a chat's own menu.
+    private var folderBarActions: ChatFolderBarActions {
+        ChatFolderBarActions(
+            markRead: { f in f.kind == .all ? markAllRead() : markFolderRead(f) },
+            mute: { f, hours in muteFolder(f, hours: hours) },
+            unmute: { f in unmuteFolder(f) },
+            edit: { f in path.append(ChatFolderRoute.edit(f)) },
+            manage: { path.append(ChatFolderRoute.manage) })
+    }
+
+    /// The chats a folder shows now, by the chat list's own rules (not cleared, not archived, not an
+    /// incoming request).
+    private func folderChats(_ f: ChatFolder) -> [Conversation] {
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        return repo.conversations.filter { c in
+            !c.isCleared(me) && !c.isArchived(me)
+                && MessageRequests.stance(c, myUid: me) != .incoming
+                && (Flags.groupsEnabled || !c.isGroup)
+                && f.contains(c, me: me, nowMs: nowMs)
+        }
+    }
+
+    /// Mark All as Read on one folder: Mark All Read's rule (blocked chats skipped, a hand mark
+    /// cleared too), limited to the folder's chats.
+    private func markFolderRead(_ f: ChatFolder) {
+        let ids = folderChats(f).filter { !$0.isBlockedByMe(me) && $0.hasUnreadMark(me) }.map(\.id)
+        Task { await withTaskGroup(of: Void.self) { g in for id in ids { g.addTask { await ChatService.resetUnread(id); await ChatService.markRead(id) } } } }
+    }
+
+    /// Mute All: the chats not muted yet, for the chosen time. The official channel's mute is a
+    /// plain on/off (see the chat menu), so it gets that.
+    private func muteFolder(_ f: ChatFolder, hours: Double?) {
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        let ids = folderChats(f).filter { !$0.isMuted(me, now: nowMs) }.map(\.id)
+        let until = ChatService.muteUntil(hours)
+        Task {
+            await withTaskGroup(of: Void.self) { g in
+                for id in ids {
+                    g.addTask {
+                        if OfficialChannel.isOfficial(id) { _ = await ChatService.setMuted(id, true) }
+                        else { _ = await ChatService.setMute(id, until: until) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func unmuteFolder(_ f: ChatFolder) {
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        let ids = folderChats(f).filter { $0.isMuted(me, now: nowMs) }.map(\.id)
+        Task {
+            await withTaskGroup(of: Void.self) { g in
+                for id in ids {
+                    g.addTask {
+                        if OfficialChannel.isOfficial(id) { _ = await ChatService.setMuted(id, false) }
+                        else { _ = await ChatService.setMute(id, until: 0) }
+                    }
+                }
+            }
+        }
+    }
 
     // ⛔ THE HEADER IS THE REFERENCE APP'S, ITEM FOR ITEM — owner, 2026-09-24. Left: your own
     // 40pt avatar, no glass behind it, opening the one menu. Title: plain "Chats". Right: camera
@@ -2223,6 +2333,9 @@ struct ChatsView: View {
             // choice of mine. Groups takes `person.2.fill`, which is the glyph this app already
             // means "a group" with (New Group in the compose sheet, the My Friends story audience);
             // he has no drawing of his own for it and asked for the one that already fits.
+            if chatFolders.active {
+                folderMenuSection
+            } else {
             Section("Show") {
                 Picker("", selection: $chatFilter) {
                     Label { Text("All Chats") } icon: { MenuIcon("ic_menu_read") }.tag(0)
@@ -2236,6 +2349,7 @@ struct ChatsView: View {
                     }
                 }
                 .pickerStyle(.inline)
+            }
             }
             Divider()
             // Select Chats left this menu on 2026-09-25: the Edit button on the left does it now.
@@ -2500,12 +2614,45 @@ struct ChatsView: View {
         out.append(UIAction(title: "Select", image: ChatListIcon.symbol("checkmark.circle")) { _ in
             withAnimation(.smooth(duration: 0.35)) { selecting = true; selection = [conv.id] }
         })
+        out.append(contentsOf: folderMenuElements(conv))
         // `.destructive` reddens the row itself, which is what `MenuIcon(ink: .systemRed)` was doing
         // by hand on the SwiftUI side. The delete still goes through the app's own alert.
         out.append(UIAction(title: "Delete", image: ChatListIcon.symbol("trash"),
                             attributes: .destructive) { _ in
             pendingDelete = conv
         })
+        return out
+    }
+
+    /// Plus chat folders on a chat's long-press menu (gaps G2, G3), only while folders may be made:
+    /// "Add to Folder", a submenu of the person's folders (All Chats is not one you add to; a tick
+    /// on the folders that already take this chat in) ending in "New Folder…"; and inside a folder,
+    /// "Remove from This Folder". Everyone without the feature gets nothing here.
+    private func folderMenuElements(_ conv: Conversation) -> [UIMenuElement] {
+        guard chatFolders.featureOn else { return [] }
+        var out: [UIMenuElement] = []
+        var picks: [UIMenuElement] = chatFolders.customFolders.map { f in
+            UIAction(title: f.name, image: ChatListIcon.symbol("folder"),
+                     state: f.covers(conv, me: me) ? .on : .off) { _ in
+                chatFolders.add(chat: conv, to: f.id, me: me)
+            }
+        }
+        if chatFolders.canAddFolder {
+            let cid = conv.id
+            let create = UIAction(title: "New Folder…", image: ChatListIcon.symbol("folder.badge.plus")) { _ in
+                path.append(ChatFolderRoute.create(prefill: [cid]))
+            }
+            // Its own section under the folders, the way a menu sets its "make one" row apart.
+            picks.append(UIMenu(title: "", options: .displayInline, children: [create]))
+        }
+        if !picks.isEmpty {
+            out.append(UIMenu(title: "Add to Folder", image: ChatListIcon.symbol("folder.badge.plus"), children: picks))
+        }
+        if let current = chatFolders.current, current.kind == .custom, current.covers(conv, me: me) {
+            out.append(UIAction(title: "Remove from This Folder", image: ChatListIcon.symbol("folder.badge.minus")) { _ in
+                chatFolders.remove(chat: conv, from: current.id, me: me)
+            })
+        }
         return out
     }
 
@@ -2766,7 +2913,7 @@ struct ChatsView: View {
             // end. Only under the All filter with no search: a filtered list's last row is not the
             // end of the window, and paging for it would pull pages the person never sees.
             onReachEnd: {
-                guard chatFilter == 0, searchTrimmed.isEmpty else { return }
+                guard chatFilter == 0, !folderFilterOn, searchTrimmed.isEmpty else { return }
                 repo.loadOlder()
             },
             // 2026-09-24 feature-audit: the loading-older row at the end of the list, for a page
@@ -2777,7 +2924,7 @@ struct ChatsView: View {
             onOpenActivity: { path.append(ActivityRoute.page) },
             activityPinned: ActivityStore.shared.pinned,
             onToggleActivityPin: { ActivityStore.shared.setPinned(!ActivityStore.shared.pinned) },
-            topCard: ChatCards.pick(uid: me, hidden: chatFilter != 0 || !searchTrimmed.isEmpty || searchPresented)
+            topCard: ChatCards.pick(uid: me, hidden: chatFilter != 0 || folderFilterOn || !searchTrimmed.isEmpty || searchPresented)
         )
     }
 
@@ -2787,6 +2934,8 @@ struct ChatsView: View {
     private var activityRow: ActivitySummary? {
         guard let s = ActivityStore.shared.rowSummary else { return nil }
         if !searchTrimmed.isEmpty, !ChatSearch.namePrefixMatch(query: chatSearch, name: "Activity") { return nil }
+        // A Plus chat folder: only an unread-only folder shows it (while unread), like the Unread filter.
+        if let folder = folderFilter { return folder.normalized().unreadOnly && s.unread > 0 ? s : nil }
         switch chatFilter {
         case 0: return s
         case 1: return s.unread > 0 ? s : nil
@@ -3005,7 +3154,7 @@ struct ChatsView: View {
                                             .tint(Color.fariinAction).foregroundStyle(Color.onFariinAction)
                                     }
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                } else if chatFilter == 0 {
+                                } else if chatFilter == 0 && !folderFilterOn {
                                     // First run: an empty list must TEACH the next step, not dead-end
                                     // (big-app pattern) — find people, share your QR, invite friends.
                                     // The stories row used to be cleared here as well, and getting
@@ -3034,7 +3183,22 @@ struct ChatsView: View {
                                 } else {
                                     // Per-filter copy — the Groups filter was showing the Unread text.
                                     Group {
-                                        if chatFilter == 2 {
+                                        if let folder = folderFilter {
+                                            // A Plus chat folder with nothing in it right now (gap G7):
+                                            // a way to change it, and a way back to everything.
+                                            ContentUnavailableView {
+                                                Label("Nothing here right now", systemImage: "folder")
+                                            } description: {
+                                                Text("Chats that fit this folder will show here.")
+                                            } actions: {
+                                                Button("Edit Folder") { path.append(ChatFolderRoute.edit(folder)) }
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(Color.fariinAction)
+                                                Button("Show All Chats") { chatFolders.select(ChatFolder.allChats.id) }
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(Color.secondary)
+                                            }
+                                        } else if chatFilter == 2 {
                                             // The owner's group icon (2026-10-21), as the Groups filter.
                                             ContentUnavailableView {
                                                 Label {
@@ -3069,8 +3233,8 @@ struct ChatsView: View {
                                         .padding(.top, 24)
                                         // No archive row under a filter (see showsArchivedRow), so
                                         // this branch needs no clearance for it. Touchable only where
-                                        // it has a button (Groups, Channels).
-                                        .allowsHitTesting(chatFilter == 2 || chatFilter == 3)
+                                        // it has a button (a folder, Groups, Channels).
+                                        .allowsHitTesting(folderFilterOn || chatFilter == 2 || chatFilter == 3)
                                 }
                             }
                         }
@@ -3109,7 +3273,7 @@ struct ChatsView: View {
     /// The plain chat list with nothing typed, no filter and no selection, after the first answer.
     /// Shows through the first few chats (owner 2026-10-19); see `getStartedChatLimit`.
     private var getStartedContext: Bool {
-        (repo.hasLoaded || repo.freshAccount) && !repo.loadFailed && chatFilter == 0 && !selecting
+        (repo.hasLoaded || repo.freshAccount) && !repo.loadFailed && chatFilter == 0 && !folderFilterOn && !selecting
             && chatSearch.trimmingCharacters(in: .whitespaces).isEmpty
             && accountIsNew
             && realChatCount < Self.getStartedChatLimit && !getStarted.isFinished(me)
@@ -3216,9 +3380,22 @@ struct ChatsView: View {
                     .onTapGesture { leave.failure = nil }
                     .transition(.opacity)
             }
+            // Plus chat folders: "Added to Work", "Removed from Work", "Already in Work" (G2, G3).
+            // The same quiet grey bar, words only, gone by itself after two seconds.
+            if let note = chatFolders.notice {
+                Text(note)
+                    .font(.subheadline).lineLimit(1)
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 18)
+                    .frame(height: 40)
+                    .background(Self.undoBarFill, in: Capsule())
+                    .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .padding(.bottom, 8)   // just above the tab bar (the layer already ends at its top)
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: leave.barTitle)
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: chatFolders.notice)
     }
 
     @ViewBuilder private var getStartedLayer: some View {
@@ -3463,6 +3640,8 @@ struct ChatsView: View {
                     loadedChatList
                 }
             }
+            // Plus chat folder chips (owner 2026-11-19): an empty layer for everyone without folders.
+            .safeAreaInset(edge: .top, spacing: 0) { folderBarLayer }
             .navigationTitle("Chats")
             .navigationBarTitleDisplayMode(.inline)   // one row: avatar · Chats · camera · compose
             // ⛔ THE BAR SAYS WHICH APPEARANCE IT IS IN — owner, 2026-09-28, light mode: Edit, the
@@ -3651,6 +3830,27 @@ struct ChatsView: View {
     /// SLICE TWO: the presentations and the two navigation destinations. See homeStackA.
     private var homeStackB: some View {
         AnyView(homeStackA)
+            // Plus chat folders (owner 2026-11-19): this account's folders, once Plus says the
+            // feature exists for it (cached on the phone, asked again at most every 5 minutes).
+            .task(id: chatFolders.settingsShown) { chatFolders.refresh() }
+            // And on coming back to the app, so a change made on another phone shows sooner (G10).
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                chatFolders.refresh(maxAge: 60)
+            }
+            // The folder pages, from a chip's menu, the empty folder and a chat's "New Folder…".
+            .navigationDestination(for: ChatFolderRoute.self) { r in
+                Group {
+                    switch r {
+                    case .manage: ChatFoldersPage()
+                    case .edit(let f): ChatFolderEditor(original: f)
+                    case .create(let prefill): ChatFolderEditor(original: nil, prefill: prefill)
+                    }
+                }
+                .barFollowsPhone()
+            }
+            // Folders in use replace the filter: the old filter goes back to All under them, and
+            // is All again when Plus ends and the picker returns.
+            .onChange(of: chatFolders.active, initial: true) { _, on in if on { chatFilter = 0 } }
             .sheet(item: $profileGroup, onDismiss: {
                 // ⛔ A CHAT ASKED FOR FROM THIS SHEET OPENS ONCE THE SHEET HAS GONE (owner,
                 // 2026-10-12, third report: story > profile > the chat button > a page with the
@@ -6124,6 +6324,8 @@ final class ChatListVisibleMemo {
         var me: String
         var groupsOn: Bool
         var policy: Int
+        /// The chosen Plus chat folder (nil: none), its rules included, so an edit remakes the list.
+        var folder: ChatFolder?
     }
     var key: Key?
     var value: [Conversation] = []
