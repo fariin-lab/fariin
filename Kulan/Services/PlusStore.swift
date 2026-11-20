@@ -405,6 +405,12 @@ enum PlusBadgeStyle {
 
     /// The star as a flat picture in the badge colour, for UIKit places a navigation bar might
     /// recolour (the chat header, see `ChatHeaderModel.verifiedMark`).
+    /// ⛔ The star's art is wide and short inside its square, so at the tick's size it read clearly
+    /// smaller than the round verified tick beside it (owner 2026-11-20, chat list, chat header,
+    /// profile). Every name badge draws the art this much larger in the same slot, so the star and
+    /// the tick read as one size and nothing beside them moves.
+    static let artScale: CGFloat = 1.35
+
     static func flatImage(side: CGFloat) -> UIImage? {
         guard let star = UIImage(named: "ic_plus_badge") else { return nil }
         let size = CGSize(width: side, height: side)
@@ -431,7 +437,7 @@ struct PlusBadge: View {
         if PlusStore.shared.showsBadge(uid) {
             // The verified mark's measure: the picture at `VerifiedMark.scale` of the slot, the
             // slot itself `size`, so the star and the tick beside it read as one size.
-            PlusBadgeImage(size: size * VerifiedMark.scale)
+            PlusBadgeImage(size: size * VerifiedMark.scale * PlusBadgeStyle.artScale)
                 .frame(width: size, height: size)
                 .accessibilityLabel("Fariin Plus")
                 .accessibilityAddTraits(opensPage ? .isButton : [])
