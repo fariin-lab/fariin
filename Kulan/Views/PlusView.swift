@@ -28,6 +28,8 @@ struct PlusView: View {
     @State private var opened: Feature?
     /// The page has scrolled past the big "Fariin Plus" title: the bar shows its small title.
     @State private var titleShown = false
+    /// Subscribe tapped while nothing can be bought yet.
+    @State private var notOnSale = false
     /// Bubble Styles is on for this account: its row opens the Bubble Styles page instead.
     @State private var bubblePage = false
 
@@ -153,9 +155,6 @@ struct PlusView: View {
                         } header: {
                             Text("What's Included").textCase(nil)
                         } footer: {
-                            if !store.purchasesOn && !subscribed {
-                                Text("Buying Fariin Plus in the app is coming later.")
-                            }
                         }
                     }
                     if selling { restoreSection }
@@ -170,7 +169,14 @@ struct PlusView: View {
                 // The floating Subscribe button: the list keeps a bottom inset so its last rows
                 // scroll up above the button instead of staying hidden under it.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if selling, selected != nil { subscribeButton }
+                    // Owner 2026-11-20: the Subscribe button is always there for someone without Plus.
+                    // While the store is closed (payments off, or no plans loaded) a tap says so.
+                    if !subscribed { subscribeButton }
+                }
+                .alert("Not Available Yet", isPresented: $notOnSale) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text("Buying Fariin Plus in the app is coming soon.")
                 }
             } else {
                 Color(.systemGroupedBackground).ignoresSafeArea()
@@ -313,7 +319,7 @@ struct PlusView: View {
     /// The capsule pinned over the bottom of the list, filled with the Plus blue.
     private var subscribeButton: some View {
         Button {
-            guard let p = selected else { return }
+            guard selling, let p = selected else { notOnSale = true; return }
             Task { await buy.purchase(p) }
         } label: {
             ZStack {
