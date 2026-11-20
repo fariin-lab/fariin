@@ -213,6 +213,14 @@ final class ImageLoader: UIView {
     // The story's own poster, blurred, shown while the full-size media downloads (see
     // showPreviewBlur). Built lazily: a story that is already cached never needs one.
     private var previewBlur: UIImageView?
+    /// The author's profile picture url: the last floor for a story with no cover of its own. See
+    /// `seedPreviewBlur`.
+    private var authorPhoto: String?
+    /// A small wheel over the loading cover, shown only if the photo is still not here after 0.3s,
+    /// so a cached story never flashes one. Outside the shield: it is not the picture.
+    private let loadingSpinner = UIActivityIndicatorView(style: .medium)
+    /// The story the wheel was armed for; a late timer for an earlier story does nothing.
+    private var spinnerFor: URL?
     /// The download in flight for the story on screen, held so that moving on can cancel it.
     private var loadTask: URLSessionDataTask?
 
@@ -267,6 +275,7 @@ final class ImageLoader: UIView {
         imageView.frame = bounds
         shimmer.frame = bounds
         previewBlur?.frame = bounds
+        loadingSpinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
         applyCornerMask()
         // The fit/fill decision is re-taken here because it is measured against the CARD, and the
         // card's size is only known once there has been a layout pass. It cannot bring the old
@@ -332,6 +341,7 @@ final class ImageLoader: UIView {
 
     private func apply(_ image: UIImage?) {
         imageView.image = image
+        if image != nil { stopLoadingSpinner() }
         // The canvas is coloured from the photo the moment the photo arrives, and never again for
         // it. There is no per-frame work behind a story any more, and nothing to freeze or thaw
         // while the viewers sheet scales the card: two colours in a layer scale like the pixels they
@@ -347,6 +357,25 @@ final class ImageLoader: UIView {
         shimmer.isHidden = !show
         if show { bringSubviewToFront(shimmer) }
         if !show { hidePreviewBlur() }
+    }
+
+    /// Arm the wheel for this story: it shows after 0.3s only if the photo has still not landed.
+    private func armLoadingSpinner(for url: URL) {
+        spinnerFor = url
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.spinnerFor == url, self.imageURL == url,
+                  self.imageView.image == nil else { return }
+            self.bringSubviewToFront(self.loadingSpinner)
+            self.loadingSpinner.startAnimating()
+        }
+    }
+
+    /// `ifFor`: only if this view is still on that story (a late failure of a story already left
+    /// must not take down the wheel of the one now loading).
+    private func stopLoadingSpinner(ifFor url: URL? = nil) {
+        if let url, imageURL != url { return }
+        spinnerFor = nil
+        loadingSpinner.stopAnimating()   // `hidesWhenStopped`
     }
 
     /// THE LOADING STATE IS THE PICTURE, BLURRED, not a grey block.
@@ -410,11 +439,22 @@ final class ImageLoader: UIView {
         // picture than this will ever be. Ordered last for that reason, and reached in practice
         // only when this story has genuinely never been on this phone before.
         func seedFromBlurThumb() -> Bool {
-            guard !blurThumb.isEmpty,
-                  let data = Data(base64Encoded: blurThumb),
-                  let img = UIImage(data: data) else { return false }
-            showPreviewBlur(img)
-            return true
+            if !blurThumb.isEmpty,
+               let data = Data(base64Encoded: blurThumb),
+               let img = UIImage(data: data) {
+                showPreviewBlur(img)
+                return true
+            }
+            // ⛔ AND IF THE STORY HAS NO COVER AT ALL (older posts, reposts), THE AUTHOR'S PHOTO,
+            // blurred (owner 2026-11-20: a black card for seconds right after signing back in, when
+            // every story cache had just been wiped). The header is drawing that picture right now,
+            // so it is in memory; a blurred face beats a grey block that reads as black.
+            if let a = self.authorPhoto, !a.isEmpty,
+               let img = StoryPosterSource.provider?(a) {
+                showPreviewBlur(img)
+                return true
+            }
+            return false
         }
         guard let previewURL, let url = URL(string: previewURL) else { return seedFromBlurThumb() }
         // ⚠️ THE APP'S OWN CACHE IS ASKED FIRST, AND ITS ABSENCE HERE WAS HIS "the thumbnail turns
@@ -465,6 +505,7 @@ final class ImageLoader: UIView {
     }
 
     func loadImageWithUrl(_ url: String?, previewURL: String? = nil, blurThumb: String = "",
+                          authorPhoto: String? = nil,
                           imageIsLoaded: @escaping () -> Void) {
 
         guard let validatedUrl = url else {
@@ -480,6 +521,8 @@ final class ImageLoader: UIView {
         }
 
         imageURL = URL(string: validatedUrl)
+        self.authorPhoto = authorPhoto
+        stopLoadingSpinner()   // a wheel armed for the previous story is not this one's
 
         // Reused for a different story (carousel jump mid-sheet): story A's loading cover must never
         // be the first thing you see of story B.
@@ -648,6 +691,8 @@ final class ImageLoader: UIView {
         let floorIsUp = seedPreviewBlur(previewURL, blurThumb: blurThumb)
         apply(nil)
         if !floorIsUp { showShimmer(true) }
+        // The cover is up; if the photo is still not here in 0.3s, say it is coming.
+        armLoadingSpinner(for: imageURL)
 
         // 3) NOTHING IS HELD ANYWHERE, so this is the download. The re-check in front of it is not
         //    redundant with `decodedNow` above: the lookahead runs on its own queue and can land
@@ -688,12 +733,12 @@ final class ImageLoader: UIView {
                 #if DEBUG
                 print(error as Any)   // debug builds only: the error names the media url
                 #endif
-                DispatchQueue.main.async { self.showShimmer(false); imageIsLoaded() }
+                DispatchQueue.main.async { self.showShimmer(false); self.stopLoadingSpinner(ifFor: requestedURL); imageIsLoaded() }
                 return
             }
 
             guard let data, let response else {
-                DispatchQueue.main.async { self.showShimmer(false); imageIsLoaded() }
+                DispatchQueue.main.async { self.showShimmer(false); self.stopLoadingSpinner(ifFor: requestedURL); imageIsLoaded() }
                 return
             }
 
@@ -705,7 +750,7 @@ final class ImageLoader: UIView {
             // appearing — the cost was simply moved to the worst possible moment rather than paid.
             Task {
                 guard let ready = await StoryMemoryCache.prepare(data, for: imageURL) else {
-                    await MainActor.run { self.showShimmer(false); imageIsLoaded() }
+                    await MainActor.run { self.showShimmer(false); self.stopLoadingSpinner(ifFor: requestedURL); imageIsLoaded() }
                     return
                 }
                 await MainActor.run {
@@ -744,6 +789,12 @@ private extension ImageLoader {
        // shimmer that vanishes from a screenshot only tells the person the shield is there.
        shimmer.isHidden = true
        addSubview(shimmer)
+
+       // The loading wheel, above everything and stopped (hidden) until `armLoadingSpinner` fires.
+       loadingSpinner.color = UIColor.white.withAlphaComponent(0.8)
+       loadingSpinner.hidesWhenStopped = true
+       loadingSpinner.isUserInteractionEnabled = false
+       addSubview(loadingSpinner)
 
        // `storyFreezeBlur` / `storyUnfreezeBlur` were observed here. Both are gone: they existed to
        // rasterize a live material before the viewers sheet scaled it, and there is no live material

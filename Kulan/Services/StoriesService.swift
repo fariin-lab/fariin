@@ -3901,6 +3901,13 @@ final class StoriesRepository {
         // holds, so the `storyContexts` write never fired and their seen state never reached the
         // server or their other devices.
         serverWatermarks = [:]
+        // ⛔ AND THE ARRIVAL PREFETCH'S MEMORY (owner 2026-11-20: after Sign Out and back in, the
+        // first story opened on a black card for seconds). Sign-out wipes every story file this
+        // prefetch had downloaded, but this key still said "already fetched these". Signing back
+        // into the same account rebuilt the same row, the key matched, and `prefetchOnArrival`
+        // returned without fetching anything, so every first open after a sign-in was cold.
+        // Cleared here, the next account's first row runs the same download the app runs at launch.
+        lastArrivalKey = ""
         storiesVersion &+= 1
         StoryRowCache.clear()   // the next account must never see this account's story row
     }

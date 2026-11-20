@@ -147,6 +147,9 @@ final class StoryItemVideoView: UIView {
 
     private let poster: String?
     private let blurThumb: String
+    /// The author's profile picture url: the cover of last resort for a clip that carries no
+    /// `blurThumb` (see `resolveCover`).
+    private let authorPhoto: String?
     private var posterImage: UIImage?
     private var blurThumbImage: UIImage?
     /// The picture the still is built FROM, and whether it is a real frame of this clip. Kept apart
@@ -190,11 +193,12 @@ final class StoryItemVideoView: UIView {
 
     // MARK: - Init
 
-    init(storyId: String, storyURL: URL?, poster: String?, blurThumb: String) {
+    init(storyId: String, storyURL: URL?, poster: String?, blurThumb: String, authorPhoto: String? = nil) {
         self.storyId = storyId
         self.storyURL = storyURL
         self.poster = poster
         self.blurThumb = blurThumb
+        self.authorPhoto = authorPhoto
         super.init(frame: .zero)
 
         backgroundColor = .black
@@ -904,6 +908,14 @@ final class StoryItemVideoView: UIView {
     /// with it. Blurring the real one is what the owner photographed and called "full blur screen".
     private func resolveCover() {
         if !blurThumb.isEmpty, let data = Data(base64Encoded: blurThumb), let img = UIImage(data: data) {
+            blurThumbImage = img
+            setCover(img, rank: .blurThumb)
+        }
+        // ⛔ NO COVER ON THE STORY (older posts, reposts) AND EVERY CACHE JUST WIPED BY A SIGN-OUT:
+        // the author's photo, blurred, at the lowest rank, so anything real replaces it. Owner
+        // 2026-11-20: a black card for seconds after signing back in.
+        if blurThumbImage == nil, let a = authorPhoto, !a.isEmpty,
+           let img = StoryPosterSource.provider?(a) {
             blurThumbImage = img
             setCover(img, rank: .blurThumb)
         }
