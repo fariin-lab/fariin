@@ -251,3 +251,100 @@ struct GlassConfirmAlert: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { onClose() }
     }
 }
+
+/// ⛔ THE UNDO BAR WHEREVER THE LEAVE HAPPENED (owner 2026-11-20: a channel left from Settings >
+/// Fariin News went back to Settings with no Undo; it only lived on the chat list). The chat list's
+/// "You left the channel. Undo" bar as its own view, so any screen a channel can be opened from
+/// hosts the same bar over the same `LeaveGroupUndo` state. `notice`: the chat list's folder line.
+struct LeaveUndoBar: View {
+    var notice: String? = nil
+    /// The Undo bar following a finger down (swiped away = done now).
+    @State private var undoDragY: CGFloat = 0
+
+    /// Quiet grey, not the action black (owner 2026-10-31: "the black is too noisy"): a medium grey
+    /// by day (his pick, from the reference app's bar), a dark grey at night; white words on both.
+    static let fill = Color(UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(white: 0.17, alpha: 1) : UIColor(white: 0.35, alpha: 1) })
+
+    var body: some View {
+        let leave = LeaveGroupUndo.shared
+        VStack(spacing: 8) {
+            // ⛔ SOLID, WITH THE PHOTO (owner 2026-10-31: the glass bar was near invisible, he found
+            // Undo too late and lost his channel). The group's photo and name so it says what went,
+            // and a ring counting down the seconds left; Undo at the far end, 40 pt tall.
+            if let title = leave.barTitle {
+                Button { withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { leave.undo() } } label: {
+                    HStack(spacing: 10) {
+                        TimelineView(.periodic(from: .now, by: 0.1)) { ctx in
+                            let left = max(0, leave.barEnds.timeIntervalSince(ctx.date))
+                            ZStack {
+                                Circle().stroke(Color.white.opacity(0.3), lineWidth: 2)
+                                Circle().trim(from: 0, to: left / LeaveGroupUndo.window)
+                                    .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                    .animation(.linear(duration: 0.1), value: left)
+                                Text("\(Int(left.rounded(.up)))")
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .contentTransition(.numericText(countsDown: true))
+                                    .animation(.smooth(duration: 0.25), value: Int(left.rounded(.up)))
+                            }
+                            .frame(width: 24, height: 24)
+                        }
+                        AvatarView(name: title, photoUrl: leave.barPhoto, size: 24)
+                            .avatarSquircle(leave.barKind == .deleteChannel)
+                        Text(leave.barKind == .deleteGroup ? "Group deleted."
+                             : leave.barKind == .deleteChannel ? "Channel deleted."
+                             : leave.barIsChannel ? "You left the channel." : "You left the group.")
+                            .font(.subheadline).lineLimit(1)
+                        // Hugs its words, not the screen's width (owner 2026-10-31: full width was too long).
+                        Text("Undo").font(.subheadline.weight(.semibold)).padding(.leading, 6)
+                    }
+                    .foregroundStyle(Color.white)
+                    .padding(.leading, 8).padding(.trailing, 18)
+                    .frame(height: 40)
+                    .background(LeaveUndoBar.fill, in: Capsule())
+                    .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                // Swipe down to send it away: the leave or delete runs now (owner 2026-10-31).
+                .offset(y: undoDragY)
+                .gesture(DragGesture(minimumDistance: 8)
+                    .onChanged { undoDragY = max(0, $0.translation.height) }
+                    .onEnded { v in
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                            if v.translation.height > 24 || v.predictedEndTranslation.height > 60 { leave.commit() }
+                            undoDragY = 0
+                        }
+                    })
+                .accessibilityLabel("\(title). Undo")
+                // Rises from below and settles, sinks away the same way.
+                .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.9, anchor: .bottom)))
+            }
+            if let failure = leave.failure {
+                Text(failure)
+                    .font(.footnote).foregroundStyle(.red)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .liquidGlass(Capsule())
+                    .onTapGesture { leave.failure = nil }
+                    .transition(.opacity)
+            }
+            // Plus chat folders: "Added to Work", "Removed from Work", "Already in Work" (G2, G3).
+            // The same quiet grey bar, words only, gone by itself after two seconds.
+            if let note = notice {
+                Text(note)
+                    .font(.subheadline).lineLimit(1)
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 18)
+                    .frame(height: 40)
+                    .background(LeaveUndoBar.fill, in: Capsule())
+                    .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .padding(.bottom, 8)   // just above the tab bar (the layer already ends at its top)
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: leave.barTitle)
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: notice)
+    }
+}

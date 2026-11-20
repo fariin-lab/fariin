@@ -153,6 +153,14 @@ struct SettingsView: View {
     /// One destination for both, so Follow on the public page swaps it for the chat in place
     /// (Back still returns to Settings) instead of the router sending the chat to the Chats tab.
     @State private var newsDoor: FariinNewsDoor?
+    /// The channel the Fariin News door has open, when known.
+    private var newsDoorCid: String? {
+        switch newsDoor {
+        case .some(.chat(let t)): return t.id
+        case .some(.page(let p)): return p.cid
+        case .none: return nil
+        }
+    }
     @MainActor private func tapFariinNews() {
         guard asTab, !wide, Flags.groupsEnabled else { Self.openFariinNews(); return }
         newsDoor = Self.fariinNewsDoor()
@@ -242,6 +250,7 @@ struct SettingsView: View {
         if wide {
             NavigationSplitView {
                 settingsList
+                    .overlay(alignment: .bottom) { LeaveUndoBar() }
             } detail: {
                 settingsDetail
             }
@@ -250,6 +259,21 @@ struct SettingsView: View {
                 settingsList
                     // Narrow is the root page again: nothing of ours is pushed.
                     .onAppear { if canTurnWide { narrowPage = nil } }
+                    // A channel left from Fariin News shows its Undo here, where it was opened
+                    // (owner 2026-11-20), the chat list's own bar over the same state.
+                    .overlay(alignment: .bottom) { LeaveUndoBar() }
+                    // ⛔ LEAVE GOES BACK TO SETTINGS (owner 2026-11-20: after leaving Fariin News he
+                    // stayed on the channel). The chat closes its own info page first (ThreadView,
+                    // 0.45 s); SwiftUI ignores a pop while that page is on top, so the door is
+                    // cleared just after, the way Explore does it.
+                    .onChange(of: LeaveGroupUndo.shared.hiddenIds) { old, new in
+                        let gone = new.subtracting(old)
+                        guard let open = newsDoorCid, gone.contains(open) else { return }
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 500_000_000)
+                            if newsDoorCid == open { newsDoor = nil }
+                        }
+                    }
                     .navigationDestination(item: $narrowRestore) { p in
                         settingsPageView(p).toolbar(.hidden, for: .tabBar)
                             .onAppear { narrowPage = p }

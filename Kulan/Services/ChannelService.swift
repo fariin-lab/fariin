@@ -107,11 +107,21 @@ enum ChannelService {
                           official: d["official"] as? Bool ?? false)
     }
 
+    /// Follows sent and not yet answered, per channel. An unfollow waits for them, so a Leave
+    /// tapped right after Follow can never reach the server first and be undone by the late follow.
+    @MainActor private static var followsInFlight: [String: Int] = [:]
+
     /// Follow a public channel, or a private one with its invite `code`. "following" or "already".
     @discardableResult
     static func follow(cid: String, code: String? = nil) async throws -> String {
         var data: [String: Any] = ["cid": cid]
         if let code, !code.isEmpty { data["code"] = code }
+        // Following on screen from the tap (owner 2026-11-20): the channel page offers Leave at once.
+        // Taken back below if the server refuses or only files a request.
+        await MainActor.run {
+            followsInFlight[cid, default: 0] += 1
+            ChannelFollows.shared.noteFollowed(cid)
+        }
         // ⛔ MY +1 IS NOTED BEFORE THE SERVER ANSWERS (owner 2026-10-30: following from the feed,
         // the header said 2 for about a minute, then 3). My follow entry's snapshot can redraw the
         // channel before this call returns, and nothing redrew it after the +1 was noted, so it was
@@ -126,22 +136,39 @@ enum ChannelService {
             status = (rData["status"] as? String) ?? "following"
         } catch {
             ChannelCountBias.note(cid, base: base, delta: -1)
+            await MainActor.run {
+                followDone(cid)
+                ChannelFollows.shared.forgetFollowed(cid)
+            }
             throw error
         }
         if status == "requested" { ChannelCountBias.note(cid, base: base, delta: -1) }
         else { await adoptServerCount(cid, r: rData) }
         await MainActor.run {
+            followDone(cid)
             LeaveGroupUndo.shared.reopen(cid)   // unfollowed before: back in the list
             if status != "requested" { SimilarChannels.justFollowed.insert(cid) }
+            else { ChannelFollows.shared.forgetFollowed(cid) }
         }
         return status
     }
 
+    @MainActor private static func followDone(_ cid: String) {
+        let left = (followsInFlight[cid] ?? 1) - 1
+        followsInFlight[cid] = left > 0 ? left : nil
+    }
+
     static func unfollow(cid: String) async throws {
+        // A follow still on its way goes first (up to 15 s), then this one.
+        for _ in 0..<75 {
+            if await MainActor.run(body: { followsInFlight[cid] == nil }) { break }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
         let base = await MainActor.run { knownFollowerCount(cid) }
         ChannelCountBias.note(cid, base: base, delta: -1)   // first, for the same reason as `follow`
         do {
             let r = try await fn.httpsCallable("unfollowChannel").call(["cid": cid])
+            await MainActor.run { ChannelFollows.shared.forgetFollowed(cid) }
             await adoptServerCount(cid, r: r.data as? [String: Any] ?? [:])
         } catch {
             ChannelCountBias.note(cid, base: base, delta: 1)
@@ -419,6 +446,17 @@ final class ChannelFollows {
     func entry(_ cid: String) -> Entry? { _ = muteTick; return entries[cid] }
     func follows(_ cid: String) -> Bool { entries[cid] != nil }
 
+    /// ⛔ LEAVE RIGHT AFTER JOIN (owner 2026-11-20: join a channel, then Leave took a long time).
+    /// The channel page only offered Leave once my follow entry came back through the follow-list
+    /// listener, which lags the server's yes; until then the page still said Follow. The server's
+    /// yes is noted here, so the page shows the follower's buttons (and Leave) at once. Let go when
+    /// the listener brings the entry, when an unfollow lands, or on sign-out.
+    private(set) var justFollowed: Set<String> = []
+    func noteFollowed(_ cid: String) { if entries[cid] == nil { justFollowed.insert(cid) } }
+    func forgetFollowed(_ cid: String) { justFollowed.remove(cid) }
+    /// Following, as the screen should show it: the listener's entry, or the server's yes just now.
+    func followsNow(_ cid: String) -> Bool { entries[cid] != nil || justFollowed.contains(cid) }
+
     /// Each followed channel as a conversation carrying my read count and mute.
     var conversations: [Conversation] {
         docs.compactMap { cid, c in
@@ -628,6 +666,7 @@ final class ChannelFollows {
         adminRx = [:]
         pendingReactions = [:]
         countOverrides = [:]
+        justFollowed = []
         uid = nil
     }
 
@@ -756,6 +795,8 @@ final class ChannelFollows {
             }
         }
         listLoaded = true
+        // The listener has these now: the stand-in from the server's yes is no longer needed.
+        if !justFollowed.isDisjoint(with: next.keys) { justFollowed.subtract(next.keys) }
         // A live document for the pinned channels first, then the most recently followed, up to
         // `maxLive` (audit E4). The rest are still followed and known, just not listed live.
         let ranked = next.keys.sorted { a, b in
