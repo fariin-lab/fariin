@@ -101,6 +101,14 @@ struct ContactInfoView: View {
         self.onClosePanel = onClosePanel
         let me = AuthService.shared.uid ?? ""
         let other = previewUid ?? (cid.split(separator: "_").map(String.init).first { $0 != me } ?? "")
+        // The @handle, bio and LINK PILLS on the first frame when this run already read the profile
+        // (owner 2026-11-20: the link pill came in late and pushed the page). The load still
+        // re-reads and corrects them.
+        if let k = isSelf ? ProfileStore.shared.me : ProfileStore.shared.known(other) {
+            _handle = State(initialValue: k.handle)
+            _about = State(initialValue: k.about)
+            _links = State(initialValue: k.links)
+        }
         // PREFER THE CONVERSATION'S OWN COPY over the url this screen was pushed with. Both are
         // mirrors, but not equally fresh: the conversation's is rewritten by the same operation that
         // writes the users document, while a call record keeps the photo somebody had at the time of
