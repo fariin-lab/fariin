@@ -162,8 +162,9 @@ enum StorySourceStore {
         do { try fm.moveItem(at: src, to: target) } catch { try? fm.removeItem(at: src) }
     }
 
-    /// After an Edit Story save: the edited item is this story's record from now on (also when the
-    /// editor opened the flat media, so a second edit finds the layers of the first).
+    /// After an Edit Story save on a story that had a record: the edited item is its record from now
+    /// on, so the next edit opens these layers. (A story edited from its flat media keeps no record:
+    /// its old link taps belong to that flat picture, see `StoryEditorView.editTaps`.)
     static func replace(storyId: String, item: StoryEditorView.DraftItem, canvas: CGSize,
                         owner: String, expiresAt: Date) {
         guard let target = storyDir(storyId), !owner.isEmpty else { return }

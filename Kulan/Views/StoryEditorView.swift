@@ -240,6 +240,10 @@ struct StoryEditorView: View {
     /// gains a day/night switch that swaps the card's picture and keeps where it was put. Nil for
     /// every other way in. NOT a repost of a story: no `repostOf`, no credit line, no server copy.
     var postCard: PostCardSeed? = nil
+    /// ⛔ EDIT STORY (owner 2026-11-20, the reference app's own-story "Edit Story"): set, this editor
+    /// opens on a story that is already up and Done replaces it in place (same id, views, reactions
+    /// and replies). Nil for every way of posting. See `StoryEditSeed` and `saveEdit`.
+    var editing: StoryEditSeed? = nil
 
     struct PostCardSeed {
         /// The night card, placed first. Held in a box so the editor can let it go after the first
@@ -856,6 +860,15 @@ struct StoryEditorView: View {
     @State private var showAddPicker = false
     /// The sticker tray's Photo: a library picture placed as a sticker (owner 2026-11-19).
     @State private var pickingPhotoSticker = false
+    // Edit Story (owner 2026-11-20). See `saveEdit`.
+    /// The tools as the story opened, so Done and the X know whether anything changed.
+    @State private var editBaseline: EditSnapshot?
+    @State private var editSaving = false
+    @State private var editProgress: Double = 0
+    @State private var editTask: Task<Void, Never>?
+    @State private var editFailed = false
+    @State private var editGone = false
+    @State private var showEditDiscard = false
 
     /// Everything a pick from OUR library grid needs to become an item. The same work the old
     /// PhotosPicker handler did, minus the transferable dance — the grid resolves the asset itself
@@ -1587,7 +1600,7 @@ struct StoryEditorView: View {
                         // that capsule OPENS something — a keyboard, a crop screen, a pen — and this
                         // one silently flips a state. A switch belongs with the screen's other
                         // switch-like control, not among its doors.
-                        if currentIsVideo {
+                        if currentIsVideo && editing == nil {
                             Button {
                                 items[index].muted.toggle()
                                 // ⚠️ AND THE PLAYER HEARS IT. THIS IS THE WHOLE OF "MUTE IS NOT
@@ -1636,6 +1649,8 @@ struct StoryEditorView: View {
             .onAppear {
                 canvasSize = card
                 cardBottomGap = max(Self.toolZoneHeight, geo.size.height - cardTop - card.height)
+                // Edit Story: the story's own item first, so the posting doors below are skipped.
+                if items.isEmpty, let e = editing { seedEdit(e) }
                 if items.isEmpty {
                     if let v = sourceVideo, seedItems.isEmpty {
                         // A VIDEO-FIRST POST. The clip is the first item, wearing the black
@@ -1839,6 +1854,9 @@ struct StoryEditorView: View {
                                 onPosted(); dismiss()
                             })
         }
+        // Edit Story's saving pill, its toasts and its discard question (one modifier here: this
+        // chain is near the type checker's limit).
+        .overlay { editLayer }
         .toolbar(.hidden, for: .navigationBar)
     }
 
@@ -2652,7 +2670,7 @@ struct StoryEditorView: View {
                     // the menu grows from the ring alone and the bar stays.
                     .overlay(alignment: .bottomTrailing) {
                         // Fariin Plus only (2026-11-19): app admins had it from 2026-10-31 to now.
-                        if showsStoryHours && !captionFocused {
+                        if showsStoryHours && !captionFocused && editing == nil {
                             Group {
                                 if canPickStoryHours { storyLifetimeMenu } else { storyLifetimeLocked }
                             }
@@ -2892,7 +2910,8 @@ struct StoryEditorView: View {
     /// The caption field in its glass pill, exactly as it was inside the old bottom bar.
     private var captionBar: some View {
         HStack(spacing: 6) {
-            addMoreButton
+            // Edit Story edits the one story that is up: no second picture.
+            if editing == nil { addMoreButton }
             // Grows with the text (up to 5 lines) instead of staying a single truncated line.
             // A `UITextView`, not a SwiftUI field: see `StoryCaptionField`.
             StoryCaptionField(text: $caption, focused: $captionFocused)
@@ -3185,10 +3204,13 @@ struct StoryEditorView: View {
                 capsuleTool("sun.max.fill", active: trimTab == .adjust, tint: Color(hex: 0x3DA1FD)) {
                     withAnimation(.easeInOut(duration: 0.18)) { trimTab = .adjust }
                 }
-                capsuleTool(items[index].muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                            active: items[index].muted, tint: Color(hex: 0x3DA1FD)) {
-                    items[index].muted.toggle()
-                    previewPlayer?.isMuted = items[index].muted
+                // Not in Edit Story: sound is not edited after posting (owner 2026-11-20 spec).
+                if editing == nil {
+                    capsuleTool(items[index].muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                active: items[index].muted, tint: Color(hex: 0x3DA1FD)) {
+                        items[index].muted.toggle()
+                        previewPlayer?.isMuted = items[index].muted
+                    }
                 }
                 // ⚠️ THE ADJUST (CROP) DOOR IS GONE FROM THIS PAGE — his 2026-08-17, with the button
                 // circled: "in story trim page plz remove crop view feature".
@@ -3818,13 +3840,13 @@ struct StoryEditorView: View {
         } label: {
             Group {
                 if posting { ProgressView().tint(.black) }
-                else { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)) }
+                else { Image(systemName: editing != nil ? "checkmark" : "arrow.up").font(.system(size: 16, weight: .bold)) }
             }
             .foregroundStyle(.black)
             .frame(width: 40, height: 40)
             .liquidGlass(Circle(), interactive: true, tint: .white)
         }
-        .buttonStyle(StoryPressStyle()).disabled(posting)
+        .buttonStyle(StoryPressStyle()).disabled(posting || editSaving)
     }
 
     /// Every phone narrower than the Pro Max (440pt). At the full spacing the tools and NEXT need
@@ -3843,9 +3865,10 @@ struct StoryEditorView: View {
                     // ⛔ ONE LINE, ALWAYS — owner 2026-10-13: "NE / XT" on every phone but the Pro
                     // Max. The tool capsule's icons have fixed frames, so when the row ran short the
                     // only thing SwiftUI could squeeze was this text, and it wrapped it.
-                    Text("NEXT").font(.system(size: 16, weight: .semibold))
+                    // Edit Story: "DONE" with a check, the reference app's Done on an edit.
+                    Text(editing != nil ? "DONE" : "NEXT").font(.system(size: 16, weight: .semibold))
                         .lineLimit(1).fixedSize()
-                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold))
+                    Image(systemName: editing != nil ? "checkmark" : "chevron.right").font(.system(size: 13, weight: .bold))
                 }
             }
             .foregroundStyle(.black)
@@ -3857,7 +3880,7 @@ struct StoryEditorView: View {
             // contentShape, SwiftUI hit-tests only the opaque text/chevron, not the padded capsule.
             .contentShape(Capsule())
         }
-        .buttonStyle(StoryPressStyle()).disabled(posting)
+        .buttonStyle(StoryPressStyle()).disabled(posting || editSaving)
         .animation(.easeInOut(duration: 0.2)) { $0.scaleEffect(flyPop).opacity(flyPop < 1 ? 0 : 1) }   // the tile flight's pop
     }
 
@@ -4413,6 +4436,12 @@ struct StoryEditorView: View {
     }
 
     private func closeEditor() {
+        // Edit Story: nothing changed closes at once; a change asks first.
+        if editing != nil {
+            if editSaving { return }
+            if editHasChanges { showEditDiscard = true } else { dismiss() }
+            return
+        }
         if hasWork { showDiscard = true } else if flies { flyCloseToken += 1 } else { dismiss() }
     }
 
@@ -4488,6 +4517,8 @@ struct StoryEditorView: View {
 
     // MARK: - Send
     private func send() async {
+        // Edit Story: Done saves over the story that is up. No share sheet, no new story.
+        if editing != nil { await saveEdit(); return }
         // Two NEXT taps ran this twice and the walks through `index` crossed. Nothing ever set this.
         guard !posting else { return }
         posting = true
@@ -4542,6 +4573,7 @@ struct StoryEditorView: View {
                 rendered.append((items[i].image.jpegData(compressionQuality: 0.72) ?? Data(), u, burn,
                                  items[i].muted, items[i].trimRange, tapTargets(crop: burn?.cropRect),
                                  items[i].caption.trimmingCharacters(in: .whitespacesAndNewlines)))
+                stageSource(i, posted: rendered[rendered.count - 1].data)
                 continue
             }
             // ⛔ ONE CONDITION FOR THE EDITOR AND THE SERVICE (Repost to Story): the bigger budget
@@ -4553,6 +4585,7 @@ struct StoryEditorView: View {
             if i == 0 { firstLimit = limit }
             rendered.append((await flatten(limit: limit), nil, nil, false, nil, taps,
                              items[i].caption.trimmingCharacters(in: .whitespacesAndNewlines)))
+            stageSource(i, posted: rendered[rendered.count - 1].data)
         }
         index = keep
         restoreCurrent()
@@ -6406,5 +6439,270 @@ extension View {
         } else {
             self.liquidGlass(Circle())
         }
+    }
+}
+
+// MARK: - Edit Story
+
+/// ⛔ WHAT "EDIT STORY" OPENS THE EDITOR WITH (owner 2026-11-20, the reference app's own-story
+/// "Edit Story"): the story that is up, its caption as it stands now, and the posting phone's layers
+/// when this phone kept them (`StorySourceStore`). Without them the story's flat media is the one item
+/// and its old text, pen and stickers are part of the picture.
+struct StoryEditSeed {
+    let story: Story
+    /// The caption as it stands, an edit made earlier in this viewer included.
+    let caption: String
+    let restored: StorySourceStore.Restored?
+    /// Saved: the story as it now is, for the viewer to show at once.
+    var onSaved: (Story) -> Void = { _ in }
+}
+
+extension StoryEditorView {
+    /// The tools' state that makes a different picture. Compared on Done and on the X.
+    struct EditSnapshot: Equatable {
+        var drawing: Data
+        var overlays: [TextOverlay]
+        var stickers: [StickerOverlay]
+        var cropped: ObjectIdentifier?
+        var cropRect: CGRect?
+        var filter: Int
+        var zoom: CGFloat
+        var offset: CGSize
+        var muted: Bool
+        var brightness: Double
+        var trimStart: Double
+        var trimEnd: Double
+    }
+
+    @MainActor fileprivate func editSnapshot() -> EditSnapshot {
+        let it = items.indices.contains(index) ? items[index] : nil
+        return EditSnapshot(drawing: drawing.dataRepresentation(), overlays: overlays, stickers: stickers,
+                            cropped: croppedSource.map { ObjectIdentifier($0) }, cropRect: cropRect,
+                            filter: filterIndex, zoom: photoZoom, offset: photoOffset,
+                            muted: it?.muted ?? false, brightness: it?.brightness ?? 0,
+                            trimStart: it?.trimStart ?? 0, trimEnd: it?.trimEnd ?? 0)
+    }
+
+    fileprivate static func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Anything to save: the picture, or the caption.
+    @MainActor fileprivate var editHasChanges: Bool {
+        guard let e = editing else { return false }
+        return editSnapshot() != editBaseline || Self.trimmed(caption) != Self.trimmed(e.caption)
+    }
+
+    /// The story's one item on the tools. With this phone's layers they are live again; otherwise it
+    /// is the posted media (`source`, or the clip in `sourceVideo`) with nothing on it.
+    @MainActor fileprivate func seedEdit(_ e: StoryEditSeed) {
+        var it: DraftItem
+        if let r = e.restored {
+            it = r.fitted(to: canvasSize)
+        } else {
+            it = DraftItem(image: source, videoURL: sourceVideo?.url, duration: 0)
+        }
+        it.caption = e.caption
+        items = [it]
+        index = 0
+        restoreCurrent()
+        editBaseline = editSnapshot()
+        if let u = it.videoURL, it.duration <= 0 { Task { await resolveSourceVideo(u) } }
+    }
+
+    /// The new frame's tap targets. On the flat media the old link and place stickers are part of the
+    /// picture: their taps stay while the framing is unchanged and go when it was cropped or moved
+    /// (they would no longer be over their chips). With live layers every sticker makes its own.
+    @MainActor fileprivate func editTaps(crop: CGRect?) -> [StoryTapTarget] {
+        let fresh = tapTargets(crop: crop)
+        guard let e = editing, e.restored == nil, let b = editBaseline else { return fresh }
+        let now = editSnapshot()
+        let sameFrame = now.cropped == b.cropped && now.cropRect == b.cropRect
+            && abs(now.zoom - b.zoom) < 0.001 && now.offset == b.offset
+        return sameFrame ? e.story.stickers + fresh : fresh
+    }
+
+    /// ⛔ DONE ON AN EDIT — the spec's one diff.
+    ///
+    /// Nothing changed: close with a success tap, no network. Caption only: `updateStoryCaption`, as
+    /// the caption editor did (audience re-read, mirror rule, mention cards for added names only).
+    /// The picture changed: render it with the posting pipeline and `replaceStoryMedia` swaps it in
+    /// place. The editor stays open while it saves (the pill's X cancels), and on a failure it stays
+    /// open with everything kept and says so; a story gone meanwhile closes it.
+    @MainActor func saveEdit() async {
+        guard let e = editing, !editSaving, !editGone else { return }
+        captionFocused = false
+        stashCurrent()
+        let newCaption = Self.trimmed(caption)
+        let oldCaption = Self.trimmed(e.caption)
+        let mediaChanged = editSnapshot() != editBaseline
+        guard mediaChanged || newCaption != oldCaption else {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            dismiss()
+            return
+        }
+        editFailed = false
+        editProgress = 0
+        editSaving = true
+        if previewPlaying { stopPreview(); previewPlaying = false }
+        let story = e.story
+        var made: StoriesService.StoryMediaEdit?
+        if mediaChanged {
+            let it = items[index]
+            if let u = it.videoURL {
+                let burn = await videoBurnIn()
+                let video = StoryVideoPayload(url: u, thumbnail: it.image.jpegData(compressionQuality: 0.72) ?? Data(),
+                                              muted: it.muted, trim: it.trimRange, burn: burn)
+                made = StoriesService.StoryMediaEdit(video: video, stickers: editTaps(crop: burn?.cropRect),
+                                                     caption: newCaption, oldCaption: oldCaption)
+            } else {
+                let data = await flatten(limit: StoryPhoto.budget)
+                guard !data.isEmpty else { editSaving = false; editFailed = true; return }
+                made = StoriesService.StoryMediaEdit(photo: data, stickers: editTaps(crop: nil),
+                                                     caption: newCaption, oldCaption: oldCaption)
+            }
+        }
+        let mediaEdit = made
+        let item = items[index]
+        let canvas = canvasSize
+        let owner = AuthService.shared.uid ?? ""
+        let keepLayers = e.restored != nil
+        let onSaved = e.onSaved
+        editTask = Task { @MainActor in
+            do {
+                let updated: Story
+                if let mediaEdit {
+                    updated = try await StoriesService.shared.replaceStoryMedia(story, edit: mediaEdit) { p in
+                        DispatchQueue.main.async { editProgress = p }
+                    }
+                    // The posting phone's layers follow the edit, so the next Edit Story opens these.
+                    if keepLayers {
+                        StorySourceStore.replace(storyId: story.id, item: item, canvas: canvas,
+                                                 owner: owner, expiresAt: story.expiresAt)
+                    }
+                } else {
+                    try await StoriesService.shared.updateStoryCaption(story, from: oldCaption, to: newCaption)
+                    var s = story
+                    s.caption = newCaption
+                    s.captionEditedAt = Date()
+                    updated = s
+                }
+                editSaving = false
+                editTask = nil
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                onSaved(updated)
+                dismiss()
+            } catch {
+                editSaving = false
+                editTask = nil
+                if error is CancellationError || Task.isCancelled { return }
+                if await StoriesService.shared.storyIsGone(story) { showEditGone(); return }
+                withAnimation(.easeInOut(duration: 0.2)) { editFailed = true }
+            }
+        }
+    }
+
+    /// Phase 2 of Edit Story: this item's layers, kept on this phone under the bytes being posted, so
+    /// the story they become can be edited with live layers later (`StorySourceStore`). Not for a
+    /// repost (somebody else's picture) or a channel post card.
+    @MainActor fileprivate func stageSource(_ i: Int, posted: Data) {
+        guard editing == nil, repostOf == nil, postCard == nil, items.indices.contains(i) else { return }
+        StorySourceStore.stage(items[i], canvas: canvasSize, posted: posted, owner: AuthService.shared.uid ?? "")
+    }
+
+    /// The story expired or was deleted under the editor: say so, then close.
+    @MainActor fileprivate func showEditGone() {
+        guard !editGone else { return }
+        editTask?.cancel()
+        editSaving = false
+        withAnimation(.easeInOut(duration: 0.2)) { editGone = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { dismiss() }
+    }
+
+    /// Edit Story's layer over the editor: the "Saving..." pill (with its X), the failure toast with
+    /// Retry, the gone toast, the touch block while saving, and the discard question.
+    @ViewBuilder var editLayer: some View {
+        if let e = editing {
+            ZStack(alignment: .top) {
+                if editSaving {
+                    // Nothing under the pill takes a touch while the save runs.
+                    Color.black.opacity(0.001)
+                        .contentShape(Rectangle())
+                        .onTapGesture {}
+                }
+                VStack(spacing: 10) {
+                    if editSaving { editSavingPill.transition(.opacity) }
+                    if editFailed && !editSaving { editFailedToast.transition(.opacity) }
+                    if editGone { editToastText("This story is no longer available").transition(.opacity) }
+                }
+                .padding(.top, max(windowSafeTop - 22, 10) + 52)
+                .padding(.horizontal, 16)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea()
+            .animation(.easeInOut(duration: 0.2), value: editSaving)
+            .darkConfirm("Discard changes?", isPresented: $showEditDiscard,
+                         destructive: "Discard changes", cancel: "Keep editing",
+                         onDestructive: { dismiss() })
+            .task(id: e.story.id) {
+                // A story that runs out while it is being edited closes the editor (spec §9).
+                let wait = e.story.expiresAt.timeIntervalSince(ServerClock.now)
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(min(wait, 7 * 86_400) * 1_000_000_000)) }
+                guard !Task.isCancelled else { return }
+                showEditGone()
+            }
+        }
+    }
+
+    private var editSavingPill: some View {
+        HStack(spacing: 10) {
+            ProgressView().tint(.white).scaleEffect(0.8)
+            Text("Saving... \(Int((min(max(editProgress, 0), 1) * 100).rounded()))%")
+                .font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(.white)
+            Button {
+                editTask?.cancel()
+                editTask = nil
+                editSaving = false
+            } label: {
+                Image(systemName: "xmark").font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel")
+        }
+        .padding(.leading, 16).padding(.trailing, 8)
+        .frame(height: 42)
+        .liquidGlass(Capsule(), tint: .black.opacity(0.28))
+    }
+
+    private var editFailedToast: some View {
+        HStack(spacing: 12) {
+            Text("Could not save your changes")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.white)
+            Button {
+                editFailed = false
+                Task { await saveEdit() }
+            } label: {
+                Text("Retry").font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 14).frame(height: 30)
+                    .liquidGlass(Capsule(), interactive: true, tint: .white)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 16).padding(.trailing, 6)
+        .frame(height: 42)
+        .liquidGlass(Capsule(), tint: .black.opacity(0.28))
+    }
+
+    private func editToastText(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .frame(height: 42)
+            .liquidGlass(Capsule(), tint: .black.opacity(0.28))
     }
 }
