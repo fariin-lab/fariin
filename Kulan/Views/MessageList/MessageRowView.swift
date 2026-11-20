@@ -2667,14 +2667,32 @@ final class MessageRowView: UIView {
 
     /// The tapped link run, with whether its address is hidden behind other words.
     func linkRun(at point: CGPoint) -> BubbleText.LinkRun? {
-        guard let p = plan, case .bubble(let b) = p.body, !b.links.isEmpty else { return nil }
+        guard let p = plan, case .bubble(let b) = p.body else { return nil }
         let inBubble = CGPoint(x: point.x - b.bubble.minX, y: point.y - b.bubble.minY)
-        guard b.text.contains(inBubble) else { return nil }
-        let local = CGPoint(x: inBubble.x - b.text.minX, y: inBubble.y - b.text.minY)
+        if !b.links.isEmpty, b.text.contains(inBubble) {
+            return Self.linkRun(at: inBubble, rect: b.text, attr: b.bodyAttr, links: b.links)
+        }
+        // A photo, video or album caption (2026-11-20): its links and #tags are drawn tappable,
+        // so they answer a tap like the text bubble's. The rects are in bubble coordinates.
+        if let m = b.mediaPlan, !m.captionLinks.isEmpty, let rect = m.captionText, let attr = m.captionAttr,
+           rect.contains(inBubble) {
+            return Self.linkRun(at: inBubble, rect: rect, attr: attr, links: m.captionLinks)
+        }
+        if let a = b.albumPlan, !a.captionLinks.isEmpty, let rect = a.captionText, let attr = a.captionAttr,
+           rect.contains(inBubble) {
+            return Self.linkRun(at: inBubble, rect: rect, attr: attr, links: a.captionLinks)
+        }
+        return nil
+    }
 
-        let storage = NSTextStorage(attributedString: b.bodyAttr)
+    /// The run under `inBubble` in text laid out at `rect` (bubble coordinates).
+    private static func linkRun(at inBubble: CGPoint, rect: CGRect, attr: NSAttributedString,
+                                links: [BubbleText.LinkRun]) -> BubbleText.LinkRun? {
+        let local = CGPoint(x: inBubble.x - rect.minX, y: inBubble.y - rect.minY)
+
+        let storage = NSTextStorage(attributedString: attr)
         let manager = NSLayoutManager()
-        let container = NSTextContainer(size: CGSize(width: b.text.width, height: .greatestFiniteMagnitude))
+        let container = NSTextContainer(size: CGSize(width: rect.width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         container.lineBreakMode = .byWordWrapping
         container.maximumNumberOfLines = 0
@@ -2692,7 +2710,7 @@ final class MessageRowView: UIView {
                                             actualCharacterRange: nil)
         let box = manager.boundingRect(forGlyphRange: glyphRange, in: container)
         guard box.contains(local) else { return nil }
-        return b.links.first { NSLocationInRange(index, $0.range) }
+        return links.first { NSLocationInRange(index, $0.range) }
     }
 
     /// Is this point on the reply quote? A tap there jumps to the original rather than opening.
