@@ -24,7 +24,8 @@ struct PlusHeaderArt: View {
     @Environment(\.scenePhase) private var scenePhase
     /// The header is on screen: the clock that drives the sweep and the float runs only then.
     @State private var onScreen = true
-    @State private var appeared = false
+    // Drawn at once, no pop-in while the page pushes (owner 2026-11-20).
+    @State private var appeared = true
     /// Where the clock starts, so the first sweep comes a moment after the star has settled.
     @State private var start = Date()
     @State private var drag: CGSize = .zero
@@ -82,7 +83,6 @@ struct PlusHeaderArt: View {
             onScreen = visible
         }
         .onAppear {
-            guard !appeared else { return }
             // The first sweep about 1.4 s after the star appears.
             start = Date().addingTimeInterval(Self.sweepEvery - 1.4)
             withAnimation(moving ? .spring(response: 0.6, dampingFraction: 0.72) : .easeOut(duration: 0.2)) {

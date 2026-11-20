@@ -510,7 +510,9 @@ private struct PlusPageHeader: View {
     let status: String
     let blurb: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var appeared = false
+    // No entrance animation (owner 2026-11-20: the page "popped" as it opened): the page arrives
+    // with the normal push, already drawn.
+    @State private var appeared = true
 
     var body: some View {
         VStack(spacing: 0) {
