@@ -70,12 +70,10 @@ struct PlusHeaderArt: View {
                     .offset(y: moving ? -2 * sin(t * 2 * .pi / 4) : 0)
             }
             .frame(width: side, height: side)
-            .rotation3DEffect(.degrees(tilt.x), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
-            .rotation3DEffect(.degrees(tilt.y), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
+            // No 3D tilt (owner 2026-11-20: no 3D star, our own look): flat, sharp, a slow shine.
             .scaleEffect(appeared || !moving ? 1 : 0.85)
             .opacity(appeared ? 1 : 0)
             .contentShape(Rectangle())
-            .gesture(tiltGesture, including: moving ? .all : .subviews)
         }
         .frame(maxWidth: .infinity)
         .frame(height: height)
