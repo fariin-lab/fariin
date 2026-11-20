@@ -1452,3 +1452,20 @@ struct PlusPageIndicator: View {
         .accessibilityLabel("Page \(index + 1) of \(count)")
     }
 }
+
+/// A soft four-point sparkle, used by the feature previews.
+struct PlusSparkleShape: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let c = CGPoint(x: r.midX, y: r.midY)
+        let w = r.width / 2, h = r.height / 2
+        let k: CGFloat = 0.22
+        p.move(to: CGPoint(x: c.x, y: c.y - h))
+        p.addQuadCurve(to: CGPoint(x: c.x + w, y: c.y), control: CGPoint(x: c.x + w * k, y: c.y - h * k))
+        p.addQuadCurve(to: CGPoint(x: c.x, y: c.y + h), control: CGPoint(x: c.x + w * k, y: c.y + h * k))
+        p.addQuadCurve(to: CGPoint(x: c.x - w, y: c.y), control: CGPoint(x: c.x - w * k, y: c.y + h * k))
+        p.addQuadCurve(to: CGPoint(x: c.x, y: c.y - h), control: CGPoint(x: c.x - w * k, y: c.y - h * k))
+        p.closeSubpath()
+        return p
+    }
+}
