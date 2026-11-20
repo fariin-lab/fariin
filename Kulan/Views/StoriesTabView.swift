@@ -200,7 +200,7 @@ struct StoriesTabView: View {
                         ToolbarItem(placement: .topBarTrailing) { addStoryButton }
                     }
                 }
-                .connectionTitle()   // 2026-09-24 fix-all #173: "Connecting" / "Waiting for network" here too
+                // Owner 2026-11-20: the connection line shows on the Chats header only, not here.
                 // ⛔ THE SAME CALL THE CHAT LIST AND THE CALLS PAGE MAKE, placement and all — owner,
                 // 2026-09-02: "make the story search bar exactly like the one on the chat list or
                 // the calls page".

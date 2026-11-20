@@ -1235,17 +1235,15 @@ struct CallsView: View {
                             Button("Edit") { withAnimation(.smooth(duration: 0.35)) { selecting = true } }.tint(.primary)
                         }
                     }
-                    // 2026-09-24 fix-all #173: the pill steps aside while `connectionTitle()` below
-                    // is showing the connection in this same slot.
-                    if ConnectionStatus.shared.state.label == nil {
-                        ToolbarItem(placement: .principal) {
-                            Picker("", selection: $filter) {
-                                Text("All").tag(0)
-                                Text("Missed").tag(1)
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(width: 150)   // compact All/Missed pill, not full-width
+                    // Owner 2026-11-20: the connection line is on the Chats header only, so the
+                    // All/Missed pill always keeps this slot.
+                    ToolbarItem(placement: .principal) {
+                        Picker("", selection: $filter) {
+                            Text("All").tag(0)
+                            Text("Missed").tag(1)
                         }
+                        .pickerStyle(.segmented)
+                        .frame(width: 150)   // compact All/Missed pill, not full-width
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         // The owner's own new-call glyph (2026-10-04), a template SVG like his others.
@@ -1260,7 +1258,7 @@ struct CallsView: View {
                     }
                 }
             }
-            .connectionTitle(suppressed: selecting)   // 2026-09-24 fix-all #173
+            // Owner 2026-11-20: no connection line on Calls (Chats header only).
             .task { await repo.load() }
             // Load the list, then make the next "Create a Call Link" ahead of the tap (owner, 2026-10-06).
             // 2026-11-17 (owner: a tap right after opening Calls still spun): the link is made ahead

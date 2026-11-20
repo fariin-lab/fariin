@@ -624,8 +624,8 @@ struct SettingsView: View {
                     }
                 }
             }
-            // 2026-09-24 fix-all #173: the connection state on this tab's header too (not over the photo).
-            .connectionTitle(suppressed: showPhoto || !asTab)
+            // Owner 2026-11-20: "Connecting" / "Waiting for network" shows on the Chats header ONLY
+            // (reverses 2026-09-24 fix-all #173 here). Settings keeps its own title.
             // The same in-place morph a contact's photo uses: grows out of the circle, drag melts
             // the page away, closes back into it. It LANDS SQUARE (owner order) — a circle is how
             // the avatar is framed in a list, not how you look at your own picture, and the round
