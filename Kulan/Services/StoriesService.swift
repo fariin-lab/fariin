@@ -123,7 +123,8 @@ struct Story: Identifiable, Hashable, Codable {
     let authorUid: String
     let createdAt: Date
     let expiresAt: Date
-    let mediaUrl: String
+    /// `var` since Edit Story (owner 2026-11-20): an edit swaps the media in place, same id.
+    var mediaUrl: String
     let allowsReplies: Bool
     var caption: String = ""   // overlay caption (stored as text, rendered in the viewer)
     var isVideo: Bool = false
@@ -185,6 +186,10 @@ struct Story: Identifiable, Hashable, Codable {
     /// it; the public mirror's key list does not, so a story read off a profile shows no "edited".
     /// Optional so the row cache from older builds decodes.
     var captionEditedAt: Date? = nil
+    /// Edit Story (owner 2026-11-20): when the author last replaced the media or layers, and how many
+    /// times. The header reads "edited" from either this or `captionEditedAt`. Optional for the cache.
+    var editedAt: Date? = nil
+    var mediaRev: Int? = nil
     /// The ring this story sits in for somebody else: the group's for a group story, else the author's.
     var ringKey: String {
         guard let g = groupId, !g.isEmpty else { return authorUid }
@@ -1410,6 +1415,12 @@ final class StoriesService {
                 landed = try await postStory(image: image, caption: caption, stickers: stickers, byteLimit: byteLimit, expiryHours: expiryHours, excluded: excluded, included: included, everyone: everyone, allowsReplies: allowsReplies, tag: tag, captureProtected: captureProtected, repostOf: repostOf, storyId: docId, replaceExisting: resumed)
                 if await self.finishRunning(pendingId) { return }   // left behind on a swap: the retry owns it
                 StoryOutbox.forget(ticket)   // it landed; there is nothing to resume
+                // Edit Story's layers (owner 2026-11-20): the editor's record for these bytes now
+                // belongs to this story id. A post the editor did not stage has none; nothing happens.
+                if let landed {
+                    StorySourceStore.bind(posted: image, storyId: landed,
+                                          expiresAt: Date().addingTimeInterval(expiryHours * 3600))
+                }
             }
             // ANY failure after the X is a cancel: as a plain failure it kept its ticket and came
             // back as a story through the retry a minute later.
@@ -1512,7 +1523,8 @@ final class StoriesService {
     /// One Storage upload that really stops. `putDataAsync` and `putFileAsync` ignore cancellation,
     /// so a cancelled post went on sending every byte. Resumes exactly once, and at once on cancel,
     /// so the queue behind this post never waits on the SDK's failure callback.
-    private static func putStoppable(_ start: () -> StorageUploadTask) async throws {
+    private static func putStoppable(progress: ((Double) -> Void)? = nil,
+                                     _ start: () -> StorageUploadTask) async throws {
         try Task.checkCancellation()
         final class Box: @unchecked Sendable {
             let lock = NSLock(); var done = false
@@ -1528,6 +1540,10 @@ final class StoriesService {
         }
         let box = Box()
         let task = start()
+        // Edit Story's "Saving..." pill reads the share sent so far (owner 2026-11-20).
+        if let progress {
+            task.observe(.progress) { snap in progress(snap.progress?.fractionCompleted ?? 0) }
+        }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
                 box.lock.lock()
@@ -2421,6 +2437,11 @@ final class StoriesService {
                                          onLanded: { id in landed.append(id) })
                 if await self.finishRunning(pending.id) { return }   // left behind on a swap: the restart owns it
                 VideoStoryOutbox.forget(ticketId)          // it landed; nothing to resume
+                // Edit Story's layers: only a clip that became ONE story can be edited as a whole.
+                if landed.count == 1 {
+                    StorySourceStore.bind(posted: thumbnail, storyId: landed[0],
+                                          expiresAt: Date().addingTimeInterval(expiryHours * 3600))
+                }
             }
             catch let error where error is CancellationError || Task.isCancelled {   // see the photo path
                 if await self.finishRunning(pending.id) { return }
@@ -2949,6 +2970,171 @@ final class StoriesService {
                                recipientTokens: Set(tokens),
                                skipping: StoryMentions.handles(in: oldCaption))
         }
+    }
+
+    /// What an Edit Story save hands over: the new picture (a photo story) or the new clip (a video
+    /// story), the tap targets of the new frame, and the caption before and after.
+    struct StoryMediaEdit {
+        var photo: Data? = nil
+        var video: StoryVideoPayload? = nil
+        var stickers: [StoryTapTarget] = []
+        var caption: String
+        var oldCaption: String
+    }
+
+    /// The folder an edit's files go in, `e{rev}-{6 letters}`: the revision, plus a random tail so a
+    /// retry after a refused write never meets the create-only Storage rule on its own earlier file.
+    static func editFolder(_ rev: Int) -> String {
+        let chars = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        return "e\(rev)-" + String((0..<6).map { _ in chars.randomElement() ?? "x" })
+    }
+
+    /// ⛔ EDIT STORY, THE MEDIA HALF (owner 2026-11-20, the reference app's "Edit Story"). The story
+    /// keeps its id, posting time, expiry, audience, views, reactions and replies; only the media,
+    /// its cover, the tap targets, the caption and the revision change, in ONE document write.
+    ///
+    /// The new files go to `stories/{id}/e{rev}-…/` (the first upload's names are create-only), the
+    /// document then points at them with `mediaRev` one higher, and the public mirror follows for an
+    /// Everyone story. A refused write throws and leaves the story exactly as it was; the editor stays
+    /// open with everything kept. Storage deletes are server-only, so a refused edit's files are
+    /// tried here (harmless when refused) and otherwise go with the story's folder when it is deleted.
+    ///
+    /// `editedAt` is new; `captionEditedAt` is still written on a caption change so older builds show
+    /// "edited" too. The mirror is NOT given either key: its rule is a `hasOnly` list without them.
+    func replaceStoryMedia(_ story: Story, edit: StoryMediaEdit,
+                           progress: @escaping (Double) -> Void = { _ in }) async throws -> Story {
+        let me = uid
+        guard !me.isEmpty, story.authorUid == me else { throw PostRefusal.notMine }
+        try Task.checkCancellation()
+        let rev = (story.mediaRev ?? 0) + 1
+        let folder = "stories/\(story.id)/\(Self.editFolder(rev))"
+        let docRef = db.collection("stories").document(story.id)
+        let root = Storage.storage().reference()
+        let captionChanged = edit.caption != edit.oldCaption
+        var uploaded: [StorageReference] = []
+        var fields: [String: Any] = [:]
+        var mediaUrl = ""
+        var thumbUrl = story.thumbUrl
+        var cover = story.blurThumb
+        var duration = story.duration
+        var seedPhoto: Data?
+        var seedThumb: Data?
+        do {
+            if let v = edit.video {
+                let range = v.trim.map {
+                    CMTimeRange(start: CMTime(seconds: $0.lowerBound, preferredTimescale: 600),
+                                duration: CMTime(seconds: $0.upperBound - $0.lowerBound, preferredTimescale: 600))
+                }
+                let prepared = try await prepareVideoSegment(videoURL: v.url, range: range, muted: v.muted,
+                                                             burn: v.burn, repostOf: nil, trimCopy: false)
+                defer { try? FileManager.default.removeItem(at: prepared.file) }
+                let thumbRef = root.child("\(folder)/thumb.jpg")
+                let videoRef = root.child("\(folder)/video.mp4")
+                uploaded = [thumbRef, videoRef]
+                let thumbMeta = StorageMetadata(); thumbMeta.contentType = "image/jpeg"
+                try await Self.putStoppable { thumbRef.putData(prepared.thumbnail, metadata: thumbMeta) }
+                let videoMeta = StorageMetadata(); videoMeta.contentType = "video/mp4"
+                let file = prepared.file
+                try await Self.putStoppable(progress: progress) { videoRef.putFile(from: file, metadata: videoMeta) }
+                try Task.checkCancellation()
+                let t = try await thumbRef.downloadURL().absoluteString
+                let u = try await videoRef.downloadURL().absoluteString
+                mediaUrl = u
+                thumbUrl = t
+                cover = Self.blurThumbBase64(prepared.thumbnail)
+                duration = prepared.duration
+                seedThumb = prepared.thumbnail
+                fields["thumbUrl"] = t
+                fields["duration"] = prepared.duration
+                fields["width"] = prepared.width
+                fields["height"] = prepared.height
+                fields["bytes"] = prepared.bytes
+                fields["preloadPrefix"] = min(prepared.bytes, 1536 * 1024)
+                // The clip the phone just sent is what the url returns: the viewer plays it at once.
+                if let url = URL(string: u), let bytes = try? Data(contentsOf: file) {
+                    StoryVideoSeed.seed(bytes, for: url)
+                }
+            } else if let photo = edit.photo, !photo.isEmpty {
+                let jpeg = StoryPhoto.ensureWithinBudget(photo, limit: StoryPhoto.budget)
+                let ref = root.child("\(folder)/photo.jpg")
+                uploaded = [ref]
+                let meta = StorageMetadata(); meta.contentType = "image/jpeg"
+                try await Self.putStoppable(progress: progress) { ref.putData(jpeg, metadata: meta) }
+                try Task.checkCancellation()
+                mediaUrl = try await ref.downloadURL().absoluteString
+                cover = Self.blurThumbBase64(jpeg)
+                seedPhoto = jpeg
+            } else {
+                throw NSError(domain: "Fariin", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Nothing to save."])
+            }
+            try Task.checkCancellation()   // the write below is what swaps the story
+            fields["mediaUrl"] = mediaUrl
+            fields["blurThumb"] = cover
+            fields["mediaRev"] = rev
+            fields["stickers"] = edit.stickers.map(\.asDictionary)
+            fields["editedAt"] = FieldValue.serverTimestamp()
+            if captionChanged {
+                fields["caption"] = edit.caption
+                fields["captionEditedAt"] = FieldValue.serverTimestamp()
+            }
+            try await docRef.updateData(fields)
+        } catch {
+            DiagLog.add("STORYEDIT# rev=\(rev) \((error as NSError).domain) \((error as NSError).code)")
+            for r in uploaded { try? await r.delete() }
+            throw error
+        }
+
+        // Warm the caches the row and the viewer read, as a post does.
+        if let jpeg = seedPhoto ?? seedThumb {
+            let key = seedPhoto != nil ? mediaUrl : thumbUrl
+            if let img = UIImage(data: jpeg) { DiskImageCache.shared.store(img, data: jpeg, for: key) }
+            if let u = URL(string: key) {
+                let resp = URLResponse(url: u, mimeType: "image/jpeg",
+                                       expectedContentLength: jpeg.count, textEncodingName: nil)
+                URLCache.shared.storeCachedResponse(CachedURLResponse(response: resp, data: jpeg),
+                                                    for: URLRequest(url: u))
+            }
+        }
+
+        // The mirror and the mention cards read the LIVE audience, as `updateStoryCaption` does.
+        let live = (try? await docRef.getDocument())?.data()
+        let isPublic = (live?["public"] as? Bool) ?? (story.audienceLabel == "everyone")
+        if isPublic, !story.oneTime, story.groupId == nil {
+            var m: [String: Any] = ["mediaUrl": mediaUrl, "blurThumb": cover,
+                                    "stickers": edit.stickers.map(\.asDictionary),
+                                    "caption": edit.caption]
+            if edit.video != nil { m["thumbUrl"] = thumbUrl; m["duration"] = duration }
+            try? await db.collection("users").document(me)
+                .collection("publicStories").document(story.id)
+                .updateData(m)
+        }
+        if captionChanged, story.groupId == nil,
+           let tokens = (live?["recipientUids"] as? [String]) ?? story.recipientTokens, !tokens.isEmpty {
+            StoryMentions.send(storyId: story.id, caption: edit.caption,
+                               thumbUrl: edit.video != nil ? thumbUrl : mediaUrl,
+                               recipients: [], me: me,
+                               recipientTokens: Set(tokens),
+                               skipping: StoryMentions.handles(in: edit.oldCaption))
+        }
+
+        var out = story
+        out.mediaUrl = mediaUrl
+        out.blurThumb = cover
+        out.stickers = edit.stickers
+        out.mediaRev = rev
+        out.editedAt = Date()
+        if edit.video != nil { out.thumbUrl = thumbUrl; out.duration = duration }
+        if captionChanged { out.caption = edit.caption; out.captionEditedAt = Date() }
+        return out
+    }
+
+    /// Gone from under an open editor: deleted, or past its expiry. A failed read says "not gone",
+    /// so a dropped connection is reported as a failed save rather than as a vanished story.
+    func storyIsGone(_ story: Story) async -> Bool {
+        if story.expiresAt <= ServerClock.now { return true }
+        guard let snap = try? await db.collection("stories").document(story.id).getDocument() else { return false }
+        return !snap.exists
     }
 
     /// ⚠️ WHO CAN SEE A STORY THAT IS ALREADY UP — the SAME story, never a new one.
@@ -3913,7 +4099,9 @@ final class StoriesRepository {
                      groupName: data["groupName"] as? String,
                      groupPhoto: data["groupPhoto"] as? String,
                      post: StoryPostLink.from(data["post"]),
-                     captionEditedAt: (data["captionEditedAt"] as? Timestamp)?.dateValue())
+                     captionEditedAt: (data["captionEditedAt"] as? Timestamp)?.dateValue(),
+                     editedAt: (data["editedAt"] as? Timestamp)?.dateValue(),
+                     mediaRev: (data["mediaRev"] as? NSNumber)?.intValue)
     }
 
     // Optimistically advance my LOCAL per-author watermark to the story just shown, so the
