@@ -1565,9 +1565,14 @@ struct ChatsView: View {
     @State private var listScrolledUnder = false
     /// The folder tabs' room at the top of the table. Kept while searching on purpose: the tabs hide
     /// then, but the table is hidden under the search page too, so the inset never moves under it.
+    /// Kept in Select mode too: the tabs dim there instead of leaving, so nothing jumps.
     private var folderBarInset: CGFloat {
-        chatFolders.active && !selecting ? ChatFolderBar.slotHeight : 0
+        guard chatFolders.active else { return 0 }
+        return folderBarMeasured > 0 ? folderBarMeasured : ChatFolderBar.slotHeight
     }
+    /// The tab row's real height, measured (Dynamic Type moves it). Only the bar's own content
+    /// sets it; the table's inset never feeds back into the bar's size.
+    @State private var folderBarMeasured: CGFloat = 0
     /// The chosen folder other than All Chats, or nil (no folders, All Chats, or Plus not on).
     private var folderFilter: ChatFolder? { chatFolders.current }
     private var folderFilterOn: Bool { folderFilter != nil }
@@ -2255,10 +2260,10 @@ struct ChatsView: View {
         }
     }
 
-    /// The Plus chat folder chips over the list (owner 2026-11-19): only while folders are in use,
-    /// and not while selecting or searching. Everyone else gets nothing here.
+    /// The Plus chat folder tabs over the list (owner 2026-11-19): only while folders are in use,
+    /// hidden while searching, dimmed in Select mode. Everyone else gets nothing here.
     @ViewBuilder private var folderBarLayer: some View {
-        if chatFolders.active && !selecting && !searchPresented {
+        if chatFolders.active && !searchPresented {
             ChatFolderBar(folders: chatFolders.folders, selected: chatFolders.selectedId,
                           stats: folderCountMemo.stats(list: repo.conversations, official: officialChannel.listEntry,
                                                        version: repo.listVersion,
@@ -2269,6 +2274,14 @@ struct ChatsView: View {
                 // Rows scrolled under the header go behind bar material, not between the pills
                 // (owner 2026-11-20). The table makes the tabs' room itself (`folderBarInset`).
                 .background(alignment: .top) { ChatFolderBarBacking(visible: listScrolledUnder) }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                    let r = h.rounded()
+                    if r > 0, abs(r - folderBarMeasured) > 0.5 { folderBarMeasured = r }
+                }
+                // Select mode dims the tabs and turns their touches off, instead of hiding them
+                // (the reference app's way: no layout jump).
+                .opacity(selecting ? 0.5 : 1)
+                .allowsHitTesting(!selecting)
         }
     }
 
@@ -2958,6 +2971,8 @@ struct ChatsView: View {
             // The Plus folder tabs over the list (owner 2026-11-20): room for them, and whether rows
             // are under the header so the tabs' backing shows.
             folderBarHeight: folderBarInset,
+            // The rows cross-fade when the folder changes (or a menu filter does).
+            listKey: (chatFolders.current?.id ?? "") + "|\(chatFilter)",
             onScrolledUnder: { listScrolledUnder = $0 }
         )
     }
@@ -3218,20 +3233,21 @@ struct ChatsView: View {
                                     // Per-filter copy — the Groups filter was showing the Unread text.
                                     Group {
                                         if let folder = folderFilter {
-                                            // A Plus chat folder with nothing in it right now (gap G7):
-                                            // a way to change it, and a way back to everything.
-                                            ContentUnavailableView {
-                                                Label("Nothing here right now", systemImage: "folder")
-                                            } description: {
-                                                Text("Chats that fit this folder will show here.")
-                                            } actions: {
+                                            // A Plus chat folder with nothing in it right now (owner
+                                            // 2026-11-20, tabs redesign): one centred line and the way
+                                            // to change the folder. The tabs above are the way back.
+                                            VStack(spacing: 20) {
+                                                Text("No chats in this folder right now.")
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(Color(uiColor: .secondaryLabel))
+                                                    .multilineTextAlignment(.center)
                                                 Button("Edit Folder") { path.append(ChatFolderRoute.edit(folder)) }
                                                     .font(.subheadline.weight(.semibold))
                                                     .foregroundStyle(Color.fariinAction)
-                                                Button("Show All Chats") { chatFolders.select(ChatFolder.allChats.id) }
-                                                    .font(.subheadline)
-                                                    .foregroundStyle(Color.secondary)
                                             }
+                                            .padding(.horizontal, 32)
+                                            .padding(.vertical, 40)
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                                         } else if chatFilter == 2 {
                                             // The owner's group icon (2026-10-21), as the Groups filter.
                                             ContentUnavailableView {

@@ -552,10 +552,17 @@ struct ChatFolderBarActions {
     let manage: () -> Void
 }
 
-/// The folders as a row of chips over the chat list, in the person's order, each with how many of
-/// its chats are unread (muted ones not counted). Shown only while `ChatFoldersStore.active`.
-/// Long-press a chip: Mark All as Read, Mute All or Unmute All, Edit Folder (Folder Settings on
+/// The folders as tabs under the search field, in the person's order, each with how many of its
+/// chats are unread (muted ones not counted). Shown only while `ChatFoldersStore.active`.
+/// Long-press a tab: Mark All as Read, Mute All or Unmute All, Edit Folder (Folder Settings on
 /// All Chats). Nothing that deletes or renames: that stays on the Chat Folders page.
+///
+/// ⛔ ONE CAPSULE, PLAIN TABS INSIDE (owner 2026-11-20, "the new folder tabs design is not easy";
+/// the reference app's tabs, studied). A glass pill per tab read as loose buttons, grey text and a
+/// faint fill hid the selected one, and the weight change made widths jump. Now: one glass capsule
+/// behind all tabs, every label `.label` and semibold, the selected tab a grey capsule fill that
+/// swaps at once, accent badges on every tab, widths shared when the tabs fit (equal, else
+/// proportional), a scroll that centres the selected tab only when they do not.
 struct ChatFolderBar: View {
     let folders: [ChatFolder]
     let selected: String
@@ -563,51 +570,82 @@ struct ChatFolderBar: View {
     let actions: ChatFolderBarActions
     let onSelect: (String) -> Void
 
-    /// The row's whole height: a 34pt chip plus 6 above and below. The chat list's table makes
-    /// exactly this much room under the header for it (`ChatListTable.folderBarHeight`).
-    static let slotHeight: CGFloat = 46
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// A first guess at the bar's height, used only until the chat list has measured the real one
+    /// (`ChatsView.folderBarMeasured`): 4 + 4 + a 6/6-padded subheadline line + 4 + 8.
+    static let slotHeight: CGFloat = 54
+    /// The tabs' text size stops growing here (our choice).
+    static let typeCap: DynamicTypeSize = .accessibility1
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(folders) { f in chip(f).id(f.id) }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
+        ViewThatFits(in: .horizontal) {
+            FolderTabsFitLayout {
+                ForEach(folders) { f in tab(f, fill: true) }
             }
-            .onChange(of: selected) { _, id in
-                withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
-            }
+            scrolling
         }
-        .frame(height: Self.slotHeight)
+        .padding(4)
+        .clipShape(Capsule())
+        .modifier(FolderBarCapsule())
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .dynamicTypeSize(...Self.typeCap)
     }
 
-    private func chip(_ f: ChatFolder) -> some View {
-        let on = f.id == selected
-        let n = stats[f.id]?.unread ?? 0
-        return Button { onSelect(f.id) } label: {
-            HStack(spacing: 6) {
-                Text(f.name)
-                    .font(.subheadline.weight(on ? .semibold : .medium))
-                    .lineLimit(1)
-                if n > 0 {
-                    Text(n > 99 ? "99+" : "\(n)")
-                        .font(.caption2.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(on ? Color.onFariinAction : Color(uiColor: .systemBackground))
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 18, minHeight: 18)
-                        .background(Capsule().fill(on ? Color.fariinAction : Color.secondary))
+    /// The tabs do not fit: natural widths, scrolled, the selected one kept in the middle.
+    private var scrolling: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(folders) { f in tab(f, fill: false).id(f.id) }
                 }
             }
-            .foregroundStyle(on ? Color(uiColor: .label) : Color(uiColor: .secondaryLabel))
-            .padding(.horizontal, 14)
-            .frame(height: 34)
-            .background {
-                if on { Capsule().fill(Color(uiColor: .tertiarySystemFill)) }
+            .onAppear { proxy.scrollTo(selected, anchor: .center) }
+            .onChange(of: selected) { _, id in
+                if reduceMotion {
+                    proxy.scrollTo(id, anchor: .center)
+                } else {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 1)) { proxy.scrollTo(id, anchor: .center) }
+                }
             }
-            .liquidGlass(Capsule(), interactive: true)
+            // The list of tabs or only their counts changed: back to the middle, no animation.
+            .onChange(of: folders.map(\.id)) { _, _ in proxy.scrollTo(selected, anchor: .center) }
+            .onChange(of: folders.map { stats[$0.id]?.unread ?? 0 }) { _, _ in
+                proxy.scrollTo(selected, anchor: .center)
+            }
+        }
+    }
+
+    /// #787880 at 16% light / 32% dark, 26% / 42% with Increase Contrast.
+    private var selectedFill: Color {
+        let dark = scheme == .dark
+        let high = contrast == .increased
+        let alpha: Double = dark ? (high ? 0.42 : 0.32) : (high ? 0.26 : 0.16)
+        return Color(red: 120 / 255, green: 120 / 255, blue: 128 / 255).opacity(alpha)
+    }
+
+    private func tab(_ f: ChatFolder, fill: Bool) -> some View {
+        let on = f.id == selected
+        let n = stats[f.id]?.unread ?? 0
+        let maxW: CGFloat? = fill ? .infinity : nil
+        return Button { if !on { onSelect(f.id) } } label: {
+            HStack(spacing: 6) {
+                Text(f.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if n > 0 { badge(n) }
+            }
+            .foregroundStyle(Color(uiColor: .label))
+            .padding(.vertical, 6)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: maxW)
+            .background { Capsule().fill(on ? selectedFill : Color.clear) }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -617,6 +655,26 @@ struct ChatFolderBar: View {
         .contentShape(.contextMenuPreview, Capsule())
         .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityValue(n > 0 ? "\(n) unread" : "")
+    }
+
+    /// The accent badge, on every tab. Height = ceil(caption1 line × 1.25), width at least the
+    /// height, side padding half the height rounded up to an even number, fully round.
+    private func badge(_ n: Int) -> some View {
+        let size = min(typeSize, Self.typeCap)
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
+        let line = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits).lineHeight
+        let h = ceil(line * 1.25)
+        let side = ceil(h * 0.5 / 2) * 2 / 2
+        return Text(n > 99 ? "99+" : "\(n)")
+            .font(.caption)
+            .monospacedDigit()
+            .lineLimit(1)
+            .foregroundStyle(Color.onFariinAction)
+            .padding(.horizontal, side)
+            .frame(minWidth: h)
+            .frame(height: h)
+            .background(Capsule().fill(Color.fariinAction))
+            .transaction { $0.animation = nil }
     }
 
     @ViewBuilder private func menu(_ f: ChatFolder) -> some View {
@@ -652,6 +710,58 @@ struct ChatFolderBar: View {
             Button { actions.edit(f) } label: {
                 Label { Text("Edit Folder") } icon: { MenuIcon(system: "pencil", ink: .label) }
             }
+        }
+    }
+}
+
+/// The tabs when they fit: the width shared, equal when the widest tab times the count fits,
+/// otherwise in proportion to each tab's own width. Its ideal width is the sum of the tabs' own,
+/// which is what `ViewThatFits` compares, so a row that does not fit falls back to the scroll.
+struct FolderTabsFitLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let sum = sizes.reduce(CGFloat(0)) { $0 + $1.width }
+        let h = sizes.map(\.height).max() ?? 0
+        guard let w = proposal.width, w.isFinite else { return CGSize(width: sum, height: h) }
+        return CGSize(width: w, height: h)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let total = bounds.width
+        let count = CGFloat(subviews.count)
+        let widest = ideal.max() ?? 0
+        let sum = ideal.reduce(0, +)
+        let widths: [CGFloat]
+        if widest * count <= total {
+            widths = ideal.map { _ in total / count }
+        } else if sum > 0 {
+            widths = ideal.map { $0 * total / sum }
+        } else {
+            widths = ideal
+        }
+        var x = bounds.minX
+        for (i, s) in subviews.enumerated() {
+            s.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                    proposal: ProposedViewSize(width: widths[i], height: bounds.height))
+            x += widths[i]
+        }
+    }
+}
+
+/// The one capsule behind all tabs: regular glass on iOS 26 (not interactive: the tabs are the
+/// controls), a solid raised capsule with a soft shadow before it.
+private struct FolderBarCapsule: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: Capsule())
+        } else {
+            content.background(
+                Capsule()
+                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+            )
         }
     }
 }

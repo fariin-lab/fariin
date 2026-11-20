@@ -370,9 +370,10 @@ final class ChatFoldersStore {
         refusedSeq = nil
         let cached = Self.readCache(me)
         folders = cached?.folders ?? []
-        selectedId = cached?.selected ?? ChatFolder.allChats.id
+        // The chosen tab lives in memory only (owner 2026-11-20, tabs redesign): every launch and
+        // every account switch opens on All Chats.
+        selectedId = ChatFolder.allChats.id
         tabsHidden = UserDefaults.standard.bool(forKey: Self.tabsHiddenKey(me))
-        if tabsHidden { selectedId = ChatFolder.allChats.id }
         dirty = cached?.dirty ?? false
         base = cached?.base ?? []
         baseAt = cached?.baseAt

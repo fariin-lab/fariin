@@ -428,6 +428,9 @@ struct ChatListTable: UIViewControllerRepresentable {
     /// Rows are under the header (the list is scrolled off its top), so the tabs' backing shows.
     /// Called only when the answer flips, one main-queue turn later.
     var onScrolledUnder: (Bool) -> Void = { _ in }
+    /// What the list is narrowed to (the folder tab and the menu filter). When it changes, the rows
+    /// cross-fade to the new list instead of flying (owner 2026-11-20, tabs redesign).
+    var listKey: String = ""
     /// ⛔ THE VOICE BAR'S ROOM IS GIVEN HERE, EXPLICITLY — owner, 2026-09-29, the THIRD report of the
     /// playing-note bar over "Pinned". The page mounts this table with
     /// `.ignoresSafeArea(.container, edges: [.top, .bottom])` (rows run under the header's soft
@@ -462,10 +465,11 @@ struct ChatListTable: UIViewControllerRepresentable {
         // and a guarded comparison costs nothing. See `reassertNavChrome`.
         vc.reassertNavChrome()
         vc.setSearching(context.environment.isSearching)   // the footer hold while search opens/closes
+        let refilter = vc.noteListKey(listKey)
         vc.apply(state: .make(pinned: pinnedIds(),
                               unpinned: unpinnedIds(),
                               people: people.map(\.id)),
-                 animated: true)
+                 animated: !refilter)
         // ⛔ THE TICKS ARE PUT BACK **AFTER** THE DIFF, AND THE ORDER IS A BUG FIX. A same-section
         // move is a delete plus an insert (their rule — see `ChatListRowChanges.between`), and a
         // table does NOT carry a row's selection through one: the row that comes back is a new row
@@ -832,6 +836,26 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     func setFolderBarInset(_ h: CGFloat) {
         guard abs(additionalSafeAreaInsets.top - h) > 0.5 else { return }
         additionalSafeAreaInsets.top = h
+    }
+
+    /// The last `ChatListTable.listKey`, nil before the first update.
+    private var lastListKey: String?
+
+    /// A new folder or filter: lays a snapshot of the old rows over the table and fades it out while
+    /// the new rows go in without row animation. True when the caller should apply unanimated.
+    /// Not under a finger (the apply is deferred then anyway) and not before the table is on screen.
+    func noteListKey(_ key: String) -> Bool {
+        defer { lastListKey = key }
+        guard let last = lastListKey, last != key else { return false }
+        guard tableView.window != nil, !tableView.isDragging, !tableView.isDecelerating,
+              let shot = tableView.snapshotView(afterScreenUpdates: false) else { return true }
+        shot.frame = tableView.frame
+        shot.isUserInteractionEnabled = false
+        view.addSubview(shot)
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .beginFromCurrentState],
+                       animations: { shot.alpha = 0 },
+                       completion: { _ in shot.removeFromSuperview() })
+        return true
     }
 
     /// Last answer handed to `onScrolledUnder`, so SwiftUI hears only the flips, not every frame.
