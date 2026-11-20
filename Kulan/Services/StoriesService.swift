@@ -1616,6 +1616,7 @@ final class StoriesService {
             var swapObserver: NSObjectProtocol?
         }
         let box = Box()
+        let myToken = StoryAudienceToken.token(AuthService.shared.uid ?? "")
         let gone: () -> Void = {
             guard !box.stopped, !box.fired else { return }
             box.fired = true
@@ -1638,7 +1639,10 @@ final class StoriesService {
                     box.reg = mirror.addSnapshotListener { snap, error in
                         if let error { if denied(error) { gone() }; return }
                         guard let snap, !snap.metadata.isFromCache else { return }
-                        if !snap.exists { gone() }
+                        if !snap.exists { gone(); return }
+                        // Hide Story From, applied after I opened it, lands here as my token.
+                        let hidden = snap.data()?["hiddenTokens"] as? [String] ?? []
+                        if hidden.contains(myToken) { gone() }
                     }
                     return
                 }
@@ -2911,8 +2915,17 @@ final class StoriesService {
     func updateStoryCaption(_ story: Story, from oldCaption: String, to caption: String) async throws {
         let me = uid
         guard !me.isEmpty, story.authorUid == me else { throw PostRefusal.notMine }
-        try await db.collection("stories").document(story.id).updateData(["caption": caption])
-        if story.audienceLabel == "everyone", !story.oneTime, story.groupId == nil {
+        let docRef = db.collection("stories").document(story.id)
+        try await docRef.updateData(["caption": caption])
+        // ⚠️ THE AUDIENCE IS READ FROM THE DOCUMENT, NOT FROM `story`. The viewer hands in the
+        // snapshot it opened with, and Edit Viewers in the same viewer does not re-feed it: a story
+        // moved to Everyone after opening still says "friends" here, so its new mirror kept the old
+        // words, and mention cards were checked against the old audience. The snapshot is only the
+        // fallback when the read itself fails.
+        let live = (try? await docRef.getDocument())?.data()
+        let isPublic = (live?["public"] as? Bool) ?? (story.audienceLabel == "everyone")
+        let liveTokens = (live?["recipientUids"] as? [String]) ?? story.recipientTokens
+        if isPublic, !story.oneTime, story.groupId == nil {
             // `try?`: a story whose mirror is missing (never written, or swept) has nothing to fix.
             try? await db.collection("users").document(me)
                 .collection("publicStories").document(story.id)
@@ -2920,7 +2933,7 @@ final class StoriesService {
         }
         // A group story's audience is its group, not a token list on this document: no mention
         // cards from an edit there, the same as an edit cannot re-aim one.
-        if story.groupId == nil, let tokens = story.recipientTokens, !tokens.isEmpty {
+        if story.groupId == nil, let tokens = liveTokens, !tokens.isEmpty {
             StoryMentions.send(storyId: story.id, caption: caption, thumbUrl: story.previewUrl,
                                recipients: [], me: me,
                                recipientTokens: Set(tokens),
@@ -3019,6 +3032,9 @@ final class StoriesService {
                                     caption: story.caption, duration: story.duration,
                                     expiresAt: story.expiresAt, allowsReplies: allowsReplies,
                                     captureProtected: story.captureProtected,
+                                    // A full replace: left out, the repost credit is wiped from
+                                    // the copy strangers read.
+                                    repostOf: story.repostOf,
                                     createdAt: story.createdAt)
         }
     }
@@ -3661,10 +3677,11 @@ final class StoriesRepository {
     func revokeAudience(for uid: String, publicOnly: Bool = false) async {
         let me = AuthService.shared.uid ?? ""
         guard !me.isEmpty, !uid.isEmpty else { return }
-        guard let snap = try? await db.collection("stories")
-            .whereField("authorUid", isEqualTo: me).getDocuments() else { return }
         let now = ServerClock.now
-        for doc in snap.documents {
+        // Not a `guard … return`: a failed read here must not also skip the mirror step below.
+        let snap = try? await db.collection("stories")
+            .whereField("authorUid", isEqualTo: me).getDocuments()
+        for doc in snap?.documents ?? [] {
             // Only live ones — expired docs are cleaned up on their own schedule.
             if let exp = (doc.data()["expiresAt"] as? Timestamp)?.dateValue(), exp <= now { continue }
             if publicOnly, (doc.data()["public"] as? Bool ?? false) == false { continue }
@@ -3678,6 +3695,22 @@ final class StoriesRepository {
             try? await doc.reference.updateData([
                 "recipientUids": FieldValue.arrayRemove([StoryAudienceToken.token(uid), uid])
             ])
+        }
+        // ⛔ HIDE STORY FROM HAS TO REACH THE PUBLIC MIRROR TOO. `recipientUids` above is the
+        // contacts' door; a stranger, or the hidden person once out of that list, reads
+        // `users/{me}/publicStories/{id}` from the profile or a story link, and that copy's
+        // `hiddenTokens` was stamped at post time only. So a person hidden later kept the profile
+        // ring and watched until expiry. Each live mirror gets their token added. A block does not
+        // need this: the mirror's read rule refuses a blocked reader on its own.
+        if publicOnly, let mirrors = try? await db.collection("users").document(me)
+            .collection("publicStories")
+            .whereField("expiresAt", isGreaterThan: Timestamp(date: now))
+            .getDocuments() {
+            for m in mirrors.documents {
+                try? await m.reference.updateData([
+                    "hiddenTokens": FieldValue.arrayUnion([StoryAudienceToken.token(uid)])
+                ])
+            }
         }
     }
 
@@ -3722,7 +3755,11 @@ final class StoriesRepository {
             .getDocuments()
         let myToken = StoryAudienceToken.token(me)
         let open = snap?.documents.filter { ($0.data()["hiddenTokens"] as? [String])?.contains(myToken) != true }
+        // Only an Everyone story has a mirror, and the mirror carries no `audienceLabel` (the rule's
+        // `hasOnly` would refuse it), so `parse` falls back to "friends" and Share, Copy Story Link
+        // and Repost vanished from a public story opened off the profile or a link. Said here.
         let stories = parse(open)
+            .map { s -> Story in var s = s; s.audienceLabel = StoryAudienceTag.everyone.label; return s }
             .filter { $0.expiresAt > now }
             .sorted { $0.createdAt < $1.createdAt }
         guard !stories.isEmpty else { return nil }
