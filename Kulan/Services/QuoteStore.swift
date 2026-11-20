@@ -184,8 +184,19 @@ struct QuoteCard: Equatable, Codable {
         // depends on where the card sits.
         if cards[qid]?.state == .hidden {
             fetchedAt[qid] = nil
-            privateTries[qid] = nil
+            // 0, not nil: the "private" now on hand is provisional again until the new host is asked
+            // (`isProvisionalPrivate`).
+            privateTries[qid] = 0
         }
+    }
+
+    /// The card answered "private" but is still being asked again (the hosting message's trigger may
+    /// not have marked the quote as sent yet, audit Q1). The row keeps the copy the message carries
+    /// meanwhile, so a good card does not flip to "This channel is private" and back. Once the
+    /// retries are used up the server's "private" wins.
+    func isProvisionalPrivate(_ qid: String) -> Bool {
+        guard cards[qid]?.state == .hidden, let n = privateTries[qid] else { return false }
+        return n <= 3
     }
     private var flushScheduled = false
     /// How long an answer is trusted before the server is asked again (access can change).
@@ -282,7 +293,7 @@ struct QuoteCard: Equatable, Codable {
     /// What the row signature carries for this quote.
     func token(_ qid: String) -> String {
         guard let c = cards[qid] else { return "?" }
-        return "\(c.state)\(c.title.hashValue):\(c.text.hashValue):\(c.image.hashValue):\((c.images ?? []).hashValue):\(c.photoUrl.hashValue)"
+        return (isProvisionalPrivate(qid) ? "p" : "") + "\(c.state)\(c.title.hashValue):\(c.text.hashValue):\(c.image.hashValue):\((c.images ?? []).hashValue):\(c.photoUrl.hashValue)"
     }
 
     /// The answer `createQuote` gave the quoting phone: shown at once, no second request.
@@ -364,7 +375,10 @@ struct QuoteCard: Equatable, Codable {
                 // Asked again by itself a few times (3, 6, 12 s) while the trigger catches up.
                 if card.state == .hidden, hosts[q] != nil {
                     let n = privateTries[q] ?? 0
-                    if n < 3 { privateTries[q] = n + 1; askAgain.append(q); tries = max(tries, n) }
+                    // Counted on past 3: the fourth "private" is final (`isProvisionalPrivate`), and
+                    // the row is drawn again so the copy gives way to it.
+                    privateTries[q] = n + 1
+                    if n < 3 { askAgain.append(q); tries = max(tries, n) } else if n == 3 { changed = true }
                 } else {
                     privateTries[q] = nil
                 }

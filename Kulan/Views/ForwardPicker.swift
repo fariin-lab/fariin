@@ -668,6 +668,11 @@ extension Notification.Name {
                 p.replyTo = nil       // and so does whatever it was replying to over there
                 if p.localImageData == nil { p.localImageData = posters[m.id] }
                 if p.localAlbum.isEmpty, let tiles = albumPosters[m.id] { p.localAlbum = tiles }
+                // In flight until the loop below is done with it, and never retried as a plain
+                // photo from its poster (`MediaSend.noteForwardQueued`, bug 9). Before the bubble
+                // exists, so no sweep or retry can see it unclaimed. Shares go through sendText
+                // and are not filed (nothing would take them out again).
+                if !isShare { MediaSend.shared.noteForwardQueued(clientId) }
                 PendingOutbox.add(p, to: cid)
                 ids[cid, default: []].append(clientId)
             }

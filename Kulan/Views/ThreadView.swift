@@ -5586,7 +5586,18 @@ struct ThreadView: View {
     }
 
     private func openQuote(_ qid: String) {
-        guard let c = QuoteStore.shared.card(qid) else { return }
+        // No server answer yet (offline, or getQuotes slow or failing), or a "private" still being
+        // asked again: the copy the message carries, the same card the row draws
+        // (`MessageRowModelBuilder.quoteBody`). It only says where to go; the chat it opens still
+        // checks my access.
+        let snap = repo.items.first(where: { $0.quoteId == qid && $0.quoteSnap != nil })?.quoteSnap
+        let served = QuoteStore.shared.card(qid)
+        let keepCopy = snap != nil && QuoteStore.shared.isProvisionalPrivate(qid)
+        guard let c = (keepCopy ? snap : served) ?? snap, c.state != .ok || (!c.cid.isEmpty && !c.mid.isEmpty) else {
+            // Not a dead tap: the card is still on its way.
+            showJumpToast("Loading the post, try again in a moment")
+            return
+        }
         // A private channel's post I see only through this chat: no way into the channel.
         if c.locked == true { showJumpToast("This channel is private"); return }
         switch c.state {
@@ -9178,6 +9189,8 @@ struct ThreadView: View {
         for m in repo.items where m.sendState == .failed {
             guard m.type != "text", let key = m.clientId, !autoRetried.contains(key) else { continue }
             if SendQueue.isRefused(clientId: key) { continue }   // 2026-09-24 decision D-composer-2
+            // A forward's copy holds only a cached poster: never re-sent as a new photo (bug 9).
+            if MediaSend.shared.isForward(key) { continue }
             autoRetried.insert(key)
             resend(m)
         }
@@ -9221,6 +9234,14 @@ struct ThreadView: View {
         // echo is already in the window, just drop the stale failed pending — never send a duplicate.
         if repo.messages.contains(where: { $0.clientId == clientId }) {
             repo.removePending(clientId: clientId)
+            return
+        }
+        // ⛔ A FAILED FORWARD IS NOT RE-SENT FROM ITS BUBBLE (bug 9, 2026-11-20). Its picture is a
+        // poster rebuilt from this phone's cache, not the original, and the media branches below
+        // would send it as a fresh photo or album with no forwarded tag and no source. The failed
+        // bubble stays; forwarding it again is the way.
+        if m.type != "text", MediaSend.shared.isForward(clientId) {
+            if !MediaSend.shared.isInFlight(clientId) { sendError = "This forward didn't go through. Please forward it again." }
             return
         }
         // ⛔ ONE MEDIA SEND PER clientId AT A TIME (2026-09-24 audit). The auto-retry on reconnect and
