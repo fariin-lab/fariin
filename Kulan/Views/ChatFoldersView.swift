@@ -19,7 +19,8 @@ enum ChatFolderRoute: Hashable {
 /// The round icon beside a folder's name, on the page and in the editor.
 struct ChatFolderIcon: View {
     let icon: (name: String, system: Bool)
-    var size: CGFloat = 30
+    /// 40 (owner 2026-11-20: the 30pt badges read too small next to the reference app's).
+    var size: CGFloat = 40
 
     var body: some View {
         Circle()
@@ -28,7 +29,7 @@ struct ChatFolderIcon: View {
             .overlay {
                 Group {
                     if icon.system {
-                        Image(systemName: icon.name).font(.system(size: size * 0.45, weight: .medium))
+                        Image(systemName: icon.name).font(.system(size: size * 0.48, weight: .medium))
                     } else {
                         Image(icon.name).renderingMode(.template).resizable().scaledToFit()
                             .frame(width: size * 0.55, height: size * 0.55)
@@ -163,10 +164,15 @@ struct ChatFoldersPage: View {
                             Spacer()
                             // An ordinary folder with this rule; the row goes as soon as it exists,
                             // and a second tap before that adds nothing (`addSuggestion`).
-                            Button("Add") { store.addSuggestion(p) }
-                                .font(.subheadline.weight(.semibold))
-                                .buttonStyle(.borderless)
-                                .foregroundStyle(Color.fariinAction)
+                            // A small grey pill (owner 2026-11-20, as the reference app draws it).
+                            Button { store.addSuggestion(p) } label: {
+                                Text("Add")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.primary)
+                                    .padding(.horizontal, 16).padding(.vertical, 7)
+                                    .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
+                            }
+                            .buttonStyle(.borderless)
                         }
                     }
                 } header: {
