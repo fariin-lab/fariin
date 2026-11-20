@@ -1560,9 +1560,6 @@ struct ChatsView: View {
     /// When Plus ends the folders are kept and the menu keeps every filter.
     private var chatFolders = ChatFoldersStore.shared
     @State private var folderCountMemo = ChatFolderCountMemo()
-    /// The chat list is scrolled off its top, rows under the header: the folder tabs' backing shows
-    /// (`ChatFolderBarBacking`). Set by the table only when it flips.
-    @State private var listScrolledUnder = false
     /// The folder tabs' room at the top of the table. Kept while searching on purpose: the tabs hide
     /// then, but the table is hidden under the search page too, so the inset never moves under it.
     /// Kept in Select mode too: the tabs dim there instead of leaving, so nothing jumps.
@@ -2271,9 +2268,9 @@ struct ChatsView: View {
                           actions: folderBarActions,
                           // Any tab, All Chats too, clears the menu's filter (see `menuFilterSection`).
                           onSelect: { chatFilter = 0; chatFolders.select($0) })
-                // Rows scrolled under the header go behind bar material, not between the pills
-                // (owner 2026-11-20). The table makes the tabs' room itself (`folderBarInset`).
-                .background(alignment: .top) { ChatFolderBarBacking(visible: listScrolledUnder) }
+                // No backing of our own (owner 2026-11-20): rows pass behind the one glass capsule
+                // under the system scroll edge, as before. The table makes the tabs' room itself
+                // (`folderBarInset`).
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
                     let r = h.rounded()
                     if r > 0, abs(r - folderBarMeasured) > 0.5 { folderBarMeasured = r }
@@ -2968,10 +2965,8 @@ struct ChatsView: View {
             activityPinned: ActivityStore.shared.pinned,
             onToggleActivityPin: { ActivityStore.shared.setPinned(!ActivityStore.shared.pinned) },
             topCard: ChatCards.pick(uid: me, hidden: chatFilter != 0 || folderFilterOn || !searchTrimmed.isEmpty || searchPresented),
-            // The Plus folder tabs over the list (owner 2026-11-20): room for them, and whether rows
-            // are under the header so the tabs' backing shows.
+            // The Plus folder tabs over the list (owner 2026-11-20): room for them.
             folderBarHeight: folderBarInset,
-            onScrolledUnder: { listScrolledUnder = $0 },
             // The rows cross-fade when the folder changes (or a menu filter does).
             listKey: (chatFolders.current?.id ?? "") + "|\(chatFilter)"
         )

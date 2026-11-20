@@ -425,9 +425,6 @@ struct ChatListTable: UIViewControllerRepresentable {
     /// top safe area, so it never made room for them. Their slot height goes in as
     /// `additionalSafeAreaInsets.top`; 0 when there are no tabs.
     var folderBarHeight: CGFloat = 0
-    /// Rows are under the header (the list is scrolled off its top), so the tabs' backing shows.
-    /// Called only when the answer flips, one main-queue turn later.
-    var onScrolledUnder: (Bool) -> Void = { _ in }
     /// What the list is narrowed to (the folder tab and the menu filter). When it changes, the rows
     /// cross-fade to the new list instead of flying (owner 2026-11-20, tabs redesign).
     var listKey: String = ""
@@ -856,19 +853,6 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
                        animations: { shot.alpha = 0 },
                        completion: { _ in shot.removeFromSuperview() })
         return true
-    }
-
-    /// Last answer handed to `onScrolledUnder`, so SwiftUI hears only the flips, not every frame.
-    private var scrolledUnder = false
-
-    fileprivate func noteScrolledUnder(_ table: UITableView) {
-        let under = table.contentOffset.y > -table.adjustedContentInset.top + 1
-        guard under != scrolledUnder else { return }
-        scrolledUnder = under
-        // One turn later: this can run inside a SwiftUI update (an inset change moves the offset),
-        // and state must not change during one.
-        let report = host?.parent.onScrolledUnder
-        DispatchQueue.main.async { report?(under) }
     }
 
     /// M3: the bar's slot from the player's current answer. Cheap (a few comparisons), and a no-op
@@ -2297,7 +2281,6 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard let table = scrollView as? UITableView else { return }
         topCardHeader.pin(table)
-        noteScrolledUnder(table)
         ListAvatarVideos.shared.noteScroll(table)   // video pictures: nothing new while moving fast
     }
 

@@ -577,11 +577,18 @@ struct ChatFolderBarActions {
 /// All Chats). Nothing that deletes or renames: that stays on the Chat Folders page.
 ///
 /// ⛔ ONE CAPSULE, PLAIN TABS INSIDE (owner 2026-11-20, "the new folder tabs design is not easy";
-/// the reference app's tabs, studied). A glass pill per tab read as loose buttons, grey text and a
-/// faint fill hid the selected one, and the weight change made widths jump. Now: one glass capsule
-/// behind all tabs, every label `.label` and semibold, the selected tab a grey capsule fill that
-/// swaps at once, accent badges on every tab, widths shared when the tabs fit (equal, else
-/// proportional), a scroll that centres the selected tab only when they do not.
+/// the reference app's tabs, studied). Every label `.label` and semibold, accent badges on every
+/// tab, widths shared when the tabs fit (equal, else proportional), a scroll that centres the
+/// selected tab only when they do not.
+///
+/// ⛔ THE SELECTION IS ONE GLASS LENS THAT SLIDES (owner 2026-11-20, device screenshot: the grey
+/// fill swapped at once). The reference app's iOS 26 folder tabs: a single lens behind the row,
+/// resting tint white 10% dark / black 7.5% light, the label colour the same in and out of it.
+/// On a tap it lifts (grows 3pt, 0.25 s, no bounce) for 0.3 s while it springs to the new tab,
+/// stretched sideways on the way (scaleX up to 1.15, a little squash in height). A drag on the
+/// bar lifts it and carries it under the finger, a tick per tab crossed, and picks the tab under
+/// the finger on release. When the tabs scroll, the drag starts only on the lens, so the rest of
+/// the bar still scrolls. Reduce Motion: no lift, no stretch, a short ease.
 struct ChatFolderBar: View {
     let folders: [ChatFolder]
     let selected: String
@@ -594,17 +601,38 @@ struct ChatFolderBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    /// Each tab's frame in its row, one map per layout (only the shown one reports).
+    @State private var fitFrames: [String: CGRect] = [:]
+    @State private var scrollFrames: [String: CGRect] = [:]
+    /// The lens's sideways stretch while it travels; 1 at rest.
+    @State private var stretch: CGFloat = 1
+    /// The lens is lifted: a tap's short hop, or held under a finger.
+    @State private var lifted = false
+    /// Counts lifts, so a late "set down" from an older tap never drops a newer one.
+    @State private var liftToken = 0
+    /// While dragging: the finger's x in the row, and the tab under it.
+    @State private var scrubX: CGFloat?
+    @State private var scrubId: String?
+
     /// A first guess at the bar's height, used only until the chat list has measured the real one
     /// (`ChatsView.folderBarMeasured`): 4 + 4 + a 6/6-padded subheadline line + 4 + 8.
     static let slotHeight: CGFloat = 54
     /// The tabs' text size stops growing here (our choice).
     static let typeCap: DynamicTypeSize = .accessibility1
+    private static let fitSpace = "folderTabsFit"
+    private static let scrollSpace = "folderTabsScroll"
+    /// How far the lens grows on each side while lifted (the reference: 6 on a 3pt border; ours
+    /// has a 4pt border and the capsule clips, so 3).
+    private static let liftGrow: CGFloat = 3
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             FolderTabsFitLayout {
                 ForEach(folders) { f in tab(f, fill: true) }
             }
+            .background(alignment: .topLeading) { lens(fitFrames) }
+            .coordinateSpace(.named(Self.fitSpace))
+            .onPreferenceChange(FolderTabFrames.self) { fitFrames = $0 }
             scrolling
         }
         .padding(4)
@@ -614,6 +642,7 @@ struct ChatFolderBar: View {
         .padding(.top, 4)
         .padding(.bottom, 8)
         .dynamicTypeSize(...Self.typeCap)
+        .onChange(of: selected) { _, _ in hop() }
     }
 
     /// The tabs do not fit: natural widths, scrolled, the selected one kept in the middle.
@@ -623,7 +652,12 @@ struct ChatFolderBar: View {
                 HStack(spacing: 0) {
                     ForEach(folders) { f in tab(f, fill: false).id(f.id) }
                 }
+                .background(alignment: .topLeading) { lens(scrollFrames) }
+                .coordinateSpace(.named(Self.scrollSpace))
+                .onPreferenceChange(FolderTabFrames.self) { scrollFrames = $0 }
             }
+            // The lifted lens grows past the row's top and bottom; the bar's capsule still clips.
+            .scrollClipDisabled()
             .onAppear { proxy.scrollTo(selected, anchor: .center) }
             .onChange(of: selected) { _, id in
                 if reduceMotion {
@@ -640,18 +674,117 @@ struct ChatFolderBar: View {
         }
     }
 
-    /// #787880 at 16% light / 32% dark, 26% / 42% with Increase Contrast.
-    private var selectedFill: Color {
-        let dark = scheme == .dark
+    // MARK: The lens
+
+    /// The reference app's resting lens tint: white 10% dark, black 7.5% light (stronger with
+    /// Increase Contrast, our choice).
+    private var lensTint: Color {
         let high = contrast == .increased
-        let alpha: Double = dark ? (high ? 0.42 : 0.32) : (high ? 0.26 : 0.16)
-        return Color(red: 120 / 255, green: 120 / 255, blue: 128 / 255).opacity(alpha)
+        return scheme == .dark ? Color.white.opacity(high ? 0.2 : 0.1)
+                               : Color.black.opacity(high ? 0.15 : 0.075)
     }
+
+    /// Where the lens is: on the selected tab, or under the finger while dragging (as wide as the
+    /// tab under it, kept inside the row).
+    private func lensRect(_ frames: [String: CGRect]) -> CGRect? {
+        if let x = scrubX, let id = scrubId, let f = frames[id] {
+            let lo = (frames.values.map(\.minX).min() ?? f.minX) + f.width / 2
+            let hi = (frames.values.map(\.maxX).max() ?? f.maxX) - f.width / 2
+            let cx = hi >= lo ? min(max(x, lo), hi) : f.midX
+            return CGRect(x: cx - f.width / 2, y: f.minY, width: f.width, height: f.height)
+        }
+        return frames[selected]
+    }
+
+    /// The tap spring (slight overshoot), a tighter one that keeps up with a finger, and a short
+    /// ease with Reduce Motion.
+    private var moveAnimation: Animation {
+        if reduceMotion { return .easeOut(duration: 0.15) }
+        if scrubId != nil { return .interactiveSpring(response: 0.2, dampingFraction: 0.8) }
+        return .spring(response: 0.35, dampingFraction: 0.75)
+    }
+
+    @ViewBuilder private func lens(_ frames: [String: CGRect]) -> some View {
+        if let r = lensRect(frames) {
+            let grow = lifted ? Self.liftGrow : 0
+            Capsule()
+                .fill(Color.clear)
+                .glassEffect(.regular.tint(lensTint).interactive(), in: Capsule())
+                .frame(width: r.width + grow * 2, height: r.height + grow * 2)
+                // Wider and a little flatter while it travels, like a drop of liquid.
+                .scaleEffect(x: stretch, y: 1 - (stretch - 1) * 0.5)
+                .offset(x: r.minX - grow, y: r.minY - grow)
+                .animation(moveAnimation, value: r)
+                .animation(.spring(response: 0.25, dampingFraction: 1), value: lifted)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// A new tab was picked (tap, drag or the store): the lens lifts for 0.3 s and stretches out
+    /// and back while the move spring carries it.
+    private func hop() {
+        guard !reduceMotion else { return }
+        liftToken += 1
+        let token = liftToken
+        if scrubId == nil { lifted = true }
+        withAnimation(.easeOut(duration: 0.12)) {
+            stretch = 1.15
+        } completion: {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { stretch = 1 }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard token == liftToken, scrubId == nil else { return }
+            lifted = false
+        }
+    }
+
+    // MARK: Dragging the lens
+
+    /// The tab whose frame holds `x`, else the nearest one.
+    private func tabId(at x: CGFloat, _ frames: [String: CGRect]) -> String? {
+        if let hit = frames.first(where: { $0.value.minX <= x && x < $0.value.maxX }) { return hit.key }
+        return frames.min(by: { abs($0.value.midX - x) < abs($1.value.midX - x) })?.key
+    }
+
+    /// Carries the lens under the finger and picks the tab under it on release. `lensOnly`: start
+    /// only on the selected tab (the scrolling row, where any other drag scrolls).
+    private func scrub(_ space: String, _ frames: [String: CGRect], lensOnly: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(space))
+            .onChanged { v in
+                if scrubId == nil {
+                    if lensOnly {
+                        guard let f = frames[selected],
+                              f.insetBy(dx: -4, dy: -8).contains(v.startLocation) else { return }
+                    }
+                    liftToken += 1
+                    Haptics.prepare()
+                    if !reduceMotion { lifted = true }
+                    scrubId = tabId(at: v.startLocation.x, frames) ?? selected
+                }
+                if let id = tabId(at: v.location.x, frames), id != scrubId {
+                    scrubId = id
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+                scrubX = v.location.x
+            }
+            .onEnded { _ in
+                guard let id = scrubId else { return }
+                scrubId = nil
+                scrubX = nil
+                lifted = false
+                if id != selected { onSelect(id) }
+            }
+    }
+
+    // MARK: Tabs
 
     private func tab(_ f: ChatFolder, fill: Bool) -> some View {
         let on = f.id == selected
         let n = stats[f.id]?.unread ?? 0
         let maxW: CGFloat? = fill ? .infinity : nil
+        let space = fill ? Self.fitSpace : Self.scrollSpace
+        let frames = fill ? fitFrames : scrollFrames
         return Button { if !on { onSelect(f.id) } } label: {
             HStack(spacing: 6) {
                 Text(f.name)
@@ -660,11 +793,18 @@ struct ChatFolderBar: View {
                     .truncationMode(.tail)
                 if n > 0 { badge(n) }
             }
+            // The same colour in and out of the lens, as the reference app draws it.
             .foregroundStyle(Color(uiColor: .label))
             .padding(.vertical, 6)
             .padding(.horizontal, 16)
             .frame(maxWidth: maxW)
-            .background { Capsule().fill(on ? selectedFill : Color.clear) }
+            // The lens is drawn once, behind the row (`lens`); a tab only says where it is.
+            .background {
+                GeometryReader { g in
+                    Color.clear.preference(key: FolderTabFrames.self,
+                                           value: [f.id: g.frame(in: .named(space))])
+                }
+            }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -672,6 +812,10 @@ struct ChatFolderBar: View {
         // carries its own ink (`MenuIcon(ink:)`), or UIKit paints it the presenting view's blue.
         .contextMenu { menu(f) }
         .contentShape(.contextMenuPreview, Capsule())
+        // Tabs that fit: a drag from any tab, alongside the tab's own tap. Scrolling tabs: only
+        // the selected one, and it takes the drag so the row does not scroll under it.
+        .simultaneousGesture(scrub(space, frames, lensOnly: false), including: fill ? .all : .subviews)
+        .gesture(scrub(space, frames, lensOnly: true), including: (!fill && on) ? .all : .subviews)
         .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityValue(n > 0 ? "\(n) unread" : "")
     }
@@ -769,6 +913,14 @@ struct FolderTabsFitLayout: Layout {
     }
 }
 
+/// Each folder tab's frame in its row, keyed by folder id. Merged: each tab sends one entry.
+private struct FolderTabFrames: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 /// The one capsule behind all tabs: regular glass on iOS 26 (not interactive: the tabs are the
 /// controls), a solid raised capsule with a soft shadow before it.
 private struct FolderBarCapsule: ViewModifier {
@@ -782,35 +934,6 @@ private struct FolderBarCapsule: ViewModifier {
                     .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
             )
         }
-    }
-}
-
-/// The header's backing behind the folder tabs (owner 2026-11-20: rows readable through and between
-/// the glass pills while scrolling). The tabs sit in the header area, so rows going under them get
-/// the bar material, from the top of the screen down through the tabs and fading out just below
-/// them, like the navigation bar's own soft edge. Shown only while rows are under the header: at
-/// rest the list starts below the tabs and the header looks as it did without them.
-struct ChatFolderBarBacking: View {
-    let visible: Bool
-    /// The soft edge under the tabs.
-    static let fade: CGFloat = 10
-
-    var body: some View {
-        Rectangle()
-            .fill(.bar)
-            .mask {
-                VStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: Self.fade)
-                }
-            }
-            .padding(.bottom, -Self.fade)
-            .ignoresSafeArea(.container, edges: .top)
-            .opacity(visible ? 1 : 0)
-            .animation(.easeOut(duration: 0.2), value: visible)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 }
 
