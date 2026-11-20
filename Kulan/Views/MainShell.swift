@@ -1329,6 +1329,24 @@ private extension View {
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
     }
+
+    /// The chat list's folder tabs over the list. iOS 26: `safeAreaBar`, so the tab panel is part
+    /// of the system's top scroll edge and the soft edge effect covers it as well as the navigation
+    /// bar (owner 2026-11-20: rows stayed crisp under the tabs, with a hard edge above them). The
+    /// UIKit table also gets the panel registered as an edge element (`ChatListEdgeElementProbe`).
+    /// Older iOS: the plain inset, as before. Either way the table makes the tabs' room itself
+    /// (`setFolderBarInset`), so rows still start below the tabs at rest.
+    @ViewBuilder
+    func folderTabsEdgeBar<C: View>(@ViewBuilder _ bar: () -> C) -> some View {
+        let content = bar()
+        if #available(iOS 26.0, *) {
+            self.safeAreaBar(edge: .top) {
+                content.background { ChatListEdgeElementProbe().allowsHitTesting(false) }
+            }
+        } else {
+            self.safeAreaInset(edge: .top, spacing: 0) { content }
+        }
+    }
 }
 
 /// A multi-person call in the history: the people's names, two overlapping avatars, the same
@@ -3611,7 +3629,10 @@ struct ChatsView: View {
                 }
             }
             // Plus chat folder chips (owner 2026-11-19): an empty layer for everyone without folders.
-            .safeAreaInset(edge: .top, spacing: 0) { folderBarLayer }
+            // A scroll-edge BAR on iOS 26 (owner 2026-11-20): the system's soft top edge reaches
+            // down under the tabs, so rows fade as they pass the bar AND the tabs, not crisp up to
+            // a hard edge above them. See `folderTabsEdgeBar`.
+            .folderTabsEdgeBar { folderBarLayer }
             .navigationTitle("Chats")
             .navigationBarTitleDisplayMode(.inline)   // one row: avatar · Chats · camera · compose
             // ⛔ THE BAR SAYS WHICH APPEARANCE IT IS IN — owner, 2026-09-28, light mode: Edit, the

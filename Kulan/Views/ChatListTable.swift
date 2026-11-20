@@ -983,6 +983,11 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+        // The system's soft top edge (owner 2026-11-20). With the folder tabs showing it reaches
+        // down under them too: the tab panel is an edge element of this table
+        // (`ChatListEdgeElementProbe`), so rows fade under the bar and the tabs alike.
+        tableView.topEdgeEffect.isHidden = false
+        tableView.topEdgeEffect.style = .soft
 
         // The heading's height is computed from the headline font, so a change to the phone's text
         // size changes it. Nothing else asks the table to re-measure a header, and this is rare
@@ -2760,4 +2765,74 @@ final class ChatListSectionHeader: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// The folder tabs' panel as an edge element of the chat list (owner 2026-11-20). The system sizes a
+/// scroll view's top edge effect from the containers registered with it: the navigation bar on its
+/// own, and so the soft fade ended at the bar's bottom and rows stayed crisp under the tabs. This sits
+/// behind the panel (`folderTabsEdgeBar`), the panel's exact size, and registers it with the chat
+/// list's table so the effect reaches down under the tabs too. Draws nothing, takes no touches.
+///
+/// ⚠️ NOT AN EMPTY CONTAINER. The effect's shape is made by the container's descendants, and an
+/// interaction on a view with none draws nothing (the 2026-09-27 lesson in `NativeMessageList`), so
+/// it holds one clear element its own size.
+struct ChatListEdgeElementProbe: UIViewRepresentable {
+    func makeUIView(context: Context) -> ChatListEdgeElementProbeView { ChatListEdgeElementProbeView() }
+    func updateUIView(_ uiView: ChatListEdgeElementProbeView, context: Context) {}
+}
+
+final class ChatListEdgeElementProbeView: UIView {
+    private let element = UIView()
+    private let interaction = UIScrollEdgeElementContainerInteraction()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        element.backgroundColor = .clear
+        element.isUserInteractionEnabled = false
+        element.frame = bounds
+        element.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(element)
+        interaction.edge = .top
+        addInteraction(interaction)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        attachToList()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // The table can arrive in the hierarchy after this view does; one cheap check per pass
+        // until it is found.
+        if interaction.scrollView?.window == nil { attachToList() }
+    }
+
+    /// The chat list of THIS page: the nearest ancestor that holds a chat list table. A pushed
+    /// Archive or another tab is not under the same ancestor first.
+    private func attachToList() {
+        guard window != nil else { return }
+        if let current = interaction.scrollView, current.window != nil { return }
+        var up = superview
+        while let v = up {
+            if let table = Self.firstList(in: v, depth: 0) {
+                interaction.scrollView = table
+                return
+            }
+            up = v.superview
+        }
+    }
+
+    private static func firstList(in v: UIView, depth: Int) -> ChatListSelfSizingTable? {
+        if let table = v as? ChatListSelfSizingTable { return table }
+        guard depth < 14 else { return nil }
+        for sub in v.subviews {
+            if let table = firstList(in: sub, depth: depth + 1) { return table }
+        }
+        return nil
+    }
 }
