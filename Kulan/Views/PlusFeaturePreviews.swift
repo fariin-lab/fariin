@@ -1272,10 +1272,11 @@ private struct EffectParticles: View {
             Image(systemName: "balloon.fill")
                 .font(.system(size: 24))
                 .foregroundStyle(tint)
-        case .sparkles:
-            PlusSparkleShape()
-                .fill(k % 2 == 0 ? PlusBadgeStyle.color : Color(hex: 0xFFD60A))
-                .frame(width: 14, height: 14)
+        case .fireworks:
+            Circle()
+                .fill(k % 3 == 0 ? Color.white : Color(hex: k % 3 == 1 ? 0x0590F7 : 0xFFD60A))
+                .frame(width: 5, height: 5)
+                .shadow(color: Color(hex: 0x0590F7).opacity(0.8), radius: 3)
         }
     }
 
@@ -1302,12 +1303,13 @@ private struct EffectParticles: View {
             let x = w * CGFloat(0.08 + 0.84 * r2) + CGFloat(sin(life * 5 + r1 * 6)) * 6
             let y = h + 30 - l * (h + 80)
             return Piece(x: x, y: y, scale: 0.7 + 0.5 * CGFloat(r1), angle: sin(life * 4 + r2 * 6) * 8, alpha: min(1, fade * 2))
-        case .sparkles:
-            let a = r2 * 2 * Double.pi
-            let dist = CGFloat(30 + 70 * r1)
-            let twinkle = sin(life * Double.pi)
-            return Piece(x: ox + CGFloat(cos(a)) * dist, y: oy + CGFloat(sin(a)) * dist * 0.8,
-                         scale: CGFloat(0.3 + 0.9 * twinkle), angle: life * 90, alpha: twinkle)
+        case .fireworks:
+            // A burst above the bubble: an even ring opening fast, then sinking as it fades.
+            let a = Double(k) / 16 * 2 * Double.pi + r2 * 0.3
+            let open = 1 - pow(1 - life, 3)
+            let dist = CGFloat((55 + 25 * r1) * open)
+            return Piece(x: ox - 30 + CGFloat(cos(a)) * dist, y: oy - 20 + CGFloat(sin(a)) * dist + 40 * l * l,
+                         scale: 1 - 0.4 * l, angle: 0, alpha: fade)
         }
     }
 }
