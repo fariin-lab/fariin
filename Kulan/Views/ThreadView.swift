@@ -1321,7 +1321,7 @@ struct ThreadView: View {
                     // takes it a few lines down: this screen is drawn ignoring the safe area, so the
                     // only place the real inset still exists is the window.
                     LiftReader(box: composerLift) { lift, _ in
-                        ThreadSkeleton()
+                        ThreadSkeleton(kind: skeletonKind)
                             .padding(.top, Self.skeletonTopInset)
                             // 2026-10-27: the skeleton now fills from the bottom, so it stops above the
                             // composer (the same lift the jump arrow uses) instead of running under it.
@@ -3231,6 +3231,21 @@ struct ThreadView: View {
                     || fresh.adminRights != old.adminRights || fresh.adminBy != old.adminBy
                 if changed || ownerOrRightsChanged { cachedConv = fresh; noteHistoryStart() }
             }
+    }
+
+    /// ⛔ WHICH LOADING PLACEHOLDER (owner 2026-11-20, VE3 opened on the two-sided chat skeleton).
+    /// The skeleton used to be the chat one for every chat, so a channel whose conversation had not
+    /// loaded yet (opened from a link, a quote or forward, below the list's window) drew grey
+    /// bubbles on both sides. Every early sign is asked, the conversation first; a group-shaped id
+    /// that nothing on the phone knows yet draws no bubbles until its own document says what it is.
+    private var skeletonKind: ThreadSkeleton.Kind {
+        if let c = conversation { return c.isChannel ? .channel : .chat }
+        if guest?.preview.isChannel == true || repo.channelHint { return .channel }
+        // A 1:1 chat's id is "uidA_uidB"; a group's or a channel's never has "_".
+        if cid.contains("_") { return .chat }
+        if Conversation.Right.isChannel(cid) || ChannelFollows.shared.follows(cid)
+            || GroupDirectory.cachedPreview(name: nil, cid: cid)?.isChannel == true { return .channel }
+        return .unknown
     }
 
     /// No side effect on the server: the long-press preview, or a public group seen from outside.
