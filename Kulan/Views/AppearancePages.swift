@@ -891,14 +891,16 @@ enum RetiredAppIcons {
 /// FARIIN PLUS ICONS (feature `appIcons`, 2026-11-19). Five icons that only Plus may use. The gate is
 /// PlusStore's answer from the server, never anything kept on this phone.
 enum PlusAppIcons {
-    /// In picker order, with the names people see.
+    /// Every Plus icon in the build, with the names people see. `enforce` reads all of them, so
+    /// someone still on a hidden one goes back to the default when Plus ends.
     static let all: [(name: String, label: String)] = [
         ("icon-plus-black", "Plus Black"), ("icon-plus-blue", "Plus Blue"),
         ("icon-blush", "Blush"), ("icon-lavender", "Lavender"), ("icon-peach", "Peach"),
     ]
+    /// ⛔ THE PICKER OFFERS ONLY THESE (owner 2026-11-20): Blush, Lavender and Peach are hidden, not
+    /// deleted. Their files and Info.plist entries stay in the build, so anyone already on one keeps it.
+    static let offered: [(name: String, label: String)] = all.filter { ["icon-plus-black", "icon-plus-blue"].contains($0.name) }
     static let names: Set<String> = Set(all.map { $0.name })
-    /// The two that carry the Plus star on their tile.
-    static let starred: Set<String> = ["icon-plus-black", "icon-plus-blue"]
 
     /// Plus ended (or the feature was switched off): someone still on a Plus icon goes back to the
     /// default. Called by PlusStore only after a real server answer, never on offline guesses, so a
@@ -922,6 +924,8 @@ struct AppIconPage: View {
     /// feature off. "locked" shows it, but a tap opens the Plus page instead of changing the icon.
     private var plusShown: Bool { store.visible && store.state("appIcons") != .off }
     private var plusUnlocked: Bool { store.state("appIcons") == .on }
+    /// The icon names that are Plus's; each tile carries the Plus star.
+    private static let plusNames: Set<String> = PlusAppIcons.names
 
     /// One mark, several grounds. `nil` is the primary (black, since 2026-10-15) bubble from the asset catalog; the rest are
     /// the same bubble composited onto a flat colour. The old tri-arrow icons (Blue/Ivory/Chrome) were
@@ -930,38 +934,41 @@ struct AppIconPage: View {
     private let icons: [(name: String?, label: String)] = [
         // Black is the default (owner 2026-10-15); blue is an option like the rest.
         (nil, "Black"), ("icon-bubble-blue", "Blue"), ("icon-graphite", "Graphite"),
-        ("icon-indigo", "Indigo"), ("icon-emerald", "Emerald"), ("icon-crimson", "Crimson"),
-        ("icon-sand", "Sand"),
+        // Crimson and Sand hidden from the picker (owner 2026-11-20); their files and Info.plist
+        // entries stay, so anyone already on one keeps it (shown with nothing ringed).
+        ("icon-indigo", "Indigo"), ("icon-emerald", "Emerald"),
     ]
     // 4 across, so the set wraps onto a second row rather than being squeezed.
     private let cols = Array(repeating: GridItem(.flexible(), spacing: 18), count: 4)
 
+    private var tiles: [(name: String?, label: String, starred: Bool)] {
+        var out = icons.map { (name: $0.name, label: $0.label, starred: false) }
+        if plusShown {
+            out += PlusAppIcons.offered.map { (name: Optional($0.name), label: $0.label, starred: true) }
+        }
+        return out
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                grid(icons.map { (name: $0.name, label: $0.label, starred: false) }) { choose($0) }
+                // ONE CARD (owner 2026-11-20): the free icons first, then the Plus ones in the same
+                // grid, each Plus tile with the star. Locked: a Plus tile opens the appIcons gate.
+                grid(tiles) { name in
+                    if let name, Self.plusNames.contains(name), !plusUnlocked {
+                        PlusStore.presentLocked(feature: "appIcons")
+                        return
+                    }
+                    choose(name)
+                }
 
                 Text("The icon changes on your Home Screen, in notifications and in the App Library.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
-
                 if plusShown {
-                    Text("Fariin Plus")
+                    Text("Icons with a star come with Fariin Plus.")
                         .font(.footnote).foregroundStyle(.secondary)
-                        .textCase(.uppercase)
                         .padding(.horizontal, 4)
-                        .padding(.top, 14)
-                    grid(PlusAppIcons.all.map { (name: Optional($0.name), label: $0.label,
-                                                 starred: PlusAppIcons.starred.contains($0.name)) }) { name in
-                        // Locked (allowed, no Plus): the Plus page, not a change.
-                        guard plusUnlocked else { showingPlus = true; return }
-                        choose(name)
-                    }
-                    if !plusUnlocked {
-                        Text("These icons come with Fariin Plus.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
-                    }
                 }
             }
             .padding(16)
@@ -1001,6 +1008,18 @@ struct AppIconPage: View {
                                         .padding(4)
                                         .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
                                         .offset(x: 7, y: -7)
+                                }
+                            }
+                            // Locked (gate spec §9): a 16pt round lock, bottom-right, white on blur.
+                            .overlay(alignment: .bottomTrailing) {
+                                if icon.starred && !plusUnlocked {
+                                    Image(systemName: "lock.fill")
+                                        .font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 16, height: 16)
+                                        .background(.ultraThinMaterial, in: Circle())
+                                        .environment(\.colorScheme, .dark)
+                                        .padding(4)
                                 }
                             }
                         Text(icon.label).font(.caption)

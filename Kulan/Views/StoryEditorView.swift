@@ -292,6 +292,8 @@ struct StoryEditorView: View {
     @State private var storyHours: Double = Double(Limits.storyExpiryHours)
     /// Fariin Plus `storyExpiry` (contract v1). Off for every account that may not see Plus.
     private var canPickStoryHours: Bool { PlusStore.shared.state("storyExpiry") == .on }
+    /// The ring shows for `.locked` too (owner 2026-11-20): with a lock, and a tap opens the Plus page.
+    private var showsStoryHours: Bool { PlusStore.shared.shows("storyExpiry") }
     @State private var drawing = PKDrawing()
     /// ⛔ WHICH LAYER IS ON TOP, AND IT IS WHICHEVER WAS TOUCHED LAST (owner, 2026-08-21: "when i use
     /// pen then i try to use Aa the text are entering UNDER pen … always the one is the last one
@@ -2650,8 +2652,11 @@ struct StoryEditorView: View {
                     // the menu grows from the ring alone and the bar stays.
                     .overlay(alignment: .bottomTrailing) {
                         // Fariin Plus only (2026-11-19): app admins had it from 2026-10-31 to now.
-                        if canPickStoryHours && !captionFocused {
-                            storyLifetimeMenu.padding(.trailing, 4)
+                        if showsStoryHours && !captionFocused {
+                            Group {
+                                if canPickStoryHours { storyLifetimeMenu } else { storyLifetimeLocked }
+                            }
+                            .padding(.trailing, 4)
                         }
                     }
                 // While typing, a SMALL round send button (not the wide NEXT pill) so the caption
@@ -2838,6 +2843,30 @@ struct StoryEditorView: View {
         // 6 at the top in both directions (it opens upward, which flipped the order).
         .menuOrder(.fixed)
         .accessibilityLabel("Story visible for \(Int(storyHours)) hours")
+    }
+
+    /// The same ring for an account that can see Plus but does not have it: the panel's hours, a
+    /// small lock on its corner, and a tap opens the feature's Plus sheet instead of the list.
+    private var storyLifetimeLocked: some View {
+        Button { PlusStore.presentLocked(feature: "storyExpiry") } label: {
+            ZStack {
+                Circle()
+                    .strokeBorder(style: StrokeStyle(lineWidth: 1.3, dash: [2, 1.7]))
+                Text("\(Limits.storyExpiryHours)")
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+            }
+            .frame(width: 20, height: 20)
+            .overlay(alignment: .bottomTrailing) {
+                PlusLockGlyph(size: 7).offset(x: 3, y: 3)
+            }
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.35), radius: 1.5)
+            .frame(width: 32, height: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Story length, Fariin Plus")
     }
 
     /// The caption field in its glass pill, exactly as it was inside the old bottom bar.

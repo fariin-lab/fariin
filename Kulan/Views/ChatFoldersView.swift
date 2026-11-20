@@ -94,7 +94,7 @@ struct ChatFoldersPage: View {
 
             if !store.featureOn {
                 Section {
-                    Button { showPlus = true } label: {
+                    Button { PlusStore.presentLocked(feature: "chatFolders") } label: {
                         HStack(spacing: 12) {
                             PlusBadgeImage(size: 22)
                             Text("Fariin Plus").foregroundStyle(Color.primary)
@@ -117,6 +117,20 @@ struct ChatFoldersPage: View {
                         }
                     }
                     .disabled(!canAdd)
+                    .moveDisabled(true)
+                    .deleteDisabled(true)
+                } else {
+                    // Locked (owner 2026-11-20): the row a Plus member uses is still here, with a
+                    // lock, and a tap opens the Plus page instead of the new-folder sheet.
+                    Button { PlusStore.presentLocked(feature: "chatFolders") } label: {
+                        HStack(spacing: 12) {
+                            ChatFolderIcon(icon: ("plus", true))
+                            Text("Create a Folder").foregroundStyle(Color.fariinAction)
+                            Spacer()
+                            PlusLockGlyph().foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityLabel("Create a Folder, Fariin Plus")
                     .moveDisabled(true)
                     .deleteDisabled(true)
                 }

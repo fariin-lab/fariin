@@ -197,7 +197,7 @@ struct BubbleStylesPage: View {
             }
         }
         .alert("Fariin Plus", isPresented: $plusNote) {
-            if plusLocked { Button("Learn More") { showPlus = true } }
+            if plusLocked { Button("Learn More") { PlusStore.presentLocked(feature: "pictureBubbles", after: 0.35) } }
             Button(plusLocked ? "Not Now" : "OK", role: .cancel) {}
         } message: {
             Text(plusLocked

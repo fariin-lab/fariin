@@ -68,6 +68,7 @@ final class StoryViewersPanelView: UIView {
     private var rewatch: [String: Int] = [:]
 
     private func askRewatch() {
+        updateRewatchHint()
         guard PlusRewatch.shows, !viewers.isEmpty, !viewersReadOnly,
               OfficialStoryViews.rawId(storyId) == nil else {
             if !rewatch.isEmpty { rewatch = [:]; if !showingReplies { table.reloadData() } }
@@ -80,6 +81,37 @@ final class StoryViewersPanelView: UIView {
             self.rewatch = counts
             if !self.showingReplies { self.table.reloadData() }
         }
+    }
+
+    /// LOCKED STORY REWATCH (owner 2026-11-20): an account that can see Plus but does not have it
+    /// gets one quiet line under its own viewers, with a lock; a tap opens the Plus page. The same
+    /// stories that would carry the chips, and never on the Replies tab. A tap opens the feature's sheet.
+    private func updateRewatchHint() {
+        let wants = PlusStore.shared.visible && PlusStore.shared.state("storyRewatch") == .locked
+            && !viewers.isEmpty && !viewersReadOnly && !showingReplies
+            && OfficialStoryViews.rawId(storyId) == nil
+        if wants == (table.tableFooterView != nil) { return }
+        table.tableFooterView = wants ? Self.makeRewatchHint() : nil
+    }
+
+    private static func makeRewatchHint() -> UIView {
+        let box = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 52))
+        box.autoresizingMask = [.flexibleWidth]
+        var cfg = UIButton.Configuration.plain()
+        cfg.image = UIImage(systemName: "lock.fill",
+                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        cfg.imagePadding = 6
+        var title = AttributedString("See who watched your story again")
+        title.font = UIFont.preferredFont(forTextStyle: .footnote)
+        cfg.attributedTitle = title
+        cfg.baseForegroundColor = UIColor.white.withAlphaComponent(0.6)
+        let button = UIButton(configuration: cfg)
+        button.accessibilityLabel = "See who watched your story again, Fariin Plus"
+        button.addAction(UIAction { _ in PlusStore.presentLocked(feature: "storyRewatch") }, for: .touchUpInside)
+        button.frame = box.bounds
+        button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        box.addSubview(button)
+        return box
     }
 
     var isLoading = false {
@@ -146,7 +178,7 @@ final class StoryViewersPanelView: UIView {
     }
 
     /// An admin who did not post it sees the Views tab without the row's "…" (owner 2026-10-23).
-    var viewersReadOnly = false
+    var viewersReadOnly = false { didSet { updateRewatchHint() } }
 
     /// The composer at the foot of the Replies tab (owner 2026-10-23 mockup). Its "Reply" link on a
     /// row prefills "@name " here.
@@ -408,6 +440,7 @@ final class StoryViewersPanelView: UIView {
         configureTab(allTab, allTabTitle, selected: i == 0)
         configureTab(friendsTab, secondTabTitle, selected: i == 1)
         applyFilter()
+        updateRewatchHint()
         UIView.animate(withDuration: 0.18) { self.setNeedsLayout(); self.layoutIfNeeded() }
     }
 

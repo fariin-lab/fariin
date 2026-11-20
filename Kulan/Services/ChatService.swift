@@ -5142,11 +5142,26 @@ enum ChatService {
                     + (OfficialChannelStore.shared.state.pinned && OfficialChannelStore.shared.listEntry != nil
                        && !OfficialChannel.isOfficial(cid) ? 1 : 0)
                 guard pinned >= max else { return false }
+                // Plus visible with a Plus number above the free one (owner 2026-11-20, gate spec):
+                // the limit sheet with the Free N / Plus M bar instead of the alert. Locked: its
+                // button opens the Plus page; a Plus member at the Plus limit gets "Got It".
+                let freeMax = AppLimits.shared.pinnedChatsMax
+                if plus.visible, plus.state("morePins") != .off, let plusMax = plus.pinnedChats, plusMax > freeMax {
+                    PlusGate.presentLimit(.pins, count: pinned, free: freeMax, plus: plusMax)
+                    return true
+                }
                 // Only someone who may see Plus and lacks it is told Plus pins more; nobody else.
-                let more = plus.visible && plus.state("morePins") == .locked ? " Fariin Plus lets you pin more." : ""
+                let locked = plus.visible && plus.state("morePins") == .locked
+                let more = locked ? " Fariin Plus lets you pin more." : ""
                 let alert = UIAlertController(title: nil,
                                               message: "You can pin up to \(max) chats. Unpin one to pin this chat.\(more)",
                                               preferredStyle: .alert)
+                // Locked (owner 2026-11-20): the way to Plus is in the alert itself, not only a sentence.
+                if locked {
+                    alert.addAction(UIAlertAction(title: "Learn More", style: .default) { _ in
+                        PlusStore.presentLocked(feature: "morePins", after: 0.35)
+                    })
+                }
                 alert.addAction(UIAlertAction(title: "OK", style: .cancel))
                 WebLink.topViewController()?.present(alert, animated: true)
                 return true

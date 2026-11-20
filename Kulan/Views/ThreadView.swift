@@ -12391,7 +12391,8 @@ struct ThreadView: View {
         a.pauseOrResumeRecording = { if reviewingNote { resumeRecording() } else { beginPreview() } }
         a.schedulePost = { showSchedulePost = true }
         a.sendWithEffect = { effect in if editingMessage == nil { send(effect: effect) } }
-        a.openPlus = { inputFocused = false; showPlusPage = true }
+        // Locked sendEffects: that feature's Plus sheet (owner 2026-11-20).
+        a.openPlus = { inputFocused = false; PlusStore.presentLocked(feature: "sendEffects", after: 0.3) }
         a.toggleChannelSilent = {
             let on = !ChannelPosting.shared.isSilent(cid)
             ChannelPosting.shared.setSilent(cid, on)

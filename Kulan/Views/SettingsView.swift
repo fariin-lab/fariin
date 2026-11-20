@@ -2453,7 +2453,9 @@ struct EditProfileView: View {
                         // The server checks again when the clip is sent.
                         case .video:
                             if PlusStore.shared.state("animatedAvatar") == .on { showVideoPicker = true }
-                            else if PlusStore.shared.state("animatedAvatar") == .locked { showPlusPage = true }
+                            else if PlusStore.shared.state("animatedAvatar") == .locked {
+                                PlusStore.presentLocked(feature: "animatedAvatar", after: 0.35)
+                            }
                         }
                     }) {
                         ProfilePhotoSheet(name: editingName,

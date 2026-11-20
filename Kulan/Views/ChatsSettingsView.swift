@@ -63,6 +63,8 @@ struct ChatsSettingsView: View {
                             Spacer()
                             if folders.featureOn && folders.folders.count > 1 {
                                 Text("\(folders.folders.count)").foregroundStyle(.secondary)
+                            } else if !folders.featureOn {
+                                PlusLockGlyph().foregroundStyle(.secondary)
                             }
                         }
                     }

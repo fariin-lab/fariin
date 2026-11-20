@@ -49,6 +49,12 @@ struct PlusView: View {
         let detail: String
     }
 
+    /// One feature's title and words, for the locked-feature sheet (`PlusGateSheet`). nil for an id
+    /// the list does not know.
+    static func featureText(_ id: String) -> (title: String, detail: String)? {
+        all.first { $0.id == id }.map { (title: $0.title, detail: $0.detail) }
+    }
+
     /// The app's own icons where it has one (drawn like `SettingsRowLabel`); SF Symbols only for
     /// the features it has no icon for. Every sentence matches what the feature really does.
     private static let all: [Feature] = [
@@ -577,6 +583,12 @@ private struct PlusFeatureSheet: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea(edges: .top)
+            // The round glass X, top-left, in the paged sheet too (gate spec 2026-11-20 §3).
+            .overlay(alignment: .topLeading) {
+                CloseXButton(diameter: 44) { dismiss() }
+                    .accessibilityLabel("Close")
+                    .padding(16)
+            }
 
             if features.count > 1 {
                 PlusPageIndicator(count: features.count, index: index)
