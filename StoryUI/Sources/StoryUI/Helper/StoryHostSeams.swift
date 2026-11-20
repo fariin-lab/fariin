@@ -94,10 +94,13 @@ public enum StoryGroupStaffSeam {
 }
 
 /// May the viewer edit the caption of the story on screen? The host sets it as the story changes:
-/// true when I posted it, a group story included (owner 2026-10-27). The menu posts
+/// true when I posted it, a group story included (owner 2026-10-27, back 2026-11-20). The menu posts
 /// "storyActionEditCaption".
 public enum StoryCaptionEditSeam {
     public static var canEditCurrent = false
+    /// Does that story have a caption now? The menu says "Edit Caption" when it does and
+    /// "Add Caption" when it does not, as the reference app does.
+    public static var hasCaption = false
 }
 
 /// May the viewer save (download) somebody else's story on screen? Fariin's official stories, and

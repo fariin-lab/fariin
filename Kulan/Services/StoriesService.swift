@@ -2896,6 +2896,38 @@ final class StoriesService {
         return storyId
     }
 
+    /// ⛔ A POSTED STORY'S CAPTION, EDITED OR ADDED — owner 2026-11-20, the reference app's "Edit
+    /// Caption" / "Add Caption" on my own story. Only `caption` is written: the media, the audience
+    /// and the views stay (the story rule freezes `mediaUrl` once it is set and lets the caption
+    /// change). An empty string is "no caption", the same value a post without one writes.
+    ///
+    /// The caption is plain text; its @names are read out of the words wherever it is drawn, so
+    /// there is nothing beside it to recompute. What posting does with them, telling each person
+    /// named (`StoryMentions`), is done here for the names the edit ADDS, against the audience the
+    /// document holds. Names the caption already had were told when it was posted.
+    ///
+    /// The public mirror (`users/{me}/publicStories/{id}`, what a stranger reads off the profile)
+    /// carries the caption too, so an Everyone story's mirror gets the same words.
+    func updateStoryCaption(_ story: Story, from oldCaption: String, to caption: String) async throws {
+        let me = uid
+        guard !me.isEmpty, story.authorUid == me else { throw PostRefusal.notMine }
+        try await db.collection("stories").document(story.id).updateData(["caption": caption])
+        if story.audienceLabel == "everyone", !story.oneTime, story.groupId == nil {
+            // `try?`: a story whose mirror is missing (never written, or swept) has nothing to fix.
+            try? await db.collection("users").document(me)
+                .collection("publicStories").document(story.id)
+                .updateData(["caption": caption])
+        }
+        // A group story's audience is its group, not a token list on this document: no mention
+        // cards from an edit there, the same as an edit cannot re-aim one.
+        if story.groupId == nil, let tokens = story.recipientTokens, !tokens.isEmpty {
+            StoryMentions.send(storyId: story.id, caption: caption, thumbUrl: story.previewUrl,
+                               recipients: [], me: me,
+                               recipientTokens: Set(tokens),
+                               skipping: StoryMentions.handles(in: oldCaption))
+        }
+    }
+
     /// ⚠️ WHO CAN SEE A STORY THAT IS ALREADY UP — the SAME story, never a new one.
     ///
     /// His 2026-08-18 ask, and the reference app's own behaviour: the visibility of an active story

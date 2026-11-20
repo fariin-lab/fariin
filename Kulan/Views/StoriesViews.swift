@@ -1307,7 +1307,11 @@ struct StoryViewer: View {
     /// rather than a flag because the sheet edits THAT story: same id, same posting time, same
     /// media. See `ShareStorySheet.editing`.
     @State private var editViewers: Story?
-    @State private var editCaption: Story?          // "…" → Edit Caption (owner 2026-10-27)
+    @State private var editCaption: Story?          // "…" → Edit / Add Caption (owner 2026-11-20)
+    /// A caption edited over this viewer, by story id, until this sitting ends. The viewer is fed
+    /// `groups` once and never re-fed for a field change (see `audienceOverride`), so the new words
+    /// show at once from here; the listener carries them to the repository underneath.
+    @State private var captionOverride: [String: String] = [:]
     @State private var ownRepostGone = false            // the repost's original was mine and is gone
     @State private var photosDenied = false             // Save refused by Photos -> "open Settings" alert
     @State private var profileSheet: StoryGroup?        // tap the header → profile sheet OVER the story (paused)
@@ -2086,7 +2090,7 @@ struct StoryViewer: View {
                         // his "caption is incorrectly positioned too low". The library's captionView
                         // sits above the card's bottom edge (21c78c5), the same place friends'
                         // captions sit and the same place the editor's caption pill shows it.
-                        caption: s.caption,
+                        caption: captionOverride[s.id] ?? s.caption,
                         audience: audienceBadge(for: s, isMine: g.isMine),
                         // ⛔ THE AUTHOR'S "do not copy this" SWITCH, carried per item rather than per
                         // person: a tray holds several stories and only some of them may be
@@ -2196,10 +2200,77 @@ struct StoryViewer: View {
             // INSIDE the sheet. Both layers share `viewersProgress`, so the drag and the release
             // spring stay perfectly in sync.
             if showViewers { viewersSheetLayer }
+            // "…" → Edit / Add Caption: the caption pill over the dimmed story (owner 2026-11-20).
+            captionEditLayer
             // The first-time guide (owner 2026-10-20). Draws nothing once Got it was tapped. Its X
             // leaves the whole viewer by the viewer's own close (flight home, else plain close).
             StoryGuideHost(onExit: { if !beginHeroCloseFromRest() { isPresented = false } })
         }
+    }
+
+    /// "…" → EDIT CAPTION / ADD CAPTION (owner 2026-11-20, the reference app's own-story menu).
+    ///
+    /// The caption pill over the dimmed story (`StoryCaptionEditor`). `editCaption` being set is on
+    /// `sheetUp`, so the story is held while it is up and resumes when it goes. The listener lives
+    /// here rather than in the action chains, which are at the type checker's limit.
+    private var captionEditLayer: some View {
+        ZStack {
+            Color.clear.allowsHitTesting(false)
+            if let s = editCaption {
+                let before = captionOverride[s.id] ?? s.caption
+                StoryCaptionEditor(initial: before,
+                                   onCancel: { editCaption = nil },
+                                   onDone: { text in
+                                       editCaption = nil
+                                       applyCaptionEdit(s, from: before, to: text)
+                                   })
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: editCaption?.id)
+        .onReceive(NotificationCenter.default.publisher(for: .init("storyActionEditCaption"))) { _ in
+            // Re-checked on LIVE state: the menu is the part a modified client replaces.
+            guard let s = currentStory, canEditCaption(s) else { return }
+            editCaption = s
+        }
+    }
+
+    /// Mine, really up, and not a story whose words are somebody else's: Fariin's official stories
+    /// are not mine to edit here, a placeholder has no document yet, a repost carries another
+    /// person's story (owner 2026-11-20: own stories only), and a welcome card is the app's.
+    private func canEditCaption(_ s: Story) -> Bool {
+        !me.isEmpty && s.authorUid == me
+            && OfficialStoryViews.rawId(s.id) == nil
+            && !StoriesService.isPending(s.id)
+            && s.repostOf == nil
+            && !s.isWelcome
+    }
+
+    /// The new words show at once (`captionOverride`, pushed into the open pages), then the write.
+    /// A refused write puts the old words back and says so.
+    private func applyCaptionEdit(_ s: Story, from before: String, to text: String) {
+        guard text != before else { return }
+        captionOverride[s.id] = text
+        StoryCaptionEditSeam.hasCaption = !text.isEmpty
+        refeedBucket(holding: s.id)
+        Task { @MainActor in
+            do {
+                try await StoriesService.shared.updateStoryCaption(s, from: before, to: text)
+            } catch {
+                captionOverride[s.id] = before
+                if currentStoryId == s.id { StoryCaptionEditSeam.hasCaption = !before.isEmpty }
+                refeedBucket(holding: s.id)
+                flashSentToast("Couldn't update the caption. Check your connection and try again.")
+            }
+        }
+    }
+
+    /// Push one bucket's fresh items into the mounted pages (`StoryItemsReconcile`): the pages are
+    /// otherwise only re-fed on an id change.
+    private func refeedBucket(holding storyId: String) {
+        guard let m = models.first(where: { $0.stories.contains { $0.id == storyId } }) else { return }
+        NotificationCenter.default.post(name: .storyItemsReconciled,
+                                        object: StoryItemsReconcile(bucketId: m.id, stories: m.stories))
     }
 
     private func sheetsAndMenus(_ v: some View) -> some View {
@@ -2258,9 +2329,6 @@ struct StoryViewer: View {
         // itself once the write lands; this only says so.
         .sheet(item: $editViewers) { s in
             ShareStorySheet(editing: s, onPosted: { flashSentToast("Viewers updated") })
-        }
-        .sheet(item: $editCaption) { s in
-            StoryCaptionEditor(story: s) { flashSentToast("Caption updated") }
         }
         .sheet(item: $groupPage) { p in
             NavigationStack {
@@ -2472,11 +2540,12 @@ struct StoryViewer: View {
         // writes to the story that is already up — no upload, no second story, no new id. The same
         // three guards the library's own flag carries, re-asserted on LIVE state here because the
         // menu is the part a modified client replaces.
-        // ⛔ EDIT CAPTION REMOVED (owner 2026-10-28; it was added 2026-10-27). The "…" no longer
-        // offers it: the seam stays false and nothing listens for its action.
+        // "…" → Edit Caption / Add Caption (owner 2026-11-20; added 2026-10-27, off 2026-10-28).
+        // Its listener sits on `captionEditLayer` (type-check limit on this chain).
         .onChange(of: currentStoryId, initial: true) { _, _ in
             let s = currentStory
-            StoryCaptionEditSeam.canEditCurrent = false
+            StoryCaptionEditSeam.canEditCurrent = s.map { canEditCaption($0) } ?? false
+            StoryCaptionEditSeam.hasCaption = s.map { !(captionOverride[$0.id] ?? $0.caption).isEmpty } ?? false
             StorySaveSeam.canSaveCurrent = s.map(Self.othersMaySave) ?? false
         }
         .onReceive(NotificationCenter.default.publisher(for: .init("storyActionEditViewers"))) { _ in
