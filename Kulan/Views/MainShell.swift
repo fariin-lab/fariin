@@ -1560,6 +1560,14 @@ struct ChatsView: View {
     /// When Plus ends the folders are kept and the picker comes back.
     private var chatFolders = ChatFoldersStore.shared
     @State private var folderCountMemo = ChatFolderCountMemo()
+    /// The chat list is scrolled off its top, rows under the header: the folder tabs' backing shows
+    /// (`ChatFolderBarBacking`). Set by the table only when it flips.
+    @State private var listScrolledUnder = false
+    /// The folder tabs' room at the top of the table. Kept while searching on purpose: the tabs hide
+    /// then, but the table is hidden under the search page too, so the inset never moves under it.
+    private var folderBarInset: CGFloat {
+        chatFolders.active && !selecting ? ChatFolderBar.slotHeight : 0
+    }
     /// The chosen folder other than All Chats, or nil (no folders, All Chats, or Plus not on).
     private var folderFilter: ChatFolder? { chatFolders.current }
     private var folderFilterOn: Bool { folderFilter != nil }
@@ -2230,6 +2238,9 @@ struct ChatsView: View {
                                                        folders: chatFolders.folders, me: me),
                           actions: folderBarActions,
                           onSelect: { chatFolders.select($0) })
+                // Rows scrolled under the header go behind bar material, not between the pills
+                // (owner 2026-11-20). The table makes the tabs' room itself (`folderBarInset`).
+                .background(alignment: .top) { ChatFolderBarBacking(visible: listScrolledUnder) }
         }
     }
 
@@ -2931,7 +2942,11 @@ struct ChatsView: View {
             onOpenActivity: { path.append(ActivityRoute.page) },
             activityPinned: ActivityStore.shared.pinned,
             onToggleActivityPin: { ActivityStore.shared.setPinned(!ActivityStore.shared.pinned) },
-            topCard: ChatCards.pick(uid: me, hidden: chatFilter != 0 || folderFilterOn || !searchTrimmed.isEmpty || searchPresented)
+            topCard: ChatCards.pick(uid: me, hidden: chatFilter != 0 || folderFilterOn || !searchTrimmed.isEmpty || searchPresented),
+            // The Plus folder tabs over the list (owner 2026-11-20): room for them, and whether rows
+            // are under the header so the tabs' backing shows.
+            folderBarHeight: folderBarInset,
+            onScrolledUnder: { listScrolledUnder = $0 }
         )
     }
 

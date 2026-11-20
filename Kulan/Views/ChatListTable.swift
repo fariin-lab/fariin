@@ -419,6 +419,15 @@ struct ChatListTable: UIViewControllerRepresentable {
     var onToggleActivityPin: () -> Void = {}
     /// The card at the top of the list (owner 2026-11-13, `ChatListCards.swift`); nil = none.
     var topCard: ChatCard? = nil
+    /// ⛔ THE PLUS FOLDER TABS' ROOM, GIVEN THE SAME WAY AS THE VOICE BAR'S (owner 2026-11-20: the
+    /// tabs drawn over "Pinned" at rest, and rows readable between the pills when scrolled). The
+    /// tabs are a SwiftUI `safeAreaInset` above this table, and the table ignores the container's
+    /// top safe area, so it never made room for them. Their slot height goes in as
+    /// `additionalSafeAreaInsets.top`; 0 when there are no tabs.
+    var folderBarHeight: CGFloat = 0
+    /// Rows are under the header (the list is scrolled off its top), so the tabs' backing shows.
+    /// Called only when the answer flips, one main-queue turn later.
+    var onScrolledUnder: (Bool) -> Void = { _ in }
     /// ⛔ THE VOICE BAR'S ROOM IS GIVEN HERE, EXPLICITLY — owner, 2026-09-29, the THIRD report of the
     /// playing-note bar over "Pinned". The page mounts this table with
     /// `.ignoresSafeArea(.container, edges: [.top, .bottom])` (rows run under the header's soft
@@ -446,6 +455,7 @@ struct ChatListTable: UIViewControllerRepresentable {
         vc.setTint(UIColor(Theme.defaultBubble(dark)))
         vc.setLoadingMore(loadingMore)   // 2026-09-24 feature-audit
         vc.syncVoiceBarInset()   // M3: read, not observed; see the note on the removed `voiceBar`
+        vc.setFolderBarInset(folderBarHeight)
         vc.setSelecting(selecting)
         // The search bar's cancel button is re-checked on every render as well as every layout
         // pass: SwiftUI re-installs its search controller freely (cancelling a search is enough),
@@ -814,6 +824,27 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         // last rows scroll clear of it.
         guard abs(additionalSafeAreaInsets.bottom - h) > 0.5 else { return }
         additionalSafeAreaInsets.bottom = h
+    }
+
+    /// The Plus folder tabs' slot (see `ChatListTable.folderBarHeight`). TOP, and nothing else
+    /// writes `additionalSafeAreaInsets.top`. A list resting at its top stays at its new top
+    /// through `ChatListSelfSizingTable.adjustedContentInsetDidChange`, as for any inset change.
+    func setFolderBarInset(_ h: CGFloat) {
+        guard abs(additionalSafeAreaInsets.top - h) > 0.5 else { return }
+        additionalSafeAreaInsets.top = h
+    }
+
+    /// Last answer handed to `onScrolledUnder`, so SwiftUI hears only the flips, not every frame.
+    private var scrolledUnder = false
+
+    fileprivate func noteScrolledUnder(_ table: UITableView) {
+        let under = table.contentOffset.y > -table.adjustedContentInset.top + 1
+        guard under != scrolledUnder else { return }
+        scrolledUnder = under
+        // One turn later: this can run inside a SwiftUI update (an inset change moves the offset),
+        // and state must not change during one.
+        let report = host?.parent.onScrolledUnder
+        DispatchQueue.main.async { report?(under) }
     }
 
     /// M3: the bar's slot from the player's current answer. Cheap (a few comparisons), and a no-op
@@ -2232,6 +2263,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard let table = scrollView as? UITableView else { return }
         topCardHeader.pin(table)
+        noteScrolledUnder(table)
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
