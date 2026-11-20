@@ -114,7 +114,8 @@ final class MessageRowCell: UICollectionViewCell {
             if rowView.hitsFile(p) || rowView.hitsLocation(p) { return true }
             if rowView.hitsContactButton(p) || rowView.hitsContactCard(p) { return true }
             if rowView.hitsQuote(p), b.quote != nil { return true }
-            return rowView.link(at: p) != nil
+            guard let url = rowView.link(at: p) else { return false }
+            return !TagPosts.isTagURL(url) || TagPosts.tapsOpen
         }
     }
 
@@ -786,6 +787,12 @@ final class MessageRowCell: UICollectionViewCell {
                 return
             }
             if let run = rowView.linkRun(at: p) {
+                // A #tag / $tag (Tag Search, Fariin Plus): with the feature off the tap does nothing,
+                // as before tags were tappable.
+                if TagPosts.isTagURL(run.url) {
+                    if TagPosts.tapsOpen { delegate?.rowCell(self, didTapLink: run.url) }
+                    return
+                }
                 guard run.hidden else { delegate?.rowCell(self, didTapLink: run.url); return }
                 // A post in a channel the admin panel trusts (owner 2026-11-18) opens straight away.
                 // Only a post IN that channel, and not one forwarded into it from elsewhere.

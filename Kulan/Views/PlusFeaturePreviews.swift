@@ -595,6 +595,7 @@ private struct PlusPreviewScene: View {
         case "chatKey": ChatKeyScene(s: s)
         case "gifts": GiftScene(s: s)
         case "chatFolders": FoldersScene(s: s)
+        case "tagSearch": TagSearchScene(s: s)
         default: PlusBadgeImage(size: 64)
         }
     }
@@ -1639,5 +1640,134 @@ struct PlusSparkleShape: Shape {
         p.addQuadCurve(to: CGPoint(x: c.x, y: c.y - h), control: CGPoint(x: c.x - w * k, y: c.y - h * k))
         p.closeSubpath()
         return p
+    }
+}
+
+/// Tag Search: a channel post with a #tag, the tag pressed, and the results sheet sliding up with
+/// posts from other channels that use it.
+private struct TagSearchScene: View {
+    let s: Double
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        let pressed = s >= 0.8 && s < 1.3
+        let away = 1 - plusRamp(s, PlusMotion.reset, PlusMotion.reset + 0.3)
+        let up = plusRamp(s, 1.15, 1.75) * away
+        let rows = plusRamp(s, 1.7, 2.15) * away
+        PlusScreenSlice {
+            ZStack(alignment: .top) {
+                VStack(spacing: 12) {
+                    channelHeader
+                    post(tagged("Fariin 2.0 is out today, tell us what you think ", "#fariin", pressed: pressed),
+                         views: "1.2K", dark: dark)
+                        .padding(.horizontal, 10)
+                    Spacer(minLength: 0)
+                }
+                if up > 0.001 {
+                    sheet(dark: dark, rows: rows)
+                        .offset(y: 46 + (1 - up) * 380)
+                }
+            }
+        }
+    }
+
+    private var channelHeader: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 15, weight: .semibold))
+            Spacer()
+            VStack(spacing: 0) {
+                HStack(spacing: 3) {
+                    Text("Fariin").font(.system(size: 14, weight: .semibold))
+                    PlusPreviewArt.verified()
+                }
+                Text("12,400 followers").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            MiniFace(seed: -1, size: 30)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 14)
+    }
+
+    /// The results sheet: grabber, "#fariin", the count, the two tabs and two posts.
+    private func sheet(dark: Bool, rows: Double) -> some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 22, bottomLeadingRadius: 0,
+                                           bottomTrailingRadius: 0, topTrailingRadius: 22, style: .continuous)
+        return VStack(spacing: 8) {
+            Capsule().fill(Color.primary.opacity(0.25)).frame(width: 34, height: 4).padding(.top, 6)
+            VStack(spacing: 0) {
+                Text("#fariin").font(.system(size: 15, weight: .semibold))
+                Text("128 posts").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+            }
+            MiniSegmented(labels: ["All Channels", "Following"], index: 0)
+                .padding(.horizontal, 14)
+            VStack(alignment: .leading, spacing: 6) {
+                from(seed: 3, name: "Tech Somali", time: "2h")
+                post(tagged("Our review of the new ", "#fariin", after: " update is up"), views: "860", dark: dark)
+                from(seed: 6, name: "Hiiraan Daily", time: "Yesterday")
+                post(tagged("", "#fariin", after: " now has channels for everyone"), views: "3.4K", dark: dark)
+            }
+            .padding(.horizontal, 10)
+            .opacity(rows)
+            .offset(y: (1 - rows) * 10)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 400, alignment: .top)
+        .background(Theme.bg(dark), in: shape)
+        .overlay(shape.stroke(Color.primary.opacity(dark ? 0.14 : 0.06), lineWidth: 1))
+        .shadow(color: .black.opacity(dark ? 0.5 : 0.14), radius: 16, x: 0, y: -2)
+    }
+
+    private func from(seed: Int, name: String, time: String) -> some View {
+        HStack(spacing: 5) {
+            MiniFace(seed: seed, size: 16)
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            Text(name).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+            Text("· \(time)").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+
+    private func tagged(_ before: String, _ tag: String, after: String = "", pressed: Bool = false) -> AttributedString {
+        var out = AttributedString(before)
+        var t = AttributedString(tag)
+        t.foregroundColor = Color(uiColor: .systemBlue)
+        if pressed { t.backgroundColor = Color(uiColor: .systemBlue).opacity(0.18) }
+        out += t
+        out += AttributedString(after)
+        return out
+    }
+
+    /// A channel post as the channel draws it: the words, the eye and count, the time, and the round
+    /// share button beside the bubble.
+    private func post(_ text: AttributedString, views: String, dark: Bool) -> some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 5,
+                                           bottomTrailingRadius: 16, topTrailingRadius: 16, style: .continuous)
+        return HStack(alignment: .bottom, spacing: 6) {
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(text)
+                    .font(.system(size: 13))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 3) {
+                    Image("ic_views").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 11, height: 11)
+                    Text(views)
+                    Text("9:41")
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(Theme.received(dark), in: shape)
+            Image(systemName: "arrowshape.turn.up.right.fill")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Theme.received(dark)))
+        }
     }
 }

@@ -92,14 +92,25 @@ enum BubbleText {
             }
         }
 
-        // #hashtags and $cashtags in a channel post (owner 2026-11-20): the link colour, no line,
-        // and NOT a LinkRun, so a tap falls through to the bubble's own tap and long-press. First,
-        // so the search highlight, links, @names and Format > Link below all paint over a tag.
+        // #hashtags and $cashtags in a channel post (owner 2026-11-20): the link colour, no line.
+        // First, so the search highlight, links, @names and Format > Link below all paint over a tag.
+        // Each tag is a run to `TagPosts.url` (Tag Search, Fariin Plus), added LAST and only where no
+        // other run sits: an address with "#part" in it or a linked word keeps its own tap. Whether
+        // the tap does anything is decided at the tap (`MessageRowCell`), so `.off` stays a plain tap.
+        var tagRuns: [LinkRun] = []
         if t.tags {
             let tagColor: UIColor = styledLink ?? (isMe ? .white : .systemBlue)
             for r in tagRanges(in: full) where r.location + r.length <= ns.length {
                 out.addAttribute(.foregroundColor, value: tagColor, range: r)
+                if let url = TagPosts.url(for: ns.substring(with: r)) {
+                    tagRuns.append(LinkRun(range: r, url: url))
+                }
             }
+        }
+        func withTags(_ runs: [LinkRun]) -> [LinkRun] {
+            guard !tagRuns.isEmpty else { return runs }
+            let free = tagRuns.filter { tag in !runs.contains { NSIntersectionRange($0.range, tag.range).length > 0 } }
+            return runs + free
         }
 
         // In-chat search: highlight the matched TERM, never the whole bubble. Case, diacritic and
@@ -117,7 +128,7 @@ enum BubbleText {
         // cheap pre-check, not only "http".
         guard LinkPreviewService.mayHoldLink(full) || full.contains("@") || !t.mentionTokens.isEmpty
                 || !t.links.isEmpty else {
-            return (out, links)
+            return (out, withTags(links))
         }
 
         // WHITE on my bubble: the fill is systemBlue (or a vivid custom chat colour), so a blue link
@@ -184,7 +195,11 @@ enum BubbleText {
             let words = ns.substring(with: k.range)
             links.append(LinkRun(range: k.range, url: url, hidden: TextLink.cleanURL(words) != k.url))
         }
-        return (out, links)
+        // A group mention ("@Name #1") is not a tag either.
+        if !mentionRanges.isEmpty {
+            tagRuns.removeAll { tag in mentionRanges.contains { NSIntersectionRange($0, tag.range).length > 0 } }
+        }
+        return (out, withTags(links))
     }
 
     // ── The footer ──

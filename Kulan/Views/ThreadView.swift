@@ -5734,6 +5734,16 @@ struct ThreadView: View {
     /// forty live cells each carrying their own `confirmationDialog` is forty presentation machines,
     /// and a dialog anchored inside a recycled cell can be torn down under the user's finger.
     private func routeThreadURL(_ url: URL, rowId: String? = nil) {
+        // A #tag / $tag in a channel post (Tag Search, Fariin Plus, owner 2026-11-20): the posts of
+        // every public channel that use it, or the locked sheet. A result opens its post the way
+        // "Forwarded from" does, so a post in this very channel is a jump, not a second push.
+        if let tag = TagPosts.tag(from: url) {
+            inputFocused = false
+            TagPosts.present(tag: tag, hostCid: cid, hostPublic: conversation?.isPublic == true) { f in
+                openForwardSource(f)
+            }
+            return
+        }
         // ⛔ A CALL LINK OPENS THE PRE-JOIN SCREEN, NOT "Open link?" — owner, 2026-10-07, screenshot:
         // tapping https://fariin.com/call/#key=… in a message asked "Open link?" and then went to a
         // web sheet. It is our own link: the same route the app takes when it is tapped from outside

@@ -101,6 +101,9 @@ struct PlusView: View {
         .init(id: "chatFolders", icon: "folder", system: true, title: "Chat Folders",
               subtitle: "Sort chats into folders at the top of your list.",
               detail: "Sort your chats into folders and switch between them at the top of your chat list."),
+        .init(id: "tagSearch", icon: "number", system: true, title: "Tag Search",
+              subtitle: "Tap a #tag to see posts from every channel that uses it.",
+              detail: "With Fariin Plus, a tap on a tag shows the posts from all channels that use it."),
     ]
 
     private var shown: [Feature] {
