@@ -108,6 +108,8 @@ struct ContactInfoView: View {
             _handle = State(initialValue: k.handle)
             _about = State(initialValue: k.about)
             _links = State(initialValue: k.links)
+            // With the person's privacy too, or a bio they hide from me would show on the first frame.
+            _targetPrivacy = State(initialValue: k.privacy)
         }
         // PREFER THE CONVERSATION'S OWN COPY over the url this screen was pushed with. Both are
         // mirrors, but not equally fresh: the conversation's is rewritten by the same operation that
