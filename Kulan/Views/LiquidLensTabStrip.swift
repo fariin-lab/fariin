@@ -116,6 +116,7 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
     /// Each segment's frame in the scroll view's content.
     private var segmentFrames: [CGRect] = []
     private var laidOutHeight: CGFloat = -1
+    private var laidOutWidth: CGFloat = -1
     private var selection = -1
     private var progress: CGFloat = 0
     private var isDark: Bool?
@@ -282,8 +283,9 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
         restingFill.frame = bounds
         selectedLayer.frame = bounds
 
-        if laidOutHeight != bounds.height {
+        if laidOutHeight != bounds.height || laidOutWidth != bounds.width {
             laidOutHeight = bounds.height
+            laidOutWidth = bounds.width
             layoutSegments()
         }
         if needsInitialScroll, bounds.width > 0, !segmentFrames.isEmpty {
@@ -299,8 +301,14 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
         let height = max(0, bounds.height - inset * 2)
         var x = inset
         segmentFrames = []
+        // When the words fit with room to spare, the spare is shared out so the last segment ends
+        // the same distance from the track's right edge as the first starts from its left (owner
+        // 2026-11-20: picking the last tab showed an empty gap after it). Too wide: scroll as before.
+        let natural = labels.map { ceil($0.intrinsicContentSize.width) + Self.segmentHPad * 2 }
+        let spare = bounds.width - inset * 2 - natural.reduce(0, +)
+        let extra = spare > 0 && !labels.isEmpty ? floor(spare / CGFloat(labels.count)) : 0
         for (i, label) in labels.enumerated() {
-            let width = ceil(label.intrinsicContentSize.width) + Self.segmentHPad * 2
+            let width = natural[i] + extra
             let frame = CGRect(x: x, y: inset, width: width, height: height)
             segmentFrames.append(frame)
             label.frame = frame
