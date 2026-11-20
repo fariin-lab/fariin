@@ -16,7 +16,8 @@ struct HoldToCopy: ViewModifier {
             .contentShape(Rectangle())
             .onLongPressGesture(minimumDuration: 0.4) {
                 guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                Haptics.impact(.light)
+                // A clear tap you can feel as the pill appears (owner 2026-11-20: the light one was too weak).
+                Haptics.impact(.medium)
                 if shown { hide() } else { show() }
             }
             .overlay(alignment: .top) {
