@@ -1026,7 +1026,9 @@ enum MessageRowLayout {
         // do — a two-character message from me still has to fit "12:34 ✓✓".
         // A quoted channel post's card goes UNDER my words (owner 2026-11-06), so the time takes its
         // own line below the card.
-        let cardBelow = linkCard?.url.hasPrefix("fariin-quote://") == true
+        // A web link's preview goes under the words too (owner 2026-11-21: "make it bottom not top"),
+        // so the post reads first and the card sits under the link it came from.
+        let cardBelow = linkCard?.url.hasPrefix("fariin-quote://") == true || linkCard?.shape == .article
         if cardBelow { metaOwnLine = true }
         if metaOwnLine { contentW = max(contentW, metaSize.width) }
         // Sharing the last line, the bubble widens until that line and the footer both fit — the
