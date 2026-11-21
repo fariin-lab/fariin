@@ -153,7 +153,7 @@ struct PlayerAccessory: View {
         // progress publishes animate nothing.
         .animation(reduceMotion ? Animation.easeOut(duration: 0.2) : Animation.spring(response: 0.3, dampingFraction: 0.9),
                    value: [engine.hasNext, engine.isMusic, subtitle != nil])
-        .padding(.leading, inline ? 6 : 8)
+        .padding(.leading, inline ? 8 : 10)
         .padding(.trailing, inline ? 2 : 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // A thin line along the bottom edge, as the old bar had, so the place in the note shows.
@@ -182,7 +182,9 @@ struct PlayerAccessory: View {
 
     @ViewBuilder private func cover(_ s: CGFloat) -> some View {
         if engine.isMusic {
-            let shape = RoundedRectangle(cornerRadius: s * 0.25, style: .continuous)
+            // Round, like the capsule it sits in (owner 2026-11-21: a square cover's corner poked
+            // into the bar's curved left end).
+            let shape = Circle()
             // The art cross-fades when it loads and when the playlist moves to the next song, rather
             // than replacing the note box in one frame. Each picture is its own identity, so two
             // different covers fade into each other; the bar's first frame animates nothing.
