@@ -28,6 +28,10 @@ struct QuoteCard: Equatable, Codable {
     /// A quoted video's length in seconds, for the card's play badge (2026-11-21). Optional so cards
     /// saved by older builds still decode; the server's answer does not carry it.
     var duration: Double? = nil
+    /// The source channel's blue badge, as the server reads it each time (2026-11-21, owner: a quote
+    /// of verified VE3 showed no seal). nil = not said (an older server, a card saved by an older
+    /// build, a copy without it): the row then asks what this phone knows of the channel.
+    var verified: Bool? = nil
 
     init(state: State) { self.state = state }
 
@@ -58,6 +62,7 @@ struct QuoteCard: Equatable, Codable {
             c.images = pics.count >= 2 ? Array(pics.prefix(4)) : nil
         }
         if c.kind == "video", c.duration == nil { c.duration = other.duration }
+        if c.verified == nil { c.verified = other.verified }
         return c
     }
 
@@ -80,6 +85,7 @@ struct QuoteCard: Equatable, Codable {
         images = d["images"] as? [String]
         locked = d["locked"] as? Bool
         duration = Self.cleanDuration(d["dur"])
+        verified = d["verified"] as? Bool
     }
 
     private static func cleanDuration(_ v: Any?) -> Double? {
@@ -129,6 +135,7 @@ struct QuoteCard: Equatable, Codable {
         images = pics.isEmpty ? nil : Array(pics.prefix(4))
         locked = nil
         duration = kind == "video" ? Self.cleanDuration(d["dur"]) : nil
+        verified = d["verified"] as? Bool
         guard !title.isEmpty || !text.isEmpty || !image.isEmpty else { return nil }
     }
 
@@ -150,6 +157,7 @@ struct QuoteCard: Equatable, Codable {
         if !image.isEmpty { w["image"] = image }
         if let images, !images.isEmpty { w["images"] = Array(images.prefix(4)) }
         if kind == "video", let duration, duration > 0 { w["dur"] = Int(duration.rounded()) }
+        if let verified { w["verified"] = verified }
         return w
     }
 
@@ -564,6 +572,7 @@ struct QuoteCard: Equatable, Codable {
         card.kind = d["kind"] as? String ?? "text"
         card.image = d["image"] as? String ?? ""
         card.images = d["images"] as? [String]
+        card.verified = d["verified"] as? Bool
         await MainActor.run { shared.seed(qid, card) }
         return (qid, card)
     }

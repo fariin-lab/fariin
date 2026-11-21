@@ -145,6 +145,7 @@ final class ComposerBannerView: UIView, UIGestureRecognizerDelegate {
         thumb.load(b.thumb)
         title.text = b.title
         title.textColor = b.style == .link ? .label : accent
+        titleColor = title.textColor
         switch b.detail {
         case .text(let t):
             detailIcon.isHidden = true
@@ -179,6 +180,7 @@ final class ComposerBannerView: UIView, UIGestureRecognizerDelegate {
         setNeedsLayout()
     }
     private var skeletonsMade = false
+    private var titleColor: UIColor = .label
 
     // MARK: - Layout
 
@@ -219,6 +221,12 @@ final class ComposerBannerView: UIView, UIGestureRecognizerDelegate {
         if footH > 0 { colH += 2 + footH }
         var y = mid - colH / 2
         title.frame = CGRect(x: x, y: y, width: colW, height: titleH)
+        if b.titleVerified {
+            // "Quote from VE3" and the seal right after the name (2026-11-21). A long title is cut
+            // with "…" before the seal, which stays (`MessageRowLayout.quoteTitleAttr`).
+            title.attributedText = MessageRowLayout.quoteTitleAttr(b.title, verified: true, font: M.title,
+                                                                   color: titleColor, width: colW)
+        }
         y += titleH
         if detailH > 0 {
             y += 2

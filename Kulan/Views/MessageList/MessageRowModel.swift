@@ -403,6 +403,9 @@ enum BubbleBody: Equatable {
         var imageEnc: EncMeta?
         /// A quoted channel post's card: the channel's own photo beside its name (owner 2026-11-06).
         var avatarUrl: String? = nil
+        /// A quoted channel post's card: the channel is verified, so its name wears the blue seal
+        /// (2026-11-21). False for every other card.
+        var titleVerified: Bool = false
         /// A channel post sent as its LINK (owner 2026-11-13, his pick "B"): the quote's data in the
         /// small link card (post picture left, channel photo + name, 2 lines, fariin.com), not the
         /// quote card a quote uses.

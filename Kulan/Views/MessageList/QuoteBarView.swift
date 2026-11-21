@@ -44,7 +44,9 @@ final class QuoteBarView: UIView {
         icon.isHidden = !showIcon
         // Bigger (owner 2026-11-07: "text and avatar look small"; 2026-11-09 again "preview user size
         // looks small"): 30 pt faces, 15 pt words.
-        faces.set(showIcon ? [] : urls.prefix(3).map { (people ? "?" : "Channel", $0.isEmpty ? nil : $0) }, side: Self.faceSide)
+        // The channels that quoted the post wear the channel's squircle; people stay round (2026-11-21).
+        faces.set(showIcon ? [] : urls.prefix(3).map { (people ? "?" : "Channel", $0.isEmpty ? nil : $0) }, side: Self.faceSide,
+                  squircle: !people)
         setNeedsLayout()
     }
 
