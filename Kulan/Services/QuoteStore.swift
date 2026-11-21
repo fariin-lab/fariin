@@ -15,7 +15,7 @@ struct QuoteCard: Equatable, Codable {
     var photoUrl = ""
     var username = ""
     var text = ""
-    /// "text", "photo", "video" or "album".
+    /// "text", "photo", "video", "album" or "music" (a song or a playlist, 2026-11-21).
     var kind = "text"
     var image = ""
     /// An album post's pictures, 2 to 4, in order (owner 2026-11-08: a 2 photo post quoted showed
@@ -32,8 +32,124 @@ struct QuoteCard: Equatable, Codable {
     /// of verified VE3 showed no seal). nil = not said (an older server, a card saved by an older
     /// build, a copy without it): the row then asks what this phone knows of the channel.
     var verified: Bool? = nil
+    // ⛔ A QUOTED SONG OR PLAYLIST (owner 2026-11-21, design "QA": a playlist's quote read "Album").
+    // `kind == "music"`: the cover is `image` (the post's preview picture), then the name over its
+    // line, "Playlist · N songs" or "<artist> · 3:07" ("Song" until this phone knows the tags), and
+    // the first song's own file, so the card's play glyph plays it here. All optional, so cards
+    // saved by older builds still decode; an older server sends none of them.
+    var musicTitle: String? = nil
+    var musicSub: String? = nil
+    /// The songs in a playlist (2 or more); 1 for a song.
+    var count: Int? = nil
+    /// The first song's file: an https link or the channel's R2 file, stored in the clear (the
+    /// server only names one that is). nil = the card cannot play it; a tap opens the post.
+    var fileUrl: String? = nil
+    var fileName: String? = nil
+    var fileSize: Int? = nil
 
     init(state: State) { self.state = state }
+
+    /// A playlist (two songs or more), not a single song.
+    var isPlaylist: Bool { kind == "music" && (count ?? 0) >= 2 }
+
+    /// The music row's name: the playlist's or the song's.
+    var musicName: String {
+        let n = (musicTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return n.isEmpty ? (isPlaylist ? "Playlist" : "Song") : n
+    }
+
+    /// The music row's second line.
+    var musicLine: String {
+        let s = (musicSub ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !s.isEmpty { return s }
+        return isPlaylist ? "Playlist · \(count ?? 0) songs" : "Song"
+    }
+
+    /// The song the card plays (the playlist's first): keyed by the post's id, the key the post's
+    /// own bubble caches and plays that file under (`MusicTrackRef.id`), so a song already fetched
+    /// in the channel plays at once and the two show the same state. nil when it cannot be played.
+    var musicTrack: MusicTrackRef? {
+        guard kind == "music", state == .ok, !mid.isEmpty, let url = fileUrl, !url.isEmpty else { return nil }
+        return MusicTrackRef(id: mid, url: url, enc: .plain, fileName: fileName ?? "Audio", fileSize: fileSize ?? 0)
+    }
+
+    /// The music fields of a card answer or a message's copy, held to their shape and limits.
+    /// `url` keeps only an address the card may load (an https link or the channel's R2 file).
+    fileprivate mutating func readMusic(_ d: [String: Any], url: (String) -> String) {
+        guard kind == "music" else { return }
+        func line(_ k: String) -> String? {
+            guard let s = d[k] as? String, !s.isEmpty else { return nil }
+            return s.count > 128 ? String(s.prefix(128)) : s
+        }
+        musicTitle = line("musicTitle")
+        musicSub = line("musicSub")
+        if let n = (d["count"] as? NSNumber)?.intValue, n >= 1 { count = min(n, 100) }
+        let f = url(d["fileUrl"] as? String ?? "")
+        fileUrl = f.isEmpty ? nil : f
+        if fileUrl != nil {
+            let name = d["fileName"] as? String ?? ""
+            fileName = name.isEmpty ? nil : String(name.prefix(200))
+            if let n = (d["fileSize"] as? NSNumber)?.intValue, n > 0 { fileSize = n }
+        }
+    }
+
+    /// An https link or a channel's R2 file (`isMediaRef`), else "".
+    fileprivate static func cardUrl(_ s: String) -> String {
+        (s.count <= 2048 && s.hasPrefix("https://")) || isMediaRef(s) ? s : ""
+    }
+
+    /// The music fields this card leaves in a message's copy.
+    private func writeMusic(_ w: inout [String: Any]) {
+        guard kind == "music" else { return }
+        if let musicTitle, !musicTitle.isEmpty { w["musicTitle"] = musicTitle }
+        if let musicSub, !musicSub.isEmpty { w["musicSub"] = musicSub }
+        if let count { w["count"] = count }
+        if let fileUrl, !fileUrl.isEmpty {
+            w["fileUrl"] = fileUrl
+            if let fileName { w["fileName"] = fileName }
+            if let fileSize { w["fileSize"] = fileSize }
+        }
+    }
+
+    /// A quoted song's line from what this phone knows of it: "<artist> · 3:07" once its tags are
+    /// read (the post was played or fetched here), else nil. The server cannot read a song's tags.
+    @MainActor static func songLine(trackId: String) -> String? {
+        let meta = MusicMetaStore.shared.meta(trackId)
+        var length: Double? = nil
+        if let d = meta?.duration, d > 0 { length = d } else { length = VoiceNotePlayer.shared.duration(for: trackId) }
+        let parts = [meta?.artist ?? "", length.map { MusicFiles.clock($0) } ?? ""].filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Fills the music part from post `m` as it is on screen, when it is a song or a playlist. Used
+    /// for the card the composer draws before the server answers; its line (the artist and length
+    /// this phone read from the tags) and file are kept over the server's (`keepingMedia`).
+    @MainActor mutating func fillMusic(from m: Message) {
+        guard m.type == "file" else { return }
+        let playlist = m.isPlaylist
+        guard playlist || MusicFiles.isAudio(fileName: m.fileName) else { return }
+        kind = "music"
+        if playlist {
+            let name = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let n = m.tracks?.count ?? 0
+            musicTitle = (name.isEmpty || name == "…" || name == "🔒") ? nil : String(name.prefix(128))
+            count = n
+            musicSub = "Playlist · \(n) songs"
+        } else {
+            let base = ((m.fileName ?? "") as NSString).deletingPathExtension
+            musicTitle = MusicMetaStore.shared.meta(m.id)?.title ?? (base.isEmpty ? nil : String(base.prefix(128)))
+            count = 1
+            musicSub = Self.songLine(trackId: m.id)
+        }
+        // The cover: the post's preview picture, when it is stored in the clear.
+        if let t = m.thumbUrl, !t.isEmpty, m.thumbEnc?.isPlain ?? true { image = t } else { image = "" }
+        images = nil
+        if let u = m.fileUrl, !u.isEmpty, m.enc?.isPlain ?? true {
+            fileUrl = u
+            fileName = m.fileName
+            fileSize = m.fileSize
+        }
+    }
 
     /// ⛔ A CHANNEL'S OWN MEDIA FILE ON R2 (2026-11-21, owner: "images/videos disappear when I
     /// quote VE3"). Channel media uploaded since r2Media went on is stored as "r2:chat/{cid}/{file}",
@@ -63,6 +179,15 @@ struct QuoteCard: Equatable, Codable {
         }
         if c.kind == "video", c.duration == nil { c.duration = other.duration }
         if c.verified == nil { c.verified = other.verified }
+        // A song's line as this phone read it from the tags ("<artist> · 3:07"), over the server's
+        // "Song"; the file when the answer has none (an R2 file only).
+        if c.kind == "music", other.kind == "music" {
+            if !c.isPlaylist, c.musicSub == nil || c.musicSub == "Song", let s = other.musicSub, !s.isEmpty { c.musicSub = s }
+            if c.fileUrl == nil, let f = other.fileUrl, Self.isMediaRef(f) {
+                c.fileUrl = f; c.fileName = other.fileName; c.fileSize = other.fileSize
+            }
+            if c.count == nil { c.count = other.count }
+        }
         return c
     }
 
@@ -86,6 +211,7 @@ struct QuoteCard: Equatable, Codable {
         locked = d["locked"] as? Bool
         duration = Self.cleanDuration(d["dur"])
         verified = d["verified"] as? Bool
+        readMusic(d, url: Self.cardUrl)
     }
 
     private static func cleanDuration(_ v: Any?) -> Double? {
@@ -129,14 +255,15 @@ struct QuoteCard: Equatable, Codable {
         let t = d["text"] as? String ?? ""
         text = PollCard.parse(t) != nil && t.count <= 4000 ? t : (t.count > Self.wireTextMax ? String(t.prefix(Self.wireTextMax)) : t)
         let k = d["kind"] as? String ?? "text"
-        kind = ["text", "photo", "video", "album"].contains(k) ? k : "text"
+        kind = ["text", "photo", "video", "album", "music"].contains(k) ? k : "text"
         image = url(d["image"] as? String ?? "")
         let pics = ((d["images"] as? [Any]) ?? []).compactMap { $0 as? String }.map(url).filter { !$0.isEmpty }
         images = pics.isEmpty ? nil : Array(pics.prefix(4))
         locked = nil
         duration = kind == "video" ? Self.cleanDuration(d["dur"]) : nil
         verified = d["verified"] as? Bool
-        guard !title.isEmpty || !text.isEmpty || !image.isEmpty else { return nil }
+        readMusic(d, url: url)
+        guard !title.isEmpty || !text.isEmpty || !image.isEmpty || kind == "music" else { return nil }
     }
 
     /// The copy this card leaves in a message's `quote` map (without `qid`). Empty when the card is
@@ -158,6 +285,7 @@ struct QuoteCard: Equatable, Codable {
         if let images, !images.isEmpty { w["images"] = Array(images.prefix(4)) }
         if kind == "video", let duration, duration > 0 { w["dur"] = Int(duration.rounded()) }
         if let verified { w["verified"] = verified }
+        writeMusic(&w)
         return w
     }
 
@@ -178,6 +306,8 @@ struct QuoteCard: Equatable, Codable {
         case .ok:
             // A poll post's text is its marker (owner 2026-11-14: the card printed "fariin-poll:eyJ...").
             if let poll { return "Poll: \(poll.question)" }
+            // A playlist says so ("Playlist · 2 songs"), a song its name (2026-11-21: it read "Album").
+            if kind == "music" { return isPlaylist ? musicLine : musicName }
             if text.range(of: Message.featureMarkerPattern, options: .regularExpression) != nil { return "Post" }
             if !text.isEmpty { return text }
             switch kind {
@@ -346,7 +476,7 @@ struct QuoteCard: Equatable, Codable {
     /// What the row signature carries for this quote.
     func token(_ qid: String) -> String {
         guard let c = cards[qid] else { return "?" }
-        return (isProvisionalPrivate(qid) ? "p" : "") + "\(c.state)\(c.title.hashValue):\(c.text.hashValue):\(c.image.hashValue):\((c.images ?? []).hashValue):\(c.photoUrl.hashValue)"
+        return (isProvisionalPrivate(qid) ? "p" : "") + "\(c.state)\(c.title.hashValue):\(c.text.hashValue):\(c.image.hashValue):\((c.images ?? []).hashValue):\(c.photoUrl.hashValue):\(c.kind):\((c.musicSub ?? "").hashValue)"
     }
 
     /// The answer `createQuote` gave the quoting phone: shown at once, no second request.
@@ -379,6 +509,8 @@ struct QuoteCard: Equatable, Codable {
             w = shared.cards[qid]?.wire ?? [:]
         } else if hidden, var c = shared.cards[qid], c.kind != "text" {
             c.text = ""
+            // A playlist's name is the post's text: not in a sealed chat (the card says "Playlist").
+            if c.isPlaylist { c.musicTitle = nil }
             w = c.wire
         }
         w["qid"] = qid
@@ -573,6 +705,7 @@ struct QuoteCard: Equatable, Codable {
         card.image = d["image"] as? String ?? ""
         card.images = d["images"] as? [String]
         card.verified = d["verified"] as? Bool
+        card.readMusic(d, url: QuoteCard.cardUrl)
         await MainActor.run { shared.seed(qid, card) }
         return (qid, card)
     }

@@ -1817,6 +1817,39 @@ final class MessageRowView: UIView {
         return l.card.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).contains(point)
     }
 
+    /// The quote card's music row (owner 2026-11-21, design "QA"): the song it plays, when the quote
+    /// carries a playable file. nil for every other card.
+    private var quotedMusicTrack: (track: MusicTrackRef, cid: String)? {
+        guard let m = model, case .bubble(let row) = m.content else { return nil }
+        let card: BubbleBody.LinkPreview? = {
+            switch row.body {
+            case .text(let t): return t.linkPreview
+            case .media(let x): return x.quoteCard
+            case .album(let a): return a.quoteCard
+            default: return nil
+            }
+        }()
+        guard let qm = card?.quotedMusic, let t = qm.track, !qm.cid.isEmpty else { return nil }
+        return (t, qm.cid)
+    }
+
+    /// Is this point on a quoted song's cover, its play glyph (a little larger than the 52pt cover,
+    /// for the finger)? Only when there is something to play; else the card's tap opens the post.
+    func hitsQuoteMusicPlay(_ point: CGPoint) -> Bool {
+        guard quotedMusicTrack != nil, let p = plan, case .bubble(let b) = p.body,
+              let l = b.linkPlan, let mp = l.music else { return false }
+        return mp.cover.insetBy(dx: -6, dy: -6)
+            .offsetBy(dx: b.bubble.minX + l.card.minX, dy: b.bubble.minY + l.card.minY).contains(point)
+    }
+
+    /// Plays or pauses the quoted song (a playlist's first track) here, through the one player the
+    /// chat's songs use, its file fetched through the document path like the post's own.
+    func toggleQuotedMusic() {
+        guard let q = quotedMusicTrack else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        VoiceNotePlayer.shared.toggleMusic(q.track, next: [], cid: q.cid, isMe: false)
+    }
+
     /// A call card's "Join Call" button. Its rect is already in bubble coordinates.
     func hitsCallJoin(_ point: CGPoint) -> Bool {
         guard let p = plan, case .bubble(let b) = p.body,

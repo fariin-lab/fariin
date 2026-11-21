@@ -5638,6 +5638,7 @@ struct ThreadView: View {
             if pics.count >= 2 { local.images = Array(pics) }
         }
         if local.kind == "video", let d = MediaDuration.clean(m.duration), d > 0 { local.duration = d }
+        local.fillMusic(from: m)   // a song or a playlist: its cover, name, line and first song (2026-11-21)
         return { QuoteStore.shared.start(cid: c, mid: m.id, local: local) { sendsPicture ? await Self.quotePicture(m) : nil } }
     }
 
@@ -9278,11 +9279,16 @@ struct ThreadView: View {
             if pics.count >= 2 { card.images = Array(pics) }
         }
         if card.kind == "video", let d = MediaDuration.clean(m.duration), d > 0 { card.duration = d }
+        // A song or a playlist (2026-11-21, design "QA"): the cover thumb on the bar, "Playlist ·
+        // N songs" or the song's name under it, and the card's play glyph.
+        card.fillMusic(from: m)
         let token = QuoteStore.shared.start(cid: cid, mid: m.id, local: card, picture: makePicture)
         // The bar's thumbnail from what this phone already holds (2026-11-21: a video post's bar had
         // none): the picture in memory, else the post's small inline thumbnail.
         let barPicture: UIImage? = {
             if !card.image.isEmpty, let hit = DiskImageCache.shared.memoryImage(card.image) { return hit }
+            // A song's own cover art, read from its tags on this phone.
+            if card.kind == "music", let art = MusicMetaStore.shared.cover(m.id) { return art }
             if let t = m.thumb, let d = Data(base64Encoded: t) { return UIImage(data: d) }
             return nil
         }()

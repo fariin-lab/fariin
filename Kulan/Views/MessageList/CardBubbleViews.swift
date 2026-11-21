@@ -181,6 +181,10 @@ final class LinkPreviewBubbleView: UIView {
     private let glyphIcon = UIImageView()
     /// A quoted or linked poll post's bars, chart square and live line (owner 2026-11-14).
     private let quotedPoll = QuotedPollView()
+    /// A quoted song or playlist's cover with its play glyph, and the line under its name
+    /// (owner 2026-11-21, design "QA").
+    private let musicCover = QuotedMusicCoverView()
+    private let musicLine = UILabel()
     private let joinButton = UIView()
     private let joinLabel = UILabel()
     /// ⛔ A STORY CARD'S PICTURE IS THE STORY'S DOOR (owner, 2026-10-11: View Story "is open like
@@ -256,6 +260,12 @@ final class LinkPreviewBubbleView: UIView {
         }
         quotedPoll.isHidden = true
         backing.addSubview(quotedPoll)
+        musicCover.isHidden = true
+        backing.addSubview(musicCover)
+        musicLine.numberOfLines = 1
+        musicLine.lineBreakMode = .byTruncatingTail
+        musicLine.isHidden = true
+        backing.addSubview(musicLine)
         // Last, so it lies over everything the card draws; it follows the card's size.
         pressDim.alpha = 0
         pressDim.isUserInteractionEnabled = false
@@ -507,6 +517,7 @@ final class LinkPreviewBubbleView: UIView {
             subtitle.numberOfLines = quoteCard && !p.postLink ? (besideHero ? 4 : 8) : 2
             // A poll's question: 3 lines in the quote card, 2 in the link card (the layout's caps).
             if let pp = plan.poll { subtitle.numberOfLines = pp.linkCard ? 2 : 3 }
+            if plan.music != nil { subtitle.numberOfLines = 1 }   // a song's or a playlist's name
             subtitle.frame = rect
             subtitle.attributedText = attr
         } else {
@@ -522,6 +533,19 @@ final class LinkPreviewBubbleView: UIView {
         } else if !quotedPoll.isHidden {
             quotedPoll.isHidden = true
             quotedPoll.stop()
+        }
+
+        if let mp = plan.music, let qm = p.quotedMusic {
+            musicCover.isHidden = false
+            musicCover.frame = mp.cover
+            musicCover.configure(imageUrl: p.imageUrl, track: qm.track, cid: cid, tint: tint)
+            musicLine.isHidden = false
+            musicLine.frame = mp.line
+            musicLine.attributedText = mp.lineAttr
+        } else if !musicCover.isHidden {
+            musicCover.isHidden = true
+            musicCover.reset()
+            musicLine.isHidden = true
         }
 
         if let rect = plan.host, let attr = plan.hostAttr {
@@ -587,8 +611,110 @@ final class LinkPreviewBubbleView: UIView {
         hero.reset()
         albumTiles.forEach { $0.reset() }
         quotedPoll.stop()
+        musicCover.reset()
         setFlightKey("")
         hero.alpha = 1
+    }
+}
+
+// ── A song or a playlist inside a quote card ──
+
+/// The 52pt cover of a quoted song or playlist (owner 2026-11-21, design "QA"): the post's preview
+/// picture rounded 12 with a white play glyph over a 30% dim, or a music note on a tinted square
+/// when there is none. The glyph turns to pause while that song plays: the state is
+/// `VoiceNotePlayer`'s, read live, never the model's (the music bubble's rule). Taps are the cell's
+/// (`MessageRowView.hitsQuoteMusicPlay`); this view only draws.
+final class QuotedMusicCoverView: UIView {
+    private let note = UIImageView()
+    private let cover = RowImageView(frame: .zero)
+    private let dim = UIView()
+    private let glyph = UIImageView()
+    private var trackId = ""
+    private var hasCover = false
+    private var playable = false
+    private var tint: UIColor = .label
+    private var watch: AnyCancellable?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        layer.cornerRadius = 12
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        note.contentMode = .center
+        addSubview(note)
+        cover.contentMode = .scaleAspectFill
+        cover.clipsToBounds = true
+        cover.backgroundColor = .clear
+        addSubview(cover)
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.3)
+        addSubview(dim)
+        glyph.contentMode = .center
+        addSubview(glyph)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for v in [note, cover, dim, glyph] { v.frame = bounds }
+    }
+
+    func configure(imageUrl: String?, track: MusicTrackRef?, cid: String, tint: UIColor) {
+        self.tint = tint
+        for v in [note, cover, dim, glyph] { v.frame = bounds }
+        backgroundColor = tint.withAlphaComponent(0.14)
+        note.image = UIImage(systemName: "music.note",
+                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))?
+            .withRenderingMode(.alwaysTemplate)
+        note.tintColor = tint.withAlphaComponent(0.6)
+        // The post's picture, else the song's own art when its tags were read on this phone.
+        let art = track.flatMap { MusicMetaStore.shared.cover($0.id) }
+        if let imageUrl, !imageUrl.isEmpty {
+            cover.isHidden = false
+            cover.configure(url: imageUrl, enc: nil, cid: cid, cornerRadius: 12)
+            hasCover = true
+        } else if let art {
+            cover.isHidden = false
+            cover.configure(url: nil, enc: nil, cid: cid, cornerRadius: 12, placeholder: art)
+            hasCover = true
+        } else {
+            cover.isHidden = true
+            cover.reset()
+            hasCover = false
+        }
+        playable = track != nil
+        trackId = track?.id ?? ""
+        if playable, watch == nil {
+            watch = VoiceNotePlayer.shared.objectWillChange
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.paint() }
+        } else if !playable {
+            watch = nil
+        }
+        paint()
+    }
+
+    func reset() {
+        watch = nil
+        trackId = ""
+        playable = false
+        cover.reset()
+    }
+
+    /// Play, or pause while this song plays (or is being fetched to play).
+    private func paint() {
+        let p = VoiceNotePlayer.shared
+        let on = playable && !trackId.isEmpty && ((p.playing && p.messageId == trackId) || p.loadingId == trackId)
+        // No cover and nothing playing: the note is the placeholder (a tap still plays).
+        let showGlyph = playable && (hasCover || on)
+        note.isHidden = hasCover || showGlyph
+        dim.isHidden = !(hasCover && playable)
+        glyph.isHidden = !showGlyph
+        guard showGlyph else { return }
+        glyph.image = UIImage(systemName: on ? "pause.fill" : "play.fill",
+                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))?
+            .withRenderingMode(.alwaysTemplate)
+        glyph.tintColor = hasCover ? .white : tint
     }
 }
 

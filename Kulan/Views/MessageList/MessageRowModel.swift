@@ -420,6 +420,19 @@ enum BubbleBody: Equatable {
         /// length when the quote knows it ("2:35"). False / nil for every other card.
         var quotedVideo: Bool = false
         var videoDuration: String? = nil
+        /// A quoted SONG or PLAYLIST post (owner 2026-11-21, design "QA"): the cover (`imageUrl`,
+        /// nil = a music-note square) with a play glyph, the name over its line. nil for every
+        /// other card.
+        var quotedMusic: QuotedMusic? = nil
+    }
+
+    /// The music row inside a quote card. `track` is the song its play glyph plays (a playlist's
+    /// first), nil when the quote carries no playable file: a tap there then opens the post.
+    struct QuotedMusic: Equatable {
+        var cid: String
+        var name: String
+        var line: String
+        var track: MusicTrackRef?
     }
 
     /// The poll inside a quote or post-link card. Votes are read live from the ORIGINAL post.

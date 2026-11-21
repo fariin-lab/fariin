@@ -273,6 +273,12 @@ struct QuotesPage: View {
 
     private func kindName(_ m: Message) -> String {
         if !m.album.isEmpty { return "Album" }
+        // A playlist or a song says so (2026-11-21), as its quote card does.
+        if m.isPlaylist { return "Playlist · \(m.tracks?.count ?? 0) songs" }
+        if m.type == "file", MusicFiles.isAudio(fileName: m.fileName) {
+            let base = ((m.fileName ?? "") as NSString).deletingPathExtension
+            return base.isEmpty ? "Song" : base
+        }
         switch m.type {
         case "image": return "Photo"
         case "video": return "Video"

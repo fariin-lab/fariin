@@ -1076,6 +1076,17 @@ enum MessageRowModelBuilder {
                                             cid: c.cid, mid: c.mid, question: poll.question,
                                             options: poll.options, multiple: poll.multiple, endsAt: poll.endsAt))
         }
+        // A song or a playlist (owner 2026-11-21, design "QA"): the cover with a play glyph, the
+        // name and "Playlist · N songs" / "<artist> · 3:07". The words are its name, not drawn twice.
+        if c.state == .ok, c.kind == "music" {
+            var line = c.musicLine
+            if !c.isPlaylist, line == "Song", !c.mid.isEmpty, let known = QuoteCard.songLine(trackId: c.mid) { line = known }
+            return BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://\(qid)", title: c.heading,
+                                          desc: c.body, host: "", imageUrl: image, imageEnc: nil,
+                                          avatarUrl: c.photoUrl.isEmpty ? nil : c.photoUrl, titleVerified: seal,
+                                          quotedMusic: BubbleBody.QuotedMusic(cid: c.cid, name: c.musicName,
+                                                                              line: line, track: c.musicTrack))
+        }
         // The card (owner 2026-11-06, his reference): the channel's photo and name, the post's
         // picture, its words; under my own words (MessageRowLayout places it below the text).
         // A video post's poster wears a play badge and its length (2026-11-21).

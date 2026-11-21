@@ -275,6 +275,17 @@ struct LinkPreviewPlan {
     var joinAttr: NSAttributedString? = nil
     /// A quoted or linked poll post (owner 2026-11-14), CARD coordinates. nil for every other card.
     var poll: QuotedPollPlan? = nil
+    /// A quoted song or playlist (owner 2026-11-21, design "QA"), CARD coordinates. nil for every
+    /// other card.
+    var music: QuotedMusicPlan? = nil
+}
+
+/// The music row inside a quote card: the 52pt cover (its play glyph is its whole rect), the name
+/// (the plan's `subtitle`) and its second line here. CARD coordinates.
+struct QuotedMusicPlan {
+    var cover: CGRect
+    var line: CGRect
+    var lineAttr: NSAttributedString
 }
 
 /// The poll inside a quote card ("Mini poll") or a post-link card ("Link card"), owner 2026-11-14.
@@ -2809,6 +2820,7 @@ enum MessageRowLayout {
             // A QUOTED CHANNEL POST (owner 2026-11-06, his reference): a 20pt channel photo with the
             // channel's name in blue, the post's picture with its own corners, then its words.
             if let qp = p.quotedPoll { return quotedPollQuote(p, qp, textColor: textColor, width: width) }
+            if let qm = p.quotedMusic { return quotedMusicQuote(p, qm, textColor: textColor, width: width) }
             y = 10
             // ⛔ 24pt PHOTO, 16pt NAME (owner 2026-11-08: "channel name looks small"). The name
             // matches the card's own 16pt words; the header row is the photo's height.
@@ -3194,6 +3206,64 @@ enum MessageRowLayout {
         plan.poll = QuotedPollPlan(glyph: nil, bars: bars, more: more, moreAttr: moreAttr,
                                    footer: footer, footerAttr: footerAttr,
                                    optionCount: qp.options.count, linkCard: false)
+        return (CGSize(width: width, height: y), plan)
+    }
+
+    /// ⛔ A QUOTED SONG OR PLAYLIST, "QA · Compact row" (owner 2026-11-21): the quote card's header
+    /// (the channel's photo and name, the "Quote" tag), then one row: a 52pt cover rounded 12 with a
+    /// play glyph over a 30% dim (a music note on a tinted square when there is no cover), the name
+    /// at 15.5 semibold and its line ("Playlist · 2 songs", "<artist> · 3:07") at 13, secondary,
+    /// centred beside the cover. The same height whatever the words say.
+    private static func quotedMusicQuote(_ p: BubbleBody.LinkPreview, _ qm: BubbleBody.QuotedMusic,
+                                         textColor: UIColor, width: CGFloat) -> (CGSize, LinkPreviewPlan) {
+        let pad: CGFloat = 10
+        let inner = max(1, width - pad * 2)
+        var y: CGFloat = 10
+        let head: CGFloat = 24
+        let avatar = CGRect(x: pad, y: y, width: head, height: head)
+        let tagColor = textColor.withAlphaComponent(0.55)
+        let tagAttr = NSMutableAttributedString()
+        if let icon = UIImage(named: "ic_quote")?.withTintColor(tagColor, renderingMode: .alwaysOriginal) {
+            let a = NSTextAttachment(image: icon)
+            a.bounds = CGRect(x: 0, y: -2, width: 12, height: 12)
+            tagAttr.append(NSAttributedString(attachment: a))
+            tagAttr.append(NSAttributedString(string: " "))
+        }
+        tagAttr.append(NSAttributedString(string: "Quote", attributes: [
+            .font: UIFont.systemFont(ofSize: 12), .foregroundColor: tagColor]))
+        let tagSize = lineSizeOf(tagAttr)
+        let tagRect = CGRect(x: pad + inner - tagSize.width, y: y + (head - tagSize.height) / 2,
+                             width: tagSize.width, height: tagSize.height)
+        let titleW = max(1, inner - (head + 8) - tagSize.width - 8)
+        let titleAttr = quoteTitleAttr(p.title, verified: p.titleVerified,
+                                       font: UIFont.systemFont(ofSize: 16, weight: .semibold), color: textColor, width: titleW)
+        let tH = lineSizeOf(titleAttr, cap: titleW).height
+        let titleRect = CGRect(x: pad + head + 8, y: y + (head - tH) / 2, width: titleW, height: tH)
+        y += head + 8
+
+        let side: CGFloat = 52
+        let cover = CGRect(x: pad, y: y, width: side, height: side)
+        let x = pad + side + 10
+        let colW = max(1, width - pad - x)
+        let nameAttr = NSAttributedString(string: qm.name, attributes: [
+            .font: UIFont.systemFont(ofSize: 15.5, weight: .semibold), .foregroundColor: textColor])
+        let lineAttr = NSAttributedString(string: qm.line, attributes: [
+            .font: UIFont.systemFont(ofSize: 13), .foregroundColor: textColor.withAlphaComponent(0.6)])
+        let nH = lineSizeOf(nameAttr, cap: colW).height
+        let lH = lineSizeOf(lineAttr, cap: colW).height
+        let gap: CGFloat = 2
+        let top = y + max(0, (side - nH - gap - lH) / 2)
+        let nameRect = CGRect(x: x, y: top, width: colW, height: nH)
+        let lineRect = CGRect(x: x, y: top + nH + gap, width: colW, height: lH)
+        y += side + 10
+
+        // The cover is the music view's own (`plan.music.cover`), not the card's hero.
+        var plan = LinkPreviewPlan(card: .zero, hero: nil, heroTiles: [], avatar: avatar,
+                                   title: titleRect, titleAttr: titleAttr,
+                                   subtitle: nameRect, subtitleAttr: nameAttr,
+                                   host: tagRect, hostAttr: tagAttr,
+                                   divider: nil, button: nil, buttonLabel: nil, buttonAttr: nil)
+        plan.music = QuotedMusicPlan(cover: cover, line: lineRect, lineAttr: lineAttr)
         return (CGSize(width: width, height: y), plan)
     }
 

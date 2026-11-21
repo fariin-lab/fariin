@@ -557,6 +557,7 @@ final class MessageRowCell: UICollectionViewCell {
         guard let m = model, !m.selecting, touches.count == 1, let t = touches.first else { return false }
         let p = t.location(in: rowView)
         return rowView.hitsLinkCard(p) && !rowView.hitsLinkButton(p) && !rowView.hitsCallJoin(p)
+            && !rowView.hitsQuoteMusicPlay(p)
     }
     private func liftLinkPress() {
         guard linkPressed else { return }
@@ -738,6 +739,12 @@ final class MessageRowCell: UICollectionViewCell {
             // A story card: its button and its body both open the story, which the card tap does.
             if rowView.hitsLinkCard(p), case .text(let t) = b.body, case .story? = t.linkPreview?.shape {
                 delegate?.rowCellDidTapLinkCard(self)
+                return
+            }
+            // A quoted song's play glyph plays it here; the rest of the card opens the post
+            // (owner 2026-11-21, design "QA").
+            if rowView.hitsQuoteMusicPlay(p) {
+                rowView.toggleQuotedMusic()
                 return
             }
             // The card's BUTTON before the card, for the same reason the contact card's is.
