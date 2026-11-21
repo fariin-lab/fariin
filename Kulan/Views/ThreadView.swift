@@ -882,7 +882,9 @@ struct ThreadView: View {
                 // A group dismisses every member's notice at once: the bar named them all, so
                 // seeing it IS having seen all of them.
                 for uid in keyChangedUids { SafetyKeyLog.acknowledge(uid) }
-                keyChanged = false
+                // Leaves as it came (the arrival is a 0.2s ease too): the pin bar and the list
+                // glide up under it instead of jumping as the encryption sheet rises.
+                withAnimation(.easeInOut(duration: 0.2)) { keyChanged = false }
                 // A group has no single safety number, so there is nothing to open. The bar in a
                 // group states the fact and stops there; the per-person number lives on each
                 // member's own profile.
@@ -904,6 +906,8 @@ struct ThreadView: View {
             .accessibilityHint("Opens the safety number")
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 16).padding(.top, 6)
+            .transition(reduceMotion ? AnyTransition.opacity
+                        : AnyTransition.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
         }
     }
 
@@ -3916,6 +3920,10 @@ struct ThreadView: View {
                 }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // An old pin's own fetch lands after the bar drew "Pinned Message / Tap to view": the
+                // real line and its thumbnail ease in (0.2s) instead of cutting, and the text glides
+                // over to make room. Inside the `.id(pid)` view, so cycling pins is untouched.
+                .animation(.easeInOut(duration: 0.2), value: msg?.id)
                 .id(pid)
                 .transition(.asymmetric(insertion: .move(edge: .bottom), removal: .move(edge: .top)))
                 }
@@ -13999,14 +14007,48 @@ struct SelectionToolbar: UIViewRepresentable {
         context.coordinator.parent = self
         // Their `MESSAGE_ACTIONS_TOOLBAR_CAPTION_%d`, rebuilt on every selection change the same way
         // `updateContent()` rebuilds theirs.
-        context.coordinator.label.text = "\(count) selected"
-        context.coordinator.label.sizeToFit()
-        let fit = context.coordinator.label.bounds.size
-        context.coordinator.label.frame.size = CGSize(width: ceil(fit.width) + 32, height: max(44, ceil(fit.height)))
-        bar.items?.first?.isEnabled = deleteEnabled
+        let label = context.coordinator.label
+        let text = "\(count) selected"
+        // ⛔ "1 selected" → "2 selected" CROSSFADES and the centre item widens with it, instead of
+        // a hard cut and a one-step jump. Only a change of the count on a bar that is on screen; the
+        // first pass (and every pass that changes nothing) writes as before.
+        let animates = label.text != nil && label.text != text && bar.window != nil
+        if animates {
+            UIView.transition(with: label, duration: 0.15,
+                              options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState]) {
+                label.text = text
+            }
+        } else if label.text != text {
+            label.text = text
+        }
+        let fit = label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude,
+                                            height: CGFloat.greatestFiniteMagnitude))
+        let size = CGSize(width: ceil(fit.width) + 32, height: max(44, ceil(fit.height)))
+        if animates, label.frame.size != size {
+            UIView.animate(withDuration: 0.2, delay: 0,
+                           options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]) {
+                label.frame.size = size
+                bar.setNeedsLayout()
+                bar.layoutIfNeeded()
+            }
+        } else {
+            label.frame.size = size
+        }
+        // The trash dims and turns red again on a short fade where the bar's own views animate a
+        // tint change; only a real flip on screen, the same write either way.
+        let trashFlips = bar.window != nil && bar.items?.first?.isEnabled != deleteEnabled
+        let setTrash: () -> Void = {
+            bar.items?.first?.isEnabled = deleteEnabled
+            // A forced red kept a disabled trash looking live (2026-09-27); let the bar dim it when off.
+            bar.items?.first?.tintColor = deleteEnabled ? .systemRed : nil
+        }
+        if trashFlips {
+            UIView.animate(withDuration: 0.15, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState],
+                           animations: setTrash)
+        } else {
+            setTrash()
+        }
         bar.items?.first?.isHidden = !showsDelete
-        // A forced red kept a disabled trash looking live (2026-09-27); let the bar dim it when off.
-        bar.items?.first?.tintColor = deleteEnabled ? .systemRed : nil
         bar.items?.last?.isEnabled = forwardEnabled
     }
 }

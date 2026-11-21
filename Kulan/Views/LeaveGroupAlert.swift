@@ -329,7 +329,11 @@ struct LeaveUndoBar: View {
                     .font(.footnote).foregroundStyle(.red)
                     .padding(.horizontal, 16).padding(.vertical, 10)
                     .liquidGlass(Capsule())
-                    .onTapGesture { leave.failure = nil; leave.failureCid = nil }
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                            leave.failure = nil; leave.failureCid = nil
+                        }
+                    }
                     .transition(.opacity)
             }
             // Plus chat folders: "Added to Work", "Removed from Work", "Already in Work" (G2, G3).
@@ -348,6 +352,9 @@ struct LeaveUndoBar: View {
         .padding(.bottom, 8)   // just above the tab bar (the layer already ends at its top)
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: leave.barTitle)
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: notice)
+        // The failure line too: it is set from the clear's own task with no transaction, so its
+        // `.transition(.opacity)` never ran and the red capsule cut in above the composer.
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: leave.failure)
     }
 
     /// What the bar says went. A clear: "All posts cleared." in a channel, "History cleared." in a group.
