@@ -52,6 +52,10 @@ struct ActivityItem: Identifiable, Equatable {
     var whereCid = ""
     var whereMid = ""
     var whereTitle = ""
+    /// The quoting channel's photo (server 2026-11-21; "" from an older item, or no photo).
+    var wherePhoto = ""
+    /// `from` is a channel, not a person (server 2026-11-21 `from.ch`): its face is a squircle.
+    var fromIsChannel = false
 
     /// True when my comment was an answer in a thread, not the thread itself.
     var mineIsAnswer: Bool { !mine.aid.isEmpty && mine.aid != mine.rid }
@@ -85,6 +89,7 @@ struct ActivityItem: Identifiable, Equatable {
         fromUid = f["u"] as? String ?? ""
         fromName = f["n"] as? String ?? ""
         fromPhoto = f["p"] as? String ?? ""
+        fromIsChannel = f["ch"] as? Bool ?? false
         if let f2 = d["from2"] as? [String: Any] {
             hasFrom2 = true
             from2Name = f2["n"] as? String ?? ""
@@ -108,6 +113,7 @@ struct ActivityItem: Identifiable, Equatable {
             whereCid = w["cid"] as? String ?? ""
             whereMid = w["mid"] as? String ?? ""
             whereTitle = w["title"] as? String ?? ""
+            wherePhoto = w["photo"] as? String ?? ""
         }
     }
 }
@@ -438,6 +444,16 @@ final class ActivityStore {
             switch gate {
             case .open:
                 route(item)
+            case .visitor where atWhere:
+                // ⛔ A PUBLIC CHANNEL I DO NOT FOLLOW (owner 2026-11-21: "You can't open this
+                // channel"). Its document is for members and followers only, so the gate used to
+                // refuse it. It opens the way a post link does: the channel's visitor page, at the
+                // quoting post.
+                _ = await ChannelPostLink.open(ChannelPostLink.Target(name: nil, cid: cid, mid: mid), push: true)
+            case .visitor:
+                // A row about my own comment in a channel I do not follow: as before (not asked to
+                // change; its Replies sheet is not built for a visitor's page).
+                ToastNotice.show("You can't open this channel")
             case .postGone:
                 ToastNotice.show(atWhere ? "This message was deleted" : "This post was deleted")
             case .chatGone:

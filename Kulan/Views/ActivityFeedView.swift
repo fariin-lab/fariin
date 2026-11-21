@@ -156,9 +156,25 @@ struct ActivityRowView: View {
 
     /// Every reaction row shows its counts (owner 2026-11-09, his edited picture: "👍 2" under one person too).
     private var showsPills: Bool { item.kind == .react && !item.rx.isEmpty }
-    private var hasThumb: Bool { !item.thumb.isEmpty }
+    /// ⛔ ONLY A PICTURE THAT CAN LOAD (owner 2026-11-21: an empty grey square on a quote row): a
+    /// web link, or a channel's own R2 file (`QuoteCard.isMediaRef`). Anything else, no square.
+    private var hasThumb: Bool { ActivityThumb.loadable(item.thumb) }
     private var channel: String { item.chTitle.isEmpty ? "a channel" : item.chTitle }
-    private var name: String { item.fromName.isEmpty ? "Someone" : item.fromName }
+    /// A quote posted in a public channel is that channel's, whoever of its admins wrote it.
+    private var quotingChannel: Bool { item.kind == .quote && (item.fromIsChannel || !item.whereCid.isEmpty) }
+    private var name: String {
+        if quotingChannel, !item.whereTitle.isEmpty { return item.whereTitle }
+        return item.fromName.isEmpty ? "Someone" : item.fromName
+    }
+    /// The quoting channel's photo: the server's (`where.photo`), the face it sent when that was
+    /// the channel (an older item, the owner's own quote), else what the public page says
+    /// (`lookedUpPhoto`, one call per older row whose face was the admin's).
+    private var quotingPhoto: String? {
+        if !item.wherePhoto.isEmpty { return item.wherePhoto }
+        if item.fromIsChannel || item.fromUid.isEmpty { return item.fromPhoto.isEmpty ? nil : item.fromPhoto }
+        return lookedUpPhoto
+    }
+    @State private var lookedUpPhoto: String?
     private var mineLabel: String { item.mineIsAnswer ? "Your reply: " : "Your comment: " }
 
     var body: some View {
@@ -269,11 +285,29 @@ struct ActivityRowView: View {
         } else if item.kind == .react {
             AvatarView(name: name, photoUrl: item.fromPhoto.isEmpty ? nil : item.fromPhoto, size: 56)
                 .frame(width: 56, height: 56)
+        } else if quotingChannel {
+            // ⛔ THE QUOTING CHANNEL'S OWN SQUIRCLE (owner 2026-11-21: a person's placeholder for
+            // channel "vhh"). No photo = the channel's megaphone, not a silhouette.
+            AvatarView(name: name, photoUrl: quotingPhoto, size: 56)
+                .avatarSquircle(true)
+                .frame(width: 56, height: 56)
+                .overlay(alignment: .bottomTrailing) { badge }
+                .task(id: item.id) { await lookUpQuotingPhoto() }
         } else {
             AvatarView(name: name, photoUrl: item.fromPhoto.isEmpty ? nil : item.fromPhoto, size: 56)
                 .frame(width: 56, height: 56)
                 .overlay(alignment: .bottomTrailing) { badge }
         }
+    }
+
+    /// An older quote row whose face was the admin who wrote it, not the channel: the channel's
+    /// photo from its public page (`publicGroupPreview`, kept in GroupDirectory's cache, so once).
+    private func lookUpQuotingPhoto() async {
+        let cid = item.whereCid
+        guard item.wherePhoto.isEmpty, !item.fromIsChannel, !item.fromUid.isEmpty,
+              GroupDirectory.safeId(cid) else { return }
+        if let hit = GroupDirectory.cachedPreview(name: nil, cid: cid) { lookedUpPhoto = hit.photoUrl; return }
+        if case .found(let p) = await GroupDirectory.preview(name: nil, cid: cid) { lookedUpPhoto = p.photoUrl }
     }
 
     /// Reply: the channel's own squircle. React: the latest emoji in a small circle.
@@ -376,8 +410,31 @@ struct ActivityThumb: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .task(id: url) {
             guard image == nil else { return }
-            image = await ProfilePhotoLoader.shared.avatar(url)
+            if R2Media.isRef(url) {
+                image = await Self.r2Picture(url)
+            } else {
+                image = await ProfilePhotoLoader.shared.avatar(url)
+            }
         }
+    }
+
+    /// A picture this row can fetch: a web link, or a group's or channel's R2 file.
+    static func loadable(_ url: String) -> Bool {
+        url.hasPrefix("https://") || QuoteCard.isMediaRef(url)
+    }
+
+    /// ⛔ A CHANNEL POST'S PICTURE ON R2 (2026-11-21): "r2:chat/{cid}/{file}" is not a web address,
+    /// so the avatar loader drew nothing and the square stayed grey. Fetched as a chat photo is
+    /// (`MediaFetch.photoFinisher`: one shared job, the server's short link, the image cache), a
+    /// channel's files being plain (`enc` nil; never a 1:1 folder, see `QuoteCard.isMediaRef`).
+    @MainActor private static func r2Picture(_ ref: String) async -> UIImage? {
+        guard QuoteCard.isMediaRef(ref) else { return nil }
+        if let hit = await DiskImageCache.shared.image(for: ref) { return hit }
+        let folder = ref.dropFirst("r2:chat/".count).split(separator: "/").first.map(String.init) ?? ""
+        let ok = await MediaDownloads.shared.download(ref, priority: .user,
+                                                      finish: MediaFetch.photoFinisher(url: ref, enc: nil, cid: folder))
+        guard ok else { return nil }
+        return await DiskImageCache.shared.image(for: ref)
     }
 }
 
