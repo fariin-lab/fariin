@@ -745,12 +745,17 @@ struct ImageViewerView: View {
         // with hundreds of photos grew memory until iOS killed the app.
         if let small = stripThumbs[m.id] {
             Image(uiImage: small).resizable().scaledToFill()
+                .transition(.opacity)   // fades in over the slot's placeholder (see `loadThumb`)
         } else {
             Group {
                 // Same warm-cache fallback as the pages, so the filmstrip isn't a row of grey boxes
                 // on open; the small copy replaces it a moment later.
                 if let img = loaded[m.id] ?? m.imageUrl.flatMap({ DiskImageCache.shared.memoryImage($0) }) {
                     Image(uiImage: img).resizable().scaledToFill()
+                } else if let preview = m.previewImage {
+                    // Nothing decoded yet: the message's own preview (inline thumb, then blurhash),
+                    // so the slot already shows the photo's colours rather than a pale box.
+                    Image(uiImage: preview).resizable().scaledToFill()
                 } else {
                     Color.white.opacity(0.15)
                 }
@@ -771,7 +776,7 @@ struct ImageViewerView: View {
             source = loaded[m.id]
         }
         guard let source, let small = await Self.stripThumb(source) else { return }
-        stripThumbs[m.id] = small
+        withAnimation(.easeOut(duration: 0.15)) { stripThumbs[m.id] = small }
         if !isNearCurrent(m.id), !m.viewOnce { loaded[m.id] = nil }
     }
 

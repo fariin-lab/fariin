@@ -721,6 +721,7 @@ struct MediaGalleryView: View {
                 Text("\(selection.count) Selected")
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
+                    .contentTransition(.numericText(value: Double(selection.count)))
             }
             ToolbarSpacer(.flexible, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) {
@@ -759,7 +760,7 @@ struct MediaGalleryView: View {
             // never made conditional here — the "Show" section above is Media-only, and a tab whose menu
             // held neither looked broken rather than empty. (An empty tab has no "..." at all now; see
             // `showsMoreMenu`. This still matters on Media, where a filter can empty the grid.)
-            Button { selecting = true } label: { Label("Select", systemImage: "checkmark.circle") }
+            Button { withAnimation(Self.selectionFade) { selecting = true } } label: { Label("Select", systemImage: "checkmark.circle") }
                 .disabled(currentItems.isEmpty)
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold)).foregroundStyle(.primary)
@@ -941,6 +942,7 @@ struct MediaGalleryView: View {
                 .padding(.trailing, 8).padding(.bottom, 8)
                 .allowsHitTesting(false)   // the tap and the long press stay the tile's
                 .accessibilityHidden(true)
+                .transition(.opacity)
         }
     }
 
@@ -979,8 +981,10 @@ struct MediaGalleryView: View {
                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                             .font(.system(size: 22))
                             .foregroundStyle(selected ? Theme.defaultBubble(dark) : .white)
+                            .contentTransition(.symbolEffect(.replace))
                             .padding(6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     }
+                    .transition(.opacity)
                 }
             }
             .contentShape(Rectangle())
@@ -1138,6 +1142,7 @@ struct MediaGalleryView: View {
         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
             .font(.system(size: 22))
             .foregroundStyle(selected ? Color.primary : .secondary)
+            .contentTransition(.symbolEffect(.replace))
     }
 
     // MARK: - Files list (documents shared in this chat)
@@ -1257,7 +1262,9 @@ struct MediaGalleryView: View {
         if !ChatRestrictions.isOn(.noSaving, cid: cid) {   // Disable Sharing › No Saving
             Button { share(m) } label: { Label { Text("Share") } icon: { Image("ic_link_share").renderingMode(.template) } }
         }
-        Button { selecting = true; selection = [m.id] } label: { Label("Select", systemImage: "checkmark.circle") }
+        Button {
+            withAnimation(Self.selectionFade) { selecting = true; selection = [m.id] }
+        } label: { Label("Select", systemImage: "checkmark.circle") }
         // Delete-for-everyone is only for MY OWN media â€” received media can't be deleted from the server.
         // Not offered on album CHILDREN: the server only knows the album message, and a per-item delete
         // by synthetic id would silently do nothing (deleteSelected already filters them out).
@@ -1304,12 +1311,15 @@ struct MediaGalleryView: View {
     static let selectionCap = 100
 
     private func toggle(_ m: Message) {
-        if selection.contains(m.id) { selection.remove(m.id); return }
+        if selection.contains(m.id) {
+            withAnimation(Self.selectionFade) { _ = selection.remove(m.id) }
+            return
+        }
         guard selection.count < Self.selectionCap else {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             return
         }
-        selection.insert(m.id)
+        withAnimation(Self.selectionFade) { _ = selection.insert(m.id) }
     }
 
     /// Everything on this tab, up to the ceiling — his "if user click selete all otomatic selete
@@ -1323,7 +1333,13 @@ struct MediaGalleryView: View {
         selection = Set(currentItems.prefix(Self.selectionCap).map(\.id))
     }
 
-    private func exitSelection() { selecting = false; selection = [] }
+    private func exitSelection() {
+        withAnimation(Self.selectionFade) { selecting = false; selection = [] }
+    }
+
+    /// Select mode coming and going, and a tile's tick: a 0.2 s fade, the length the reference app
+    /// gives its selection checks. Only opacity and a symbol swap, so it is the same with Reduce Motion.
+    private static var selectionFade: Animation { .easeInOut(duration: 0.2) }
 
     // Go to Chat (popToViewController: land directly on the conversation, no profile shown).
     // We do NOT dismiss the gallery ourselves â€” dismiss() pops us to the PROFILE (a visible flash), and
