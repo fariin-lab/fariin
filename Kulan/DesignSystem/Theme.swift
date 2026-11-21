@@ -493,6 +493,14 @@ struct MenuIcon: View {
         rendered(name, size, false)
     }
 
+    /// The bitmap `body` draws with `ink`, for a menu built in UIKit (`TabMenuItem`, the folder
+    /// tabs' long-press menu): the same size rules, the ink baked in for the given scheme.
+    static func menuImage(_ name: String, system: Bool = false, ink: UIColor, dark: Bool) -> UIImage {
+        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+        return rendered(name, system ? standard : custom, system)
+            .withTintColor(ink.resolvedColor(with: traits), renderingMode: .alwaysOriginal)
+    }
+
     private static func rendered(_ name: String, _ size: CGFloat, _ system: Bool) -> UIImage {
         let key = "\(system ? "sf:" : "")\(name)|\(size)"
         if let hit = cache[key] { return hit }

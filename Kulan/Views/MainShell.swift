@@ -2292,7 +2292,7 @@ struct ChatsView: View {
                           actions: folderBarActions,
                           // Any tab, All Chats too, clears the menu's filter (see `menuFilterSection`).
                           onSelect: { chatFilter = 0; chatFolders.select($0) },
-                          // One panel with the tabs (owner 2026-11-20). Not in Select mode, as the
+                          // Drawn under the tabs on its own glass (2026-11-21). Not in Select mode, as the
                           // list's own card (`ChatListTable` drops it there too).
                           card: selecting ? nil : listTopCard)
                 .transition(.move(edge: .top).combined(with: .opacity))

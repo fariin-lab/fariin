@@ -70,6 +70,55 @@ enum LiquidLens {
     fileprivate static let minHangTime: Double = 0.22
     /// The lift spring: 0.25 s response, no bounce.
     fileprivate static let liftSpringResponse: Double = 0.25
+    /// The pill's own glide to a newly picked tab, for a bar with no pager under it (`animatesProgress`):
+    /// the same 0.3 s the pager's `.snappy` scroll takes on All Media, critically damped.
+    fileprivate static let selectSpringResponse: Double = 0.3
+}
+
+/// One row of a tab's long-press menu, built once and drawn by either bar: a `UIMenu` on the lens
+/// strip, a SwiftUI menu on the public bar. Children make a submenu.
+struct TabMenuItem {
+    let title: String
+    var image: UIImage? = nil
+    var children: [TabMenuItem] = []
+    var action: (() -> Void)? = nil
+
+    /// The items as one UIKit menu, or nil when there are none (no menu shows).
+    static func uiMenu(_ items: [TabMenuItem]) -> UIMenu? {
+        guard !items.isEmpty else { return nil }
+        return UIMenu(children: items.map { $0.element })
+    }
+
+    fileprivate var element: UIMenuElement {
+        guard children.isEmpty else {
+            return UIMenu(title: title, image: image, children: children.map { $0.element })
+        }
+        let run = action
+        return UIAction(title: title, image: image) { _ in run?() }
+    }
+}
+
+/// The same items as SwiftUI menu content, for the public bar's `.contextMenu`.
+struct TabMenuItemsView: View {
+    let items: [TabMenuItem]
+
+    var body: some View {
+        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            if item.children.isEmpty {
+                Button { item.action?() } label: { label(item) }
+            } else {
+                Menu { TabMenuItemsView(items: item.children) } label: { label(item) }
+            }
+        }
+    }
+
+    @ViewBuilder private func label(_ item: TabMenuItem) -> some View {
+        if let image = item.image {
+            Label { Text(item.title) } icon: { Image(uiImage: image) }
+        } else {
+            Text(item.title)
+        }
+    }
 }
 
 /// A label VoiceOver can activate, since taps on the strip go through one recogniser.
@@ -82,7 +131,7 @@ private final class TabLabel: UILabel {
 }
 
 /// The strip itself. Fills its bounds; the track glass around it is drawn by SwiftUI.
-final class LensTabStripView: UIView, UIScrollViewDelegate {
+final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInteractionDelegate {
     static func restingColor(_ isDark: Bool) -> UIColor {
         isDark ? UIColor(white: 0, alpha: 0.42) : UIColor(white: 0, alpha: 0.075)
     }
@@ -94,6 +143,20 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
     private static let selectedFont = UIFont.systemFont(ofSize: 16, weight: .semibold)
 
     var onSelect: ((Int) -> Void)?
+    /// A tab's long-press menu (the folder tabs). nil = no menu, as on All Media.
+    var menuProvider: ((Int) -> UIMenu?)? {
+        didSet {
+            if menuProvider != nil, menuInteraction == nil {
+                let interaction = UIContextMenuInteraction(delegate: self)
+                addInteraction(interaction)
+                menuInteraction = interaction
+            } else if menuProvider == nil, let interaction = menuInteraction {
+                removeInteraction(interaction)
+                menuInteraction = nil
+            }
+        }
+    }
+    private var menuInteraction: UIContextMenuInteraction?
 
     private let lensView: UIView?
     private let containerView = UIView()
@@ -115,6 +178,8 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
     private let fallbackMask = UIView()
 
     private var titles: [String] = []
+    /// A count per tab, drawn after its title as an accent badge; empty or 0 = none.
+    private var badges: [Int] = []
     private var labels: [TabLabel] = []
     private var selectedLabels: [UILabel] = []
     /// Each segment's frame in the scroll view's content.
@@ -132,6 +197,15 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
     /// Size changes before this moment ride the lift spring instead of snapping.
     private var springUntil: CFTimeInterval = 0
     private var liftToken = 0
+
+    /// `animatesProgress`: a bar with no pager under it (the folder tabs) gets a new `progress` in one
+    /// step, so the strip glides the pill there itself, frame by frame, the way the pager feeds it on
+    /// All Media. All Media leaves this off and is placed exactly as before.
+    private var hasProgress = false
+    private var progressTarget: CGFloat = 0
+    private var progressFrom: CGFloat = 0
+    private var progressStart: CFTimeInterval = 0
+    private var progressLink: CADisplayLink?
 
     override init(frame: CGRect) {
         lensView = LiquidLens.makeLens()
@@ -215,27 +289,47 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
     /// The lens may hold its lifted container strongly, and that container is this view, which owns
     /// the lens: a cycle. Pointing it at a spare view when SwiftUI drops the strip breaks it.
     func detachLens() {
+        stopProgressLink()
         guard let lens = lensView else { return }
         lens.perform(LiquidLens.setLiftedContainer, with: UIView())
     }
 
     // MARK: Input from SwiftUI
 
-    func update(titles: [String], selection: Int, progress: CGFloat, isDark: Bool) {
-        if titles != self.titles {
-            self.titles = titles
-            rebuildLabels()
-            laidOutHeight = -1
-            setNeedsLayout()
-            layoutIfNeeded()
-        }
-        if self.isDark != isDark {
+    func update(titles: [String], badges: [Int] = [], selection: Int, progress: CGFloat, isDark: Bool,
+                animatesProgress: Bool = false) {
+        let darkChanged = self.isDark != isDark
+        if darkChanged {
             self.isDark = isDark
             // Owner 2026-11-21: the resting pill DARKENS the glass under it in dark mode (a black chip),
             // the way the reference app's resting lens dims its backdrop; light mode stays a soft grey.
             restingFill.backgroundColor = Self.restingColor(isDark)
         }
-        self.progress = progress
+        // A badge is a bitmap in the scheme's colours, so a scheme change redraws it too.
+        var rebuilt = false
+        if titles != self.titles || badges != self.badges || (darkChanged && badges.contains(where: { $0 > 0 })) {
+            self.titles = titles
+            self.badges = badges
+            rebuildLabels()
+            laidOutHeight = -1
+            setNeedsLayout()
+            layoutIfNeeded()
+            rebuilt = true
+        }
+        if !animatesProgress {
+            stopProgressLink()
+            progressTarget = progress
+            self.progress = progress
+        } else if !hasProgress || progress != progressTarget {
+            progressTarget = progress
+            if hasProgress, window != nil, !UIAccessibility.isReduceMotionEnabled {
+                startProgressGlide()
+            } else {
+                stopProgressLink()
+                self.progress = progress
+            }
+        }
+        hasProgress = true
         if selection != self.selection {
             self.selection = selection
             // The bar scrolls to the segment; animated only for a tap, never for a swipe, whose
@@ -243,8 +337,51 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
             if !needsInitialScroll { scroll(to: selection, animated: tapDriven) }
             tapDriven = false
             updateSelectedTraits()
+        } else if rebuilt, !needsInitialScroll {
+            // New widths (a count changed): the selected tab back in the middle, no animation.
+            scroll(to: max(selection, 0), animated: false)
         }
         syncToScroll()
+    }
+
+    // MARK: The pill's own glide (`animatesProgress`)
+
+    private func startProgressGlide() {
+        progressFrom = progress
+        progressStart = CACurrentMediaTime()
+        guard progressLink == nil else { return }
+        // The link holds this view only until the glide ends (at most 2.5 responses) or the view
+        // leaves its window (`didMoveToWindow`).
+        let link = CADisplayLink(target: self, selector: #selector(stepProgressGlide(_:)))
+        link.add(to: .main, forMode: .common)
+        progressLink = link
+    }
+
+    @objc private func stepProgressGlide(_ link: CADisplayLink) {
+        let response = LiquidLens.selectSpringResponse
+        let t = CACurrentMediaTime() - progressStart
+        let omega = 2 * Double.pi / response
+        let left = (1 + omega * t) * exp(-omega * t)       // a critically damped spring, no bounce
+        if t >= response * 2.5 || left < 0.0005 {
+            stopProgressLink()
+            progress = progressTarget
+        } else {
+            progress = progressTarget + (progressFrom - progressTarget) * CGFloat(left)
+        }
+        syncToScroll()
+    }
+
+    private func stopProgressLink() {
+        progressLink?.invalidate()
+        progressLink = nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil, progressLink != nil {
+            stopProgressLink()
+            progress = progressTarget
+        }
     }
 
     // MARK: Layout
@@ -255,11 +392,17 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
         labels = []
         selectedLabels = []
         for (i, title) in titles.enumerated() {
+            let count = i < badges.count ? badges[i] : 0
             let regular = TabLabel()
             regular.text = title
             regular.font = Self.font
             // Concrete adaptive colours, not hierarchical ones (the reason is in `MediaTabBar`).
             regular.textColor = .secondaryLabel
+            if count > 0 {
+                regular.attributedText = badged(title, count, font: Self.font, color: .secondaryLabel)
+                regular.accessibilityLabel = title
+                regular.accessibilityValue = "\(count) unread"
+            }
             regular.textAlignment = .center
             regular.isAccessibilityElement = true
             regular.accessibilityTraits = .button
@@ -271,12 +414,57 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
             bright.text = title
             bright.font = Self.selectedFont
             bright.textColor = .label
+            if count > 0 { bright.attributedText = badged(title, count, font: Self.selectedFont, color: .label) }
             bright.textAlignment = .center
             bright.isAccessibilityElement = false
             selectedLayer.addSubview(bright)
             selectedLabels.append(bright)
         }
         updateSelectedTraits()
+    }
+
+    // MARK: Badges
+
+    private static let badgeFont = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    private static var badgeCache: [String: UIImage] = [:]
+
+    /// The accent count badge as a bitmap: a capsule in the action colour, the number in the colour
+    /// that sits on it. Height = ceil(line × 1.25), width at least the height, side padding half the
+    /// height rounded up to an even number (the folder tabs' old badge). `MediaTabBar`'s public bar
+    /// draws the same bitmap, so both bars show one badge.
+    static func badgeImage(_ n: Int, dark: Bool) -> UIImage {
+        let text = n > 99 ? "99+" : "\(n)"
+        let key = "\(text)|\(dark)"
+        if let hit = badgeCache[key] { return hit }
+        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: badgeFont,
+            .foregroundColor: UIColor.onFariinAction.resolvedColor(with: traits),
+        ]
+        let textSize = (text as NSString).size(withAttributes: attrs)
+        let h = ceil(badgeFont.lineHeight * 1.25)
+        let side = ceil(h * 0.5 / 2) * 2 / 2
+        let w = max(h, ceil(textSize.width) + side * 2)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: w, height: h)).image { _ in
+            UIColor.fariinAction.resolvedColor(with: traits).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerRadius: h / 2).fill()
+            (text as NSString).draw(at: CGPoint(x: (w - textSize.width) / 2, y: (h - textSize.height) / 2),
+                                    withAttributes: attrs)
+        }.withRenderingMode(.alwaysOriginal)
+        badgeCache[key] = image
+        return image
+    }
+
+    /// A title with its badge after it, 6pt apart, centred on the words' cap height.
+    private func badged(_ title: String, _ count: Int, font: UIFont, color: UIColor) -> NSAttributedString {
+        let s = NSMutableAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
+        if s.length > 0 { s.addAttribute(.kern, value: 6, range: NSRange(location: s.length - 1, length: 1)) }
+        let image = Self.badgeImage(count, dark: isDark ?? false)
+        let attachment = NSTextAttachment(image: image)
+        attachment.bounds = CGRect(x: 0, y: (font.capHeight - image.size.height) / 2,
+                                   width: image.size.width, height: image.size.height)
+        s.append(NSAttributedString(attachment: attachment))
+        return s
     }
 
     override func layoutSubviews() {
@@ -385,6 +573,39 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
         tapDriven = i != selection
         liftForTap()
         onSelect?(i)
+    }
+
+    // MARK: Long-press menu (`menuProvider`)
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        let x = convert(location, to: scrollView).x     // content coordinates
+        guard let provider = menuProvider,
+              let i = segmentFrames.firstIndex(where: { x >= $0.minX && x < $0.maxX }),
+              let menu = provider(i) else { return nil }
+        return UIContextMenuConfiguration(identifier: NSNumber(value: i), previewProvider: nil) { _ in menu }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configuration: UIContextMenuConfiguration,
+                                highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+        tabPreview(identifier)
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configuration: UIContextMenuConfiguration,
+                                dismissalPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+        tabPreview(identifier)
+    }
+
+    /// The pressed tab lifts as a capsule, the shape the SwiftUI menu's preview had.
+    private func tabPreview(_ identifier: any NSCopying) -> UITargetedPreview? {
+        guard let i = (identifier as? NSNumber)?.intValue, labels.indices.contains(i),
+              labels[i].window != nil else { return nil }
+        let label = labels[i]
+        let parameters = UIPreviewParameters()
+        parameters.visiblePath = UIBezierPath(roundedRect: label.bounds, cornerRadius: label.bounds.height / 2)
+        return UITargetedPreview(view: label, parameters: parameters)
     }
 
     // MARK: Lens
@@ -506,6 +727,10 @@ struct LiquidLensTabStrip: UIViewRepresentable {
     let progress: CGFloat
     let isDark: Bool
     let onSelect: (Int) -> Void
+    /// The folder tabs' extras (see `MediaTabBar`); the defaults are All Media's bar unchanged.
+    var badges: [Int] = []
+    var animatesProgress = false
+    var menu: ((Int) -> UIMenu?)? = nil
 
     func makeUIView(context: Context) -> LensTabStripHost {
         LensTabStripHost(frame: .zero)
@@ -513,11 +738,14 @@ struct LiquidLensTabStrip: UIViewRepresentable {
 
     func updateUIView(_ uiView: LensTabStripHost, context: Context) {
         uiView.strip.onSelect = onSelect
-        uiView.strip.update(titles: titles, selection: selection, progress: progress, isDark: isDark)
+        uiView.strip.menuProvider = menu
+        uiView.strip.update(titles: titles, badges: badges, selection: selection, progress: progress,
+                            isDark: isDark, animatesProgress: animatesProgress)
     }
 
     static func dismantleUIView(_ uiView: LensTabStripHost, coordinator: ()) {
         uiView.strip.onSelect = nil
+        uiView.strip.menuProvider = nil
         uiView.strip.detachLens()
     }
 }

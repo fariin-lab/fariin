@@ -37,6 +37,15 @@ struct MediaTabBar: View {
     /// the only thing the pill's position depends on; `selection` decides which label is bold and
     /// which segment the bar scrolls to, and nothing else.
     var progress: CGFloat = 0
+    /// ⛔ THE CHAT FOLDER TABS ARE THIS BAR TOO (owner 2026-11-21: "the EXACT same Liquid Glass
+    /// implementation and behavior as the All Media bar"). Their extras, all off by default, so All
+    /// Media is drawn exactly as before:
+    ///   • `badges`: a count per tab, an accent badge after its title (0 = none);
+    ///   • `animatesProgress`: no pager feeds this bar, so the pill glides to a new `progress` itself;
+    ///   • `menu`: a tab's long-press menu.
+    var badges: [Int] = []
+    var animatesProgress = false
+    var menu: ((Int) -> [TabMenuItem])? = nil
 
     /// The bar's own height. Stated so the scroll views can reserve a matching top margin — a
     /// floating bar and the content that must clear it cannot each guess.
@@ -95,13 +104,37 @@ struct MediaTabBar: View {
         LiquidLensTabStrip(titles: titles,
                            selection: selection,
                            progress: progress,
-                           isDark: colorScheme == .dark) { i in
-            // The pager's animation, as in `segment(_:index:)`: the pill follows the pages it moves.
-            withAnimation(.snappy(duration: 0.3)) { selection = i }
-        }
+                           isDark: colorScheme == .dark,
+                           onSelect: { i in
+                               // The pager's animation, as in `segment(_:index:)`: the pill follows the
+                               // pages it moves.
+                               withAnimation(.snappy(duration: 0.3)) { selection = i }
+                           },
+                           badges: badges,
+                           animatesProgress: animatesProgress,
+                           menu: uiMenu)
         .frame(height: Self.barHeight)
         // The glass is drawn by the strip itself now, as interactive glass (`LensTabStripHost`).
         .padding(.horizontal, Self.pageInset)
+    }
+
+    /// `menu` as the lens strip takes it.
+    private var uiMenu: ((Int) -> UIMenu?)? {
+        guard let menu else { return nil }
+        return { i in TabMenuItem.uiMenu(menu(i)) }
+    }
+
+    private func badgeCount(_ index: Int) -> Int {
+        index < badges.count ? badges[index] : 0
+    }
+
+    /// The lens strip's badge bitmap, so both bars draw one badge.
+    @ViewBuilder private func badge(_ index: Int) -> some View {
+        let n = badgeCount(index)
+        if n > 0 {
+            Image(uiImage: LensTabStripView.badgeImage(n, dark: colorScheme == .dark))
+                .accessibilityHidden(true)
+        }
     }
 
     /// The public bar, drawn whenever the private lens is off or missing.
@@ -171,6 +204,8 @@ struct MediaTabBar: View {
                 }
                 .coordinateSpace(.named("mediaTabRow"))
                 .onPreferenceChange(MediaTabSegmentFrames.self) { frames = $0 }
+                // No pager under the folder tabs: the pill eases to the picked tab (`animatesProgress`).
+                .modifier(MediaTabProgressGlide(on: animatesProgress, progress: progress))
             }
             .frame(height: Self.barHeight)
             // ⛔ GLASS, AND THE OLD "DO NOT PUT GLASS ON THIS" WARNING NO LONGER APPLIES.
@@ -221,7 +256,10 @@ struct MediaTabBar: View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(titles.enumerated()), id: \.offset) { i, title in
                 if let f = frames[i] {
-                    Text(title)
+                    HStack(spacing: 6) {
+                        Text(title)
+                        badge(i)
+                    }
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Color(uiColor: .label))
                         .lineLimit(1)
@@ -251,7 +289,10 @@ struct MediaTabBar: View {
             // is what every previous round here was trying to buy with a second animation.
             withAnimation(.snappy(duration: 0.3)) { selection = index }
         } label: {
-            Text(title)
+            HStack(spacing: 6) {
+                Text(title)
+                badge(index)
+            }
                 // Regular everywhere: the selected style is the copy drawn inside the pill.
                 .font(.system(size: 16, weight: .regular))
                 // ⛔ THE SYSTEM LABEL COLOURS, AND HARDCODED WHITE WAS THE BUG HE PHOTOGRAPHED.
@@ -284,7 +325,39 @@ struct MediaTabBar: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .modifier(MediaTabSegmentMenu(menu: menu, index: index))
         .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityValue(badgeCount(index) > 0 ? "\(badgeCount(index)) unread" : "")
+    }
+}
+
+/// The public bar's long-press menu on a segment, only when the bar has one (the folder tabs).
+private struct MediaTabSegmentMenu: ViewModifier {
+    let menu: ((Int) -> [TabMenuItem])?
+    let index: Int
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let menu {
+            content
+                .contextMenu { TabMenuItemsView(items: menu(index)) }
+                .contentShape(.contextMenuPreview, Capsule())
+        } else {
+            content
+        }
+    }
+}
+
+/// The public bar's pill eases to a new `progress` when no pager is driving it (`animatesProgress`).
+private struct MediaTabProgressGlide: ViewModifier {
+    let on: Bool
+    let progress: CGFloat
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if on {
+            content.animation(.snappy(duration: 0.3), value: progress)
+        } else {
+            content
+        }
     }
 }
 

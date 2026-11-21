@@ -579,414 +579,105 @@ struct ChatFolderBarActions {
 /// Long-press a tab: Mark All as Read, Mute All or Unmute All, Edit Folder (Folder Settings on
 /// All Chats). Nothing that deletes or renames: that stays on the Chat Folders page.
 ///
-/// ⛔ ONE CAPSULE, PLAIN TABS INSIDE (owner 2026-11-20, "the new folder tabs design is not easy";
-/// the reference app's tabs, studied). Every label `.label` and semibold, accent badges on every
-/// tab, widths shared when the tabs fit (equal, else proportional), a scroll that centres the
-/// selected tab only when they do not.
+/// ⛔ THE ALL MEDIA BAR, NOT A LOOK-ALIKE (owner 2026-11-21: "the Folders bar Liquid Glass effect is
+/// not working correctly ... use the EXACT same Liquid Glass implementation and behavior as the All
+/// Media bar"). The row IS `MediaTabBar`: the system's liquid lens as the selected pill, inside the
+/// bar's own interactive glass (`LiquidLensTabStrip`), or its public bar when the lens is missing.
+/// Same height, insets, fonts, pill, lift on tap and scrolling. The folder extras ride on the shared
+/// bar: the unread badge after each title, a pill that glides by itself (no pager under it), and the
+/// long-press menu. The old SwiftUI lens and its drag are gone with it.
 ///
-/// ⛔ THE SELECTION IS ONE GLASS LENS THAT SLIDES (owner 2026-11-20, device screenshot: the grey
-/// fill swapped at once). The reference app's iOS 26 folder tabs: a single lens behind the row,
-/// resting tint white 10% dark / black 7.5% light, the label colour the same in and out of it.
-/// On a tap it lifts (grows 3pt, 0.25 s, no bounce) for 0.3 s while it springs to the new tab,
-/// stretched sideways on the way (scaleX up to 1.15, a little squash in height). A drag on the
-/// bar lifts it and carries it under the finger, a tick per tab crossed, and picks the tab under
-/// the finger on release. When the tabs scroll, the drag starts only on the lens, so the rest of
-/// the bar still scrolls. Reduce Motion: no lift, no stretch, a short ease.
+/// The chat list card sits UNDER the bar on its own glass, as `ChatCardView` draws it, rather than
+/// in one panel with the tabs: the bar is its own glass capsule, and a panel around it would be glass
+/// on glass. While the tabs show, the chat list does not draw its own card (`ChatsView.listTopCard`).
 struct ChatFolderBar: View {
     let folders: [ChatFolder]
     let selected: String
     let stats: [String: ChatFolderStats]
     let actions: ChatFolderBarActions
     let onSelect: (String) -> Void
-    /// ⛔ THE CHAT LIST CARD JOINS THE TABS' PANEL (owner 2026-11-20, screenshots: two glass bars
-    /// stacked). The reference app's header: one glass panel, the tab row on top and, under a
-    /// full-width hairline, the card; radius 20 then (a capsule with the tabs alone); the card grows
-    /// in from height 0 and fades in, and leaves the same way. nil = the tabs alone. While the tabs
-    /// show, the chat list does not draw its own card (`ChatsView.listTopCard`).
+    /// The chat list card, under the tabs; nil = the tabs alone. It fades in and out.
     var card: ChatCard? = nil
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.displayScale) private var displayScale
-    /// The tab row's height, for the capsule's radius when there is no card.
-    @State private var rowHeight: CGFloat = 0
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    /// Each tab's frame in its row, one map per layout (only the shown one reports).
-    @State private var fitFrames: [String: CGRect] = [:]
-    @State private var scrollFrames: [String: CGRect] = [:]
-    /// The lens's sideways stretch while it travels; 1 at rest.
-    @State private var stretch: CGFloat = 1
-    /// The lens is lifted: a tap's short hop, or held under a finger.
-    @State private var lifted = false
-    /// Counts lifts, so a late "set down" from an older tap never drops a newer one.
-    @State private var liftToken = 0
-    /// While dragging: the finger's x in the row, and the tab under it.
-    @State private var scrubX: CGFloat?
-    @State private var scrubId: String?
 
     /// A first guess at the bar's height, used only until the chat list has measured the real one
-    /// (`ChatsView.folderBarMeasured`): 4 + 4 + a 6/6-padded subheadline line + 4 + 8.
-    static let slotHeight: CGFloat = 54
-    /// The tabs' text size stops growing here (our choice).
-    static let typeCap: DynamicTypeSize = .accessibility1
-    private static let fitSpace = "folderTabsFit"
-    private static let scrollSpace = "folderTabsScroll"
-    /// How far the lens grows on each side while lifted (the reference: 6 on a 3pt border; ours
-    /// has a 4pt border and the capsule clips, so 3).
-    private static let liftGrow: CGFloat = 3
+    /// (`ChatsView.folderBarMeasured`): 4 above the All Media bar, 8 below it.
+    static let slotHeight: CGFloat = MediaTabBar.barHeight + 12
 
-    /// The panel's corners: the reference app's 20 with a card under the tabs, else a capsule
-    /// (half the row's height; a large radius is clamped to that before the first measure).
-    private var panelShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: card == nil ? (rowHeight > 0 ? rowHeight / 2 : 999) : 20,
-                         style: .continuous)
+    private var selectedIndex: Int {
+        folders.firstIndex { $0.id == selected } ?? 0
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            tabRow
+            MediaTabBar(titles: folders.map(\.name),
+                        selection: Binding(get: { selectedIndex }, set: { pick($0) }),
+                        progress: CGFloat(selectedIndex),
+                        badges: folders.map { stats[$0.id]?.unread ?? 0 },
+                        animatesProgress: true,
+                        menu: { i in folders.indices.contains(i) ? menuItems(folders[i]) : [] })
+                .padding(.top, 4)
+                .padding(.bottom, 8)
             if let card {
-                VStack(spacing: 0) {
-                    // Full width, one pixel, the list's separator colour (as the reference app).
-                    Rectangle()
-                        .fill(Color(uiColor: .separator))
-                        .frame(height: 1 / max(displayScale, 1))
-                        .accessibilityHidden(true)
-                    ChatCardContent(card: card,
-                                    onTap: { ChatCards.perform(card) },
-                                    onClose: { ChatCardsStore.shared.dismiss(card.id, uid: AuthService.shared.uid ?? "") })
-                }
-                // The panel grows (its clip shows more of the card as it does) while the card fades.
-                .transition(.opacity)
+                ChatCardContent(card: card,
+                                onTap: { ChatCards.perform(card) },
+                                onClose: { ChatCardsStore.shared.dismiss(card.id, uid: AuthService.shared.uid ?? "") })
+                    .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+                    .transition(.opacity)
             }
         }
-        // The card stays inside the panel while the panel's height moves.
-        .clipShape(panelShape)
-        .modifier(FolderBarCapsule(shape: panelShape))
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
         // In step with the list's inset (`setFolderBarInset`, 0.32 s ease in-out).
         .animation(.smooth(duration: 0.32), value: card)
-        .onChange(of: selected) { _, _ in hop() }
     }
 
-    /// The tabs themselves: one row, fitted or scrolled.
-    private var tabRow: some View {
-        ViewThatFits(in: .horizontal) {
-            FolderTabsFitLayout {
-                ForEach(folders) { f in tab(f, fill: true) }
-            }
-            .background(alignment: .topLeading) { lens(fitFrames) }
-            .coordinateSpace(.named(Self.fitSpace))
-            .onPreferenceChange(FolderTabFrames.self) { fitFrames = $0 }
-            scrolling
-        }
-        .padding(4)
-        .clipShape(Capsule())
-        .dynamicTypeSize(...Self.typeCap)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
-            if abs(h - rowHeight) > 0.5 { rowHeight = h }
-        }
+    /// Every pick goes through, the selected tab too: on All Chats it also clears a filter picked in
+    /// the Chats menu (the store ignores a select of the tab already selected). Outside the bar's tap
+    /// animation, so the chat list under it changes at once, as before.
+    private func pick(_ i: Int) {
+        guard folders.indices.contains(i) else { return }
+        let id = folders[i].id
+        withTransaction(Transaction(animation: nil)) { onSelect(id) }
     }
 
-    /// The tabs do not fit: natural widths, scrolled, the selected one kept in the middle.
-    private var scrolling: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 0) {
-                    ForEach(folders) { f in tab(f, fill: false).id(f.id) }
-                }
-                .background(alignment: .topLeading) { lens(scrollFrames) }
-                .coordinateSpace(.named(Self.scrollSpace))
-                .onPreferenceChange(FolderTabFrames.self) { scrollFrames = $0 }
-            }
-            // The lifted lens grows past the row's top and bottom; the bar's capsule still clips.
-            .scrollClipDisabled()
-            .onAppear { proxy.scrollTo(selected, anchor: .center) }
-            .onChange(of: selected) { _, id in
-                if reduceMotion {
-                    proxy.scrollTo(id, anchor: .center)
-                } else {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 1)) { proxy.scrollTo(id, anchor: .center) }
-                }
-            }
-            // The list of tabs or only their counts changed: back to the middle, no animation.
-            .onChange(of: folders.map(\.id)) { _, _ in proxy.scrollTo(selected, anchor: .center) }
-            .onChange(of: folders.map { stats[$0.id]?.unread ?? 0 }) { _, _ in
-                proxy.scrollTo(selected, anchor: .center)
-            }
-        }
-    }
-
-    // MARK: The lens
-
-    /// The reference app's resting lens tint: white 10% dark, black 7.5% light (stronger with
-    /// Increase Contrast, our choice).
-    private var lensTint: Color {
-        let high = contrast == .increased
-        return scheme == .dark ? Color.white.opacity(high ? 0.2 : 0.1)
-                               : Color.black.opacity(high ? 0.15 : 0.075)
-    }
-
-    /// Where the lens is: on the selected tab, or under the finger while dragging (as wide as the
-    /// tab under it, kept inside the row).
-    private func lensRect(_ frames: [String: CGRect]) -> CGRect? {
-        if let x = scrubX, let id = scrubId, let f = frames[id] {
-            let lo = (frames.values.map(\.minX).min() ?? f.minX) + f.width / 2
-            let hi = (frames.values.map(\.maxX).max() ?? f.maxX) - f.width / 2
-            let cx = hi >= lo ? min(max(x, lo), hi) : f.midX
-            return CGRect(x: cx - f.width / 2, y: f.minY, width: f.width, height: f.height)
-        }
-        return frames[selected]
-    }
-
-    /// The tap spring (slight overshoot), a tighter one that keeps up with a finger, and a short
-    /// ease with Reduce Motion.
-    private var moveAnimation: Animation {
-        if reduceMotion { return .easeOut(duration: 0.15) }
-        if scrubId != nil { return .interactiveSpring(response: 0.2, dampingFraction: 0.8) }
-        return .spring(response: 0.35, dampingFraction: 0.75)
-    }
-
-    @ViewBuilder private func lens(_ frames: [String: CGRect]) -> some View {
-        if let r = lensRect(frames) {
-            let grow = lifted ? Self.liftGrow : 0
-            Capsule()
-                .fill(Color.clear)
-                .glassEffect(.regular.tint(lensTint).interactive(), in: Capsule())
-                .frame(width: r.width + grow * 2, height: r.height + grow * 2)
-                // Wider and a little flatter while it travels, like a drop of liquid.
-                .scaleEffect(x: stretch, y: 1 - (stretch - 1) * 0.5)
-                .offset(x: r.minX - grow, y: r.minY - grow)
-                .animation(moveAnimation, value: r)
-                .animation(.spring(response: 0.25, dampingFraction: 1), value: lifted)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-    }
-
-    /// A new tab was picked (tap, drag or the store): the lens lifts for 0.3 s and stretches out
-    /// and back while the move spring carries it.
-    private func hop() {
-        guard !reduceMotion else { return }
-        liftToken += 1
-        let token = liftToken
-        if scrubId == nil { lifted = true }
-        withAnimation(.easeOut(duration: 0.12)) {
-            stretch = 1.15
-        } completion: {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { stretch = 1 }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            guard token == liftToken, scrubId == nil else { return }
-            lifted = false
-        }
-    }
-
-    // MARK: Dragging the lens
-
-    /// The tab whose frame holds `x`, else the nearest one.
-    private func tabId(at x: CGFloat, _ frames: [String: CGRect]) -> String? {
-        if let hit = frames.first(where: { $0.value.minX <= x && x < $0.value.maxX }) { return hit.key }
-        return frames.min(by: { abs($0.value.midX - x) < abs($1.value.midX - x) })?.key
-    }
-
-    /// Carries the lens under the finger and picks the tab under it on release. `lensOnly`: start
-    /// only on the selected tab (the scrolling row, where any other drag scrolls).
-    private func scrub(_ space: String, _ frames: [String: CGRect], lensOnly: Bool) -> some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .named(space))
-            .onChanged { v in
-                if scrubId == nil {
-                    if lensOnly {
-                        guard let f = frames[selected],
-                              f.insetBy(dx: -4, dy: -8).contains(v.startLocation) else { return }
-                    }
-                    liftToken += 1
-                    Haptics.prepare()
-                    if !reduceMotion { lifted = true }
-                    scrubId = tabId(at: v.startLocation.x, frames) ?? selected
-                }
-                if let id = tabId(at: v.location.x, frames), id != scrubId {
-                    scrubId = id
-                    UISelectionFeedbackGenerator().selectionChanged()
-                }
-                scrubX = v.location.x
-            }
-            .onEnded { _ in
-                guard let id = scrubId else { return }
-                scrubId = nil
-                scrubX = nil
-                lifted = false
-                // Always called, the selected tab too: it also clears a filter picked in the Chats
-                // menu (the store ignores a select of the tab already selected).
-                onSelect(id)
-            }
-    }
-
-    // MARK: Tabs
-
-    private func tab(_ f: ChatFolder, fill: Bool) -> some View {
-        let on = f.id == selected
-        let n = stats[f.id]?.unread ?? 0
-        let maxW: CGFloat? = fill ? .infinity : nil
-        let space = fill ? Self.fitSpace : Self.scrollSpace
-        let frames = fill ? fitFrames : scrollFrames
-        // A tap on the selected tab still goes through: on All Chats it clears the menu's filter.
-        return Button { onSelect(f.id) } label: {
-            HStack(spacing: 6) {
-                Text(f.name)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if n > 0 { badge(n) }
-            }
-            // The same colour in and out of the lens, as the reference app draws it.
-            .foregroundStyle(Color(uiColor: .label))
-            .padding(.vertical, 6)
-            .padding(.horizontal, 16)
-            .frame(maxWidth: maxW)
-            // The lens is drawn once, behind the row (`lens`); a tab only says where it is.
-            .background {
-                GeometryReader { g in
-                    Color.clear.preference(key: FolderTabFrames.self,
-                                           value: [f.id: g.frame(in: .named(space))])
-                }
-            }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        // The system menu: liquid glass on iOS 26, like every other menu in the app. Each glyph
-        // carries its own ink (`MenuIcon(ink:)`), or UIKit paints it the presenting view's blue.
-        .contextMenu { menu(f) }
-        .contentShape(.contextMenuPreview, Capsule())
-        // Tabs that fit: a drag from any tab, alongside the tab's own tap. Scrolling tabs: only
-        // the selected one, and it takes the drag so the row does not scroll under it.
-        .simultaneousGesture(scrub(space, frames, lensOnly: false), including: fill ? .all : .subviews)
-        .gesture(scrub(space, frames, lensOnly: true), including: (!fill && on) ? .all : .subviews)
-        .accessibilityAddTraits(on ? .isSelected : [])
-        .accessibilityValue(n > 0 ? "\(n) unread" : "")
-    }
-
-    /// The accent badge, on every tab. Height = ceil(caption1 line × 1.25), width at least the
-    /// height, side padding half the height rounded up to an even number, fully round.
-    private func badge(_ n: Int) -> some View {
-        let size = min(typeSize, Self.typeCap)
-        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
-        let line = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits).lineHeight
-        let h = ceil(line * 1.25)
-        let side = ceil(h * 0.5 / 2) * 2 / 2
-        return Text(n > 99 ? "99+" : "\(n)")
-            .font(.caption)
-            .monospacedDigit()
-            .lineLimit(1)
-            .foregroundStyle(Color.onFariinAction)
-            .padding(.horizontal, side)
-            .frame(minWidth: h)
-            .frame(height: h)
-            .background(Capsule().fill(Color.fariinAction))
-            .transaction { $0.animation = nil }
-    }
-
-    @ViewBuilder private func menu(_ f: ChatFolder) -> some View {
+    /// The long-press menu. Each glyph carries its own ink (`MenuIcon.menuImage`), or UIKit paints
+    /// it the presenting view's blue.
+    private func menuItems(_ f: ChatFolder) -> [TabMenuItem] {
         let s = stats[f.id] ?? ChatFolderStats()
+        let dark = scheme == .dark
+        func icon(_ name: String, system: Bool = false) -> UIImage {
+            MenuIcon.menuImage(name, system: system, ink: .label, dark: dark)
+        }
+        var items: [TabMenuItem] = []
         if s.readable > 0 {
-            Button { actions.markRead(f) } label: {
-                Label { Text("Mark All as Read") } icon: { MenuIcon("ic_read_all", ink: .label) }
-            }
+            items.append(TabMenuItem(title: "Mark All as Read", image: icon("ic_read_all"),
+                                     action: { actions.markRead(f) }))
         }
         // Hidden on an empty folder: there is nothing to mute.
         if s.total > 0 {
             if s.muted == s.total {
-                Button { actions.unmute(f) } label: {
-                    Label { Text("Unmute All") } icon: { MenuIcon("ic_menu_unmute", ink: .label) }
-                }
+                items.append(TabMenuItem(title: "Unmute All", image: icon("ic_menu_unmute"),
+                                         action: { actions.unmute(f) }))
             } else {
                 // The same durations as a chat's own Mute menu.
-                Menu {
-                    Button("Mute for 1 hour") { actions.mute(f, 1) }
-                    Button("Mute for 8 hours") { actions.mute(f, 8) }
-                    Button("Mute for 1 week") { actions.mute(f, 168) }
-                    Button("Mute Always") { actions.mute(f, nil) }
-                } label: {
-                    Label { Text("Mute All") } icon: { MenuIcon("ic_menu_mute", ink: .label) }
-                }
+                items.append(TabMenuItem(title: "Mute All", image: icon("ic_menu_mute"), children: [
+                    TabMenuItem(title: "Mute for 1 hour", action: { actions.mute(f, 1) }),
+                    TabMenuItem(title: "Mute for 8 hours", action: { actions.mute(f, 8) }),
+                    TabMenuItem(title: "Mute for 1 week", action: { actions.mute(f, 168) }),
+                    TabMenuItem(title: "Mute Always", action: { actions.mute(f, nil) }),
+                ]))
             }
         }
         if f.kind == .all {
-            Button { actions.manage() } label: {
-                Label { Text("Folder Settings") } icon: { MenuIcon(system: "folder", ink: .label) }
-            }
+            items.append(TabMenuItem(title: "Folder Settings", image: icon("folder", system: true),
+                                     action: { actions.manage() }))
         } else {
-            Button { actions.edit(f) } label: {
-                Label { Text("Edit Folder") } icon: { MenuIcon(system: "pencil", ink: .label) }
-            }
+            items.append(TabMenuItem(title: "Edit Folder", image: icon("pencil", system: true),
+                                     action: { actions.edit(f) }))
         }
-    }
-}
-
-/// The tabs when they fit: the width shared, equal when the widest tab times the count fits,
-/// otherwise in proportion to each tab's own width. Its ideal width is the sum of the tabs' own,
-/// which is what `ViewThatFits` compares, so a row that does not fit falls back to the scroll.
-struct FolderTabsFitLayout: Layout {
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let sum = sizes.reduce(CGFloat(0)) { $0 + $1.width }
-        let h = sizes.map(\.height).max() ?? 0
-        guard let w = proposal.width, w.isFinite else { return CGSize(width: sum, height: h) }
-        return CGSize(width: w, height: h)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard !subviews.isEmpty else { return }
-        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
-        let total = bounds.width
-        let count = CGFloat(subviews.count)
-        let widest = ideal.max() ?? 0
-        let sum = ideal.reduce(0, +)
-        let widths: [CGFloat]
-        if widest * count <= total {
-            widths = ideal.map { _ in total / count }
-        } else if sum > 0 {
-            widths = ideal.map { $0 * total / sum }
-        } else {
-            widths = ideal
-        }
-        var x = bounds.minX
-        for (i, s) in subviews.enumerated() {
-            s.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
-                    proposal: ProposedViewSize(width: widths[i], height: bounds.height))
-            x += widths[i]
-        }
-    }
-}
-
-/// Each folder tab's frame in its row, keyed by folder id. Merged: each tab sends one entry.
-private struct FolderTabFrames: PreferenceKey {
-    static let defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue()) { _, new in new }
-    }
-}
-
-/// The one capsule behind all tabs: regular glass on iOS 26 (not interactive: the tabs are the
-/// controls), a solid raised capsule with a soft shadow before it.
-private struct FolderBarCapsule: ViewModifier {
-    /// A capsule with the tabs alone, radius 20 with the chat list card under them.
-    let shape: RoundedRectangle
-
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content.background(
-                shape
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                    .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
-            )
-        }
+        return items
     }
 }
 
