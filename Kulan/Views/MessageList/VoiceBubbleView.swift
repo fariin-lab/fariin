@@ -42,6 +42,9 @@ final class VoiceBubbleView: UIView {
     private var plan: VoicePlan?
     private var cid = ""
     private var tint: UIColor = .label
+    /// Whether the pill and the narrow wave are what is on screen now. nil after a configure for a
+    /// different note, so that note's first paint is applied as it is, never animated.
+    private var shownRunning: Bool?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -84,6 +87,8 @@ final class VoiceBubbleView: UIView {
     /// The disc uses it to decide whether it can be a blur too — see `VoicePlayDiscControl.usesBlur`.
     func configure(_ v: BubbleBody.VoiceBody, plan: VoicePlan, tint: UIColor,
                    onMaterial: Bool, cid: String) {
+        // A recycled cell showing another note starts from that note's own state, with no motion.
+        if body?.messageId != v.messageId { shownRunning = nil }
         self.body = v
         self.cid = cid
         self.tint = tint
@@ -95,6 +100,9 @@ final class VoiceBubbleView: UIView {
         // The wave's frame is `paint`'s, not this method's: it depends on whether the speed pill is
         // on screen, which is playback state and changes without a reconfigure.
         wave.bars = v.bars
+        // The bar count comes from the WIDE rect at both widths, so the pill's arrival slides the
+        // same bars closer instead of re-bucketing them into a different shape (see `applyRunning`).
+        wave.bucketWidth = plan.wave.width
         wave.playedColor = tint
         wave.unplayedColor = tint.withAlphaComponent(0.35)
         // ⚠️ THE TRANSFORM COMES OFF BEFORE THE FRAME GOES ON. `flashSpeedPill` scales this label, and
@@ -153,11 +161,15 @@ final class VoiceBubbleView: UIView {
     /// repaints only when its own note's state moved.
     private func paintIfChanged() {
         guard paintState() != painted else { return }
-        paint()
+        // A player change on a note that is on screen may animate; `configure` (build, recycle,
+        // scroll) never does.
+        paint(animated: window != nil)
     }
 
     /// Playback → the disc's glyph, the waveform's progress, the speed label. No geometry.
-    private func paint() {
+    /// `animated` only affects the moments when something appears or goes; the 20 Hz progress
+    /// ticks change nothing that animates.
+    private func paint(animated: Bool = false) {
         guard let b = body else { return }
         painted = paintState()
         let player = VoiceNotePlayer.shared
@@ -205,8 +217,7 @@ final class VoiceBubbleView: UIView {
         // change geometry on playback — is about the row's measured size, and that is a constant
         // here for a given row width. Nothing outside the bubble can move.
         let running = player.isPlaying(b.messageId) || player.progress(for: b.messageId) > 0
-        speedPill.isHidden = !running
-        if let p = plan { wave.frame = running ? p.waveWithSpeed : p.wave }
+        applyRunning(running, animated: animated)
         // The dot is live, not planned: its slot is reserved either way, so hiding it the moment
         // this note is heard costs no layout. Playing it at all counts as hearing it.
         // ⛔ AND ONCE HEARD IT STAYS HIDDEN. `b.unplayed` is baked into the body when the model is
@@ -233,6 +244,58 @@ final class VoiceBubbleView: UIView {
             attributes: [.font: UIFont.systemFont(ofSize: 11, weight: .bold),
                          .foregroundColor: tint])
         speedPill.backgroundColor = tint.withAlphaComponent(0.12)
+    }
+
+    /// The speed pill arrives and the wave gives up its space, or the reverse when the note ends.
+    ///
+    /// Animated only when the state FLIPS on a note that is on screen: the pill fades and grows in
+    /// (0.2 s, the reference app's beat for a control appearing in a voice bubble) while the wave's
+    /// frame eases to its narrower rect. The wave redraws at its final size and the layer stretches
+    /// that drawing through the move, which reads as the bars sliding together, because the bar
+    /// count is the same at both widths (`bucketWidth`). Reduce Motion keeps only the fade.
+    private func applyRunning(_ running: Bool, animated: Bool) {
+        guard let p = plan else {
+            speedPill.isHidden = !running
+            return
+        }
+        let target = running ? p.waveWithSpeed : p.wave
+        guard running != shownRunning else {
+            // No flip. Only a reconfigure can have moved the rects (a new row width); an animation
+            // in flight already has `target` as its model value, so this leaves it alone.
+            if wave.frame != target { wave.frame = target }
+            return
+        }
+        let first = shownRunning == nil
+        shownRunning = running
+        guard animated, !first else {
+            speedPill.layer.removeAllAnimations()
+            wave.layer.removeAllAnimations()
+            speedPill.alpha = 1
+            speedPill.isHidden = !running
+            wave.frame = target
+            return
+        }
+        let reduce = UIAccessibility.isReduceMotionEnabled
+        let small = CGAffineTransform(scaleX: 0.6, y: 0.6)
+        if running, speedPill.isHidden {
+            speedPill.alpha = 0
+            if !reduce { speedPill.transform = small }
+            speedPill.isHidden = false
+        }
+        if reduce { wave.frame = target }
+        UIView.animate(withDuration: 0.2, delay: 0,
+                       options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.speedPill.alpha = running ? 1 : 0
+            self.speedPill.transform = (running || reduce) ? .identity : small
+            if !reduce { self.wave.frame = target }
+        } completion: { [weak self] _ in
+            // Hidden only if nothing has brought it back meanwhile (a quick replay, or this cell now
+            // showing another note that is not running either).
+            guard let self, self.shownRunning == false else { return }
+            self.speedPill.isHidden = true
+            self.speedPill.alpha = 1
+            self.speedPill.transform = .identity
+        }
     }
 
     @objc private func tappedSpeed() {
@@ -314,7 +377,8 @@ final class VoiceBubbleView: UIView {
     /// The disc and the waveform own their touches; everything else lets them through so the
     /// bubble's own long press and reply swipe still work over the rest of the note.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        for v in [disc, wave, speedPill] where !v.isHidden {
+        // A pill fading out (alpha already 0 in the model) no longer takes the touch.
+        for v in [disc, wave, speedPill] where !v.isHidden && v.alpha > 0.01 {
             let local = convert(point, to: v)
             if v.bounds.contains(local) {
                 // A nil event is a layout-time query, not a finger; only a real touch is stamped.
