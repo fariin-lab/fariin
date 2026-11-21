@@ -73,6 +73,7 @@ struct VisitorFacesStack: View {
 struct SettingsVisitorsButtonLabel: View {
     let faces: [PlusVisitors.Face]
     let newCount: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let n = newCount
@@ -94,6 +95,11 @@ struct SettingsVisitorsButtonLabel: View {
                         .frame(minWidth: 16, minHeight: 16)
                         .background(Capsule().fill(PlusBadgeStyle.color))
                         .fixedSize()
+                        // The number rolls when it changes; the badge itself grows in (fades in
+                        // with Reduce Motion). Both only play in the animated update from
+                        // PlusVisitors, never on the first frame.
+                        .contentTransition(.numericText())
+                        .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.scale.combined(with: .opacity))
                         .offset(x: 10, y: -8)
                 }
             }

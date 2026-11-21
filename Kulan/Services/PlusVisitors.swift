@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import FirebaseFunctions
 
 /// FARIIN PLUS: PROFILE VISITORS (feature `profileVisitors`, owner 2026-11-19).
@@ -67,7 +68,8 @@ final class PlusVisitors {
             guard let self, self.countFor == me, AuthService.shared.uid == me,
                   let d = r?.data as? [String: Any] else { return }
             let n = (d["newCount"] as? NSNumber)?.intValue ?? 0
-            if self.newCount != n { self.newCount = n }
+            // Arrives a moment after Settings shows: the blue number grows in instead of popping.
+            if self.newCount != n { withAnimation(.smooth(duration: 0.25)) { self.newCount = n } }
         }
     }
 
@@ -160,6 +162,7 @@ final class PlusVisitors {
             let n = p.map { $0.name.isEmpty ? ($0.handle.isEmpty ? "" : "@" + $0.handle) : $0.name } ?? ""
             return Face(id: u, name: n, photoUrl: p?.photoUrl)
         }
-        if faces != out { faces = out }
+        // Network-late: the eye cross-fades to the faces and the glass capsule widens smoothly.
+        if faces != out { withAnimation(.smooth(duration: 0.25)) { faces = out } }
     }
 }
