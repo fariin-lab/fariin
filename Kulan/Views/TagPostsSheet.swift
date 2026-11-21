@@ -569,7 +569,7 @@ private struct TagPostsSkeleton: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Circle().fill(ink).frame(width: 30, height: 30)
+                    SquircleShape().fill(ink).frame(width: 30, height: 30)
                     Capsule().fill(ink).frame(width: min(96, textW * 0.34), height: 11)
                     Capsule().fill(ink).frame(width: min(70, textW * 0.24), height: 9)
                 }
@@ -752,6 +752,7 @@ private struct TagPostCard: View {
         HStack(spacing: 7) {
             AvatarView(name: result.name, photoUrl: result.photoUrl, size: 30)
                 .frame(width: 30, height: 30)
+                .avatarSquircle(true)   // channels use the squircle, not a circle
                 .allowsHitTesting(false)
             Text(result.name)
                 .font(.system(size: 16, weight: .semibold))
