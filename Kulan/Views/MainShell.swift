@@ -490,6 +490,7 @@ struct MainShell: View {
             .badge(missedBadge)   // 0 hides it
             Tab(value: 2) {
                 ChatsView(onSignOut: onSignOut).tint(.primary)
+                    .overlay(alignment: .bottomTrailing) { PlayerMiniButtonSlot() }
             } label: {
                 chatsTabLabel
             }
@@ -503,7 +504,7 @@ struct MainShell: View {
         }
         // ⛔ THE PLAYER IN THE TAB BAR — owner's M1/M2 design, 2026-11-21. iOS 26.2+ only; older
         // systems keep the floating bar on each tab's root (`voiceNoteBarSlot`). Only the chat list
-        // (tab 2) shrinks the bar when scrolled down.
+        // (tab 2) reacts to scrolling: the tab bar stays, the player shrinks to a round button.
         .modifier(PlayerTabAccessory(minimizeOnScroll: tab == 2))
     }
 

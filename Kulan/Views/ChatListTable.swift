@@ -467,6 +467,7 @@ struct ChatListTable: UIViewControllerRepresentable {
                               unpinned: unpinnedIds(),
                               people: people.map(\.id)),
                  animated: !refilter)
+        vc.restoreListOffset()   // each folder tab keeps its own place (owner 2026-11-21)
         // ⛔ THE TICKS ARE PUT BACK **AFTER** THE DIFF, AND THE ORDER IS A BUG FIX. A same-section
         // move is a delete plus an insert (their rule — see `ChatListRowChanges.between`), and a
         // table does NOT carry a row's selection through one: the row that comes back is a new row
@@ -862,9 +863,34 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// A new folder or filter: lays a snapshot of the old rows over the table and fades it out while
     /// the new rows go in without row animation. True when the caller should apply unanimated.
     /// Not under a finger (the apply is deferred then anyway) and not before the table is on screen.
+    /// ⛔ EACH FOLDER TAB KEEPS ITS OWN PLACE — owner 2026-11-21: scrolled down All Chats, opened
+    /// another folder, and it opened part-way down, cut under the tabs. One table shows every folder,
+    /// so the scroll position was shared. Now each list key keeps its own distance from the top:
+    /// leaving a tab saves it, coming back returns to it, a tab never opened starts at its top.
+    private var savedOffsets: [String: CGFloat] = [:]
+    private var pendingRestoreKey: String?
+
+    func restoreListOffset() {
+        guard let key = pendingRestoreKey else { return }
+        pendingRestoreKey = nil
+        tableView.layoutIfNeeded()
+        let inset = tableView.adjustedContentInset
+        let top = -inset.top
+        let bottom = max(top, tableView.contentSize.height - tableView.bounds.height + inset.bottom)
+        let y = min(max(top + (savedOffsets[key] ?? 0), top), bottom)
+        tableView.setContentOffset(CGPoint(x: tableView.contentOffset.x, y: y), animated: false)
+    }
+
     func noteListKey(_ key: String) -> Bool {
         defer { lastListKey = key }
         guard let last = lastListKey, last != key else { return false }
+        // A flick still running would hold the new rows back until it stops (`apply`), and carry the
+        // old tab's motion into the new one: stop it where it is first.
+        if tableView.isDecelerating {
+            tableView.setContentOffset(tableView.contentOffset, animated: false)
+        }
+        savedOffsets[last] = tableView.contentOffset.y + tableView.adjustedContentInset.top
+        pendingRestoreKey = key
         guard tableView.window != nil, !tableView.isDragging, !tableView.isDecelerating,
               let shot = tableView.snapshotView(afterScreenUpdates: false) else { return true }
         shot.frame = tableView.frame
@@ -1278,6 +1304,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        PlayerBarGate.shared.setCompact(false)   // back on the list = the full player
         isInTransition = false
     }
 
@@ -2407,6 +2434,25 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         let scrolled = table.contentOffset.y + table.adjustedContentInset.top > 0.5
         setHeaderBandShown(scrolled && !searchCoversList, animated: true)
         ListAvatarVideos.shared.noteScroll(table)   // video pictures: nothing new while moving fast
+        notePlayerScroll(table)
+    }
+
+    /// The player's round-button state (owner 2026-11-21, `PlayerBarGate.compact`): a finger scroll
+    /// down of a few points shrinks it, a scroll up of a few points or reaching the top brings the
+    /// full bar back. Code moves (a folder's saved place) change nothing.
+    private var playerScrollY: CGFloat = 0
+    private var playerScrollRun: CGFloat = 0
+    private func notePlayerScroll(_ table: UITableView) {
+        let y = table.contentOffset.y + table.adjustedContentInset.top
+        defer { playerScrollY = y }
+        guard table.isDragging || table.isDecelerating else { return }
+        if y <= 1 { playerScrollRun = 0; PlayerBarGate.shared.setCompact(false); return }
+        let dy = y - playerScrollY
+        if dy == 0 { return }
+        if (dy > 0) != (playerScrollRun > 0) { playerScrollRun = 0 }
+        playerScrollRun += dy
+        if playerScrollRun > 12 { PlayerBarGate.shared.setCompact(true) }
+        else if playerScrollRun < -12 { PlayerBarGate.shared.setCompact(false) }
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {

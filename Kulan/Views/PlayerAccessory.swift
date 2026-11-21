@@ -37,6 +37,16 @@ final class PlayerBarGate {
     static let shared = PlayerBarGate()
 
     private(set) var visible = false
+    /// ⛔ THE TAB BAR NEVER HIDES — owner 2026-11-21, replacing M2. Scrolling the chat list DOWN no
+    /// longer shrinks the tab bar; only the player shrinks, to one round glass play/pause button at
+    /// the right just above the tab bar (`PlayerMiniButton`). Scrolling up brings the full bar back.
+    /// Set by the chat list's scroll (`ChatListTableController.notePlayerScroll`).
+    private(set) var compact = false
+
+    func setCompact(_ c: Bool) {
+        guard c != compact else { return }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { compact = c }
+    }
 
     @ObservationIgnored private var roots: Set<UUID> = []
     @ObservationIgnored private var watch: AnyCancellable?
@@ -110,11 +120,12 @@ struct PlayerTabAccessory: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.2, *) {
             let on = PlayerBarGate.shared.visible
+            // The tab bar always stays (owner 2026-11-21). On the chat list scrolled down, the
+            // accessory steps aside for the round button (`PlayerMiniButton`).
+            let compact = minimizeOnScroll && PlayerBarGate.shared.compact
             content
-                // Shrinks only while the player is up, so a list with nothing playing behaves
-                // exactly as it did.
-                .tabBarMinimizeBehavior(minimizeOnScroll && on ? .onScrollDown : .never)
-                .tabViewBottomAccessory(isEnabled: on) { PlayerAccessory() }
+                .tabBarMinimizeBehavior(.never)
+                .tabViewBottomAccessory(isEnabled: on && !compact) { PlayerAccessory() }
         } else {
             content
         }
@@ -362,5 +373,40 @@ struct PlayerAccessory: View {
         if engine.isMusic { return engine.musicArtist.isEmpty ? nil : engine.musicArtist }
         let who = sender.name
         return who.isEmpty || who == title ? "Voice message" : "Voice message · \(who)"
+    }
+}
+
+/// The player shrunk on the scrolled chat list (owner 2026-11-21): one round glass play/pause
+/// button at the right, just above the tab bar's right end. Put on the Chats tab's page, whose
+/// bottom safe area ends at the tab bar. Shown only where the accessory is in use (iOS 26.2+).
+struct PlayerMiniButtonSlot: View {
+    var body: some View {
+        let gate = PlayerBarGate.shared
+        if VoiceNoteBar.usesTabAccessory, gate.visible, gate.compact {
+            PlayerMiniButton()
+                .padding(.trailing, 16)
+                .padding(.bottom, 8)
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+        }
+    }
+}
+
+struct PlayerMiniButton: View {
+    @ObservedObject private var engine = VoiceNotePlayer.shared
+
+    var body: some View {
+        Button {
+            engine.playing ? engine.pause() : engine.resume()
+        } label: {
+            Image(systemName: engine.playing ? "pause.fill" : "play.fill")
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(.primary)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 50, height: 50)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .accessibilityLabel(engine.playing ? "Pause" : "Play")
     }
 }
