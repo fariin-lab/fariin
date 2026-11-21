@@ -305,7 +305,14 @@ struct TagPostsSheet: View {
     @Environment(\.colorScheme) private var scheme
     /// The header's height (the X, the title, the tabs): each list starts below it and scrolls under it.
     @State private var headerH: CGFloat = 0
+    /// Each page is scrolled past its top: the visible page's answer shows the header band.
+    @State private var allScrolled = false
+    @State private var followingScrolled = false
+    /// The box the sheet's wallpaper fills, so the band's copy of it lines up.
+    @State private var sheetSize: CGSize = .zero
     private var plus: PlusStore { PlusStore.shared }
+    /// How far below the header the band reaches.
+    private static let bandTail: CGFloat = 24
 
     init(tag: String, hostCid: String, startTab: Int, onClose: @escaping () -> Void,
          onOpen: @escaping (ForwardSource) -> Void, onTag: @escaping (String) -> Void) {
@@ -339,6 +346,9 @@ struct TagPostsSheet: View {
         .background {
             ChatWallpaperBackground(cid: hostCid)
                 .ignoresSafeArea()
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { s in
+                    if s != sheetSize { sheetSize = s }
+                }
         }
         .onChange(of: all.phase) { _, p in if p == .off { onClose() } }
         .onChange(of: following.phase) { _, p in if p == .off { onClose() } }
@@ -346,8 +356,8 @@ struct TagPostsSheet: View {
 
     /// ⛔ THE RESULTS RUN UNDER THE HEADER (owner 2026-11-21: the header was a dark block and the
     /// cards were cut off sharp under it). The pages fill the sheet and the header (X, title, tabs)
-    /// floats over their top; each list starts below it (`topInset`) and scrolls under it, and the
-    /// system's soft top edge covers the header: no fill, no line of our own.
+    /// floats over their top; each list starts below it (`topInset`) and scrolls under it, and our
+    /// own band (`HeaderBlurBand`) covers the header once the page is scrolled.
     ///
     /// The header itself is an OVERLAY, so it stays put while the pages swipe: a `safeAreaBar` around
     /// the paged TabView reaches the TabView, not the lists inside it, and only reserved a strip (All
@@ -364,10 +374,12 @@ struct TagPostsSheet: View {
             withAnimation(.spring(duration: 0.4)) { tab = v }
         })) {
             TagPostsPage(loader: all, hostCid: hostCid, active: tab == 0,
-                         topInset: headerH, onOpen: onOpen, onTag: tagTapped)
+                         topInset: headerH, onOpen: onOpen, onTag: tagTapped,
+                         onScrolledChange: { v in if v != allScrolled { allScrolled = v } })
                 .tag(0)
             TagPostsPage(loader: following, hostCid: hostCid, active: tab == 1,
-                         topInset: headerH, onOpen: onOpen, onTag: tagTapped)
+                         topInset: headerH, onOpen: onOpen, onTag: tagTapped,
+                         onScrolledChange: { v in if v != followingScrolled { followingScrolled = v } })
                 .tag(1)
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
@@ -383,6 +395,19 @@ struct TagPostsSheet: View {
                             progress: CGFloat(tab),
                             animatesProgress: true)
                     .padding(.bottom, 8)
+            }
+            // ⛔ OUR OWN BAND BEHIND THE HEADER (owner 2026-11-21, build 1251: the cards still ran
+            // fully sharp under the title and the tabs with each page's soft edge). The chat's
+            // header blur (`HeaderBlurBand`), over the cards and behind the X, the title and the
+            // tabs, from the top of the sheet to `bandTail` below the tabs, once the page on screen
+            // is scrolled past its top. The pages' system edge is off (`TagResultsList`).
+            .background(alignment: .top) {
+                HeaderBlurBand(shown: tab == 1 ? followingScrolled : allScrolled,
+                               cid: hostCid, pictureSize: sheetSize)
+                    .frame(height: headerH + Self.bandTail)
+                    .ignoresSafeArea(.container, edges: .top)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
                 if abs(h - headerH) > 0.5 { headerH = h }
@@ -450,6 +475,8 @@ private struct TagPostsPage: View {
     let topInset: CGFloat
     let onOpen: (ForwardSource) -> Void
     let onTag: (String) -> Void
+    /// The list went past its top, or came back to it (the header band, `TagPostsSheet.pages`).
+    let onScrolledChange: (Bool) -> Void
 
     var body: some View {
         ZStack {
@@ -458,7 +485,8 @@ private struct TagPostsPage: View {
                            topInset: topInset,
                            onOpen: { r in if let f = r.source { onOpen(f) } },
                            onTag: onTag,
-                           onNearEnd: { loader.loadMore() })
+                           onNearEnd: { loader.loadMore() },
+                           onScrolledChange: onScrolledChange)
             // Shown at once (no fade in), gone in 0.2 s when the first page lands.
             if loader.phase == .loading && loader.results.isEmpty {
                 TagPostsSkeleton(onWallpaper: WallpaperStore.shared.hasWallpaper(for: hostCid))
@@ -953,8 +981,11 @@ struct TagPostCard: View {
 
 /// One page's list: a SwiftUI ScrollView the full height of the page, whose own top bar is a clear
 /// band the header's height (`safeAreaBar`). The cards start below the band and scroll under the
-/// header floating over it, and the system draws its soft top edge over the band: no blur, fill or
-/// line of our own. The band takes no touches; the header over it has them.
+/// header floating over it. The band takes no touches; the header over it has them.
+///
+/// ⛔ 2026-11-21, build 1251: the system soft edge over the band never showed on the phone either,
+/// so it is off here and the sheet draws its own (`HeaderBlurBand` in `TagPostsSheet.pages`), fed
+/// by `onScrolledChange`.
 ///
 /// ⛔ A SWIFTUI SCROLL VIEW ON PURPOSE (owner 2026-11-21, device screenshot: sharp cards under the
 /// header). This was a UIKit collection view with UIKit edge elements registered over its top, and
@@ -969,6 +1000,8 @@ private struct TagResultsList: View {
     let onOpen: (TagPostResult) -> Void
     let onTag: (String) -> Void
     let onNearEnd: () -> Void
+    /// The list went past its top, or came back to it.
+    let onScrolledChange: (Bool) -> Void
 
     /// When a link in a card's words last took a tap, so the same tap does not also open the post.
     @State private var lastLinkTap: Date?
@@ -991,7 +1024,13 @@ private struct TagResultsList: View {
                 .padding(.leading, TagCard.leftInset)
                 .padding(.trailing, TagCard.rightInset)
             }
-            .scrollEdgeEffectStyle(.soft, for: .top)
+            // Past the top = past the clear bar's inset (the band shows from here).
+            .onScrollGeometryChange(for: Bool.self, of: { $0.contentOffset.y + $0.contentInsets.top > 0.5 }) { _, past in
+                onScrolledChange(past)
+            }
+            // The system edge stays off: the sheet draws its own band (`HeaderBlurBand`), and the
+            // two must never stack. The clear bar stays so the cards start below the header.
+            .scrollEdgeEffectHidden(true, for: .top)
             .safeAreaBar(edge: .top, spacing: 0) {
                 Color.clear
                     .frame(height: max(0, topInset))

@@ -1196,26 +1196,22 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
 
     // MARK: - Header band
 
-    /// ⛔ THE CHAT LIST'S HEADER BACKGROUND IS OURS — owner 2026-11-21 (see `viewDidLoad`). The
-    /// chat's header blur (`ChatHeaderBlurView`, no wallpaper: a progressive blur under the page
-    /// colour at 0.85, eased out at the bottom) laid over the table, from the top of the screen to
+    /// ⛔ THE CHAT LIST'S HEADER BACKGROUND IS OURS — owner 2026-11-21 (see `viewDidLoad`). Our own
+    /// band (`HeaderBlurBandView`, the chat's header blur with no wallpaper: a progressive blur
+    /// under the page colour at 0.85, eased out at the bottom) laid over the table, from the top of the screen to
     /// `headerBandTail` below the rows' resting top, so it covers the title row and, when they show,
     /// the folder tabs (their room is part of the table's top inset, `setFolderBarInset`). Only
     /// while the list is scrolled; at rest at its top the header is clear. Hidden while search
     /// covers the list. Takes no touches. Per scroll it costs one comparison; it fades only when
     /// the list crosses its top.
-    private let headerBand: ChatHeaderBlurView = {
-        let v = ChatHeaderBlurView()
+    private let headerBand: HeaderBlurBandView = {
+        let v = HeaderBlurBandView()
         v.edgeSize = ChatListTableController.headerBandEdge
-        v.alpha = 0
-        v.isHidden = true
         return v
     }()
     /// How far below the header the band reaches, and the height its fade runs over.
     static let headerBandTail: CGFloat = 24
     static let headerBandEdge: CGFloat = 40
-    /// What the band was last told to be (the fade may still be running).
-    private var headerBandShown = false
     /// Search is up over the list (the field took focus, or SwiftUI says it is searching).
     private var searchCoversList = false
 
@@ -1227,10 +1223,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         if !tableView.topEdgeEffect.isHidden { tableView.topEdgeEffect.isHidden = true }
         let height = (max(0, tableView.adjustedContentInset.top) + Self.headerBandTail).rounded()
         let frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: height)
-        if headerBand.frame != frame {
-            headerBand.frame = frame
-            headerBand.update(cid: "", screenSize: view.bounds.size)
-        }
+        if headerBand.frame != frame { headerBand.frame = frame }
         if let i = view.subviews.firstIndex(of: headerBand), let t = view.subviews.firstIndex(of: tableView), i < t {
             view.insertSubview(headerBand, aboveSubview: tableView)
         }
@@ -1239,22 +1232,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     }
 
     private func setHeaderBandShown(_ on: Bool, animated: Bool) {
-        guard on != headerBandShown else { return }
-        headerBandShown = on
-        guard animated, viewIfLoaded?.window != nil else {
-            headerBand.layer.removeAllAnimations()
-            headerBand.alpha = on ? 1 : 0
-            headerBand.isHidden = !on
-            return
-        }
-        if on { headerBand.isHidden = false }
-        UIView.animate(withDuration: 0.15, delay: 0,
-                       options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
-            self.headerBand.alpha = on ? 1 : 0
-        } completion: { _ in
-            // A fade-out that was overtaken by a fade-in leaves the band up.
-            if !self.headerBandShown { self.headerBand.isHidden = true }
-        }
+        headerBand.setShown(on, animated: animated && viewIfLoaded?.window != nil)
     }
 
     /// The table's top inset moved (the search field's drawer, the folder tabs): the
