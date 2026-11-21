@@ -467,6 +467,32 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
     }
 }
 
+/// The bar's own glass, as the system's INTERACTIVE glass (owner, 2026-11-21): a finger on the bar
+/// makes it swell and glow and follow the finger the same way the round back button does. The strip
+/// sits inside the glass's content view, because interactive glass only answers touches that land in
+/// its own content; glass drawn behind a sibling view never sees them.
+final class LensTabStripHost: UIView {
+    let strip = LensTabStripView(frame: .zero)
+    private let glass: UIVisualEffectView
+
+    override init(frame: CGRect) {
+        let effect = UIGlassEffect()
+        effect.isInteractive = true
+        glass = UIVisualEffectView(effect: effect)
+        super.init(frame: frame)
+        backgroundColor = .clear
+        glass.cornerConfiguration = .capsule()
+        glass.frame = bounds
+        glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(glass)
+        strip.frame = glass.contentView.bounds
+        strip.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        glass.contentView.addSubview(strip)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
 /// The SwiftUI side of the strip. Only used when `LiquidLens.isAvailable`.
 struct LiquidLensTabStrip: UIViewRepresentable {
     let titles: [String]
@@ -475,17 +501,17 @@ struct LiquidLensTabStrip: UIViewRepresentable {
     let isDark: Bool
     let onSelect: (Int) -> Void
 
-    func makeUIView(context: Context) -> LensTabStripView {
-        LensTabStripView(frame: .zero)
+    func makeUIView(context: Context) -> LensTabStripHost {
+        LensTabStripHost(frame: .zero)
     }
 
-    func updateUIView(_ uiView: LensTabStripView, context: Context) {
-        uiView.onSelect = onSelect
-        uiView.update(titles: titles, selection: selection, progress: progress, isDark: isDark)
+    func updateUIView(_ uiView: LensTabStripHost, context: Context) {
+        uiView.strip.onSelect = onSelect
+        uiView.strip.update(titles: titles, selection: selection, progress: progress, isDark: isDark)
     }
 
-    static func dismantleUIView(_ uiView: LensTabStripView, coordinator: ()) {
-        uiView.onSelect = nil
-        uiView.detachLens()
+    static func dismantleUIView(_ uiView: LensTabStripHost, coordinator: ()) {
+        uiView.strip.onSelect = nil
+        uiView.strip.detachLens()
     }
 }

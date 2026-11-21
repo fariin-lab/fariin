@@ -100,7 +100,7 @@ struct MediaTabBar: View {
             withAnimation(.snappy(duration: 0.3)) { selection = i }
         }
         .frame(height: Self.barHeight)
-        .liquidGlass(Capsule())
+        // The glass is drawn by the strip itself now, as interactive glass (`LensTabStripHost`).
         .padding(.horizontal, Self.pageInset)
     }
 
@@ -184,7 +184,7 @@ struct MediaTabBar: View {
             //
             // On this public path the pill is interactive glass inside the glass track; the bright
             // label copy masked to it is what reads at a glance. (The lens path is `lensBar`.)
-            .liquidGlass(Capsule())
+            .liquidGlass(Capsule(), interactive: true)
             .padding(.horizontal, Self.pageInset)
             // ⛔ THE AUTO-SCROLL ANIMATES FOR A TAP AND NEVER FOR A SWIPE, AND THAT SPLIT IS A BUG FIX.
             //
