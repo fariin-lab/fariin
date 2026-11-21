@@ -5968,12 +5968,23 @@ extension Message {
                                         "thumbUrl": it.imageUrl, "thumbEnc": it.enc.asDict,
                                         "authorId": authorId, "width": it.width, "height": it.height,
                                         "duration": it.duration]
-                return Message(id: "\(id)-\(i)", data: d, cid: cid, crypto: Crypto.shared)
+                return dated(Message(id: "\(id)-\(i)", data: d, cid: cid, crypto: Crypto.shared))
             }
             let d: [String: Any] = ["type": "image", "imageUrl": it.imageUrl, "enc": it.enc.asDict,
                                     "authorId": authorId, "width": it.width, "height": it.height]
-            return Message(id: "\(id)-\(i)", data: d, cid: cid, crypto: Crypto.shared)
+            return dated(Message(id: "\(id)-\(i)", data: d, cid: cid, crypto: Crypto.shared))
         }
+    }
+
+    /// ⛔ AN ALBUM'S PHOTOS CARRY THE ALBUM'S DATE (owner 2026-11-21, All Media said "This Month",
+    /// "Today", "This Month", "October"). The dictionaries above have no `createdAt`, and a message
+    /// built without one is dated NOW (the in-flight rule in `Message.init`), so every album photo
+    /// landed in "Today" wherever it sat in the list, splitting the month around it.
+    private func dated(_ item: Message) -> Message {
+        var m = item
+        m.createdAt = createdAt
+        m.hasServerTime = hasServerTime
+        return m
     }
 }
 

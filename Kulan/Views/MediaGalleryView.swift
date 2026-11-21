@@ -38,6 +38,9 @@ struct MediaGalleryView: View {
     let cid: String
     let title: String
     let photoUrl: String?
+    /// Set by a caller that knows the chat is a group while it is not in my chat list (a visitor's
+    /// public group page). nil = ask the chat list. See `senderFaces`.
+    let groupHint: Bool?
 
     enum Tab: Hashable, CaseIterable {
         case media, files, voice, links, gifs
@@ -83,6 +86,14 @@ struct MediaGalleryView: View {
     /// The file being downloaded to open (owner 2026-11-13: a tap opens the file, not the chat).
     @State private var openingFile: String?
     @State private var fileOpenFailed = false
+    /// Photos of senders who are not in the group's own `photos` map (left the group, or I am a
+    /// visitor), read once per open through `ProfileStore`. uid -> url; "" = read, no photo to show.
+    @State private var outsiderPhotos: [String: String] = [:]
+    /// The chat as the chat list held it when the page opened (refreshed by `loadOutsiderPhotos`),
+    /// and whether it is a plain group. STATE, not a live read in `body`: a live read would redraw
+    /// this page on every message in every chat, since each one moves the chat list.
+    @State private var faceConv: Conversation?
+    @State private var isPlainGroup = false
 
     @Environment(\.colorScheme) private var scheme
     @AppStorage("appearance") private var appearanceRaw = AppAppearance.system.rawValue
@@ -178,16 +189,22 @@ struct MediaGalleryView: View {
         var linkItems: [Message] = []
         var photoCount = 0
         var videoCount = 0
+        /// Everyone who sent a tile in the Media or GIFs grid, sorted, for `loadOutsiderPhotos`.
+        var senderUids: [String] = []
     }
     @State private var derived = Derived()
 
     /// 2026-10-17: the cached gallery goes into the page's STATE here, before the first frame. Seeding
     /// it in `.task` came one frame late: the first frame was already the loading state, and that
     /// frame is the flash the owner saw on reopen. `derived` is built here too, for the same reason.
-    init(cid: String, title: String, photoUrl: String?) {
+    init(cid: String, title: String, photoUrl: String?, isGroup: Bool? = nil) {
         self.cid = cid
         self.title = title
         self.photoUrl = photoUrl
+        self.groupHint = isGroup
+        let conv = ConversationsRepository.shared.conversations.first { $0.id == cid }
+        _faceConv = State(initialValue: conv)
+        _isPlainGroup = State(initialValue: Self.plainGroup(cid, conv, hint: isGroup))
         if let cached = GalleryCache.seed(cid) {
             let shown = cached.filter { !Self.isGone($0) }
             _all = State(initialValue: shown)
@@ -217,7 +234,9 @@ struct MediaGalleryView: View {
         d.expandedAll = all.flatMap { $0.expandedGalleryItems(cid: cid) }.filter { !Self.isGone($0) }
         // ⚠️ `!viewOnce` HERE IS A HOLE CLOSED, not a nicety (found 2026-08-11): a view-once photo
         // was never filtered from this grid, so the person it was burned for could reopen it here.
-        d.allMediaItems = d.expandedAll.filter { ($0.isImage || $0.isVideo) && !$0.isGif && !$0.viewOnce }
+        // Newest first, by the message's own date, so the grid, its sections and the viewer it
+        // opens all walk the same order (owner 2026-11-21: sections came out of order and twice).
+        d.allMediaItems = newestFirst(d.expandedAll.filter { ($0.isImage || $0.isVideo) && !$0.isGif && !$0.viewOnce })
         d.mediaItems = d.allMediaItems.filter { m in
             switch mediaFilter {
             case .all:    return true
@@ -226,7 +245,7 @@ struct MediaGalleryView: View {
             }
         }
         d.mediaSections = sections(d.mediaItems)
-        d.gifItems = all.filter { $0.isGif }
+        d.gifItems = newestFirst(all.filter { $0.isGif })
         d.gifSections = sections(d.gifItems)
         // One-time notes are excluded the way view-once photos never reach the photo grid.
         d.voiceItems = all.filter { $0.isAudio && !$0.viewOnce }
@@ -236,7 +255,17 @@ struct MediaGalleryView: View {
         // Counted off `mediaItems`, NOT the whole list: the Show filter can narrow the grid.
         d.photoCount = d.mediaItems.filter { $0.isImage && !$0.isGif }.count
         d.videoCount = d.mediaItems.filter { $0.isVideo }.count
+        d.senderUids = Set((d.allMediaItems + d.gifItems).map(\.authorId)).filter { !$0.isEmpty }.sorted()
         return d
+    }
+
+    /// Newest first. Ties keep the order they came in, which is what holds an album's photos in
+    /// their own order: they all carry the album's one date (`expandedGalleryItems`).
+    private static func newestFirst(_ items: [Message]) -> [Message] {
+        items.enumerated().sorted { a, b in
+            if a.element.createdAt != b.element.createdAt { return a.element.createdAt > b.element.createdAt }
+            return a.offset < b.offset
+        }.map(\.element)
     }
 
     /// Only what some tab can show goes to disk: a 400-message window is mostly plain chat text the
@@ -546,6 +575,9 @@ struct MediaGalleryView: View {
         } action: { _, p in
             tabProgress.value = p
         }
+        // Group tiles carry their sender's face (see `senderFaces`); this reads the few senders the
+        // group's own photo map does not hold, once per open.
+        .task(id: derived.senderUids) { await loadOutsiderPhotos(derived.senderUids) }
     }
 
     @ViewBuilder private func page(_ t: Tab) -> some View {
@@ -736,12 +768,13 @@ struct MediaGalleryView: View {
                 // message with a pending or unreadable `createdAt` puts a second "Today" further
                 // down the list, and SwiftUI's answer to a duplicate id is to drop one of them —
                 // silently, so it looks like photos are simply missing rather than like a bug.
+                let faces = senderFaces   // looked up once per grid, not once per tile
                 ForEach(Array(groups.enumerated()), id: \.offset) { _, section in
                     Text(section.title)
                         .font(.title3.weight(.bold))
                         .padding(.horizontal, 14).padding(.top, 6)
                     LazyVGrid(columns: cols, spacing: 2) {
-                        ForEach(section.items) { m in mediaCell(m) }
+                        ForEach(section.items) { m in mediaCell(m, faces: faces) }
                     }
                 }
             }
@@ -754,37 +787,129 @@ struct MediaGalleryView: View {
         // (No bottom margin for the selection bar: the system bottom toolbar is in the safe area.)
     }
 
-    // Group items into date sections ("Today", "Yesterday", "This Month", "June", "June 2024"),
-    // keeping the existing newest-first order.
+    // Group items into date sections: "Today", "Yesterday", "This Month", then "June", "June 2024".
+    // Each bucket appears ONCE and the sections run newest first.
     private static let monthFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "LLLL"; return f }()
     private static let monthYearFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "LLLL yyyy"; return f }()
 
+    /// ⛔ BY BUCKET, NOT BY RUN (owner 2026-11-21: "This Month", "Today", "This Month", "October").
+    /// This used to start a new section whenever the title changed from the item before, so any one
+    /// item out of date order (an album photo dated now, see `expandedGalleryItems`) opened a second
+    /// "This Month" below it. Now the items are put in date order first (`newestFirst`, done by the
+    /// caller, again here for safety) and every item joins its bucket's one section. The buckets
+    /// are back-to-back date ranges, so first-seen order is newest-first order.
     private static func sections(_ items: [Message]) -> [(title: String, items: [Message])] {
         let cal = Calendar.current
-        var groups: [(title: String, items: [Message])] = []
         let monthFmt = Self.monthFmt, monthYearFmt = Self.monthYearFmt   // built once, not per call
         let now = Date()
+        let startOfToday = cal.startOfDay(for: now)
+        let startOfYesterday = cal.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday
+        let n = cal.dateComponents([.year, .month], from: now)
         func bucket(_ d: Date) -> String {
-            if cal.isDateInToday(d) { return "Today" }
-            if cal.isDateInYesterday(d) { return "Yesterday" }
+            // `>=` start of today, not `isDateInToday`: a stamp a little ahead of this phone's
+            // clock (another phone's, or the server's) is still today, not "This Month" above it.
+            if d >= startOfToday { return "Today" }
+            if d >= startOfYesterday { return "Yesterday" }
             let c = cal.dateComponents([.year, .month], from: d)
-            let n = cal.dateComponents([.year, .month], from: now)
             if c.year == n.year && c.month == n.month { return "This Month" }
             if c.year == n.year { return monthFmt.string(from: d) }
             return monthYearFmt.string(from: d)
         }
-        for m in items {
+        var order: [String] = []
+        var byTitle: [String: [Message]] = [:]
+        for m in newestFirst(items) {
             let title = bucket(m.createdAt)
-            if let last = groups.last, last.title == title {
-                groups[groups.count - 1].items.append(m)
-            } else {
-                groups.append((title, [m]))
-            }
+            if byTitle[title] == nil { order.append(title) }
+            byTitle[title, default: []].append(m)
         }
-        return groups
+        return order.map { (title: $0, items: byTitle[$0] ?? []) }
     }
 
-    private func mediaCell(_ m: Message) -> some View {
+    // MARK: - Sender faces on group tiles (owner 2026-11-21)
+
+    /// Where a sender's photo comes from, read out of the chat once per grid. nil = not a group
+    /// (a 1:1 or a channel), and then no tile draws a face.
+    @MainActor private struct SenderFaces {
+        let me: String
+        let myPhoto: String?
+        let conv: Conversation?
+        let outsiders: [String: String]
+
+        /// No read of its own: my profile, the group's `photos` map (or a fresher copy this run
+        /// already holds, `GroupMemberRow.freshPhoto`), or what `loadOutsiderPhotos` brought back.
+        func photo(_ uid: String) -> String? {
+            guard !uid.isEmpty else { return nil }
+            if uid == me { return myPhoto ?? conv?.photos[uid] }
+            if conv?.isDeletedAccount(uid) == true { return nil }
+            if let conv, conv.users.contains(uid) || conv.photos[uid] != nil {
+                return GroupMemberRow.freshPhoto(conv, uid)
+            }
+            if let p = outsiders[uid] { return p.isEmpty ? nil : p }
+            return GroupMemberRow.freshPhoto(conv, uid)
+        }
+        func name(_ uid: String) -> String { conv?.names[uid] ?? "" }
+    }
+
+    /// Groups only: a 1:1 has one other person and a channel speaks as itself, so a face on every
+    /// tile would say nothing there. A chat not in my list counts only when the caller says it is a
+    /// group (`groupHint`, a visitor's public group page).
+    private var senderFaces: SenderFaces? {
+        guard isPlainGroup else { return nil }
+        return SenderFaces(me: AuthService.shared.uid ?? "", myPhoto: ProfileStore.shared.me?.photoUrl,
+                           conv: faceConv, outsiders: outsiderPhotos)
+    }
+
+    private static func plainGroup(_ cid: String, _ conv: Conversation?, hint: Bool?) -> Bool {
+        let isGroup = conv.map { $0.isGroup && !$0.isChannel } ?? (hint ?? false)
+        return isGroup && !KnownChannels.contains(cid)
+    }
+
+    /// Photos for senders who are not in the group's `photos` map: someone who left, or every
+    /// sender when I am a visitor. One read per PERSON through `ProfileStore` (its disk copy first),
+    /// at most 40, never one per tile. Under the person's own photo setting, as their profile is.
+    private func loadOutsiderPhotos(_ uids: [String]) async {
+        let conv = ConversationsRepository.shared.conversations.first { $0.id == cid }
+        if conv != faceConv { faceConv = conv }   // the group's photo map as it is now
+        let group = Self.plainGroup(cid, conv, hint: groupHint)
+        if group != isPlainGroup { isPlainGroup = group }
+        guard group else { return }
+        let me = AuthService.shared.uid ?? ""
+        let want = uids.filter { u in
+            u != me && outsiderPhotos[u] == nil
+                && conv?.users.contains(u) != true && conv?.photos[u] == nil
+                && conv?.isDeletedAccount(u) != true
+                && ProfileStore.shared.known(u) == nil
+        }
+        for u in want.prefix(40) {
+            if Task.isCancelled { return }
+            var profile = await ProfileStore.shared.cachedPeer(u)
+            if profile == nil { profile = await ProfileStore.shared.fetch(u) }
+            if Task.isCancelled { return }
+            var url = ""
+            if let p = profile, let photo = p.photoUrl,
+               PrivacyPrefs.allows(p.privacy, "photo", contactOfMine: PrivacyPrefs.mayViewPhotoOf(u)) {
+                url = photo
+            }
+            outsiderPhotos[u] = url
+        }
+    }
+
+    /// The sender's face in the tile's bottom-right corner: a 28pt circle, a 2pt white ring and a
+    /// soft shadow so it still reads on a bright photo, 8pt in from both edges. Bottom-left stays
+    /// free for the GIF label. Not drawn in Select mode, where that corner holds the tick.
+    @ViewBuilder private func senderFace(_ m: Message, _ faces: SenderFaces?) -> some View {
+        if let faces, !selecting, !m.authorId.isEmpty {
+            AvatarView(name: faces.name(m.authorId), photoUrl: faces.photo(m.authorId), size: 28)
+                .avatarSquircle(false)   // a person, so a circle
+                .overlay(Circle().strokeBorder(Color.white, lineWidth: 2))
+                .shadow(color: .black.opacity(0.35), radius: 2.5, x: 0, y: 1)
+                .padding(.trailing, 8).padding(.bottom, 8)
+                .allowsHitTesting(false)   // the tap and the long press stay the tile's
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func mediaCell(_ m: Message, faces: SenderFaces? = nil) -> some View {
         let selected = selection.contains(m.id)
         // A square container (Color.clear) drives the tile size; the thumbnail fills it as an overlay.
         // This makes the size come from the grid column, NOT the content â€” so images and GIFs (a
@@ -807,6 +932,7 @@ struct MediaGalleryView: View {
                         .padding(5)
                 }
             }
+            .overlay(alignment: .bottomTrailing) { senderFace(m, faces) }
             .overlay {
                 if selecting {
                     ZStack {
