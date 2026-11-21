@@ -8579,29 +8579,52 @@ struct ThreadView: View {
         Task {
             // ⛔ SEVERAL SONGS ARE ONE PLAYLIST — owner 2026-11-21. Two or more audio files picked
             // together go out as playlist messages (up to `MusicFiles.maxTracks` songs each); anything
-            // else picked with them, and a lone song, goes out as its own file, as before, in order.
-            let songs = urls.filter { MusicFiles.isAudio(url: $0) }
-            guard songs.count >= 2 else {
-                for url in urls { await sendDocument(url) }
-                return
+            // else picked with them, and a lone song, goes out as its own file. A playlist sits where
+            // its first song was picked; everything else keeps its pick order.
+            let songIdx = urls.indices.filter { MusicFiles.isAudio(url: urls[$0]) }
+            var groupAt: [Int: [URL]] = [:]   // first pick index -> the songs that go out there
+            var inGroup = Set<Int>()
+            if songIdx.count >= 2 {
+                var start = 0
+                while start < songIdx.count {
+                    let end = min(songIdx.count, start + MusicFiles.maxTracks)
+                    let chunk = Array(songIdx[start..<end])
+                    groupAt[chunk[0]] = chunk.map { urls[$0] }
+                    inGroup.formUnion(chunk)
+                    start = end
+                }
             }
-            var start = 0
-            while start < songs.count {
-                let end = min(songs.count, start + MusicFiles.maxTracks)
-                let chunk = Array(songs[start..<end])
-                if chunk.count >= 2 { await sendPlaylist(chunk) } else { await sendDocument(chunk[0]) }
-                start = end
+            // ⛔ EVERY BUBBLE FIRST, THEN THE UPLOADS — owner 2026-11-21: a song and a PDF picked
+            // together showed the song alone, and the PDF only appeared once the song had finished
+            // uploading, because each send awaited its whole upload before the next file was even
+            // read. Now every pick is read and shown as its pending bubble (with its own ring) in
+            // pick order, and only then do the uploads run, one after another in that same order,
+            // so the messages also land on the server in the order they were picked. A failure
+            // marks only its own bubble (retry as before) and the rest carry on.
+            var uploads: [() async -> Void] = []
+            for i in urls.indices {
+                var upload: (() async -> Void)?
+                if let chunk = groupAt[i] {
+                    if chunk.count >= 2 { upload = await preparePlaylist(chunk) }
+                    else { upload = await prepareDocument(chunk[0]) }
+                } else if inGroup.contains(i) {
+                    continue
+                } else {
+                    upload = await prepareDocument(urls[i])
+                }
+                if let upload { uploads.append(upload) }
             }
-            for url in urls where !MusicFiles.isAudio(url: url) { await sendDocument(url) }
+            for upload in uploads { await upload() }
         }
     }
 
     /// One playlist message out of 2...`MusicFiles.maxTracks` picked songs (owner 2026-11-21). The
     /// same size cap, pending bubble and failure handling as `sendDocument`; the songs' tags name the
     /// playlist (the album they share) and give it its cover (the first song's).
-    private func sendPlaylist(_ urls: [URL]) async {
-        if DemoMode.isDemoConversation(cid) { return }
-        if editingMessage != nil { await MainActor.run { _ = mediaHeldBackWhileEditing() }; return }
+    /// Reads the songs and shows the pending bubble; the returned upload sends it (nil: nothing to send).
+    private func preparePlaylist(_ urls: [URL]) async -> (() async -> Void)? {
+        if DemoMode.isDemoConversation(cid) { return nil }
+        if editingMessage != nil { await MainActor.run { _ = mediaHeldBackWhileEditing() }; return nil }
         var picked: [ChatService.PlaylistSong] = []
         var refused = 0
         for url in urls {
@@ -8624,9 +8647,9 @@ struct ThreadView: View {
         guard picked.count >= 2 else {
             // One song left over: it goes as a plain song, through the ordinary path.
             if let only = picked.first, let url = urls.first(where: { $0.lastPathComponent == only.name }) {
-                await sendDocument(url)
+                return await prepareDocument(url)
             }
-            return
+            return nil
         }
         var metas: [MusicMeta] = []
         for song in picked { metas.append(await MusicFiles.readMeta(data: song.data, fileName: song.name)) }
@@ -8649,11 +8672,13 @@ struct ThreadView: View {
             pending.localImageData = cover
             repo.addPending(pending)
         }
-        do {
-            try await ChatService.sendPlaylist(cid: cid, songs: songs, title: listName, cover: cover,
-                                               clientId: clientId, group: isGroup ? groupMembers : nil)
-        } catch {
-            await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't send the playlist. Try again." }
+        return {
+            do {
+                try await ChatService.sendPlaylist(cid: cid, songs: songs, title: listName, cover: cover,
+                                                   clientId: clientId, group: isGroup ? groupMembers : nil)
+            } catch {
+                await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't send the playlist. Try again." }
+            }
         }
     }
     /// Add files > Photos (owner 2026-11-08): each picked photo goes out as its OWN file message, in
@@ -8678,20 +8703,26 @@ struct ThreadView: View {
         }
     }
     private func sendDocument(_ url: URL) async {
+        if let upload = await prepareDocument(url) { await upload() }
+    }
+
+    /// Reads one file and shows its pending bubble; the returned upload sends it (nil: nothing to
+    /// send). Split from the send so several picked files can all show before any uploads.
+    private func prepareDocument(_ url: URL) async -> (() async -> Void)? {
         // Demo: as sendPhoto — no local representation for media, so no-op (audit).
-        if DemoMode.isDemoConversation(cid) { return }
+        if DemoMode.isDemoConversation(cid) { return nil }
         // A file never goes out of an open edit (owner 2026-11-20); only a photo or video replaces media.
-        if editingMessage != nil { await MainActor.run { _ = mediaHeldBackWhileEditing() }; return }
+        if editingMessage != nil { await MainActor.run { _ = mediaHeldBackWhileEditing() }; return nil }
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         // Check the size BEFORE materializing the whole file (attributes, not a full read).
         if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
            size > Limits.fileUploadBytes {
-            await MainActor.run { sendError = "File too large (max \(Limits.fileUploadBytes / (1024*1024)) MB)." }; return
+            await MainActor.run { sendError = "File too large (max \(Limits.fileUploadBytes / (1024*1024)) MB)." }; return nil
         }
-        guard let data = try? Data(contentsOf: url) else { return }
+        guard let data = try? Data(contentsOf: url) else { return nil }
         guard data.count <= Limits.fileUploadBytes else {
-            await MainActor.run { sendError = "File too large (max \(Limits.fileUploadBytes / (1024*1024)) MB)." }; return
+            await MainActor.run { sendError = "File too large (max \(Limits.fileUploadBytes / (1024*1024)) MB)." }; return nil
         }
         let name = url.lastPathComponent
         // The Add files page's "Recent" (owner 2026-10-15): a copy, so the row can send it again.
@@ -8721,16 +8752,18 @@ struct ThreadView: View {
             pending.localImageData = art ?? ChatService.documentPreviewJPEG(fileName: name, data: data)
             repo.addPending(pending)
         }
-        do {
-            try await ChatService.sendFile(cid: cid, data: data, fileName: name, clientId: clientId, group: isGroup ? groupMembers : nil, audioArt: art)
-            // Kept, not deleted (owner 2026-10-15, "opening a file takes time"): the sender already
-            // has these bytes, so `openFile` opens them from here instead of downloading and
-            // decrypting its own upload. Temporary storage; the system clears it when it needs room.
-            let sentURL = FileManager.default.temporaryDirectory.appendingPathComponent("sent-file-\(clientId)")
-            try? FileManager.default.removeItem(at: sentURL)
-            try? FileManager.default.moveItem(at: retryURL, to: sentURL)
+        return {
+            do {
+                try await ChatService.sendFile(cid: cid, data: data, fileName: name, clientId: clientId, group: isGroup ? groupMembers : nil, audioArt: art)
+                // Kept, not deleted (owner 2026-10-15, "opening a file takes time"): the sender already
+                // has these bytes, so `openFile` opens them from here instead of downloading and
+                // decrypting its own upload. Temporary storage; the system clears it when it needs room.
+                let sentURL = FileManager.default.temporaryDirectory.appendingPathComponent("sent-file-\(clientId)")
+                try? FileManager.default.removeItem(at: sentURL)
+                try? FileManager.default.moveItem(at: retryURL, to: sentURL)
+            }
+            catch { await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't send the file. Try again." } }
         }
-        catch { await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't send the file. Try again." } }
     }
 
     // Live name: prefer the conversation's current displayName (which reads ContactNames observably), so
