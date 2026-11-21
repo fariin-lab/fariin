@@ -307,9 +307,17 @@ struct DiscoverChannelsView: View {
             }
             // The listener has it now: the stand-in goes, so a later unfollow shows Follow again.
             .onChange(of: confirmedIds) { _, ids in if !ids.isEmpty { justFollowed.subtract(ids) } }
-            // Left from inside (its page's Leave): back to the list at once, not a chat I no longer follow.
+            // No longer mine for another reason (unfollowed elsewhere, removed): back to the list.
+            // ⛔ NOT FOR A LEAVE WITH ITS UNDO BAR (owner 2026-11-21, reported twice: Explore > channel >
+            // its page > Leave kept him on the page, and after the 5 s its Leave turned into Follow).
+            // `isMine` is false the moment the leave hides the channel, so this cleared `openFollowed`
+            // AT THE TAP, while the info page was still on top: SwiftUI ignored that pop, and the
+            // chat's own close (ThreadView) and the hidden-set watcher below then found nothing left
+            // to close. A channel being left is closed by those two, in order.
             .onChange(of: openFollowed.map { isMine($0.id) }) { _, now in
-                if now == false { openFollowed = nil }
+                guard now == false, let open = openFollowed?.id,
+                      !LeaveGroupUndo.shared.hiddenIds.contains(open) else { return }
+                openFollowed = nil
             }
             .navigationDestination(item: $openFollowed) { t in
                 ThreadView(cid: t.id, title: t.name, photoUrl: t.photo)
