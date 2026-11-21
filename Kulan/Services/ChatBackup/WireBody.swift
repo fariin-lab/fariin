@@ -53,6 +53,7 @@ enum WireBody {
         if let q = m.quoteId {
             var qd: [String: Any] = m.quoteSnap?.wire ?? [:]   // the card's copy rides along (2026-11-19)
             qd["qid"] = q
+            if m.quoteMediaOnly == true { qd["mediaOnly"] = true }   // the quote's text hidden (2026-11-21)
             w["quote"] = qd
         }
         if let s = m.storyMention { w["storyMention"] = ["id": s.id, "thumb": s.thumbUrl] }
@@ -173,6 +174,7 @@ enum WireBody {
         if let qd = w["quote"] as? [String: Any], let q = qd["qid"] as? String, QuoteStore.isQid(q) {
             m.quoteId = q
             m.quoteSnap = QuoteCard(embedded: qd)
+            if qd["mediaOnly"] as? Bool == true { m.quoteMediaOnly = true }
         }
         if let s = w["storyMention"] as? [String: Any], let sid = s["id"] as? String, !sid.isEmpty {
             m.storyMention = StoryMentionRef(id: sid, thumbUrl: s["thumb"] as? String ?? "")

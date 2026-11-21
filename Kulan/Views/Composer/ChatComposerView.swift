@@ -1221,6 +1221,10 @@ final class ChatComposerView: UIView {
                 let v = ComposerBannerView()
                 v.configure(b, accent: accent)
                 v.onClose = { [weak self] in self?.actions.dismissBanner(b.style) }
+                v.onTap = { [weak self, weak v] in
+                    guard let self, let v else { return }
+                    self.actions.tapBanner(b.style, v)
+                }
                 v.alpha = 0
                 pill.contentView.insertSubview(v, belowSubview: fieldRow)
                 bannerViews[b.id] = v

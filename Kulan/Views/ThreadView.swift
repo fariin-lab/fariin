@@ -170,6 +170,12 @@ struct ThreadView: View {
         /// How the first try made the post's picture (an older sealed post), so a fresh try after a
         /// failure sends the same picture instead of none.
         var makePicture: QuotePictureMaker? = nil
+        /// The quoted text hidden (2026-11-21, the preview's eye): the post's media goes as my own
+        /// with the channel on a chip (`quote.mediaOnly`). Only for a post with a photo, video or album.
+        var mediaOnly = false
+        /// What the eye offers: a post with a picture, video or album.
+        var hasMedia: Bool { ["photo", "video", "album"].contains(card.kind) }
+        var hidesText: Bool { mediaOnly && hasMedia }
     }
     /// A picture maker kept on a draft. Never part of the draft's equality.
     struct QuotePictureMaker: Equatable {
@@ -1808,6 +1814,7 @@ struct ThreadView: View {
             if repo.items.contains(where: { $0.liveCard.map { $0.until > now } ?? false }) { liveNow = now }
         }
         .onDisappear {
+            QuotePreviewOverlay.current?.dismiss(animated: false)
             liveListener?.remove(); liveListener = nil
             WallpaperStore.shared.endPairNoteVisit(cid)   // the "set for both" note, once seen, stays gone
             inputFocused = false
@@ -4512,7 +4519,7 @@ struct ThreadView: View {
                 }
                 // A quoted channel post draws the server's answer (QuoteStore), so that is its token.
                 // Before that answer, the copy the message carries (2026-11-19) draws it.
-                if let q = m.quoteId { linkTok += ":Q" + QuoteStore.shared.token(q) + (m.quoteSnap != nil ? "s" : "") }
+                if let q = m.quoteId { linkTok += ":Q" + QuoteStore.shared.token(q) + (m.quoteSnap != nil ? "s" : "") + (m.quoteMediaOnly == true ? "m" : "") }
                 // A quoted original found deleted turns the quote's words into "This message was
                 // deleted" (audit H5), and nothing else on this row moves when that happens.
                 if let r = m.replyTo, !r.isStatus, repo.quoteOriginalDeleted(r.id) { linkTok += ":QD" }
@@ -4747,6 +4754,7 @@ struct ThreadView: View {
             signPosts: false,   // Sign Posts removed (owner 2026-10-29): posts come from the channel
             channelTitle: conversation?.isChannel == true ? (conversation?.title ?? "") : "",
             channelVerified: conversation?.groupVerified == true,
+            channelVerifiedFor: Self.quotedChannelVerified,
             calleeRinging: CallService.shared.calleeRinging,
             channelReactionsOn: channelReactOn, channelCanReact: channelCanReact,
             noForwarding: repo.noForwarding,
@@ -5968,6 +5976,9 @@ struct ThreadView: View {
             // there is no live rect or no decoded image, so opening can never be blocked.
             onTapMedia: { id in
                 guard let m = repo.items.first(where: { $0.rowId == id }) else { return }
+                // A quote sent with its text hidden (2026-11-21): the media is the quoted post's, so
+                // a tap opens the post, as its card would.
+                if m.quoteMediaOnly == true, let q = m.quoteId { openQuote(q); return }
                 // A sticker opens its sheet: a Fariin one (owner 2026-10-17), and one somebody made
                 // (owner 2026-10-19: Favorites and Edit Sticker).
                 if m.isSticker {
@@ -6033,6 +6044,7 @@ struct ThreadView: View {
             // not shift the ids away from the rects.
             onTapAlbumTile: { id, index in
                 guard let m = repo.items.first(where: { $0.rowId == id }) else { return }
+                if m.quoteMediaOnly == true, let q = m.quoteId { openQuote(q); return }   // as onTapMedia
                 guard m.sendState == nil else { return }
                 guard m.album.indices.contains(index) else { return }
                 let it = m.album[index]
@@ -8798,6 +8810,7 @@ struct ThreadView: View {
         c.pendingOld = nil
         let v = c.text
         guard old != v else { return }
+        QuotePreviewOverlay.current?.setText(v)   // an open quote preview shows the words as typed
         refreshMentionToken()
         // Draft follows every edit (so the chat list is correct the moment you leave), but
         // NOT while inline-editing a sent message — that text is the message, not a draft.
@@ -9203,6 +9216,29 @@ struct ThreadView: View {
         }
     }
 
+    /// The quote bar tapped (2026-11-21, design P1/P2): the post as it will be sent, in a card that
+    /// grows out of the bar over the chat (`QuotePreviewOverlay`). Not a sheet, so the keyboard is
+    /// left as it is. The eye there sets `QuoteDraft.mediaOnly`.
+    private func openQuotePreview(from source: UIView) {
+        guard let q = quoting, editingMessage == nil, let window = source.window else { return }
+        let channel = conversation?.isChannel == true
+        let name = channel ? (conversation?.title ?? "Channel") : (ProfileStore.shared.me?.name ?? "You")
+        let token = q.token
+        var content = QuotePreviewOverlay.Content(card: q.card, mediaOnly: q.mediaOnly, text: chrome.composer.text,
+                                                  authorId: me, authorName: name, hostCid: cid)
+        content.verifiedFor = Self.quotedChannelVerified
+        let v = QuotePreviewOverlay.present(in: window, from: source, content: content)
+        v.onToggle = { hidden in
+            guard quoting?.token == token else { return }
+            quoting?.mediaOnly = hidden
+        }
+    }
+
+    /// A quoted post's channel is verified, as far as this phone knows (a channel in my list).
+    nonisolated private static func quotedChannelVerified(_ id: String) -> Bool {
+        ConversationsRepository.shared.conversations.first { $0.id == id }?.groupVerified == true
+    }
+
     /// The server's quote landing under a draft that is still open: its id, its card and the picture
     /// (seeded under the card's address, so my own bubble shows it at once). A refusal takes the
     /// draft away and says so.
@@ -9216,9 +9252,11 @@ struct ThreadView: View {
                 quoting?.qid = made.qid
                 quoting?.card = made.card
                 if let shown { quoting?.picture = shown }
+                QuotePreviewOverlay.current?.setCard(made.card)   // an open preview draws the server's card
             } catch {
                 guard quoting?.token == token else { return }
                 quoting = nil
+                QuotePreviewOverlay.current?.dismiss(animated: true)
                 showJumpToast("Couldn't quote this post. Try again.")
             }
         }
@@ -9293,6 +9331,7 @@ struct ThreadView: View {
     /// the composer, rather than leaving a Resend that would go without its quote.
     private func sendQuote(_ q: QuoteDraft, text: String, composerCleared: Bool = false,
                            format: (bold: [NSRange], links: [TextLink])? = nil) {
+        QuotePreviewOverlay.current?.dismiss(animated: false)
         // The words' bold and links, read before the field clears (2026-11-19 review: dropped here).
         let format: (bold: [NSRange], links: [TextLink]) = format ?? (bold: ComposerFormat.bold(for: input), links: ComposerFormat.links(for: input))
         if q.qid.isEmpty, !q.token.isEmpty {
@@ -9341,6 +9380,12 @@ struct ThreadView: View {
         let turn = ChatService.SendTurn.take(cid)
         var bubble = Message(localText: text, authorId: me, clientId: clientId, replyTo: nil, sendState: .sending)
         bubble.quoteId = q.qid
+        // The quoted text hidden (2026-11-21): known by the quote's id from here, so the send (and a
+        // resend after a relaunch) writes `quote.mediaOnly` (`QuoteStore.wire`).
+        if q.hidesText {
+            QuoteStore.shared.setMediaOnly(q.qid, true)
+            bubble.quoteMediaOnly = true
+        }
         let style = BubbleStyles.snapshotForSending(cid: cid)   // taken once, the send carries the same
         bubble.bubbleStyle = style.id
         bubble.bubbleDecor = style.decor
@@ -12542,8 +12587,11 @@ struct ThreadView: View {
         }
         // A channel post being quoted here (owner 2026-11-06): its channel and words, its picture.
         if let q = quoting, editingMessage == nil {
-            out.append(ChatComposerBanner(id: "quote:\(q.token.isEmpty ? q.qid : q.token)", style: .quote, title: "Quote from \(q.card.heading)",
-                                          detail: .text(q.card.body),
+            // Its text hidden (2026-11-21): "Photo from News" / "Quote text hidden".
+            let what = q.card.kind == "video" ? "Video" : (q.card.kind == "album" ? "Photos" : "Photo")
+            out.append(ChatComposerBanner(id: "quote:\(q.token.isEmpty ? q.qid : q.token)", style: .quote,
+                                          title: q.hidesText ? "\(what) from \(q.card.heading)" : "Quote from \(q.card.heading)",
+                                          detail: .text(q.hidesText ? "Quote text hidden" : q.card.body),
                                           thumb: q.picture.map { .image($0) } ?? (q.card.image.isEmpty ? nil : .cached(url: q.card.image)),
                                           footnote: nil))
         }
@@ -12707,10 +12755,16 @@ struct ThreadView: View {
             }
         }
         a.send = { if editingMessage != nil { saveEdit() } else { send() } }
+        // The quote bar opens its preview (2026-11-21); the keyboard stays as it is.
+        a.tapBanner = { style, source in
+            if style == .quote { openQuotePreview(from: source) }
+        }
         a.dismissBanner = { style in
             switch style {
             case .reply: withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
-            case .quote: withAnimation(.easeInOut(duration: 0.2)) { quoting = nil }
+            case .quote:
+                QuotePreviewOverlay.current?.dismiss(animated: false)
+                withAnimation(.easeInOut(duration: 0.2)) { quoting = nil }
             case .forward: withAnimation(.easeInOut(duration: 0.2)) { stagedForward = nil }
             case .edit: cancelEdit()
             case .link:

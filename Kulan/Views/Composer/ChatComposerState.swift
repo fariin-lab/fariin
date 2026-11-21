@@ -272,6 +272,9 @@ struct ChatComposerActions {
     var camera: () -> Void = {}
     var send: () -> Void = {}
     var dismissBanner: (ChatComposerBanner.Style) -> Void = { _ in }
+    /// A card above the field was tapped, not its X (2026-11-21: the quote bar opens its preview).
+    /// The card's own view, so the preview can grow out of it.
+    var tapBanner: (ChatComposerBanner.Style, UIView) -> Void = { _, _ in }
     var holdBegan: () -> Void = {}
     var holdChanged: (CGSize) -> Void = { _ in }
     var holdEnded: (_ translation: CGSize, _ cancelled: Bool) -> Void = { _, _ in }

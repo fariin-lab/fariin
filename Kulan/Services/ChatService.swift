@@ -1674,9 +1674,11 @@ enum ChatService {
     /// where messages go in the clear: a channel or a group that stopped end-to-end encryption
     /// (`groupIsPlain`, the same answer that decides whether the text is sealed). A 1:1 and a group
     /// still sealed get `{ qid }` alone, so no quoted words sit unsealed in an encrypted chat.
-    static func quoteWire(_ qid: String, cid: String) async -> [String: Any] {
+    /// `mediaOnly`: the quote's text was hidden (2026-11-21, `QuoteStore.wire`); a quote this phone
+    /// sent that way is also known by its id.
+    static func quoteWire(_ qid: String, cid: String, mediaOnly: Bool = false) async -> [String: Any] {
         let plain = await groupIsPlain(cid)
-        return await QuoteStore.wire(qid, withCopy: plain)
+        return await QuoteStore.wire(qid, withCopy: plain, mediaOnly: mediaOnly)
     }
 
     /// Drop the reused list when this device changes membership itself.
@@ -3896,7 +3898,7 @@ enum ChatService {
             if carriesCaption, !caption.isEmpty { msg["text"] = (await seal(caption)) ?? "" }
             if carriesCaption, let bh = m.blurhash, !bh.isEmpty, let s = await seal(bh), !s.isEmpty { msg["blurhash"] = s }
             if carriesCaption, let th = m.thumb, !th.isEmpty, let s = await seal(th), !s.isEmpty { msg["thumb"] = s }
-            if let q = m.quoteId, QuoteStore.isQid(q) { msg["quote"] = await quoteWire(q, cid: targetCid) }   // the quoted card goes along (+ its copy, 2026-11-19)
+            if let q = m.quoteId, QuoteStore.isQid(q) { msg["quote"] = await quoteWire(q, cid: targetCid, mediaOnly: m.quoteMediaOnly == true) }   // the quoted card goes along (+ its copy, 2026-11-19)
 
             if m.isAlbum {
                 var out: [[String: Any]] = []

@@ -268,6 +268,8 @@ enum BubbleBody: Equatable {
         var thumbCacheId: String
         /// A quoted channel post's card, under the caption (owner 2026-11-07). See `MediaBody.quoteCard`.
         var quoteCard: LinkPreview? = nil
+        /// A quoted album sent with its text hidden (2026-11-21). See `MediaBody.quoteChip`.
+        var quoteChip: QuoteChip? = nil
     }
 
     struct FileBody: Equatable {
@@ -354,6 +356,16 @@ enum BubbleBody: Equatable {
         /// A quoted channel post's card (owner 2026-11-07): under the picture and the caption, the
         /// same card a text quote post draws, and the time under it.
         var quoteCard: LinkPreview? = nil
+        /// A quote sent with its text hidden (2026-11-21): this media IS the quoted post's, and the
+        /// chip at its bottom left names the channel. A tap anywhere on it opens the post.
+        var quoteChip: QuoteChip? = nil
+    }
+
+    /// The channel's photo, name and tick on a quoted post's media (2026-11-21, `quote.mediaOnly`).
+    struct QuoteChip: Equatable {
+        var name: String
+        var photoUrl: String?
+        var verified: Bool
     }
 
     /// The OG card that travelled WITH the message. Two shapes, and they are not variations of one
@@ -435,6 +447,8 @@ enum BubbleBody: Equatable {
         /// Draw #hashtags and $cashtags in the link colour (every chat, owner 2026-11-21).
         /// Each tag is a run to `TagPosts.url`; a tap opens Tag Search unless the feature is off.
         var tags: Bool = false
+        /// Drawn faint: the quote preview's "Your words appear here" (2026-11-21), never a real message.
+        var placeholder: Bool = false
     }
 }
 

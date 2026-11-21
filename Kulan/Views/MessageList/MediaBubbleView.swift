@@ -88,6 +88,8 @@ final class MediaBubbleView: UIView {
     private let metaCapsule = UIView()
     private let captionLabel = UILabel()
     private var ring: UploadRingView?
+    /// A quote sent with its text hidden: the channel on the media (2026-11-21). Made on first use.
+    private var quoteChip: QuoteChipView?
     private var flightKey = ""
     private var visibilityToken: AnyCancellable?
 
@@ -184,6 +186,7 @@ final class MediaBubbleView: UIView {
         metaCapsule.alpha = a
         ring?.alpha = a
         download.alpha = a
+        quoteChip?.alpha = a
     }
 
     func configure(_ m: BubbleBody.MediaBody, plan: MediaPlan, cid: String) {
@@ -307,6 +310,22 @@ final class MediaBubbleView: UIView {
         // After the play badge, which it hides while the clip is not on the phone yet.
         configureDownload(m, plan: plan, cid: cid)
 
+        if let chip = m.quoteChip {
+            let v = quoteChip ?? {
+                let v = QuoteChipView()
+                addSubview(v)
+                quoteChip = v
+                return v
+            }()
+            v.isHidden = false
+            v.configure(chip, cid: cid)
+            // Bottom left on the picture, clear of the time's capsule when it floats there.
+            v.place(in: plan.media, rightLimit: plan.metaCapsule.map { $0.minX - 6 } ?? plan.media.maxX - 8)
+            bringSubviewToFront(v)
+        } else {
+            quoteChip?.isHidden = true
+        }
+
         // Last, because the branches above create the gif view and the ring lazily and a row can be
         // reconfigured in the middle of a drag — a scroll or a reload would otherwise hand the
         // picture back at full alpha while its copy is still in the air.
@@ -341,8 +360,9 @@ final class MediaBubbleView: UIView {
     private lazy var download = MediaDownloadOverlay(host: self, playBadge: playBadge)
 
     private func configureDownload(_ m: BubbleBody.MediaBody, plan: MediaPlan, cid: String) {
-        // My own send in flight wears the upload ring; nothing to download there.
-        let receiving = plan.uploadRing == nil && m.localData == nil
+        // My own send in flight wears the upload ring; nothing to download there. A quoted post's
+        // media (2026-11-21, `quoteChip`) loads as the quote card's picture does, never held.
+        let receiving = plan.uploadRing == nil && m.localData == nil && m.quoteChip == nil
         var target: MediaDownloadOverlay.Target?
         if receiving {
             switch m.kind {
@@ -690,6 +710,8 @@ final class MediaDownloadBadge: UIView {
 
 final class AlbumBubbleView: UIView {
     private var tiles: [AlbumTileView] = []
+    /// A quoted album sent with its text hidden (2026-11-21). Made on first use.
+    private var quoteChip: QuoteChipView?
     private let metaCapsule = UIView()
     private let captionLabel = UILabel()
     /// One key per tile, in tile order. An album flies ONE picture, so the hide has to be per tile —
@@ -756,7 +778,8 @@ final class AlbumBubbleView: UIView {
                         placeholder: i == 0 ? (InlineThumbCache.image(id: a.thumbCacheId,
                                                                       base64: a.inlineThumbBase64)
                                                ?? a.blurhash.flatMap { BlurHash.decode($0) }) : nil,
-                        cid: cid, cancellable: a.cancellable, sendFailed: a.sendFailed)
+                        cid: cid, cancellable: a.cancellable, sendFailed: a.sendFailed,
+                        quoted: a.quoteChip != nil)
         }
 
         if let capsule = plan.metaCapsule {
@@ -772,6 +795,21 @@ final class AlbumBubbleView: UIView {
             captionLabel.attributedText = attr
         } else {
             captionLabel.isHidden = true
+        }
+
+        if let chip = a.quoteChip {
+            let v = quoteChip ?? {
+                let v = QuoteChipView()
+                addSubview(v)
+                quoteChip = v
+                return v
+            }()
+            v.isHidden = false
+            v.configure(chip, cid: cid)
+            v.place(in: plan.grid, rightLimit: plan.metaCapsule.map { $0.minX - 6 } ?? plan.grid.maxX - 8)
+            bringSubviewToFront(v)
+        } else {
+            quoteChip?.isHidden = true
         }
 
         // Last, and for the same reason as the single-media view: the loop above may have just
@@ -822,8 +860,11 @@ final class AlbumTileView: UIView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    /// `quoted`: a tile of a quoted post's album (2026-11-21): loads as the quote card's pictures
+    /// do, never held behind a tap and with no download badge.
     func configure(_ model: BubbleBody.AlbumBody.Tile?, tile: AlbumPlan.Tile,
-                   placeholder: UIImage?, cid: String, cancellable: Bool, sendFailed: Bool) {
+                   placeholder: UIImage?, cid: String, cancellable: Bool, sendFailed: Bool,
+                   quoted: Bool = false) {
         let local = CGRect(origin: .zero, size: tile.rect.size)
         picture.frame = local
         if let data = model?.localData, picture.showLocalBytes(data) {
@@ -835,7 +876,7 @@ final class AlbumTileView: UIView {
             picture.showsLoadingIndicator = true
             // A photo tile obeys the photos policy like a single photo; a video tile's poster always loads.
             // (Not the "+N" tile: it has no Download button to lift a hold, so it always loads.)
-            picture.gated = !(model?.isVideo ?? false) && tile.extraAttr == nil
+            picture.gated = !quoted && !(model?.isVideo ?? false) && tile.extraAttr == nil
             picture.configure(url: model?.url, enc: model?.enc, cid: cid, placeholder: placeholder)
         }
 
@@ -871,7 +912,7 @@ final class AlbumTileView: UIView {
         // still uploading (its ring below) or holding local bytes is not a download.
         var target: MediaDownloadOverlay.Target?
         // Not on the "+N" tile: its tap opens the whole album, and the badge would cover the count.
-        if let model, tile.ring == nil, tile.extraAttr == nil, model.localData == nil {
+        if let model, !quoted, tile.ring == nil, tile.extraAttr == nil, model.localData == nil {
             if model.isVideo, let v = model.videoUrl, !v.isEmpty {
                 target = .init(url: v, isVideo: true, enc: model.videoEnc, cid: cid,
                                itemId: model.itemId, authorId: model.authorId, gated: true)
@@ -1216,5 +1257,64 @@ enum MediaPlayGlyph {
         let cfg = UIImage.SymbolConfiguration(pointSize: side)
             .applying(UIImage.SymbolConfiguration(paletteColors: [.white, UIColor.black.withAlphaComponent(0.45)]))
         return UIImage(systemName: "play.circle.fill", withConfiguration: cfg)
+    }
+}
+
+
+/// The channel's photo, name and tick on a quoted post's media (2026-11-21, a quote sent with its
+/// text hidden): a dark capsule at the media's bottom left. It draws only; the row routes the tap
+/// (anywhere on the media opens the post).
+final class QuoteChipView: UIView {
+    private enum M {
+        static let height: CGFloat = 28, photo: CGFloat = 20, seal: CGFloat = 13
+        static let inset: CGFloat = 8
+        static let font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+    }
+    private let photo = RowImageView(frame: .zero)
+    private let name = UILabel()
+    private let seal = UIImageView()
+    private var chip: BubbleBody.QuoteChip?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        layer.cornerRadius = M.height / 2
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        photo.backgroundColor = UIColor.white.withAlphaComponent(0.2)
+        addSubview(photo)
+        name.font = M.font
+        name.textColor = .white
+        name.lineBreakMode = .byTruncatingTail
+        addSubview(name)
+        seal.contentMode = .scaleAspectFit
+        seal.image = VerifiedMark.badge(size: M.seal * VerifiedMark.scale, blue: VerifiedMark.blue, weight: VerifiedMark.weight)
+        addSubview(seal)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ c: BubbleBody.QuoteChip, cid: String) {
+        chip = c
+        name.text = c.name
+        seal.isHidden = !c.verified
+        // The channel's photo, round. An R2 or https picture, never sealed.
+        photo.configure(url: c.photoUrl, enc: nil, cid: cid, cornerRadius: M.photo / 2)
+        accessibilityLabel = c.name
+    }
+
+    /// Sits at `box`'s bottom left, no wider than up to `rightLimit` (the time's capsule).
+    func place(in box: CGRect, rightLimit: CGFloat) {
+        let nameW = ceil(((name.text ?? "") as NSString).size(withAttributes: [.font: M.font]).width)
+        let sealW: CGFloat = seal.isHidden ? 0 : M.seal + 4
+        let natural = 4 + M.photo + 6 + nameW + sealW + 10
+        let maxW = max(M.height, rightLimit - (box.minX + M.inset))
+        let w = min(natural, maxW)
+        frame = CGRect(x: box.minX + M.inset, y: box.maxY - M.inset - M.height, width: w, height: M.height)
+        photo.frame = CGRect(x: 4, y: (M.height - M.photo) / 2, width: M.photo, height: M.photo)
+        let nameX = photo.frame.maxX + 6
+        let shownNameW = max(0, min(nameW, w - nameX - sealW - 10))
+        name.frame = CGRect(x: nameX, y: 0, width: shownNameW, height: M.height)
+        seal.frame = CGRect(x: name.frame.maxX + 4, y: (M.height - M.seal) / 2, width: M.seal, height: M.seal)
     }
 }

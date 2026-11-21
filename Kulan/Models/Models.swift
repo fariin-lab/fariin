@@ -571,6 +571,10 @@ struct Message: Identifiable, Equatable, Codable {
     /// until this phone has the server's own answer for `quoteId`, which always wins. nil from older
     /// builds and from phones that write `{ qid }` alone.
     var quoteSnap: QuoteCard? = nil
+    /// The sender hid the quoted post's text (2026-11-21, `quote.mediaOnly`): the post's picture or
+    /// video is drawn as this message's own media, with the channel's name on a small chip. Older
+    /// apps ignore the key and draw the normal quote card. nil = a normal quote.
+    var quoteMediaOnly: Bool? = nil
     /// The sender's bubble style (owner 2026-11-06, `BubbleStyles`): a plain id, nil = the normal bubble.
     var bubbleStyle: String? = nil
     /// The sender chose the style's decorations too (`bsd`, owner 2026-11-06, `BubbleDecorSets`).
@@ -741,6 +745,7 @@ struct Message: Identifiable, Equatable, Codable {
         m.forwardSource = nil
         m.quoteId = nil
         m.quoteSnap = nil
+        m.quoteMediaOnly = nil
         m.bubbleStyle = nil
         m.bubbleDecor = false
         m.fx = nil
@@ -997,6 +1002,7 @@ struct Message: Identifiable, Equatable, Codable {
         case quoteId, bubbleStyle, bubbleDecor, boldSpans, linkSpans
         case fx   // 2026-11-19 send effects (optional, older caches decode)
         case quoteSnap   // 2026-11-19: the quoted card's copy from the message (optional, older caches decode)
+        case quoteMediaOnly   // 2026-11-21: the quote's text hidden (optional, older caches decode)
         case origin   // owner 2026-11-15: the media cache key by file (`MediaOrigin`)
         case originSize   // bug 4 2026-11-15: that file's byte count, the reuse check
         case countsStore   // a channel post's views, reactions and quotes (owner 2026-11-06)
@@ -1123,6 +1129,7 @@ struct Message: Identifiable, Equatable, Codable {
         if let qd = data["quote"] as? [String: Any], let q = qd["qid"] as? String, QuoteStore.isQid(q) {
             self.quoteId = q
             self.quoteSnap = QuoteCard(embedded: qd)   // nil when the message carries no copy
+            if qd["mediaOnly"] as? Bool == true { self.quoteMediaOnly = true }   // text hidden (2026-11-21)
         }
         if let bs = data["bs"] as? String, !bs.isEmpty, bs.count <= 32 { self.bubbleStyle = bs }
         self.bubbleDecor = data["bsd"] as? Bool ?? false

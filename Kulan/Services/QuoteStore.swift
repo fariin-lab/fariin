@@ -330,6 +330,7 @@ struct QuoteCard: Equatable, Codable {
         for t in pending.values { t.cancel() }
         cards.removeAll(); lastUsed.removeAll(); fetchedAt.removeAll(); queued.removeAll()
         hosts.removeAll(); privateTries.removeAll()
+        mediaOnlyQids.removeAll(); UserDefaults.standard.removeObject(forKey: Self.mediaOnlyKey)
         inFlight.removeAll()   // a call from the old account must not block the new one's cards
         pending.removeAll(); done.removeAll(); doneOrder.removeAll()
     }
@@ -353,10 +354,35 @@ struct QuoteCard: Equatable, Codable {
     /// Only a card this phone got from the server (the `createQuote` answer, or `getQuotes`); never
     /// the copy another message carried. `withCopy` false (an end-to-end encrypted chat, see
     /// `ChatService.quoteWire`): `{ qid }` alone, as before.
-    static func wire(_ qid: String, withCopy: Bool) -> [String: Any] {
+    /// `mediaOnly` (2026-11-21): the sender hid the quoted text, so readers draw the post's media
+    /// as the message's own with the channel's name on a chip. It travels in every chat, sealed or
+    /// not: it says nothing about the post. Older apps ignore it and draw the normal card.
+    static func wire(_ qid: String, withCopy: Bool, mediaOnly: Bool = false) -> [String: Any] {
         var w: [String: Any] = withCopy ? (shared.cards[qid]?.wire ?? [:]) : [:]
         w["qid"] = qid
+        if mediaOnly || shared.isMediaOnly(qid) { w["mediaOnly"] = true }
         return w
+    }
+
+    // MARK: Quote text hidden (2026-11-21)
+
+    /// The quotes this phone sends with their text hidden. Kept on disk (the newest 200) so a send
+    /// that waits in `SendQueue` across a relaunch still goes out the way it was written. A quote id
+    /// is made fresh for every Quote, so one id is one choice.
+    private static let mediaOnlyKey = "quoteMediaOnly.v1"
+    private var mediaOnlyQids: [String] = UserDefaults.standard.stringArray(forKey: QuoteStore.mediaOnlyKey) ?? []
+
+    func isMediaOnly(_ qid: String) -> Bool { mediaOnlyQids.contains(qid) }
+
+    func setMediaOnly(_ qid: String, _ on: Bool) {
+        guard Self.isQid(qid), on != isMediaOnly(qid) else { return }
+        if on {
+            mediaOnlyQids.append(qid)
+            if mediaOnlyQids.count > 200 { mediaOnlyQids.removeFirst(mediaOnlyQids.count - 200) }
+        } else {
+            mediaOnlyQids.removeAll { $0 == qid }
+        }
+        UserDefaults.standard.set(mediaOnlyQids, forKey: Self.mediaOnlyKey)
     }
 
     /// ⛔ A CHAT'S QUOTE CARDS ARE ASKED FOR WHEN ITS MESSAGES LOAD (2026-11-19), all in one call,

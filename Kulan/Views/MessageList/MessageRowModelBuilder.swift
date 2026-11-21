@@ -23,6 +23,12 @@ struct MessageRowContext {
     /// The channel's name and tick, written at the top of a post that quotes another (owner 2026-11-07).
     var channelTitle: String = ""
     var channelVerified: Bool = false
+    /// Is this channel (a quoted post's source, by cid) verified, as far as this phone knows. Read
+    /// for the chip on a quote sent with its text hidden (2026-11-21).
+    var channelVerifiedFor: (String) -> Bool = { _ in false }
+    /// The quote preview (2026-11-21, `QuotePreviewOverlay`): its quoted card as it is, no server
+    /// lookup and no host noted for a message that does not exist.
+    var quoteFixed: QuoteCard? = nil
     /// My 1:1 call: the other phone has said it is ringing (CallService.calleeRinging).
     var calleeRinging: Bool = false
     /// A channel's reactions (2026-10-29): shown at all (not "off"), may I add one (a follower),
@@ -294,11 +300,11 @@ enum MessageRowModelBuilder {
                     || msg.pendingMediaKind == "video" {
             var m = mediaBody(msg, ctx: ctx)
             // A photo or video that quotes a channel post carries the card (owner 2026-11-07).
-            if m.kind == .photo || m.kind == .video { m.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap) } }
+            if m.kind == .photo || m.kind == .video { m.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed) } }
             body = .media(m)
         } else if msg.isAlbum {
             var a = albumBody(msg, ctx: ctx)
-            a.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap) }
+            a.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed) }
             body = .album(a)
         } else if msg.isFile {
             body = .file(fileBody(msg, isMe: isMe))
@@ -341,6 +347,13 @@ enum MessageRowModelBuilder {
                 // No button for my own card, and none for the person I am already talking to —
                 // there is no chat to open, and a button that does nothing is worse than none.
                 canMessage: card.uid != ctx.me && ChatService.convId(ctx.me, card.uid) != ctx.cid))
+        // A QUOTE SENT WITH ITS TEXT HIDDEN (2026-11-21, `quote.mediaOnly`): my words, and the
+        // quoted post's picture, video poster or album as this bubble's own media, the channel named
+        // on a chip. A post that is not there for this reader (deleted, private) or has no picture
+        // draws the normal quote card below instead.
+        } else if msg.quoteMediaOnly == true, let qid = msg.quoteId,
+                  let quoted = mediaOnlyBody(msg, qid: qid, ctx: ctx) {
+            body = quoted
         } else if text.jumbomojiCount > 0, msg.linkPreview == nil, msg.quoteId == nil,
                   msg.replyTo == nil || msg.replyTo?.isStatus == true {
             // Borderless applies only to a message with nothing else in the box: an emoji-only
@@ -363,7 +376,7 @@ enum MessageRowModelBuilder {
                 // A quoted channel post takes the card's place (owner 2026-11-06, `quoteBody`).
                 // A post sent as its link (owner 2026-11-13, "B"): the same quote data, the link card.
                 linkPreview: msg.quoteId.map { qid -> BubbleBody.LinkPreview in
-                    var card = quoteBody(qid, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap)
+                    var card = quoteBody(qid, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed)
                     card.postLink = Self.hasPostLink(text)
                     return card
                 } ?? callLinkPreview(text) ?? msg.linkPreview.map(linkPreviewBody),
@@ -930,25 +943,104 @@ enum MessageRowModelBuilder {
                    options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    private static func quoteBody(_ qid: String, cid: String, mid: String, snap: QuoteCard? = nil) -> BubbleBody.LinkPreview {
-        // Where this card sits, so a reader of THIS chat sees a quote of a private channel's post
-        // (owner 2026-11-08). The server checks the quote really was sent in this message.
-        // A post link's bubble before its quote exists (`sendPostLink`): loading bars, no lookup.
-        if !qid.isEmpty { QuoteStore.shared.noteHost(qid, cid: cid, mid: mid) }
+    /// The card a quote draws for this reader: the server's answer, or the copy the message carries
+    /// until then (see `quoteBody`). nil while neither is on hand. `fixed` (the quote preview) is
+    /// taken as it is.
+    private static func shownQuote(_ qid: String, snap: QuoteCard?, fixed: QuoteCard?) -> QuoteCard? {
+        if let fixed { return fixed }
+        guard !qid.isEmpty else { return nil }
         // No server answer yet: the copy the message carries (2026-11-19, `QuoteCard.wire`) draws the
         // card at once instead of the bars. `card(_:)` still asks the server, whose answer wins.
         // A "private" answer still being asked again (`isProvisionalPrivate`) does not replace the
         // copy: the card would read private for a few seconds and then come back.
-        let served = qid.isEmpty ? nil : QuoteStore.shared.card(qid)
+        let served = QuoteStore.shared.card(qid)
         let keepCopy = snap != nil && QuoteStore.shared.isProvisionalPrivate(qid)
-        guard !qid.isEmpty, var c = (keepCopy ? snap : served) ?? snap else {
+        guard var c = (keepCopy ? snap : served) ?? snap else { return nil }
+        // The server's answer leaves out a post's R2 picture (2026-11-21, "images/videos disappear
+        // when I quote VE3"): the copy this message carries still has it (`QuoteCard.keepingMedia`).
+        if let snap { c = c.keepingMedia(of: snap) }
+        return c
+    }
+
+    /// A quote sent with its text hidden (2026-11-21): the quoted post's media as this message's
+    /// own, my words as its caption, the channel on a chip. nil when the post is not shown to this
+    /// reader or has no picture: the normal quote card is drawn then. The media is the quote's own
+    /// pictures (https or the channel's R2 files, never sealed), so it loads like the card's.
+    private static func mediaOnlyBody(_ msg: Message, qid: String, ctx: MessageRowContext) -> BubbleBody? {
+        if !qid.isEmpty, ctx.quoteFixed == nil { QuoteStore.shared.noteHost(qid, cid: ctx.cid, mid: msg.id) }
+        guard let c = shownQuote(qid, snap: msg.quoteSnap, fixed: ctx.quoteFixed), c.state == .ok,
+              ["photo", "video", "album"].contains(c.kind), !c.image.isEmpty else { return nil }
+        let chip = BubbleBody.QuoteChip(name: c.heading, photoUrl: c.photoUrl.isEmpty ? nil : c.photoUrl,
+                                        verified: !c.cid.isEmpty && ctx.channelVerifiedFor(c.cid))
+        let text = msg.safeText
+        let caption: BubbleBody.TextBody? = text.isEmpty ? nil : BubbleBody.TextBody(
+            text: text, searchTerm: rowTerm(ctx.searchTerm, in: text),
+            mentionTokens: msg.mentions.map { "@\(ctx.nameFor($0))" },
+            bold: text == msg.text ? msg.boldRanges : [], links: text == msg.text ? msg.textLinks : [],
+            tags: true)
+        let pics = (c.images ?? []).filter { !$0.isEmpty }
+        if pics.count >= 2 {
+            var tiles: [BubbleBody.AlbumBody.Tile] = []
+            for (i, url) in pics.prefix(4).enumerated() {
+                tiles.append(BubbleBody.AlbumBody.Tile(
+                    url: url, enc: nil, aspect: 1, isVideo: false, durationText: nil, localData: nil,
+                    flightKey: MediaOpenRects.key(.chat, "\(msg.id)-q\(i)"), uploadKey: nil,
+                    itemId: "\(msg.id)-q\(i)", authorId: msg.authorId))
+            }
+            var a = BubbleBody.AlbumBody(
+                tiles: tiles, extra: 0, caption: caption,
+                uploading: false, sendFailed: msg.sendState == .failed, cancellable: false,
+                blurhash: nil, inlineThumbBase64: nil, thumbCacheId: msg.rowId)
+            a.quoteChip = chip
+            return .album(a)
+        }
+        let video = c.kind == "video"
+        let duration: String? = video ? c.duration.flatMap { raw -> String? in
+            guard let d = MediaDuration.clean(raw), d > 0 else { return nil }
+            let s = Int(d)
+            return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
+                             : String(format: "%d:%02d", s / 60, s % 60)
+        } : nil
+        var m = BubbleBody.MediaBody(
+            kind: video ? .video : .photo,
+            url: video ? nil : c.image,
+            enc: nil,
+            posterUrl: video ? c.image : nil,
+            posterEnc: nil,
+            localData: nil,
+            blurhash: nil,
+            inlineThumbBase64: nil,
+            thumbCacheId: msg.rowId,
+            flightKey: MediaOpenRects.key(.chat, "\(msg.id)-q"),
+            // Not known from the quote: a landscape box, the picture filling it.
+            pixelWidth: 4,
+            pixelHeight: 3,
+            durationText: duration,
+            caption: caption,
+            uploading: false,
+            sendFailed: msg.sendState == .failed,
+            clientId: msg.clientId,
+            cancellable: false,
+            // The post's own picture, as its card shows it: never held behind a tap.
+            gated: false,
+            videoUrl: nil,
+            messageId: msg.id,
+            authorId: msg.authorId)
+        m.quoteChip = chip
+        return .media(m)
+    }
+
+    private static func quoteBody(_ qid: String, cid: String, mid: String, snap: QuoteCard? = nil,
+                                  fixed: QuoteCard? = nil) -> BubbleBody.LinkPreview {
+        // Where this card sits, so a reader of THIS chat sees a quote of a private channel's post
+        // (owner 2026-11-08). The server checks the quote really was sent in this message.
+        // A post link's bubble before its quote exists (`sendPostLink`): loading bars, no lookup.
+        if !qid.isEmpty, fixed == nil { QuoteStore.shared.noteHost(qid, cid: cid, mid: mid) }
+        guard let c = shownQuote(qid, snap: snap, fixed: fixed) else {
             // Drawn as skeleton bars, never as these words (owner 2026-11-10, `QuoteSkeleton`).
             return BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://\(qid)", title: QuoteSkeleton.title,
                                           desc: QuoteSkeleton.desc, host: "Quoted post", imageUrl: nil, imageEnc: nil)
         }
-        // The server's answer leaves out a post's R2 picture (2026-11-21, "images/videos disappear
-        // when I quote VE3"): the copy this message carries still has it (`QuoteCard.keepingMedia`).
-        if let snap { c = c.keepingMedia(of: snap) }
         let image = c.state == .ok && !c.image.isEmpty ? c.image : nil
         // An album post's pictures (owner 2026-11-08: two photos quoted showed one). Only with a
         // first picture, and only 2 to 4 of them; anything else is the single-picture card.

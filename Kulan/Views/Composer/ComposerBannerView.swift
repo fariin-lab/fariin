@@ -4,7 +4,7 @@ import UIKit
 /// with the old text, or the link preview (thumb · title · description · host). Full pill width so
 /// the X sits at the far right, a hairline divider underneath. Same paddings as before:
 /// 14 leading, 12 trailing, 8 vertical.
-final class ComposerBannerView: UIView {
+final class ComposerBannerView: UIView, UIGestureRecognizerDelegate {
     private enum M {
         static let leading: CGFloat = 14, trailing: CGFloat = 12, vertical: CGFloat = 8
         static let spacing: CGFloat = 10
@@ -18,7 +18,12 @@ final class ComposerBannerView: UIView {
     }
 
     var onClose: () -> Void = {}
+    /// The card itself tapped, not its X (2026-11-21: the quote bar opens its preview).
+    var onTap: () -> Void = {}
     private var banner: ChatComposerBanner?
+    /// "›" on a card that opens something (the quote bar), so it reads as tappable.
+    private let chevron = UIImageView(image: UIImage(systemName: "chevron.right",
+                                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
 
     private let bar = UIView()
     private let pencil = UIImageView(image: UIImage(systemName: "pencil",
@@ -71,6 +76,24 @@ final class ComposerBannerView: UIView {
         addSubview(close)
         divider.backgroundColor = .separator
         addSubview(divider)
+        chevron.tintColor = .tertiaryLabel
+        chevron.contentMode = .center
+        chevron.isHidden = true
+        addSubview(chevron)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        tap.delegate = self
+        addGestureRecognizer(tap)
+    }
+
+    @objc private func tapped() {
+        guard banner?.style == .quote else { return }
+        onTap()
+    }
+
+    // The X keeps its own tap.
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let v = touch.view else { return true }
+        return !v.isDescendant(of: close)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -147,6 +170,8 @@ final class ComposerBannerView: UIView {
         }
         foot.text = b.footnote
         foot.isHidden = b.footnote == nil
+        chevron.isHidden = b.style != .quote
+        accessibilityTraits = b.style == .quote ? .button : []
         let loading = b.thumb == .loading
         title.alpha = loading ? 0 : 1
         if loading || skeletonsMade { skeletonBars.forEach { $0.isHidden = !loading } }
@@ -178,7 +203,11 @@ final class ComposerBannerView: UIView {
             x += s + M.spacing
         }
         close.frame = CGRect(x: W - M.trailing - M.close, y: mid - M.close / 2, width: M.close, height: M.close)
-        let right = close.frame.minX - 8
+        var right = close.frame.minX - 8
+        if !chevron.isHidden {
+            chevron.frame = CGRect(x: right - 10, y: mid - 8, width: 10, height: 16)
+            right = chevron.frame.minX - 6
+        }
         let colW = max(0, right - x)
 
         // The text column: title, then the detail row, then the host — centred against the bar/thumb.

@@ -416,6 +416,8 @@ enum BubbleText {
     static func build(_ t: BubbleBody.TextBody, meta: MetaChrome, isMe: Bool,
                       textColor: UIColor, accent: UIColor, textAvail: CGFloat,
                       linkColor: UIColor? = nil) -> Built {
+        // The quote preview's placeholder words (2026-11-21) are drawn faint.
+        let textColor = t.placeholder ? textColor.withAlphaComponent(0.45) : textColor
         let (body, links) = self.body(t, isMe: isMe, textColor: textColor, accent: accent, linkColor: linkColor)
         let footer = footerWidth(meta, isMe: isMe)
         if let trailing = trailingLineWidth(body, width: textAvail), trailing + footer <= textAvail {
