@@ -218,7 +218,8 @@ enum KeyboardCover {
         func rank(_ w: UIWindow) -> (CGFloat, Int) {
             (w.windowLevel.rawValue, NSStringFromClass(type(of: w)).contains("RemoteKeyboard") ? 1 : 0)
         }
-        return hosts.max { rank($0) < rank($1) }
+        // The window that actually draws the keys, not just any keyboard-named host above it.
+        return hosts.filter { drawsKeys($0) }.max { rank($0) < rank($1) }
     }
 
     /// `rect` of `view`, in `target`'s coordinates, through the screen (the two may be different

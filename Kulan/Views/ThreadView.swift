@@ -3307,7 +3307,7 @@ struct ThreadView: View {
         startOwnGroupDoc()
         noteHistoryStart()
         // start() keeps the rows it holds; it adds the group document listener a visitor had not.
-        if !groupModHidesChat && !repoOpened { repo.open(); repoOpened = true }
+        if !groupModHidesChat && !repoOpened { repo.reclaimLive(); repo.open(); repoOpened = true }
         memberOpenPass()
     }
 
