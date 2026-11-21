@@ -311,7 +311,10 @@ struct ActivityRowView: View {
                 .avatarSquircle(true)
                 .frame(width: 56, height: 56)
                 .overlay(alignment: .bottomTrailing) { badge }
-                .task(id: item.id) { await lookUpQuotingPhoto() }
+                .task(id: item.id) {
+                    ActivityStore.warmQuotingChannel(item)
+                    await lookUpQuotingPhoto()
+                }
         } else {
             AvatarView(name: name, photoUrl: item.fromPhoto.isEmpty ? nil : item.fromPhoto, size: 56)
                 .frame(width: 56, height: 56)

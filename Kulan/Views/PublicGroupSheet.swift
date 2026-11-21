@@ -64,6 +64,7 @@ struct PublicGroupSheet: View {
         self.target = target
         self.pushed = pushed
         self.openInStack = openInStack
+        _focusMid = State(initialValue: AppRouter.shared.pendingMessageId)
         // Only for a group I am NOT in: a member's page swaps itself for the chat (`openChat`).
         if let p = GroupDirectory.cachedPreview(name: target.name, cid: target.cid), !p.isMember {
             _preview = State(initialValue: p)
@@ -82,6 +83,23 @@ struct PublicGroupSheet: View {
 
     /// The guest chat in `init` was drawn before the peek answered (see there).
     @State private var provisionalGuest = false
+
+    /// ⛔ THE POST THIS PAGE WAS OPENED AT, KEPT FOR THE CHAT THAT REPLACES THE FIRST ONE (owner
+    /// 2026-11-21: an Activity quote from a public channel). A post link or a quote row hands the
+    /// post over in `AppRouter.pendingMessageId`, and the FIRST ThreadView here spends it, even the
+    /// provisional one that cannot read the posts. The readable chat that replaces it then opened at
+    /// the newest, not at the post. Read once here, handed again to each chat swapped in.
+    @State private var focusMid: String?
+
+    private func armFocus() {
+        guard let mid = focusMid else { return }
+        AppRouter.shared.pendingMessageId = mid
+        // Spent by the chat as it is built; one that is never built must not wait for the next chat.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            if AppRouter.shared.pendingMessageId == mid { AppRouter.shared.pendingMessageId = nil }
+        }
+    }
 
     /// The info page's media, fetched as the guest chat opens so the page has it on its first frame.
     static func prefetchMedia(_ cid: String) {
@@ -331,6 +349,7 @@ struct PublicGroupSheet: View {
                 guard !Task.isCancelled else { return }
                 if guest == nil || (provisionalGuest && readable && guest?.joined != true) {
                     let refusal = guest?.refusal
+                    armFocus()
                     guest = PublicGroupGuest(p, readable: readable)
                     guest?.refusal = refusal
                     if readable { Self.prefetchMedia(p.cid) }
@@ -349,6 +368,7 @@ struct PublicGroupSheet: View {
             // Known from the cache but the server could not be reached (offline): the guest chat with
             // Join at the foot rather than an empty page (review 2026-10-23).
             else if guest == nil, let p = preview {
+                armFocus()
                 guest = PublicGroupGuest(p, readable: GroupDirectory.cachedPeek(p.cid) ?? false)
             }
         }
