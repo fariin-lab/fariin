@@ -478,14 +478,32 @@ final class StoryViewersPanelView: UIView {
     @objc private func pickAll() { userPickedTab = true; setTab(0) }
     @objc private func pickFriends() { userPickedTab = true; setTab(1) }
 
+    /// True only inside `setTab`, so the composer fades for a tab switch and for nothing else.
+    private var composerFadesForTab = false
+
     private func setTab(_ i: Int) {
         guard tab != i else { return }
         tab = i
         configureTab(allTab, allTabTitle, selected: i == 0)
         configureTab(friendsTab, secondTabTitle, selected: i == 1)
-        applyFilter()
+        // The rows crossfade into the other tab's over the underline's own 0.18s, instead of
+        // swapping in one frame while the underline is still sliding.
+        composerFadesForTab = true
+        defer { composerFadesForTab = false }
+        if window != nil {
+            UIView.transition(with: table, duration: 0.18,
+                              options: [.transitionCrossDissolve, .allowUserInteraction],
+                              animations: { self.applyFilter() })
+        } else {
+            applyFilter()
+        }
         updateRewatchHint()
-        UIView.animate(withDuration: 0.18) { self.setNeedsLayout(); self.layoutIfNeeded() }
+        UIView.animate(withDuration: 0.18, animations: {
+            self.setNeedsLayout(); self.layoutIfNeeded()
+        }, completion: { _ in
+            // The composer fades with alpha (see `layoutSubviews`); once it is out, it leaves.
+            if !self.composerVisible { self.composerHost.view.isHidden = true }
+        })
     }
 
     // MARK: Layout
@@ -510,7 +528,22 @@ final class StoryViewersPanelView: UIView {
         let top = search.frame.maxY + 10
         // The Replies tab's composer sits at the foot, above the home bar or the keyboard.
         var listBottom = bounds.height
-        composerHost.view.isHidden = !composerVisible
+        // ALPHA, NOT ONLY `isHidden`: inside the tab switch's animation the composer fades in and
+        // out at the foot instead of appearing (`isHidden` cannot animate; the switch's completion
+        // sets it). Any other layout shows or hides it at once, as before.
+        let composer = composerHost.view!
+        if composerVisible {
+            if composer.isHidden {
+                if composerFadesForTab { UIView.performWithoutAnimation { composer.alpha = 0 } }
+                composer.isHidden = false
+            }
+            composer.alpha = 1
+        } else if composerFadesForTab {
+            composer.alpha = 0
+        } else {
+            composer.isHidden = true
+            composer.alpha = 1
+        }
         if composerVisible {
             let safe = window?.safeAreaInsets.bottom ?? 0
             let ch = ceil(composerHost.sizeThatFits(in: CGSize(width: w, height: .greatestFiniteMagnitude)).height)

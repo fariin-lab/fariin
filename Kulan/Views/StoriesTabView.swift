@@ -146,6 +146,9 @@ struct StoriesTabView: View {
     var body: some View {
         NavigationStack(path: $path) {
             content
+                // The first-run skeleton fades into the real page (0.25s) when it comes down, rather
+                // than a hard cut. Only that flip animates; a page that opens without it never does.
+                .animation(.easeOut(duration: 0.25), value: showsFirstRunSkeleton)
                 // Second tap on Stories (TabReselect): back to the root, then to the top.
                 .onReceive(NotificationCenter.default.publisher(for: TabReselect.note)) { note in
                     guard (note.object as? Int) == 0 else { return }
@@ -342,6 +345,7 @@ struct StoriesTabView: View {
             searchResults
         } else if showsFirstRunSkeleton {
             firstRunSkeleton
+                .transition(.opacity)
         } else {
             // ⛔ THE ROW BEING WATCHED STAYS ON SCREEN — audit #3, and the reference app's own rule:
             // while a story is open the list scrolls, without animation, to keep the current person's

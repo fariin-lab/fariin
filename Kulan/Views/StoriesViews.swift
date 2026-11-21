@@ -6501,6 +6501,7 @@ struct StoryOwnerBarView: View {
                     Text("Uploading…").font(.subheadline).foregroundStyle(.white)
                     Spacer()
                 }
+                .transition(.opacity)
             } else {
                 HStack(spacing: 12) {
                     Button { m.onViews() } label: {
@@ -6516,8 +6517,12 @@ struct StoryOwnerBarView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .transition(.opacity)
             }
         }
+        // The upload finishing under your eyes: "Uploading…" crossfades into the Views bar (0.25s)
+        // instead of being swapped for it in one frame.
+        .animation(.easeInOut(duration: 0.25), value: m.uploading)
         .padding(.horizontal, 18)
         .frame(maxWidth: .infinity)
         .frame(height: StoryViewer.ownerFooterHeight)
