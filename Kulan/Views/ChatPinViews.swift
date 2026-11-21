@@ -917,8 +917,20 @@ struct ChatPinSetSheet: View {
 /// own key, and the Chat Key page shows it in full the moment it is saved anyway.
 struct ChooseChatKeyPage: View {
     let onSaved: () -> Void
+    /// The Fariin Plus feature preview: the digits typed so far, from the caller. The page cannot be
+    /// typed in or saved, and asks for no keyboard. Nil everywhere else.
+    private let previewKey: String?
 
-    init(onSaved: @escaping () -> Void) { self.onSaved = onSaved }
+    init(onSaved: @escaping () -> Void) {
+        self.onSaved = onSaved
+        self.previewKey = nil
+    }
+
+    /// The page as the Fariin Plus preview shows it, with `previewKey` typed in.
+    init(previewKey: String) {
+        self.onSaved = {}
+        self.previewKey = previewKey
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
@@ -926,15 +938,22 @@ struct ChooseChatKeyPage: View {
     @State private var failure = ""
     @FocusState private var focused: Bool
 
-    private var lengthMet: Bool { ChatPin.isValid(key) }
-    private var repeatMet: Bool { key.count >= ChatPin.minDigits && !ChatPin.isRepeat(key) }
-    private var runMet: Bool { key.count >= ChatPin.minDigits && !ChatPin.isRun(key) }
-    private var ready: Bool { ChatPin.ownKeyProblem(key) == nil }
+    /// What the field holds: the typed key, or the preview's.
+    private var shown: String { previewKey ?? key }
+    private var field: Binding<String> {
+        if let previewKey { return .constant(previewKey) }
+        return $key
+    }
+
+    private var lengthMet: Bool { ChatPin.isValid(shown) }
+    private var repeatMet: Bool { shown.count >= ChatPin.minDigits && !ChatPin.isRepeat(shown) }
+    private var runMet: Bool { shown.count >= ChatPin.minDigits && !ChatPin.isRun(shown) }
+    private var ready: Bool { ChatPin.ownKeyProblem(shown) == nil }
 
     var body: some View {
         List {
             Section {
-                TextField("Enter your key", text: $key)
+                TextField("Enter your key", text: field)
                     .keyboardType(.numberPad)
                     .textContentType(.oneTimeCode)
                     .autocorrectionDisabled()
@@ -983,7 +1002,8 @@ struct ChooseChatKeyPage: View {
                 }
             }
         }
-        .onAppear { focused = true }
+        .allowsHitTesting(previewKey == nil)
+        .onAppear { if previewKey == nil { focused = true } }
     }
 
     private func rule(_ text: String, met: Bool) -> some View {
@@ -998,7 +1018,7 @@ struct ChooseChatKeyPage: View {
     }
 
     private func save() {
-        guard ready, !busy else { return }
+        guard previewKey == nil, ready, !busy else { return }
         busy = true
         // Frozen here, so a key press in the same turn cannot change what is saved.
         let chosen = key

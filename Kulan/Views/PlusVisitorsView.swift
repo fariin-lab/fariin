@@ -156,25 +156,8 @@ struct PlusVisitorsView: View {
 
     private func rowView(_ r: Row) -> some View {
         Button { open = r } label: {
-            HStack(spacing: 12) {
-                AvatarView(name: name(r.id), photoUrl: profiles[r.id]?.photoUrl, size: 40)
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 5) {
-                        Text(name(r.id).isEmpty ? " " : name(r.id))
-                            .font(.body)
-                            .lineLimit(1)
-                            .redacted(reason: profiles[r.id] == nil ? .placeholder : [])
-                        VerifiedMark(uid: r.id, size: 13)
-                        PlusBadge(uid: r.id, size: 13)
-                    }
-                    Text(ActivityTime.listTime(r.at))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                // No dot (owner 2026-11-20): the "New" section header already says which are new.
-            }
-            .contentShape(Rectangle())
+            PlusVisitorRow(uid: r.id, name: name(r.id), photoUrl: profiles[r.id]?.photoUrl, at: r.at,
+                           loading: profiles[r.id] == nil)
         }
         .tint(.primary)
         .onAppear { if r.id == shown.last?.id { Task { await loadMore() } } }
@@ -252,5 +235,39 @@ struct PlusVisitorsView: View {
                 if let p { profiles[u] = p }
             }
         }
+    }
+}
+
+/// One visitor: the face, the name with its marks, and when. Shared with the Fariin Plus preview of
+/// this page, so the two can never drift apart.
+struct PlusVisitorRow: View {
+    let uid: String
+    let name: String
+    let photoUrl: String?
+    /// When they visited, in ms.
+    let at: Double
+    /// Their profile has not loaded yet: the name is a grey bar.
+    var loading = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AvatarView(name: name, photoUrl: photoUrl, size: 40)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text(name.isEmpty ? " " : name)
+                        .font(.body)
+                        .lineLimit(1)
+                        .redacted(reason: loading ? .placeholder : [])
+                    VerifiedMark(uid: uid, size: 13)
+                    PlusBadge(uid: uid, size: 13)
+                }
+                Text(ActivityTime.listTime(at))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            // No dot (owner 2026-11-20): the "New" section header already says which are new.
+        }
+        .contentShape(Rectangle())
     }
 }

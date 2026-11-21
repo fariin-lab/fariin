@@ -396,13 +396,26 @@ struct TagPostsSheet: View {
 
     /// The round glass X on the left, "#tag" in the middle and the exact count under it.
     private var header: some View {
+        TagPostsHeader(tag: tag, count: !locked && shown.phase == .ready ? shown.count : nil,
+                       onClose: onClose)
+    }
+}
+
+/// The sheet's header: the round glass X on the left, "#tag" in the middle and the exact count under
+/// it once known. Shared with the Fariin Plus preview of this sheet.
+struct TagPostsHeader: View {
+    let tag: String
+    let count: Int?
+    let onClose: () -> Void
+
+    var body: some View {
         ZStack {
             VStack(spacing: 1) {
                 Text(tag)
                     .font(.system(size: 20, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if !locked, shown.phase == .ready, let n = shown.count {
+                if let n = count {
                     Text(n == 1 ? "1 post" : "\(n) posts")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
@@ -706,7 +719,8 @@ private enum TagCardMedia {
     }
 }
 
-private struct TagPostCard: View {
+/// One result card (not private: the Fariin Plus preview of this sheet draws the same card).
+struct TagPostCard: View {
     let result: TagPostResult
     /// The card's own width, so a picture's box is known before it loads (the cell sizes itself
     /// once, and a loading photo never changes its height).

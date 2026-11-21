@@ -268,16 +268,7 @@ struct BubbleStylesPage: View {
                         category = c
                         Haptics.impact(.light)
                     } label: {
-                        HStack(spacing: 4) {
-                            Text(c.title)
-                            // The Plus star on a picture pack that is Fariin Plus for this account
-                            // (owner 2026-11-20: the star, never a lock; none for a Plus member).
-                            if c.plusLocked { PlusLockedMark(size: 15) }
-                        }
-                            .font(.subheadline.weight(on ? .semibold : .regular))
-                            .foregroundStyle(on ? Color(.systemBackground) : Color(.label))
-                            .padding(.horizontal, 14).padding(.vertical, 7)
-                            .background(Capsule().fill(on ? Color(.label) : Color(.secondarySystemGroupedBackground)))
+                        BubbleStyleChip(title: c.title, on: on, plusLocked: c.plusLocked)
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(on ? .isSelected : [])
@@ -505,6 +496,26 @@ struct BubbleStylesPage: View {
     private func textColor(_ s: BubbleStyle?) -> Color {
         guard let s else { return .white }
         return Color(hex: s.look(dark).text)
+    }
+}
+
+/// One category chip above the Bubble Style grid: filled in the text colour when picked, the Plus
+/// star on a picture pack that is Fariin Plus for this account (owner 2026-11-20: the star, never a
+/// lock; none for a Plus member). Shared with the Fariin Plus preview of the page.
+struct BubbleStyleChip: View {
+    let title: String
+    let on: Bool
+    var plusLocked = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title)
+            if plusLocked { PlusLockedMark(size: 15) }
+        }
+            .font(.subheadline.weight(on ? .semibold : .regular))
+            .foregroundStyle(on ? Color(.systemBackground) : Color(.label))
+            .padding(.horizontal, 14).padding(.vertical, 7)
+            .background(Capsule().fill(on ? Color(.label) : Color(.secondarySystemGroupedBackground)))
     }
 }
 

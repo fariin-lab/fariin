@@ -67,8 +67,19 @@ final class StoryViewersPanelView: UIView {
     /// answers only the story's author, so a group admin's read-only list and an official story never ask.
     private var rewatch: [String: Int] = [:]
 
+    /// The Fariin Plus feature preview: the rewatch counts to draw, set by the preview, and nothing
+    /// is asked of the server (no counts, no locked hint). Nil everywhere else. Set it before
+    /// `viewers`.
+    var previewRewatch: [String: Int]? = nil {
+        didSet { if oldValue != previewRewatch { askRewatch() } }
+    }
+
     private func askRewatch() {
         updateRewatchHint()
+        if let shown = previewRewatch {
+            if shown != rewatch { rewatch = shown; if !showingReplies { table.reloadData() } }
+            return
+        }
         guard PlusRewatch.shows, !viewers.isEmpty, !viewersReadOnly,
               OfficialStoryViews.rawId(storyId) == nil else {
             if !rewatch.isEmpty { rewatch = [:]; if !showingReplies { table.reloadData() } }
@@ -87,7 +98,8 @@ final class StoryViewersPanelView: UIView {
     /// gets one quiet line under its own viewers, with the Plus star; a tap opens the Plus page. The same
     /// stories that would carry the chips, and never on the Replies tab. A tap opens the feature's sheet.
     private func updateRewatchHint() {
-        let wants = PlusStore.shared.visible && PlusStore.shared.state("storyRewatch") == .locked
+        let wants = previewRewatch == nil
+            && PlusStore.shared.visible && PlusStore.shared.state("storyRewatch") == .locked
             && !viewers.isEmpty && !viewersReadOnly && !showingReplies
             && OfficialStoryViews.rawId(storyId) == nil
         if wants == (table.tableFooterView != nil) { return }

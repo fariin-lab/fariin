@@ -2126,58 +2126,14 @@ struct ContactInfoView: View {
     /// classic hero: the @handle line is always reserved, so the async profile fetch fills it in
     /// without pushing the buttons down.
     private func posterCaption(_ pageInk: Color) -> some View {
-        // ⛔ WHITE WORDS ON A SOFT DARK FADE (owner 2026-11-09, a black-and-white photo: the name,
-        // @handle and bio crossed white and black parts of the picture and could not be read; a glow
-        // in the page colour was tried and refused). He picked white text on a dark fade, "the best
-        // one, and the user does not feel a big change": the fade is a blurred band behind the words
-        // only, light enough that the photo still reads through it, and nothing else on the page moves.
-        let text = Color.white
+        // The look (white words on a soft dark fade, owner 2026-11-09) lives in `ProfilePosterCaption`,
+        // shared with the Fariin Plus preview of this header.
         _ = pageInk
-        return VStack(spacing: 3) {
-          VStack(spacing: 3) {
-            // The poster header draws the same name as the classic hero, so it carries the same
-            // mark. Two headers with one of them missing a badge is how a verified account looks
-            // unverified to half the people who open it.
-            HStack(spacing: 6) {
-                Text(shownName).font(.title.weight(.bold)).foregroundStyle(text)
-                    .lineLimit(2).multilineTextAlignment(.center)
-                    .holdToCopy(shownName)
-                VerifiedMark(uid: otherUid, size: 20, explains: true)
-                PlusBadge(uid: otherUid, size: 20, opensPage: true)   // Fariin Plus, after the tick
-            }
-            Text(handle.isEmpty ? " " : "@\(handle)")
-                .font(.body).foregroundStyle(text.opacity(0.82))   // owner 2026-10-10: one size
-                .frame(minHeight: 22)
-                .holdToCopy(handle.isEmpty ? "" : "@\(handle)")
-            if !gatedAbout.isEmpty {
-                Text(gatedAbout)
-                    .font(.subheadline).foregroundStyle(text.opacity(0.82))
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 2)
-                    .transition(.opacity)
-            }
-          }
-          // The text's shadow stays on the words only (owner 2026-11-17: "the buttons have no shadow
-          // but the link card does"). It used to sit on this whole stack, so the link pill under
-          // the bio got it too.
-          .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
-            ProfileLinkChips(links: links, tint: linkTint)
+        return ProfilePosterCaption(name: shownName, handle: handle, about: gatedAbout,
+                                    links: links, linkTint: linkTint) {
+            VerifiedMark(uid: otherUid, size: 20, explains: true)
+            PlusBadge(uid: otherUid, size: 20, opensPage: true)   // Fariin Plus, after the tick
         }
-        .frame(maxWidth: .infinity)
-        .background {
-            LinearGradient(stops: [
-                .init(color: .black.opacity(0), location: 0),
-                .init(color: .black.opacity(0.34), location: 0.35),
-                .init(color: .black.opacity(0.34), location: 0.7),
-                .init(color: .black.opacity(0), location: 1),
-            ], startPoint: .top, endPoint: .bottom)
-            .padding(.vertical, -28)
-            .padding(.horizontal, -60)
-            .blur(radius: 14)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-        .animation(.easeOut(duration: 0.22), value: gatedAbout)
     }
 
     /// The five actions as icon-only glass circles, on BOTH headers — the labelled pills they

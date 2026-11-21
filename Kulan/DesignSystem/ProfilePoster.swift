@@ -261,6 +261,9 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
     /// photo (which stays underneath until the first frame is ready). nil plays nothing.
     var videoUid: String? = nil
     var video: AvatarVideo? = nil
+    /// The Fariin Plus feature preview's moving picture, drawn where a video picture plays (over the
+    /// still, blurred below the name the same way). Nil everywhere else; nothing is fetched for it.
+    var motionArt: AnyView? = nil
     @ViewBuilder var caption: (Color) -> Caption
     @ViewBuilder var actions: () -> Actions
 
@@ -293,10 +296,12 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
          fallbackUrl: String? = nil,
          videoUid: String? = nil,
          video: AvatarVideo? = nil,
+         motionArt: AnyView? = nil,
          @ViewBuilder caption: @escaping (Color) -> Caption,
          @ViewBuilder actions: @escaping () -> Actions) {
         self.videoUid = videoUid
         self.video = video
+        self.motionArt = motionArt
         self.name = name
         self.photoUrl = photoUrl
         self.scrollSpace = scrollSpace
@@ -503,7 +508,7 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
         // A playing video covers the whole poster and blurs its own bottom, so the still is only its
         // placeholder until the first frame: gone once the clip shows, so it can never show through
         // (owner 2026-11-20: the still's shapes under the name, a different moment of the clip).
-        .opacity(video != nil && videoShowing ? 0 : 1)
+        .opacity((video != nil && videoShowing) || motionArt != nil ? 0 : 1)
         // THE PHOTO NEVER STOPS, IT ONLY LOSES ITS DETAIL. Fading a picture to a colour still ends
         // in a colour and the eye finds the line where it quit — reported twice. Blurring means the
         // bottom of the photo IS the background: same colours, same place, without the detail. It
@@ -526,6 +531,17 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
                                  stillWhenReducedMotion: true,
                                  onShowingChange: { videoShowing = $0 })
                     .frame(width: photoSide, height: photoHeight)
+                    .allowsHitTesting(false)
+            }
+        }
+        // The Plus preview's moving picture, in the video's place. It is SwiftUI, so the poster's
+        // own blur can run over it (the reason the video needs its UIKit blur does not apply).
+        .overlay {
+            if let motionArt {
+                motionArt
+                    .frame(width: photoSide, height: photoHeight)
+                    .clipped()
+                    .posterFadeBlur(startFraction: PosterGeometry.blurStart(width: heroSide), radius: 40)
                     .allowsHitTesting(false)
             }
         }
@@ -691,6 +707,77 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
     private func noteAdaptive(_ ui: UIImage) {
         guard let s = photoUrl, !s.isEmpty else { return }
         ProfilePalette.extract(ui, for: s)
+    }
+}
+
+// MARK: - The words on the poster
+
+/// Name, @handle, bio and the link pills, sitting on the photo. Shared by the profile page and the
+/// Fariin Plus feature preview, so the two can never drift apart. `marks` are the badges after the
+/// name (the verified tick, the Plus star).
+///
+/// ⛔ WHITE WORDS ON A SOFT DARK FADE (owner 2026-11-09, a black-and-white photo: the name, @handle
+/// and bio crossed white and black parts of the picture and could not be read; a glow in the page
+/// colour was tried and refused). He picked white text on a dark fade, "the best one, and the user
+/// does not feel a big change": the fade is a blurred band behind the words only, light enough that
+/// the photo still reads through it, and nothing else on the page moves.
+///
+/// The @handle line is always reserved (a space while it loads), so the async profile fetch fills it
+/// in without pushing the buttons down.
+struct ProfilePosterCaption<Marks: View>: View {
+    let name: String
+    let handle: String
+    let about: String
+    let links: [ProfileLink]
+    let linkTint: Color?
+    @ViewBuilder var marks: () -> Marks
+
+    var body: some View {
+        let text = Color.white
+        VStack(spacing: 3) {
+          VStack(spacing: 3) {
+            // The poster header draws the same name as the classic hero, so it carries the same
+            // mark. Two headers with one of them missing a badge is how a verified account looks
+            // unverified to half the people who open it.
+            HStack(spacing: 6) {
+                Text(name).font(.title.weight(.bold)).foregroundStyle(text)
+                    .lineLimit(2).multilineTextAlignment(.center)
+                    .holdToCopy(name)
+                marks()
+            }
+            Text(handle.isEmpty ? " " : "@\(handle)")
+                .font(.body).foregroundStyle(text.opacity(0.82))   // owner 2026-10-10: one size
+                .frame(minHeight: 22)
+                .holdToCopy(handle.isEmpty ? "" : "@\(handle)")
+            if !about.isEmpty {
+                Text(about)
+                    .font(.subheadline).foregroundStyle(text.opacity(0.82))
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 2)
+                    .transition(.opacity)
+            }
+          }
+          // The text's shadow stays on the words only (owner 2026-11-17: "the buttons have no shadow
+          // but the link card does"). It used to sit on this whole stack, so the link pill under
+          // the bio got it too.
+          .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+            ProfileLinkChips(links: links, tint: linkTint)
+        }
+        .frame(maxWidth: .infinity)
+        .background {
+            LinearGradient(stops: [
+                .init(color: .black.opacity(0), location: 0),
+                .init(color: .black.opacity(0.34), location: 0.35),
+                .init(color: .black.opacity(0.34), location: 0.7),
+                .init(color: .black.opacity(0), location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+            .padding(.vertical, -28)
+            .padding(.horizontal, -60)
+            .blur(radius: 14)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .animation(.easeOut(duration: 0.22), value: about)
     }
 }
 
