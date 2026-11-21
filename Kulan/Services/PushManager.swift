@@ -413,18 +413,30 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         if tapInfo["kind"] as? String == "postQuote",
            let wcid = tapInfo["wcid"] as? String, let wmid = tapInfo["wmid"] as? String,
            !wcid.isEmpty, !wcid.contains("/"), !wmid.isEmpty, !wmid.contains("/") {
-            let gate = await OpenGate.check(cid: wcid, mid: wmid)
             let wtitle = tapInfo["wtitle"] as? String ?? ""
             // A public channel I do not follow (2026-11-21): its visitor page at the quoting post,
-            // the way the Activity row opens it (`ChannelPostLink.open`).
-            if gate == .visitor {
+            // the way the Activity row opens it (`ChannelPostLink.open`), AT ONCE. `wcid` is sent
+            // only for a public channel, so nothing is asked first (the gate's refused document
+            // read and public-page call took seconds); the page itself says so if the server
+            // refuses, swaps itself for the chat if I do follow it, and the post is checked behind.
+            let known = await MainActor.run {
+                ConversationsRepository.shared.conversations.contains { $0.id == wcid }
+                    || ChannelFollows.shared.conversations.contains { $0.id == wcid }
+            }
+            if !known {
                 await MainActor.run {
                     AppRouter.shared.pendingRepliesPost = nil
                     AppRouter.shared.pendingReplyTarget = nil
                 }
                 _ = await ChannelPostLink.open(ChannelPostLink.Target(name: nil, cid: wcid, mid: wmid), push: false)
+                Task {
+                    if await OpenGate.postGone(cid: wcid, mid: wmid) {
+                        await MainActor.run { ToastNotice.show("This message was deleted") }
+                    }
+                }
                 return
             }
+            let gate = await OpenGate.check(cid: wcid, mid: wmid)
             await MainActor.run {
                 let r = AppRouter.shared
                 r.pendingRepliesPost = nil
@@ -573,14 +585,18 @@ enum OpenGate {
         }
         // The post: gone when its document is missing or is a tombstone. A read that fails (offline,
         // refused) does not decide anything; the chat opens and says what it can.
-        if let mid, !mid.isEmpty, !mid.contains("/") {
-            if let m = try? await conv.collection("messages").document(mid).getDocument(),
-               m.metadata.isFromCache == false,
-               !m.exists || m.data()?["deleted"] as? Bool == true {
-                return .postGone
-            }
-        }
+        if let mid, await postGone(cid: cid, mid: mid) { return .postGone }
         return visitor ? .visitor : .open
+    }
+
+    /// The post alone: true when the server says its document is missing or a tombstone. Any read
+    /// that fails or comes from the cache (offline, refused) says nothing, so false. Asked after a
+    /// tap has already opened the chat (a public channel's quote, 2026-11-21), and by `check`.
+    static func postGone(cid: String, mid: String) async -> Bool {
+        guard !cid.isEmpty, !cid.contains("/"), !mid.isEmpty, !mid.contains("/") else { return false }
+        let doc = FirestoreHub.db.collection("conversations").document(cid).collection("messages").document(mid)
+        guard let m = try? await doc.getDocument(), m.metadata.isFromCache == false else { return false }
+        return !m.exists || m.data()?["deleted"] as? Bool == true
     }
 }
 

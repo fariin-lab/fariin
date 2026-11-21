@@ -434,9 +434,42 @@ final class ActivityStore {
     func open(_ item: ActivityItem) {
         let bad: (String) -> Bool = { $0.isEmpty || $0.contains("/") }
         guard !bad(item.cid), !bad(item.mid), opening == nil else { return }
+        let r0 = AppRouter.shared
         let atWhere = item.kind == .quote && !bad(item.whereCid) && !bad(item.whereMid)
         let cid = atWhere ? item.whereCid : item.cid
         let mid = atWhere ? item.whereMid : item.mid
+        // ⛔ A QUOTE IN A PUBLIC CHANNEL OPENS ON THE TAP (owner 2026-11-21: "vhh quoted your post"
+        // opened after a long wait). The gate below read the channel document (refused to a
+        // visitor), then asked the server's public page (a callable, cold = seconds), then read the
+        // post, all BEFORE anything moved; the visitor page then asked the same page again. `where`
+        // is sent only for a public channel, so nothing has to be asked first: the channel I am in
+        // or follow opens as from the chat list, any other one as its visitor page (it shows its
+        // own refusal if the server says no), and the post is checked behind, a toast if it is gone.
+        if atWhere {
+            let known = ConversationsRepository.shared.conversations.contains { $0.id == cid }
+                || ChannelFollows.shared.conversations.contains { $0.id == cid }
+            if known {
+                route(item)
+            } else {
+                r0.pendingRepliesPost = nil
+                r0.pendingReplyTarget = nil
+                Task { @MainActor in
+                    // No await on the way in: `cid` is set and `mid` is an id, never a number.
+                    _ = await ChannelPostLink.open(ChannelPostLink.Target(name: nil, cid: cid, mid: mid), push: true)
+                }
+            }
+            // A second tap while the push is under way does nothing.
+            opening = item.id
+            let tapped = item.id
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                if self.opening == tapped { self.opening = nil }
+            }
+            Task { @MainActor in
+                if await OpenGate.postGone(cid: cid, mid: mid) { ToastNotice.show("This message was deleted") }
+            }
+            return
+        }
         opening = item.id
         Task { @MainActor in
             let gate = await OpenGate.check(cid: cid, mid: mid)
@@ -444,18 +477,12 @@ final class ActivityStore {
             switch gate {
             case .open:
                 route(item)
-            case .visitor where atWhere:
-                // ⛔ A PUBLIC CHANNEL I DO NOT FOLLOW (owner 2026-11-21: "You can't open this
-                // channel"). Its document is for members and followers only, so the gate used to
-                // refuse it. It opens the way a post link does: the channel's visitor page, at the
-                // quoting post.
-                _ = await ChannelPostLink.open(ChannelPostLink.Target(name: nil, cid: cid, mid: mid), push: true)
             case .visitor:
                 // A row about my own comment in a channel I do not follow: as before (not asked to
                 // change; its Replies sheet is not built for a visitor's page).
                 ToastNotice.show("You can't open this channel")
             case .postGone:
-                ToastNotice.show(atWhere ? "This message was deleted" : "This post was deleted")
+                ToastNotice.show("This post was deleted")
             case .chatGone:
                 ToastNotice.show("This channel is no longer available")
             case .refused:
@@ -466,6 +493,18 @@ final class ActivityStore {
 
     /// The row being checked before it opens: a second tap meanwhile does nothing.
     @ObservationIgnored private var opening: String?
+
+    /// ⛔ A QUOTE ROW FROM A PUBLIC CHANNEL I DO NOT FOLLOW WARMS THAT CHANNEL'S PAGE (2026-11-21),
+    /// as search rows do (`GroupDirectory.warm`): its public page and whether its posts can be read
+    /// are kept before the tap, so the visitor chat is built on the push's first frame
+    /// (`PublicGroupSheet.init`) instead of a skeleton waiting on two server answers.
+    static func warmQuotingChannel(_ item: ActivityItem) {
+        let cid = item.whereCid
+        guard item.kind == .quote, GroupDirectory.safeId(cid), !item.whereMid.isEmpty else { return }
+        guard !ConversationsRepository.shared.conversations.contains(where: { $0.id == cid }),
+              !ChannelFollows.shared.conversations.contains(where: { $0.id == cid }) else { return }
+        GroupDirectory.warm(cid: cid)
+    }
 
     private func route(_ item: ActivityItem) {
         let bad: (String) -> Bool = { $0.isEmpty || $0.contains("/") }

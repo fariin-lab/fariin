@@ -14,11 +14,23 @@ enum PhoneScheme {
     static var current: ColorScheme {
         let raw = UserDefaults.standard.string(forKey: "appearance") ?? AppAppearance.system.rawValue
         if let fixed = AppAppearance(rawValue: raw)?.colorScheme { return fixed }
-        let style = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }?
-            .keyWindow?.traitCollection.userInterfaceStyle
-        return style == .dark ? .dark : .light
+        return windowStyle() == .dark ? .dark : .light
+    }
+
+    /// ⛔ ANY SCENE, NOT ONLY THE ACTIVE ONE (owner 2026-11-21, Activity page: after a Dark/Light
+    /// switch the back and ⋯ buttons stayed light glass on the black page and the title went dark
+    /// on black). The switch is made in Control Centre (the app is `.foregroundInactive` then) or in
+    /// Settings (the app is in the background), so the trait change reached the page while no scene
+    /// was `.foregroundActive`; the old read found nothing and answered light, and the bar kept it.
+    /// The same fall-through `MediaGalleryView.phoneStyleNow` has used since 2026-10-07.
+    static func windowStyle() -> UIUserInterfaceStyle {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive }
+            ?? scenes.first { $0.activationState == .foregroundInactive }
+            ?? scenes.first
+        if let style = scene?.keyWindow?.traitCollection.userInterfaceStyle, style != .unspecified { return style }
+        if let style = scene?.windows.first?.traitCollection.userInterfaceStyle, style != .unspecified { return style }
+        return scene?.traitCollection.userInterfaceStyle ?? .light
     }
 }
 
@@ -26,11 +38,18 @@ private struct BarFollowsPhone: ViewModifier {
     // Read so a change of the in-app setting redraws the page and re-asks `PhoneScheme`.
     @AppStorage("appearance") private var appearanceRaw = AppAppearance.system.rawValue
     @Environment(\.colorScheme) private var inherited
+    /// Bumped each time the app comes back to the front, the moment after any switch made in
+    /// Control Centre or Settings: the bar is asked again even if no environment value moved.
+    @State private var activeTick = 0
 
     func body(content: Content) -> some View {
         let _ = appearanceRaw
         let _ = inherited
+        let _ = activeTick
         content.toolbarColorScheme(PhoneScheme.current, for: .navigationBar)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                activeTick &+= 1
+            }
     }
 }
 
