@@ -839,7 +839,7 @@ final class MessageRowView: UIView {
     /// line), for the long-press lift: a snapshot of the bubble alone leaves a gap where the name
     /// was (owner 2026-10-23).
     var liftOverlays: [UIView] {
-        [senderLabel, verifiedView, roleChipView, forwardedLabel, forwardedIcon, forwardFromView, tagHeaderView]
+        [senderLabel, verifiedView, roleChipView, forwardedLabel, forwardedIcon, forwardFromView]
             .compactMap { $0 }.filter { !$0.isHidden && $0.alpha > 0.01 }
     }
     /// Diagnostics only (ROWGEO#, owner 2026-10-23 overlap report): every drawn part that sits
@@ -893,8 +893,6 @@ final class MessageRowView: UIView {
     private var forwardedIcon: UIImageView?
     /// The two-line "Forwarded from <group or channel>" block (owner 2026-11-10).
     private var forwardFromView: ForwardFromView?
-    /// The Tag Search channel row across the bubble's top (owner 2026-11-21); never made in a chat.
-    private var tagHeaderView: TagHeaderView?
     private var tombstoneIcon: UIImageView?
     private var failBadge: UIButton?
     /// A channel post's share button (`applyShareButton`) and where it is.
@@ -1089,7 +1087,6 @@ final class MessageRowView: UIView {
         forwardedLabel?.isHidden = true
         forwardedIcon?.isHidden = true
         forwardFromView?.isHidden = true
-        tagHeaderView?.isHidden = true
         failBadge?.isHidden = true
         storyReplyView?.isHidden = true
     }
@@ -1432,7 +1429,6 @@ final class MessageRowView: UIView {
         applyQuote(b, model: m, cid: cid)
         applySender(b, model: m)
         applyForwarded(b, model: m)
-        applyTagHeader(b, model: m)
         applyReactions(b)
         applyFailBadge(b)
         applyShareButton(b, model: m)
@@ -1983,21 +1979,6 @@ final class MessageRowView: UIView {
         } else {
             roleChipView?.isHidden = true
         }
-    }
-
-    /// The Tag Search channel row (owner 2026-11-21, design "N2"). Only a row the sheet gave a
-    /// `tagHeader` has a plan for it; every chat row keeps the view unmade or hidden.
-    private func applyTagHeader(_ b: BubblePlan, model m: MessageRowModel) {
-        guard let rect = b.tagHeader, let p = b.tagHeaderPlan, case .bubble(let row) = m.content,
-              let t = row.tagHeader else {
-            tagHeaderView?.isHidden = true; return
-        }
-        let v = tagHeaderView ?? {
-            let v = TagHeaderView(); addSubview(v); tagHeaderView = v; return v
-        }()
-        v.isHidden = false
-        v.frame = rect
-        v.configure(p, header: t)
     }
 
     private func applyForwarded(_ b: BubblePlan, model m: MessageRowModel) {
@@ -3024,7 +3005,7 @@ final class MessageRowView: UIView {
         callView?.transform = .identity
         // 2026-10-23: the name, mark, role tag and forwarded line now ride a reply swipe with the
         // bubble, so they are put back too (a recycled row must not start shifted).
-        [senderLabel, verifiedView, roleChipView, forwardedLabel, forwardedIcon, forwardFromView, tagHeaderView, avatarView].forEach { $0?.transform = .identity }
+        [senderLabel, verifiedView, roleChipView, forwardedLabel, forwardedIcon, forwardFromView, avatarView].forEach { $0?.transform = .identity }
         forwardFromView?.setPressed(false)
         // Owner audit 2026-10-06 chat #78: the reset above covers the box, not its children. A
         // reaction's animations on the fill, chips, body and the chrome above the box kept running
@@ -3156,63 +3137,5 @@ final class ForwardFromView: UIView {
                 self.press.alpha = 0
             }
         }
-    }
-}
-
-/// The Tag Search channel row inside a result's bubble (owner 2026-11-21, design "N2"): the
-/// channel's round photo, its name and seal over the post's time, and an "Open" capsule on the
-/// right. It takes no touches: a tap anywhere on a result opens the post in its channel, so the
-/// capsule needs no action of its own (`TagResultsList.Coordinator.tapped`).
-final class TagHeaderView: UIView {
-    private let photo = RowAvatarView()
-    private let name = UILabel()
-    private let tick = UIImageView()
-    private let time = UILabel()
-    private let open = UIView()
-    private let openLabel = UILabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        photo.squircle = false
-        photo.placeholderSymbol = "megaphone.fill"
-        name.font = TagHeaderMetrics.nameFont
-        name.textColor = .label
-        name.lineBreakMode = .byTruncatingTail
-        tick.contentMode = .scaleAspectFit
-        time.font = TagHeaderMetrics.timeFont
-        time.textColor = .secondaryLabel
-        time.lineBreakMode = .byTruncatingTail
-        open.backgroundColor = BubblePalette.accent.withAlphaComponent(0.14)
-        open.layer.cornerRadius = TagHeaderMetrics.openH / 2
-        open.layer.cornerCurve = .circular
-        openLabel.font = TagHeaderMetrics.openFont
-        openLabel.textColor = BubblePalette.accent
-        openLabel.text = TagHeaderMetrics.openText
-        open.addSubview(openLabel)
-        [photo, name, tick, time, open].forEach { addSubview($0) }
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    /// Called with the frame already set.
-    func configure(_ p: TagHeaderPlan, header t: TagHeaderChrome) {
-        photo.frame = p.avatar
-        photo.configure(name: t.name, photoUrl: t.photoUrl)
-        name.text = t.name
-        name.frame = p.name
-        if let r = p.tick {
-            let cfg = UIImage.SymbolConfiguration(pointSize: TagHeaderMetrics.tick, weight: VerifiedMark.weight)
-                .applying(UIImage.SymbolConfiguration(paletteColors: [.white, VerifiedMark.blue]))
-            tick.image = UIImage(systemName: "checkmark.seal.fill", withConfiguration: cfg)
-            tick.frame = r
-            tick.isHidden = false
-        } else {
-            tick.isHidden = true
-        }
-        time.text = t.time
-        time.frame = p.time
-        open.frame = p.open
-        openLabel.frame = p.openLabel
-        accessibilityLabel = t.name
     }
 }

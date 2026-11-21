@@ -24,40 +24,6 @@ struct ForwardFromPlan {
     var ink: UIColor        // the title, and the chevron at 70%
 }
 
-/// The Tag Search channel row's parts (owner 2026-11-21, design "N2"), in the band's own
-/// coordinates; the band's frame is `BubblePlan.tagHeader` (row coordinates, the bubble's top).
-struct TagHeaderPlan {
-    var avatar: CGRect
-    var name: CGRect
-    var tick: CGRect?
-    var time: CGRect
-    var open: CGRect        // the capsule
-    var openLabel: CGRect   // "Open", inside the capsule's coordinates
-}
-
-/// The numbers of that row: 32pt round photo, a semibold 15 name over a 12pt time, a 28pt "Open"
-/// capsule in 13pt semibold; 10pt above and below, 12pt at the sides.
-enum TagHeaderMetrics {
-    static let vPad: CGFloat = 10
-    static let side: CGFloat = 12
-    static let avatar: CGFloat = 32
-    static let avatarGap: CGFloat = 10
-    static let tick: CGFloat = 15
-    static let tickGap: CGFloat = 4
-    static let openH: CGFloat = 28
-    static let openHPad: CGFloat = 12
-    static let openGap: CGFloat = 10
-    static var nameFont: UIFont { UIFont.systemFont(ofSize: 15, weight: .semibold) }
-    static var timeFont: UIFont { UIFont.systemFont(ofSize: 12) }
-    static var openFont: UIFont { UIFont.systemFont(ofSize: 13, weight: .semibold) }
-    static let openText = "Open"
-
-    static var nameH: CGFloat { ceil(nameFont.lineHeight) }
-    static var timeH: CGFloat { ceil(timeFont.lineHeight) }
-    /// The whole band, padding included.
-    static var height: CGFloat { vPad * 2 + max(avatar, nameH + timeH) }
-}
-
 struct QuoteInnerPlan {
     var accent: CGRect
     var thumb: CGRect?
@@ -380,10 +346,6 @@ struct BubblePlan {
     /// bubble (owner 2026-11-10) rather than the one-line tag; `forwardedIcon` is nil then.
     /// Defaulted so the plans built without decorations keep their memberwise inits.
     var forwardFromPlan: ForwardFromPlan? = nil
-    /// The Tag Search channel row across the bubble's top (row coordinates) and its parts. nil on
-    /// every row that has no `BubbleRow.tagHeader`.
-    var tagHeader: CGRect? = nil
-    var tagHeaderPlan: TagHeaderPlan? = nil
     var reactions: [CGRect]             // one per chip, row coordinates
     var reactionAttrs: [NSAttributedString]
     var reactionMine: [Bool]
@@ -1042,7 +1004,6 @@ enum MessageRowLayout {
                                                width: BubbleMetrics.verifiedSide, height: BubbleMetrics.verifiedSide)
                 }
             }
-            if let t = b.tagHeader, tagInBubble(b) { placeTagHeader(t, plan: &plan, bubbleRect: rect) }
             return BubbleResult(plan: plan, totalHeight: rect.maxY)
         }
 
@@ -1786,10 +1747,6 @@ enum MessageRowLayout {
         // The "Forwarded from" block (owner 2026-11-10) takes the same inset.
         let headInset: CGFloat = plan.pollPlan?.inset ?? (plan.contactPlan != nil ? 12
             : (plan.picture != nil ? plan.text.minX : BubbleMetrics.hPad))
-        // The Tag Search channel row (owner 2026-11-21): across the bubble's very top.
-        if let t = b.tagHeader, tagInBubble(b) {
-            placeTagHeader(t, plan: &plan, bubbleRect: bubbleRect)
-        }
         if senderNameAttr != nil, nameInBubble(b) {
             let tick: CGFloat = b.sender?.verified == true ? 4 + BubbleMetrics.verifiedSide : 0
             let nameW = max(0, min(senderNameSize.width, bubbleRect.width - headInset * 2 - tick))
@@ -1843,9 +1800,9 @@ enum MessageRowLayout {
         }
         if b.forwarded, fromInBubble(b) {
             // No name inside (my bubble, a 1:1, a later bubble of a run): the block alone heads
-            // the bubble, at the name's 7pt from its top; under the Tag Search row when it has one.
+            // the bubble, at the name's 7pt from its top.
             placeFwdFrom(b, plan: &plan, x: bubbleRect.minX + headInset,
-                         y: bubbleRect.minY + (tagInBubble(b) ? TagHeaderMetrics.height : BubbleMetrics.nameTop),
+                         y: bubbleRect.minY + BubbleMetrics.nameTop,
                          width: bubbleRect.width - headInset * 2, size: forwardedSize)
         } else if b.forwarded {
             let x = b.isMe ? (bubbleRect.maxX - 12 - forwardedSize.width) : (bubbleRect.minX + 12)
@@ -1893,13 +1850,6 @@ enum MessageRowLayout {
     private static func nameHeaderBottom(_ b: BubbleRow, senderNameSize: CGSize,
                                          forwardedSize: CGSize) -> CGFloat {
         guard headerInBubble(b) else { return 0 }
-        if tagInBubble(b) {
-            // The Tag Search channel row (its own 10pt under it), then a "Forwarded from" block
-            // under that when the post was forwarded, with the usual gap to what follows.
-            var h = TagHeaderMetrics.height
-            if fromInBubble(b) { h += forwardedSize.height + BubbleMetrics.fwdBottomPad + BubbleMetrics.nameToBlock }
-            return ceil(h)
-        }
         var h = BubbleMetrics.nameTop
         if nameInBubble(b) {
             h += senderNameSize.height
@@ -1921,44 +1871,7 @@ enum MessageRowLayout {
 
     /// The bubble's head holds a header band: the sender's name, the "Forwarded from" block, or both.
     private static func headerInBubble(_ b: BubbleRow) -> Bool {
-        tagInBubble(b) || nameInBubble(b) || fromInBubble(b)
-    }
-
-    /// The Tag Search channel row heads this bubble (owner 2026-11-21). Only where there is a bubble
-    /// to hold it; the sheet keeps its old line above the post for the kinds that have none.
-    static func tagInBubble(_ b: BubbleRow) -> Bool {
-        b.tagHeader != nil && holdsHeader(b)
-    }
-
-    /// For the Tag Search sheet: can this row carry the channel row inside its bubble?
-    static func holdsTagHeader(_ b: BubbleRow) -> Bool { holdsHeader(b) }
-
-    /// Places the Tag Search channel row across the bubble's top: the photo and the name over the
-    /// time on the left, the "Open" capsule on the right. The name is the part cut short.
-    private static func placeTagHeader(_ t: TagHeaderChrome, plan: inout BubblePlan, bubbleRect: CGRect) {
-        typealias M = TagHeaderMetrics
-        let bandH = M.height
-        plan.tagHeader = CGRect(x: bubbleRect.minX, y: bubbleRect.minY, width: bubbleRect.width, height: bandH)
-        let openText = (M.openText as NSString).size(withAttributes: [.font: M.openFont])
-        let openW = ceil(openText.width) + M.openHPad * 2
-        let open = CGRect(x: max(0, bubbleRect.width - M.side - openW), y: floor((bandH - M.openH) / 2),
-                          width: openW, height: M.openH)
-        let labelH = ceil(M.openFont.lineHeight)
-        let openLabel = CGRect(x: M.openHPad, y: floor((M.openH - labelH) / 2),
-                               width: ceil(openText.width), height: labelH)
-        let avatar = CGRect(x: M.side, y: floor((bandH - M.avatar) / 2), width: M.avatar, height: M.avatar)
-        let textX = avatar.maxX + M.avatarGap
-        let textMax = max(0, open.minX - M.openGap - textX)
-        let tickRoom: CGFloat = t.verified ? M.tickGap + M.tick : 0
-        let nameNeed = ceil((t.name as NSString).size(withAttributes: [.font: M.nameFont]).width)
-        let timeNeed = ceil((t.time as NSString).size(withAttributes: [.font: M.timeFont]).width)
-        let textTop = floor((bandH - M.nameH - M.timeH) / 2)
-        let name = CGRect(x: textX, y: textTop, width: max(0, min(nameNeed, textMax - tickRoom)), height: M.nameH)
-        let tick: CGRect? = t.verified
-            ? CGRect(x: name.maxX + M.tickGap, y: name.midY - M.tick / 2, width: M.tick, height: M.tick) : nil
-        let time = CGRect(x: textX, y: name.maxY, width: min(timeNeed, textMax), height: M.timeH)
-        plan.tagHeaderPlan = TagHeaderPlan(avatar: avatar, name: name, tick: tick, time: time,
-                                           open: open, openLabel: openLabel)
+        nameInBubble(b) || fromInBubble(b)
     }
 
     /// The block's size: "Forwarded from" on line 1, 3pt, then the photo, 6pt, the title and the
@@ -2008,9 +1921,6 @@ enum MessageRowLayout {
     private static func nameHeaderWidth(_ b: BubbleRow, senderNameSize: CGSize,
                                         forwardedSize: CGSize) -> CGFloat {
         guard headerInBubble(b) else { return 0 }
-        // The Tag Search channel row asks for the whole width, so every result is a card as wide as
-        // the post column with "Open" at its right edge. The callers cap this at their maximum.
-        if tagInBubble(b) { return 10_000 }
         var w: CGFloat = 0
         if nameInBubble(b) {
             w = senderNameSize.width + BubbleMetrics.nameSlack
@@ -2050,8 +1960,6 @@ enum MessageRowLayout {
     private static func contentTop(_ b: BubbleRow, senderNameSize: CGSize, forwardedSize: CGSize,
                                    gap: CGFloat = BubbleMetrics.nameToBlock, otherwise: CGFloat) -> CGFloat {
         let h = nameHeaderBottom(b, senderNameSize: senderNameSize, forwardedSize: forwardedSize)
-        // The Tag Search row already holds its own 10pt under it: the media starts right there.
-        if h > 0, tagInBubble(b) { return h }
         return h > 0 ? h + gap : otherwise
     }
 
@@ -4551,7 +4459,6 @@ extension BubblePlan {
         roleChip?.origin.y += dy
         forwarded?.origin.y += dy
         forwardedIcon?.origin.y += dy
-        tagHeader?.origin.y += dy
         failBadge?.origin.y += dy
         for i in reactions.indices { reactions[i].origin.y += dy }
         // ⛔ THE STORY CARD IS IN ROW COORDINATES TOO, and it was missing here — owner 2026-10-13,

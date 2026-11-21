@@ -7,13 +7,12 @@ import FirebaseFunctions
 //
 // A tap on a #hashtag or $cashtag in a channel post opens a full-height sheet with every PUBLIC
 // channel post that uses it, newest first, under two tabs: All Channels and Following (a sideways
-// swipe switches them too). Each result is the post drawn by the REAL channel row
-// (`MessageRowModelBuilder` + `MessageRowLayout` + `MessageRowCell`, `isChannel`) with the channel's
-// row (picture, name, tick, time, "Open") inside the bubble's top (`BubbleRow.tagHeader`, owner
-// 2026-11-21), so it looks like the post in its channel: media, views,
-// time, edited, the Reply row and the round share button. Reactions are left off.
-// A tap on a result opens the channel at that post (`ThreadView.openForwardSource`, the route the
-// "Forwarded from" line uses); a tag inside a result opens a new search on top.
+// swipe switches them too). Each result is a feed card (owner 2026-11-21, design "K1",
+// `TagPostCard`): the media on top, then the channel's line (photo, name, tick, @name · time), then
+// the words, cut after 6 lines. No Reply row, share button, reactions or views. A quoted post inside
+// a result is left out of the card (a tap opens the post itself, quote and all).
+// A tap on a card opens the channel at that post (`ThreadView.openForwardSource`, the route the
+// "Forwarded from" line uses); a tag inside a card opens a new search on top.
 //
 // The feature's state decides the tap (`PlusStore.state("tagSearch")`): on = this sheet, locked = the
 // same sheet in its locked look whose button opens the Plus gate, off = the tap does nothing.
@@ -157,8 +156,8 @@ enum TagPosts {
         return "\(KulanApp.linkHost)/c/\(c)/\(m)"
     }
 
-    /// The verified seal at the from line's 13pt slot (`VerifiedMark`'s own drawing).
-    @MainActor static let tick: UIImage = VerifiedMark.badge(size: 13 * VerifiedMark.scale, blue: VerifiedMark.blue,
+    /// The verified seal at the card's 15pt slot (`VerifiedMark`'s own drawing).
+    @MainActor static let tick: UIImage = VerifiedMark.badge(size: 15 * VerifiedMark.scale, blue: VerifiedMark.blue,
                                                              weight: VerifiedMark.weight)
 
     /// "No posts with #tag yet. Try another tag." / "No posts mention $TAG yet."
@@ -303,7 +302,6 @@ struct TagPostsSheet: View {
     @State private var tab: Int
     @State private var all: TagPostsLoader
     @State private var following: TagPostsLoader
-    @State private var sharing: TagPostResult?
     @Environment(\.colorScheme) private var scheme
     private var plus: PlusStore { PlusStore.shared }
 
@@ -344,10 +342,10 @@ struct TagPostsSheet: View {
                     withAnimation(.spring(duration: 0.4)) { tab = v }
                 })) {
                     TagPostsPage(loader: all, hostCid: hostCid, active: tab == 0,
-                                 onOpen: onOpen, onTag: tagTapped, onShare: { sharing = $0 })
+                                 onOpen: onOpen, onTag: tagTapped)
                         .tag(0)
                     TagPostsPage(loader: following, hostCid: hostCid, active: tab == 1,
-                                 onOpen: onOpen, onTag: tagTapped, onShare: { sharing = $0 })
+                                 onOpen: onOpen, onTag: tagTapped)
                         .tag(1)
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
@@ -359,15 +357,6 @@ struct TagPostsSheet: View {
         }
         .onChange(of: all.phase) { _, p in if p == .off { onClose() } }
         .onChange(of: following.phase) { _, p in if p == .off { onClose() } }
-        .sheet(item: $sharing) { r in
-            if let link = TagPosts.link(r) {
-                let cid = r.cid, mid = r.id
-                SendContactSheet(contactText: link, sourceCid: cid,
-                                 postQuote: { QuoteStore.shared.start(cid: cid, mid: mid) { nil } })
-            } else {
-                SendContactSheet(contactText: "", forwardMessages: [r.message], sourceCid: r.cid)
-            }
-        }
     }
 
     private func tagTapped(_ t: String) {
@@ -412,14 +401,12 @@ private struct TagPostsPage: View {
     let active: Bool
     let onOpen: (ForwardSource) -> Void
     let onTag: (String) -> Void
-    let onShare: (TagPostResult) -> Void
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ZStack {
-            TagResultsList(results: loader.results, hostCid: hostCid, dark: scheme == .dark,
+            TagResultsList(results: loader.results,
                            onOpen: { r in if let f = r.source { onOpen(f) } },
-                           onTag: onTag, onShare: onShare,
+                           onTag: onTag,
                            onNearEnd: { loader.loadMore() })
             // Shown at once (no fade in), gone in 0.2 s when the first page lands.
             if loader.phase == .loading && loader.results.isEmpty {
@@ -495,35 +482,60 @@ private struct TagPostsPage: View {
     }
 }
 
-/// Post cards in the shape of results while the first page comes (owner 2026-11-21: the old solid
-/// blocks were too dark and did not read as posts). Each card is a result bubble: the same left
-/// inset, width (the share arrow's column kept free on the right) and 18 pt corners, wearing a
-/// light see-through surface, with the in-bubble channel header (`TagHeaderMetrics`), a picture on
-/// some, two lines of words, and the Reply row under a hairline. The inner shapes are a lighter tint
-/// with the app's skeleton sweep (`SkeletonFill`'s band and timing) running over them.
+/// The card's measures and colours (design "K1"), shared by the cards and their skeleton.
+enum TagCard {
+    static let radius: CGFloat = 22
+    /// Left of each card: the chat row margin, as a channel post.
+    static let leftInset: CGFloat = BubbleMetrics.rowMargin
+    /// Right of each card: the column a channel post leaves free for its share arrow.
+    static let rightInset: CGFloat = BubbleMetrics.rowMargin + 44
+    static let gap: CGFloat = 14
+    static let maxMediaH: CGFloat = 240
+    static let minMediaH: CGFloat = 160
+    static let albumH: CGFloat = 200
+
+    static func fill(_ dark: Bool) -> Color {
+        dark ? Color(red: 20 / 255, green: 20 / 255, blue: 22 / 255) : Color(uiColor: .secondarySystemBackground)
+    }
+    static func rim(_ dark: Bool) -> Color {
+        dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
+    }
+    /// The card's width inside a list `listWidth` wide.
+    static func width(in listWidth: CGFloat) -> CGFloat {
+        max(1, listWidth - leftInset - rightInset)
+    }
+    /// One picture's box: its own shape, held between 160 and 240 pt tall; 200 when unknown.
+    static func mediaHeight(width w: Double?, height h: Double?, cardWidth: CGFloat) -> CGFloat {
+        guard let w, let h, w > 0, h > 0 else { return albumH }
+        return min(maxMediaH, max(minMediaH, (cardWidth * CGFloat(h / w)).rounded()))
+    }
+}
+
+/// Cards in the shape of results while the first page comes: the same card (fill, hairline, 22 pt
+/// corners, width), a media block on some, the channel line (a 30 pt circle and two bars) and two or
+/// three lines of words. The inner shapes are a light tint with the app's skeleton sweep
+/// (`SkeletonFill`'s band and timing) running over them.
 private struct TagPostsSkeleton: View {
     var onWallpaper = false
     @Environment(\.colorScheme) private var scheme
 
     /// Media height per card; 0 = a text-only post.
-    private static let media: [CGFloat] = [180, 0, 132, 220, 0, 160]
-    /// The second, shorter line's share of the text width, per card.
+    private static let media: [CGFloat] = [200, 0, 180, 220, 0, 160]
+    /// Lines of words per card.
+    private static let lines: [Int] = [2, 3, 2, 2, 3, 2]
+    /// The last, shorter line's share of the text width, per card.
     private static let shortLine: [CGFloat] = [0.55, 0.42, 0.62, 0.48, 0.7, 0.5]
-    private static let radius: CGFloat = 18
-    /// The channel post's cap: the row margin both sides and the 44 pt gap the share arrow sits in
-    /// (`MessageRowLayout.bubble`, `b.wide`).
-    private static let rightGap: CGFloat = 44
 
     var body: some View {
         let dark = scheme == .dark
         GeometryReader { g in
-            let cardW = max(1, g.size.width - BubbleMetrics.rowMargin * 2 - Self.rightGap)
-            VStack(alignment: .leading, spacing: 14) {
+            let cardW = TagCard.width(in: g.size.width)
+            VStack(alignment: .leading, spacing: TagCard.gap) {
                 ForEach(Self.media.indices, id: \.self) { i in
                     card(i, width: cardW, dark: dark)
                 }
             }
-            .padding(.leading, BubbleMetrics.rowMargin)
+            .padding(.leading, TagCard.leftInset)
             .padding(.top, 6)
             .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
             .clipped()
@@ -533,7 +545,7 @@ private struct TagPostsSkeleton: View {
     }
 
     private func card(_ i: Int, width: CGFloat, dark: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: TagCard.radius, style: .continuous)
         let tint = dark ? Color.white.opacity(0.12) : Color.black.opacity(0.07)
         return inner(i, width: width, ink: tint)
             // The sweep, sized by the card and cut to the same shapes.
@@ -541,56 +553,37 @@ private struct TagPostsSkeleton: View {
                 SkeletonSweep(dark: dark)
                     .mask(alignment: .topLeading) { inner(i, width: width, ink: .white) }
             }
-            .background {
-                if onWallpaper {
-                    shape.fill(Theme.receivedMaterial)
-                        .overlay(shape.fill(dark ? Color.black.opacity(0.18) : Color.white.opacity(0.35)))
-                } else {
-                    shape.fill(Theme.received(dark))
-                }
-            }
-            .overlay(shape.strokeBorder(Theme.bubbleRim(dark), lineWidth: BubbleMetrics.rimWidth))
+            .background(shape.fill(TagCard.fill(dark)))
+            .overlay(shape.strokeBorder(TagCard.rim(dark), lineWidth: 1 / 3))
             .clipShape(shape)
     }
 
-    /// The card's insides drawn in one ink: header, picture, two lines, hairline, Reply row.
+    /// The card's insides drawn in one ink: media, channel line, words.
     private func inner(_ i: Int, width: CGFloat, ink: Color) -> some View {
-        let m = TagHeaderMetrics.self
         let mediaH = Self.media[i]
-        let textW = max(1, width - m.side * 2)
+        let textW = max(1, width - 28)
+        let n = Self.lines[i]
         return VStack(alignment: .leading, spacing: 0) {
-            // Header: the 32 pt photo, name and time, the small Open capsule on the right.
-            HStack(spacing: m.avatarGap) {
-                Circle().fill(ink).frame(width: m.avatar, height: m.avatar)
-                VStack(alignment: .leading, spacing: 6) {
-                    Capsule().fill(ink).frame(width: min(120, textW * 0.4), height: 11)
-                    Capsule().fill(ink).frame(width: min(64, textW * 0.22), height: 8)
-                }
-                Spacer(minLength: m.openGap)
-                Capsule().fill(ink).frame(width: 54, height: m.openH)
-            }
-            .padding(.horizontal, m.side)
-            .padding(.vertical, m.vPad)
             if mediaH > 0 {
                 Rectangle().fill(ink).frame(width: width, height: mediaH)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Capsule().fill(ink).frame(width: textW * 0.92, height: 11)
-                Capsule().fill(ink).frame(width: textW * Self.shortLine[i], height: 11)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Circle().fill(ink).frame(width: 30, height: 30)
+                    Capsule().fill(ink).frame(width: min(96, textW * 0.34), height: 11)
+                    Capsule().fill(ink).frame(width: min(70, textW * 0.24), height: 9)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(0..<n, id: \.self) { l in
+                        Capsule().fill(ink)
+                            .frame(width: textW * (l == n - 1 ? Self.shortLine[i] : 0.92), height: 11)
+                    }
+                }
+                .padding(.top, 2)
             }
-            .padding(.horizontal, m.side)
-            .padding(.top, 12)
-            .padding(.bottom, 14)
-            Rectangle().fill(ink).frame(width: width, height: 1 / 3)
-            // The Reply row (44 pt, as `quoteBar`): icon, word, chevron.
-            HStack(spacing: 10) {
-                Circle().fill(ink).frame(width: 22, height: 22)
-                Capsule().fill(ink).frame(width: 52, height: 11)
-                Spacer(minLength: 0)
-                Capsule().fill(ink).frame(width: 8, height: 12)
-            }
-            .padding(.horizontal, m.side)
-            .frame(width: width, height: 44)
+            .padding(.horizontal, 14)
+            .padding(.top, mediaH > 0 ? 12 : 14)
+            .padding(.bottom, 16)
         }
         .frame(width: width, alignment: .topLeading)
     }
@@ -656,60 +649,290 @@ private struct TagPostsLocked: View {
     }
 }
 
-/// "From" above a result whose bubble cannot hold the channel row (a sticker, a big emoji): the
-/// channel's small rounded-square picture, its name, its tick and the time.
-private struct TagFromLine: View {
-    let result: TagPostResult
 
-    var body: some View {
-        HStack(spacing: 6) {
-            AvatarView(name: result.name, photoUrl: result.photoUrl, size: 22)
-                .avatarSquircle(true)
-            Text(result.name)
-                .font(.system(size: 13, weight: .semibold))
-                .lineLimit(1)
-            if result.verified {
-                Image(uiImage: TagPosts.tick)
-                    .frame(width: 13, height: 13)
-            }
-            Text("· " + ActivityTime.listTime(result.message.createdAt.timeIntervalSince1970 * 1000))
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+// MARK: - One result as a card (design "K1")
+
+/// What sits on top of a card. Everything else (a voice note, a file, a poll, a sticker) is told in
+/// words under the channel line instead.
+private enum TagCardMedia {
+    case photo(url: String, enc: EncMeta?, w: Double?, h: Double?)
+    case video(poster: String?, enc: EncMeta?, w: Double?, h: Double?, duration: String?)
+    case gif(url: String, w: Double?, h: Double?)
+    case album([Message.AlbumItem])
+
+    static func of(_ m: Message) -> TagCardMedia? {
+        if m.isAlbum, !m.album.isEmpty {
+            guard m.album.count == 1, let one = m.album.first else { return .album(m.album) }
+            return one.isVideo
+                ? .video(poster: one.imageUrl, enc: one.enc, w: one.width, h: one.height,
+                         duration: clock(one.duration))
+                : .photo(url: one.imageUrl, enc: one.enc, w: one.width, h: one.height)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .liquidGlass(Capsule())
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
+        if m.isGif, let u = m.imageUrl { return .gif(url: u, w: m.width, h: m.height) }
+        if m.isVideo {
+            let poster = (m.thumbUrl?.isEmpty ?? true) ? nil : m.thumbUrl
+            return .video(poster: poster, enc: m.thumbEnc, w: m.width, h: m.height, duration: clock(m.duration))
+        }
+        if m.isImage, let u = m.imageUrl, !u.isEmpty { return .photo(url: u, enc: m.enc, w: m.width, h: m.height) }
+        return nil
+    }
+
+    /// "2:35", or nil when the length is unknown.
+    static func clock(_ raw: Double?) -> String? {
+        guard let d = MediaDuration.clean(raw), d > 0 else { return nil }
+        let s = Int(d)
+        return String(format: "%d:%02d", s / 60, s % 60)
     }
 }
 
-// MARK: - The list (the real channel rows)
+private struct TagPostCard: View {
+    let result: TagPostResult
+    /// The card's own width, so a picture's box is known before it loads (the cell sizes itself
+    /// once, and a loading photo never changes its height).
+    let width: CGFloat
+    /// A link or tag in the words: the url, and whether it is words linked to an address they do
+    /// not show (Format > Link), which asks first.
+    let onLink: (URL, Bool) -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
+
+    private var m: Message { result.message }
+
+    var body: some View {
+        let dark = scheme == .dark
+        let shape = RoundedRectangle(cornerRadius: TagCard.radius, style: .continuous)
+        let media = TagCardMedia.of(m)
+        let words = TagPostCard.words(m)
+        VStack(alignment: .leading, spacing: 0) {
+            if let media {
+                mediaView(media)
+                    .frame(width: width)
+                    .clipped()
+                    .allowsHitTesting(false)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                channelLine
+                if let words {
+                    Text(words.text)
+                        .font(.system(size: 16.5))
+                        .foregroundStyle(.primary)
+                        .tint(Color(uiColor: .systemBlue))
+                        .lineSpacing(2)
+                        .lineLimit(6)
+                        .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .environment(\.openURL, OpenURLAction { url in
+                            onLink(url, words.hidden.contains(url))
+                            return .handled
+                        })
+                } else if media == nil, let say = TagPostCard.summary(m) {
+                    Text(say)
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, media == nil ? 14 : 12)
+            .padding(.bottom, 14)
+        }
+        .frame(width: width, alignment: .topLeading)
+        .background(TagCard.fill(dark))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(TagCard.rim(dark), lineWidth: 1 / max(1, displayScale)))
+        .contentShape(shape)
+    }
+
+    // MARK: The channel line
+
+    private var channelLine: some View {
+        HStack(spacing: 7) {
+            AvatarView(name: result.name, photoUrl: result.photoUrl, size: 30)
+                .frame(width: 30, height: 30)
+                .allowsHitTesting(false)
+            Text(result.name)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .layoutPriority(1)
+            if result.verified {
+                Image(uiImage: TagPosts.tick)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 15, height: 15)
+            }
+            Text(subline)
+                .font(.system(size: 15))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// "@publicName · 3h", or the time alone for a channel with no public name.
+    private var subline: String {
+        let t = TagPostCard.ago(m.createdAt)
+        guard let n = result.publicName else { return t }
+        return "@\(n) · \(t)"
+    }
+
+    /// Short age: now, 5m, 3h, 2d, then the date.
+    static func ago(_ d: Date, now: Date = Date()) -> String {
+        let s = max(0, now.timeIntervalSince(d))
+        if s < 60 { return "now" }
+        if s < 3600 { return "\(Int(s / 60))m" }
+        if s < 86_400 { return "\(Int(s / 3600))h" }
+        if s < 7 * 86_400 { return "\(Int(s / 86_400))d" }
+        let cal = Calendar.current
+        if cal.component(.year, from: d) != cal.component(.year, from: now) {
+            return d.formatted(.dateTime.month(.abbreviated).day().year())
+        }
+        return d.formatted(.dateTime.month(.abbreviated).day())
+    }
+
+    // MARK: Media
+
+    @ViewBuilder
+    private func mediaView(_ media: TagCardMedia) -> some View {
+        let cid = result.cid
+        switch media {
+        case .photo(let url, let enc, let w, let h):
+            SecureImageView(imageUrl: url, enc: enc, cid: cid, placeholderImage: m.previewImage)
+                .frame(width: width, height: TagCard.mediaHeight(width: w, height: h, cardWidth: width))
+        case .video(let poster, let enc, let w, let h, let duration):
+            let boxH = TagCard.mediaHeight(width: w, height: h, cardWidth: width)
+            ZStack(alignment: .topLeading) {
+                if let poster {
+                    SecureImageView(imageUrl: poster, enc: enc, cid: cid, placeholderImage: m.previewImage)
+                        .frame(width: width, height: boxH)
+                } else {
+                    Color.black.frame(width: width, height: boxH)
+                }
+                playCircle(52)
+                    .frame(width: width, height: boxH)
+                if let duration {
+                    Text(duration)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.55), in: Capsule())
+                        .padding(10)
+                }
+            }
+            .frame(width: width, height: boxH)
+        case .gif(let url, let w, let h):
+            AnimatedGifView(url: url)
+                .frame(width: width, height: TagCard.mediaHeight(width: w, height: h, cardWidth: width))
+        case .album(let items):
+            let tileW = max(1, (width - 2) / 2)
+            HStack(spacing: 2) {
+                ForEach(Array(items.prefix(2).enumerated()), id: \.offset) { i, item in
+                    ZStack {
+                        SecureImageView(imageUrl: item.imageUrl, enc: item.enc, cid: cid)
+                            .frame(width: tileW, height: TagCard.albumH)
+                        if item.isVideo { playCircle(36) }
+                        if i == 1, items.count > 2 {
+                            Color.black.opacity(0.45)
+                            Text("+\(items.count - 2)")
+                                .font(.system(size: 26, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: tileW, height: TagCard.albumH)
+                    .clipped()
+                }
+            }
+            .frame(width: width, height: TagCard.albumH, alignment: .leading)
+        }
+    }
+
+    private func playCircle(_ d: CGFloat) -> some View {
+        Circle()
+            .fill(Color.black.opacity(0.5))
+            .frame(width: d, height: d)
+            .overlay {
+                Image(systemName: "play.fill")
+                    .font(.system(size: d * 0.42, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .offset(x: d * 0.04)
+            }
+    }
+
+    // MARK: Words
+
+    /// The post's words with the same runs a channel bubble gets (`BubbleText.body`: #tags, $tags,
+    /// links, @names, bold, Format > Link), redrawn at the card's size. Nil when there are none.
+    static func words(_ m: Message) -> (text: AttributedString, hidden: Set<URL>)? {
+        guard !m.text.isEmpty else { return nil }
+        let base = UIColor.label
+        let body = BubbleBody.TextBody(text: m.text, searchTerm: "", mentionTokens: [],
+                                       bold: m.boldRanges, links: m.textLinks, tags: true)
+        let (ns, runs) = BubbleText.body(body, isMe: false, textColor: base, accent: .systemBlue)
+        var out = AttributedString(ns.string)
+        ns.enumerateAttributes(in: NSRange(location: 0, length: ns.length)) { attrs, r, _ in
+            guard let range = Range<AttributedString.Index>(r, in: out) else { return }
+            if let f = attrs[.font] as? UIFont, isHeavy(f) {
+                out[range].font = Font.system(size: 16.5, weight: .semibold)
+            }
+            if let c = attrs[.foregroundColor] as? UIColor, c !== base {
+                out[range].foregroundColor = Color(uiColor: c)
+            }
+            if attrs[.underlineStyle] != nil {
+                out[range].underlineStyle = Text.LineStyle.single
+            }
+        }
+        var hidden = Set<URL>()
+        for run in runs {
+            guard let range = Range<AttributedString.Index>(run.range, in: out) else { continue }
+            out[range].link = run.url
+            if run.hidden { hidden.insert(run.url) }
+        }
+        return (out, hidden)
+    }
+
+    private static func isHeavy(_ f: UIFont) -> Bool {
+        let traits = f.fontDescriptor.object(forKey: .traits) as? [UIFontDescriptor.TraitKey: Any]
+        let w = (traits?[.weight] as? CGFloat) ?? 0
+        return w >= UIFont.Weight.semibold.rawValue - 0.01
+    }
+
+    /// A post with neither words nor a picture (a voice note, a file, a poll, a sticker), in the
+    /// chat list's words.
+    static func summary(_ m: Message) -> String? {
+        let s = LocalMessageDB.previewText(m, type: m.type ?? "", deleted: false)
+        return s.isEmpty ? nil : s
+    }
+}
+
+// MARK: - The list
 
 private struct TagResultsList: UIViewRepresentable {
     let results: [TagPostResult]
-    let hostCid: String
-    let dark: Bool
     let onOpen: (TagPostResult) -> Void
     let onTag: (String) -> Void
-    let onShare: (TagPostResult) -> Void
     let onNearEnd: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UICollectionView {
-        let layout = UICollectionViewFlowLayout()
-        layout.minimumLineSpacing = 0
-        layout.minimumInteritemSpacing = 0
-        layout.sectionInset = UIEdgeInsets(top: 0, left: 0, bottom: 14, right: 0)
-        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(300))
+        let item = NSCollectionLayoutItem(layoutSize: size)
+        let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
+        let section = NSCollectionLayoutSection(group: group)
+        section.interGroupSpacing = TagCard.gap
+        section.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: TagCard.leftInset,
+                                                        bottom: 24, trailing: TagCard.rightInset)
+        let cv = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout(section: section))
         cv.backgroundColor = .clear
         cv.allowsSelection = false
         cv.alwaysBounceVertical = true
-        cv.contentInset = UIEdgeInsets(top: 6, left: 0, bottom: 24, right: 0)
-        cv.register(MessageRowCell.self, forCellWithReuseIdentifier: MessageRowCell.reuseId)
-        cv.register(UICollectionViewCell.self, forCellWithReuseIdentifier: Coordinator.fromId)
+        cv.register(UICollectionViewCell.self, forCellWithReuseIdentifier: Coordinator.cardId)
         cv.dataSource = context.coordinator
         cv.delegate = context.coordinator
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
@@ -724,250 +947,123 @@ private struct TagResultsList: UIViewRepresentable {
         let c = context.coordinator
         c.onOpen = onOpen
         c.onTag = onTag
-        c.onShare = onShare
         c.onNearEnd = onNearEnd
-        c.update(results: results, hostCid: hostCid, dark: dark)
+        c.update(results: results)
     }
 
     @MainActor
-    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout,
-                             UIGestureRecognizerDelegate, MessageRowCellDelegate {
-        static let fromId = "TagFromCell"
-        static let fromHeight: CGFloat = 34
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate,
+                             UIGestureRecognizerDelegate {
+        static let cardId = "TagPostCard"
 
         weak var cv: UICollectionView?
         var onOpen: (TagPostResult) -> Void = { _ in }
         var onTag: (String) -> Void = { _ in }
-        var onShare: (TagPostResult) -> Void = { _ in }
         var onNearEnd: () -> Void = {}
 
         private var results: [TagPostResult] = []
-        private var hostCid = ""
-        private var dark = false
-        /// Built once per post for the width and appearance they were drawn at.
-        private var drawn: [String: (model: MessageRowModel, plan: RowPlan)] = [:]
+        /// The list width the cards were sized for; a new width redraws them.
         private var drawnWidth: CGFloat = 0
-        private var drawnDark = false
+        /// When a link in a card's words last took a tap, so the same tap does not also open the post.
+        private var lastLinkTap: Date?
 
-        private var observing = false
-
-        /// Rebuilds the drawn rows and reloads the ones that now look different (a card's
-        /// skeleton bars becoming the card). Rows not drawn yet build fresh when they show.
-        @objc private func cardsChanged() {
-            guard let cv, !drawn.isEmpty else { return }
-            let width = drawnWidth
-            var changed: [IndexPath] = []
-            for (i, r) in results.enumerated() {
-                guard let old = drawn[r.id] else { continue }
-                drawn[r.id] = nil
-                guard let fresh = row(r, width: width) else { continue }
-                if fresh.model != old.model {
-                    changed.append(IndexPath(item: 1, section: i))
-                } else {
-                    drawn[r.id] = old
-                }
-            }
-            guard !changed.isEmpty else { return }
-            UIView.performWithoutAnimation {
-                cv.reloadItems(at: changed)
-                cv.collectionViewLayout.invalidateLayout()
-            }
-        }
-
-        func update(results new: [TagPostResult], hostCid: String, dark: Bool) {
+        func update(results new: [TagPostResult]) {
             let oldIds = results.map(\.id)
             let newIds = new.map(\.id)
-            if !observing {
-                // A quoted post's card (and a group card) lands after the row was drawn as loading
-                // bars: redraw the rows whose look changed, as the chat does. A selector observer
-                // goes away with the coordinator by itself.
-                observing = true
-                NotificationCenter.default.addObserver(self, selector: #selector(cardsChanged),
-                                                       name: .groupCardsChanged, object: nil)
-            }
-            let restyled = dark != self.dark || hostCid != self.hostCid
-            self.hostCid = hostCid
-            self.dark = dark
-            guard restyled || oldIds != newIds else { return }
+            let widthChanged = (cv.map { $0.bounds.width } ?? 0) != drawnWidth && drawnWidth > 0
+            guard widthChanged || oldIds != newIds else { return }
             results = new
-            if restyled { drawn = [:] }
             guard let cv else { return }
-            // Pages land at the end: add them without disturbing the rows already on screen.
-            if !restyled, !oldIds.isEmpty, newIds.count > oldIds.count, Array(newIds.prefix(oldIds.count)) == oldIds {
-                let added = IndexSet(oldIds.count..<newIds.count)
-                UIView.performWithoutAnimation { cv.insertSections(added) }
+            // Pages land at the end: add them without disturbing the cards already on screen.
+            if !widthChanged, !oldIds.isEmpty, newIds.count > oldIds.count,
+               Array(newIds.prefix(oldIds.count)) == oldIds {
+                let added = (oldIds.count..<newIds.count).map { IndexPath(item: $0, section: 0) }
+                UIView.performWithoutAnimation { cv.insertItems(at: added) }
             } else {
                 cv.reloadData()
             }
         }
 
-        // MARK: Drawing a post
-
-        private func row(_ r: TagPostResult, width: CGFloat) -> (model: MessageRowModel, plan: RowPlan)? {
-            if drawnWidth != width || drawnDark != dark {
-                drawn = [:]
-                drawnWidth = width
-                drawnDark = dark
-            }
-            if let d = drawn[r.id] { return d }
-            let blur = WallpaperBlur.state(for: hostCid, dark: dark, frame: WallpaperBlur.windowFrame)
-            let name = r.name
-            let ctx = MessageRowContext(
-                me: AuthService.shared.uid ?? "", cid: r.cid, isGroup: true, isChannel: true,
-                channelTitle: name, channelVerified: r.verified,
-                channelReactionsOn: false, channelCanReact: false,
-                dark: dark, selecting: false, wasSelecting: false, selectedIds: [],
-                highlightId: nil, firstUnreadId: nil, chatColor: nil,
-                onWallpaper: WallpaperStore.shared.hasWallpaper(for: hostCid), wallpaperBlur: blur,
-                otherLastReadMillis: 0, iBlocked: false,
-                searchTerm: "",
-                nameFor: { _ in name }, avatarFor: { _ in nil },
-                resolveOriginal: { _ in nil })
-            guard var model = MessageRowModelBuilder.model(
-                for: r.message, at: 0, ctx: ctx, isFirstInCluster: true, isLastInCluster: true,
-                dateHeader: nil, topSpacing: 0) else { return nil }
-            // The channel's row goes INSIDE the post, at the top of its bubble (owner 2026-11-21,
-            // design "N2"), in place of the line that floated above it. It replaces the channel's
-            // in-bubble name too. A post with no bubble to hold it (a sticker, a big emoji) keeps
-            // the old line above (`hasPill`).
-            if case .bubble(var b) = model.content {
-                b.tagHeader = TagHeaderChrome(
-                    name: name, photoUrl: r.photoUrl, verified: r.verified,
-                    time: ActivityTime.listTime(r.message.createdAt.timeIntervalSince1970 * 1000))
-                if MessageRowLayout.holdsTagHeader(b) {
-                    b.sender = nil
-                    model.content = .bubble(b)
-                }
-            }
-            let plan = MessageRowLayout.plan(model, width: width)
-            drawn[r.id] = (model, plan)
-            return (model, plan)
-        }
-
-        /// Whether this post still needs the old line above it: only when its bubble cannot hold
-        /// the channel row (a sticker, a big emoji).
-        private func hasPill(_ r: TagPostResult, width: CGFloat) -> Bool {
-            guard let d = row(r, width: max(1, width)), case .bubble(let b) = d.model.content else { return true }
-            return b.tagHeader == nil || !MessageRowLayout.tagInBubble(b)
-        }
-
         // MARK: Data source
 
-        func numberOfSections(in collectionView: UICollectionView) -> Int { results.count }
+        func numberOfSections(in collectionView: UICollectionView) -> Int { 1 }
 
-        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { 2 }
+        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+            results.count
+        }
 
         func collectionView(_ collectionView: UICollectionView,
                             cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-            let r = results[indexPath.section]
-            if indexPath.item == 0 {
-                let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.fromId, for: indexPath)
-                cell.backgroundConfiguration = .clear()
-                // Empty when the channel row is inside the post (the usual case).
-                if hasPill(r, width: collectionView.bounds.width) {
-                    cell.contentConfiguration = UIHostingConfiguration { TagFromLine(result: r) }
-                        .margins(.all, 0)
-                } else {
-                    cell.contentConfiguration = nil
-                }
-                return cell
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.cardId, for: indexPath)
+            cell.backgroundConfiguration = .clear()
+            guard results.indices.contains(indexPath.item) else { cell.contentConfiguration = nil; return cell }
+            let r = results[indexPath.item]
+            drawnWidth = collectionView.bounds.width
+            let w = TagCard.width(in: collectionView.bounds.width)
+            let link: (URL, Bool) -> Void = { [weak self] url, hidden in
+                self?.linkTapped(url, hidden: hidden, cid: r.cid)
             }
-            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: MessageRowCell.reuseId,
-                                                          for: indexPath)
-            if let rowCell = cell as? MessageRowCell, let d = row(r, width: collectionView.bounds.width) {
-                rowCell.delegate = self
-                rowCell.configure(d.model, plan: d.plan, cid: r.cid)
+            cell.contentConfiguration = UIHostingConfiguration {
+                TagPostCard(result: r, width: w, onLink: link)
             }
+            .margins(.all, 0)
             return cell
-        }
-
-        func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
-                            sizeForItemAt indexPath: IndexPath) -> CGSize {
-            let w = max(1, collectionView.bounds.width)
-            guard results.indices.contains(indexPath.section) else { return CGSize(width: w, height: 1) }
-            if indexPath.item == 0 {
-                // 1pt, not 0, when the row is inside the post: the flow layout is kept away from
-                // zero-height items. The section's 14pt gap below each post stays as it was.
-                return CGSize(width: w, height: hasPill(results[indexPath.section], width: w) ? Self.fromHeight : 1)
-            }
-            let h = row(results[indexPath.section], width: w)?.plan.height ?? 1
-            return CGSize(width: w, height: max(1, h))
         }
 
         func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
                             forItemAt indexPath: IndexPath) {
-            (cell as? MessageRowCell)?.setOnScreen(true)
-            if indexPath.section >= results.count - 4 { onNearEnd() }
+            if indexPath.item >= results.count - 4 { onNearEnd() }
         }
 
-        func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
-                            forItemAt indexPath: IndexPath) {
-            (cell as? MessageRowCell)?.setOnScreen(false)
-        }
-
-        // MARK: A tap on a result
+        // MARK: Taps
 
         func gestureRecognizer(_ g: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
-        /// Anywhere on a result that is not one of the row's own buttons (a link, a tag, the share
-        /// button, the Reply row...) opens the post. The row's own taps are the cell's.
+        /// Anywhere on a card opens the post, except a link or tag in its words (the card's own
+        /// tap). Both see the same touch, so the open waits a beat and stands down if a link took it.
         @objc func tapped(_ g: UITapGestureRecognizer) {
             guard let cv, g.state == .ended else { return }
             let p = g.location(in: cv)
-            guard let ip = cv.indexPathForItem(at: p), results.indices.contains(ip.section) else { return }
-            if ip.item == 1, let cell = cv.cellForItem(at: ip) as? MessageRowCell,
-               cell.hasTapAction(at: p, in: cv) { return }
-            onOpen(results[ip.section])
+            guard let ip = cv.indexPathForItem(at: p), results.indices.contains(ip.item) else { return }
+            let r = results[ip.item]
+            let at = Date()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self else { return }
+                if let l = self.lastLinkTap, abs(l.timeIntervalSince(at)) < 0.6 { return }
+                self.onOpen(r)
+            }
         }
 
-        private func result(_ cell: MessageRowCell) -> TagPostResult? {
-            guard let cv, let ip = cv.indexPath(for: cell), results.indices.contains(ip.section) else { return nil }
-            return results[ip.section]
+        /// A link or tag in a card's words: as a channel row does it (`MessageRowCell`).
+        private func linkTapped(_ url: URL, hidden: Bool, cid: String) {
+            lastLinkTap = Date()
+            if let t = TagPosts.tag(from: url) {
+                if TagPosts.tapsOpen { onTag(t) }
+                return
+            }
+            // Words linked to an address they do not show (Format > Link): the address first, so a
+            // link cannot pass for another site. A channel the admin panel trusts opens straight away.
+            if hidden, !LiveFeatures.shared.trustedLinkChannels.contains(cid), let top = WebLink.topViewController() {
+                let shown = url.absoluteString.count > 300
+                    ? String(url.absoluteString.prefix(299)) + "…" : url.absoluteString
+                let ask = UIAlertController(title: "Open This Link?", message: shown, preferredStyle: .alert)
+                ask.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                let open = UIAlertAction(title: "Open", style: .default) { _ in Self.open(url) }
+                ask.addAction(open)
+                ask.preferredAction = open
+                top.present(ask, animated: true)
+                return
+            }
+            Self.open(url)
         }
 
-        private func open(_ cell: MessageRowCell) {
-            if let r = result(cell) { onOpen(r) }
-        }
-
-        // MARK: MessageRowCellDelegate
-
-        func rowCell(_ cell: MessageRowCell, didTapLink url: URL) {
-            if let t = TagPosts.tag(from: url) { onTag(t); return }
+        private static func open(_ url: URL) {
             if let s = url.scheme?.lowercased(), s == "http" || s == "https" {
                 WebLink.open(url)
             } else {
                 UIApplication.shared.open(url)
             }
         }
-        func rowCell(_ cell: MessageRowCell, didTapQuoteJumpTo id: String) { open(cell) }
-        func rowCell(_ cell: MessageRowCell, didTapStoryQuote id: String) { open(cell) }
-        func rowCellDidTapMedia(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapPill(_ cell: MessageRowCell) { open(cell) }
-        func rowCell(_ cell: MessageRowCell, didTapAlbumTile index: Int) { open(cell) }
-        func rowCellDidTapFile(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapStoryReply(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidToggleVoice(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapLinkCard(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapLinkProfile(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapCallJoin(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapLocation(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapPollResults(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapQuotes(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapForwardSource(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapContactCard(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapContactMessage(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapReactions(_ cell: MessageRowCell) { open(cell) }
-        func rowCellDidTapShare(_ cell: MessageRowCell) {
-            if let r = result(cell) { onShare(r) }
-        }
-        func rowCellDidTapRetry(_ cell: MessageRowCell) {}
-        func rowCellFailMenuItems(_ cell: MessageRowCell) -> [UIMenuElement] { [] }
-        func rowCellDidTapCancelUpload(_ cell: MessageRowCell) {}
-        func rowCellDidToggleSelection(_ cell: MessageRowCell) {}
-        func rowCell(_ cell: MessageRowCell, didTapSender uid: String) { open(cell) }
-        func rowCellDidTapCallRow(_ cell: MessageRowCell) {}
-        func rowCellDidTapPinNotice(_ cell: MessageRowCell, jumpTo id: String) {}
-        func rowCell(_ cell: MessageRowCell, didTapNoticeAction id: String) {}
     }
 }
