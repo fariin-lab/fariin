@@ -5135,8 +5135,6 @@ struct ChatRow: View, Equatable {
     // raw map changes — recording's 10s refresh changes its value string, so a live recording
     // stays labeled; a stuck flag ages out like it does inside the chat.
     @State private var activityExpired = false
-    /// A story ring arriving or leaving only fades (no grow) with Reduce Motion on.
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Time-driven repaint (audit): `muted` and `timeStr` read the clock at render, and this row is
     // Equatable on conv alone — so a lapsed 1-hour mute kept its bell-slash indefinitely and a row
