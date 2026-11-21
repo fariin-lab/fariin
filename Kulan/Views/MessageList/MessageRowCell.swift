@@ -721,6 +721,12 @@ final class MessageRowCell: UICollectionViewCell {
                 delegate?.rowCellDidTapQuotes(self)
                 return
             }
+            // A hidden-text quote's channel chip opens the quoted post (owner 2026-11-21); the rest
+            // of its media opens the viewer, below. The link card's route: `openQuote`.
+            if rowView.hitsQuoteChip(p) {
+                delegate?.rowCellDidTapLinkCard(self)
+                return
+            }
             if rowView.hitsMedia(p) {
                 // Not downloaded yet: the tap starts, cancels or retries the download — the reference
                 // apps' rule — and never opens a viewer onto a file that is not here.

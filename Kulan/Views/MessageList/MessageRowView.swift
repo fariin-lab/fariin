@@ -2951,6 +2951,24 @@ final class MessageRowView: UIView {
         return media.media.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).contains(point)
     }
 
+    /// The channel chip on a hidden-text quote's media or album (owner 2026-11-21): a tap there opens
+    /// the quoted post; the rest of the media opens the viewer (`hitsMedia`, `albumTileIndex`).
+    func hitsQuoteChip(_ point: CGPoint) -> Bool {
+        guard let p = plan, case .bubble(let b) = p.body else { return false }
+        let host: UIView?
+        let chip: CGRect?
+        if b.mediaPlan != nil {
+            host = mediaView; chip = mediaView?.quoteChipFrame
+        } else if b.albumPlan != nil {
+            host = albumView; chip = albumView?.quoteChipFrame
+        } else {
+            return false
+        }
+        guard let host, !host.isHidden, let chip else { return false }
+        // A little slack round the 28pt capsule, as a finger lands.
+        return host.convert(chip.insetBy(dx: -6, dy: -6), to: self).contains(point)
+    }
+
     /// The caption block of a photo, video or album bubble (never the picture). A double tap there
     /// reacts like on any text message; on the picture it stays off so a single tap opens at once
     /// (owner, 2026-09-29: "image with caption, double tap on the caption does not react").

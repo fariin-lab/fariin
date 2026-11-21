@@ -116,6 +116,10 @@ struct ImageViewerView: View {
     /// (the chat's repository), and Forward sends the WHOLE album, as the chat's own Forward does.
     /// nil, or no match: Forward is hidden on album pages (the system share stays).
     var albumMessage: ((String) -> Message?)? = nil
+    /// The media of a quote sent with its text hidden (owner 2026-11-21): the pages are the quoted
+    /// post's pictures, so the viewer names the channel on a "From" capsule that opens the post, and
+    /// offers no Delete or Forward for pages that are not messages of their own. nil everywhere else.
+    var quoteSource: QuoteViewerSource? = nil
     /// The chat opens this viewer as the photo starts flying (`ThreadView.openPhoto`), the way the
     /// video viewer opens: until the copy lands only the controls show, fading in over it; the black
     /// and the photo wait for the landing, and nothing takes a touch or a swipe before it. Everywhere
@@ -149,9 +153,11 @@ struct ImageViewerView: View {
          clipProvider: @escaping () -> CGRect? = { nil },
          rectScope: MediaOpenRects.Scope = .chat,
          arrival: EditorArrival = EditorArrival(landed: true),
-         albumMessage: ((String) -> Message?)? = nil) {
+         albumMessage: ((String) -> Message?)? = nil,
+         quoteSource: QuoteViewerSource? = nil) {
         _arrival = ObservedObject(wrappedValue: arrival)
         self.albumMessage = albumMessage
+        self.quoteSource = quoteSource
         let list = gallery.isEmpty ? [message] : gallery
         self.gallery = list
         self.cid = cid
@@ -193,7 +199,8 @@ struct ImageViewerView: View {
     /// ⛔ A group has no Delete for Me (owner 2026-10-26), as in the bubble's menu.
     private var inGroup: Bool { ChatService.deletesOnlyForEveryone(cid: cid) }
     /// Whether Delete leads anywhere: in a group only when it can go for everyone.
-    private var mayDelete: Bool { !inGroup || mayDeleteForEveryone }
+    /// A quoted post's page is no message of mine to delete (`quoteSource`).
+    private var mayDelete: Bool { quoteSource == nil && (!inGroup || mayDeleteForEveryone) }
 
     // Header title: "You" for my own photo, else the other person's name.
     private var senderName: String {
@@ -632,6 +639,18 @@ struct ImageViewerView: View {
         VStack {
             header
             Spacer()
+            // A quoted video that cannot be played here (the quote carries no clip): its poster,
+            // and the way to the post, where it plays.
+            if let q = quoteSource, q.posterOnly {
+                openOriginalButton
+                Spacer()
+            }
+            // Where a hidden-text quote's media came from, above the strip and the bar.
+            if let q = quoteSource {
+                QuoteSourceCapsule(source: q) { openQuotedPost() }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+            }
             // Album/group context: thumbnails of EVERY image in the group, current highlighted —
             // tap to jump (reference: centered strip just above the bottom bar).
             if gallery.count > 1 { thumbStrip }
@@ -881,6 +900,28 @@ struct ImageViewerView: View {
         .buttonStyle(.plain)
     }
 
+    /// A quoted video's poster with no clip to play: "Open original" opens the post in its channel.
+    private var openOriginalButton: some View {
+        Button { openQuotedPost() } label: {
+            Label("Open original", systemImage: "play.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 18)
+                .frame(height: 44)
+                .liquidGlass(Capsule(), interactive: true)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// The quoted post, from the "From" capsule or "Open original": the viewer closes (flying home
+    /// as the back button does) and the chat opens the post once the close is under way.
+    private func openQuotedPost() {
+        guard let q = quoteSource else { return }
+        closeViewer()
+        q.open()
+    }
+
     private func glassButton(_ icon: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon).font(.title3.weight(.semibold)).foregroundStyle(.primary)
@@ -915,6 +956,22 @@ struct ImageViewerView: View {
         // hits above are already drawn on the first frame by `cachedImage`, so they stay instant.
         if let cached = await DiskImageCache.shared.image(for: u) {
             withAnimation(.easeOut(duration: 0.2)) { loaded[m.id] = cached }
+            return
+        }
+        // A hidden-text quote's picture (2026-11-21, `quoteSource`): the channel's own file, an https
+        // link or its R2 file, stored in the clear (the quote never carries a sealed one). Fetched
+        // as it is, through the server's short link for R2, and kept in the image cache.
+        if quoteSource != nil, m.enc == nil {
+            guard let url = try? await R2Media.fetchable(u),
+                  let (data, _) = try? await MediaSession.shared.data(from: url) else { return }
+            let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let raw = UIImage(data: data) else { return nil }
+                let bounded = raw.boundedForDisplay()
+                return (bounded === raw ? raw.preparingForDisplay() : bounded) ?? raw
+            }.value
+            guard let img, !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { loaded[m.id] = img }
+            DiskImageCache.shared.store(img, data: data, for: u)
             return
         }
         // Not cached yet → download the ciphertext + decrypt (same path SecureImageView uses).
@@ -971,7 +1028,8 @@ struct ImageViewerView: View {
 
     /// Forward rules, as the video viewer: sent, not deleted, not one-time, No Forwarding off.
     private var canForward: Bool {
-        guard let m = forwardTarget else { return false }
+        // A quoted post's page is no message to forward (`quoteSource`): the system share only.
+        guard quoteSource == nil, let m = forwardTarget else { return false }
         return m.sendState == nil && !m.deleted && !m.viewOnce && !message.viewOnce
             && !ChatRestrictions.isOn(.noForwarding, cid: cid)
     }
@@ -1532,6 +1590,57 @@ struct ViewOncePhotoPage: View {
         if m.authorId != AuthService.shared.uid {
             ViewedOnce.burnImage(cid: cid, messageId: m.id)
         }
+    }
+}
+
+/// Where a hidden-text quote's media came from (owner 2026-11-21): the channel the photo viewer and
+/// the video player name on their "From" capsule. `open` takes the reader to the post; the viewer
+/// starts its own close first, and the chat waits for it before opening anything.
+struct QuoteViewerSource {
+    var name: String
+    var photoUrl: String?
+    var verified: Bool
+    /// A quoted video with no clip in the quote: its poster shows, with "Open original".
+    var posterOnly = false
+    var open: () -> Void
+}
+
+/// "From <Channel>" with the channel's squircle photo and its seal, in a glass capsule, above the
+/// viewer's thumbnails and bottom bar. A tap opens the quoted post.
+struct QuoteSourceCapsule: View {
+    let source: QuoteViewerSource
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                AvatarView(name: source.name, photoUrl: source.photoUrl, size: 24)
+                    .avatarSquircle(true)
+                Text("From")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text(source.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if source.verified {
+                    Image(uiImage: VerifiedMark.badge(size: 14 * VerifiedMark.scale, blue: VerifiedMark.blue,
+                                                      weight: VerifiedMark.weight))
+                        .frame(width: 14, height: 14)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 14)
+            .frame(height: 36)
+            .liquidGlass(Capsule(), interactive: true)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("From \(source.name). Open the post")
     }
 }
 

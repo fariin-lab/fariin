@@ -245,7 +245,15 @@ struct ThreadView: View {
     }
     // A tapped album opens a swipeable gallery of its photos (synthetic image messages), starting on
     // the tapped one.
-    struct AlbumViewerWrap: Identifiable { let id = UUID(); let gallery: [Message]; let startId: String }
+    struct AlbumViewerWrap: Identifiable {
+        let id = UUID(); let gallery: [Message]; let startId: String
+        /// The pages are a hidden-text quote's media (2026-11-21): the viewer names the channel.
+        var quote: QuoteViewerSource? = nil
+    }
+    /// A hidden-text quote's video in `viewerVideo` (2026-11-21): the page's id, the channel whose
+    /// clear clip it plays, and the "From" capsule. Matched by id, so a later plain video never
+    /// picks up a stale one.
+    struct QuotedVideoOpen { let messageId: String; let cid: String; let source: QuoteViewerSource }
     @State private var viewedOnceTick = 0            // bump after consuming a view-once photo → bubbles refresh
     /// Bumped when a message or album tile is hidden "for me", so the row re-measures. The hide is a
     /// process-wide set with no observation of its own; without this the album kept its OLD height
@@ -268,6 +276,7 @@ struct ThreadView: View {
     @HeapState private var viewerImage: Message? = nil
     @State private var albumViewer: AlbumViewerWrap?   // tapped album photo → swipeable album gallery
     @HeapState private var albumScreen: Message? = nil           // tapped a photo GROUP → the album list screen
+    @HeapState private var viewerVideoQuote: QuotedVideoOpen? = nil   // set with `viewerVideo` (openVideo)
     @HeapState private var viewerVideo: Message? = nil   // tapped video bubble → full-screen player
     /// Whether the poster flying into `viewerVideo` has landed (see `openVideo`).
     @HeapState private var viewerVideoArrival = EditorArrival(landed: true)
@@ -2113,7 +2122,8 @@ struct ThreadView: View {
                             onDeleteForMe: { m in deleteForMe(m) },
                             clipProvider: { MediaOpenRects.clipRect },
                             arrival: viewerPhotoArrival,
-                            albumMessage: { id in repo.items.first { $0.id == id } })
+                            albumMessage: { id in repo.items.first { $0.id == id } },
+                            quoteSource: wrap.quote)
             .ignoresSafeArea(.keyboard)   // as the single-photo cover: the keys never lay it out
             // NO `.navigationTransition(.zoom)` here any more. The album viewer was the last place the
             // SYSTEM zoom transition still ran for chat media, and it is a third pipeline: it scales the
@@ -2133,9 +2143,11 @@ struct ThreadView: View {
             })
         }
         .fullScreenCover(item: $viewerVideo) { msg in
-            VideoPlayerScreen(message: msg, cid: cid,
+            // A hidden-text quote's clip plays from its channel's clear file (2026-11-21).
+            VideoPlayerScreen(message: msg, cid: quotedVideo(msg)?.cid ?? cid,
                               clipProvider: { MediaOpenRects.clipRect },
                               onDeleteForMe: { m in deleteForMe(m) },   // 2026-09-24 decision D16
+                              quoteSource: quotedVideo(msg)?.source,
                               arrival: viewerVideoArrival)
                 .ignoresSafeArea(.keyboard)   // as the photo covers: the keys never lay it out
                 // No transition modifier: the poster flies via MediaOpen before this presents,
@@ -5710,6 +5722,8 @@ struct ThreadView: View {
             if pics.count >= 2 { local.images = Array(pics) }
         }
         if local.kind == "video", let d = MediaDuration.clean(m.duration), d > 0 { local.duration = d }
+        // The clip itself, stored in the clear (2026-11-21): a hidden-text quote's viewer plays it.
+        if local.kind == "video", !sealed, let v = m.videoUrl, QuoteCard.isPostFile(v, cid: c) { local.video = v }
         local.fillMusic(from: m)   // a song or a playlist: its cover, name, line and first song (2026-11-21)
         return { QuoteStore.shared.start(cid: c, mid: m.id, local: local) { sendsPicture ? await Self.quotePicture(m) : nil } }
     }
@@ -5741,6 +5755,71 @@ struct ThreadView: View {
             }
             if !(await ChannelPostLink.open(t, push: true)) { showJumpToast("Content unavailable") }
         }
+    }
+
+    /// ⛔ A QUOTE SENT WITH ITS TEXT HIDDEN OPENS ITS MEDIA (owner 2026-11-21). The bubble's picture,
+    /// album or video is the quoted post's (`MessageRowModelBuilder.mediaOnlyBody`), so a tap opens
+    /// the normal viewer on the quote's own files (the channel's https or R2 files, in the clear),
+    /// swiping through an album's pictures, with a "From <channel>" capsule that opens the post. The
+    /// chip on the bubble opens the post at once (`MessageRowView.hitsQuoteChip`). A video whose
+    /// quote carries no clip (`QuoteCard.video`) opens as its poster with "Open original". A card
+    /// not shown to this reader, or not here yet, keeps the old route, `openQuote`.
+    /// Hidden-text quotes only: a normal quote card's tap is untouched.
+    private func openQuotedMedia(_ m: Message, qid: String, index: Int) {
+        // Not held back while my message is still sending: the files are the post's, already there.
+        guard let c = MessageRowModelBuilder.shownQuote(qid, snap: m.quoteSnap, fixed: nil), c.state == .ok,
+              ["photo", "video", "album"].contains(c.kind), !c.image.isEmpty else { openQuote(qid); return }
+        let clip: String? = c.kind == "video" ? c.video.flatMap { QuoteCard.isPostFile($0, cid: c.cid) ? $0 : nil } : nil
+        let source = QuoteViewerSource(
+            name: c.heading,
+            photoUrl: c.photoUrl.isEmpty ? nil : c.photoUrl,
+            verified: MessageRowModelBuilder.sealOf(c, verifiedFor: Self.quotedChannelVerified),
+            posterOnly: c.kind == "video" && clip == nil,
+            open: { [self] in
+                // Once the viewer's close is under way: a chat pushed under a leaving cover is lost.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { openQuote(qid) }
+            })
+        // An album: the same (up to four) pictures the bubble draws, under its tiles' flight keys.
+        let pics = (c.images ?? []).filter { !$0.isEmpty }
+        if pics.count >= 2 {
+            let shown = Array(pics.prefix(4))
+            let at = shown.indices.contains(index) ? index : 0
+            let gallery = shown.enumerated().map { k, url in quotedPage(m, id: "\(m.id)-q\(k)", url: url) }
+            let startId = "\(m.id)-q\(at)"
+            openPhoto(imageUrl: shown[at], rectKey: MediaOpenRects.key(.chat, startId)) {
+                albumViewer = AlbumViewerWrap(gallery: gallery, startId: startId, quote: source)
+            }
+            lowerKeysForMedia()
+            return
+        }
+        let pageId = "\(m.id)-q"
+        let key = MediaOpenRects.key(.chat, pageId)
+        if let clip {
+            // The channel's clear clip, played as the channel's own (its cid opens a clear file).
+            var d: [String: Any] = ["type": "video", "videoUrl": clip, "enc": EncMeta.plain.asDict,
+                                    "thumbUrl": c.image, "authorId": m.authorId]
+            if let length = c.duration { d["duration"] = length }
+            var page = Message(id: pageId, data: d, cid: c.cid, crypto: Crypto.shared)
+            page.createdAt = m.createdAt
+            openVideo(page, rectKey: key, quote: QuotedVideoOpen(messageId: pageId, cid: c.cid, source: source))
+        } else {
+            // A photo, or a video's poster with "Open original".
+            let page = quotedPage(m, id: pageId, url: c.image)
+            openPhoto(imageUrl: c.image, rectKey: key) {
+                albumViewer = AlbumViewerWrap(gallery: [page], startId: pageId, quote: source)
+            }
+        }
+        lowerKeysForMedia()
+    }
+
+    /// One page of a hidden-text quote's media for the photo viewer: the quote's picture (no seal,
+    /// `ImageViewerView.load` fetches it in the clear) under the id its bubble's flight rect is
+    /// registered with, dated and signed as my message, so the header reads as for any photo.
+    private func quotedPage(_ m: Message, id: String, url: String) -> Message {
+        let d: [String: Any] = ["type": "image", "imageUrl": url, "authorId": m.authorId]
+        var page = Message(id: id, data: d, cid: cid, crypto: Crypto.shared)
+        page.createdAt = m.createdAt
+        return page
     }
 
     private func openQuote(_ qid: String) {
@@ -6097,9 +6176,9 @@ struct ThreadView: View {
             // there is no live rect or no decoded image, so opening can never be blocked.
             onTapMedia: { id in
                 guard let m = repo.items.first(where: { $0.rowId == id }) else { return }
-                // A quote sent with its text hidden (2026-11-21): the media is the quoted post's, so
-                // a tap opens the post, as its card would.
-                if m.quoteMediaOnly == true, let q = m.quoteId { openQuote(q); return }
+                // A quote sent with its text hidden (2026-11-21): the media is the quoted post's, and
+                // a tap opens it in the viewer (owner: the chip on it opens the post).
+                if m.quoteMediaOnly == true, let q = m.quoteId { openQuotedMedia(m, qid: q, index: 0); return }
                 // A sticker opens its sheet: a Fariin one (owner 2026-10-17), and one somebody made
                 // (owner 2026-10-19: Favorites and Edit Sticker).
                 if m.isSticker {
@@ -6165,7 +6244,7 @@ struct ThreadView: View {
             // not shift the ids away from the rects.
             onTapAlbumTile: { id, index in
                 guard let m = repo.items.first(where: { $0.rowId == id }) else { return }
-                if m.quoteMediaOnly == true, let q = m.quoteId { openQuote(q); return }   // as onTapMedia
+                if m.quoteMediaOnly == true, let q = m.quoteId { openQuotedMedia(m, qid: q, index: index); return }   // as onTapMedia
                 guard m.sendState == nil else { return }
                 guard m.album.indices.contains(index) else { return }
                 let it = m.album[index]
@@ -9442,6 +9521,8 @@ struct ThreadView: View {
             if pics.count >= 2 { card.images = Array(pics) }
         }
         if card.kind == "video", let d = MediaDuration.clean(m.duration), d > 0 { card.duration = d }
+        // The clip itself, stored in the clear (2026-11-21): a hidden-text quote's viewer plays it.
+        if card.kind == "video", !sealed, let v = m.videoUrl, QuoteCard.isPostFile(v, cid: cid) { card.video = v }
         // A song or a playlist (2026-11-21, design "QA"): the cover thumb on the bar, "Playlist ·
         // N songs" or the song's name under it, and the card's play glyph.
         card.fillMusic(from: m)
@@ -11723,7 +11804,7 @@ struct ThreadView: View {
     /// flight starts showing only its controls, and its black and its picture appear once
     /// `arrival` says the poster has landed. With the keyboard up the gate waits for it to go, so
     /// that open stays on the old path (presented at the landing), as does a plain open with no flight.
-    private func openVideo(_ m: Message, rectKey key: String) {
+    private func openVideo(_ m: Message, rectKey key: String, quote: QuotedVideoOpen? = nil) {
         let arrival = EditorArrival(landed: false)
         var presented = false
         var start: (() -> Void)?
@@ -11732,7 +11813,7 @@ struct ThreadView: View {
                 presented = true
                 MediaPresentGate.present {
                     // UIKit's switch too, as the attach editor: the cover must not slide up.
-                    InstantCover.run { viewerVideoArrival = arrival; viewerVideo = m }
+                    InstantCover.run { viewerVideoArrival = arrival; viewerVideoQuote = quote; viewerVideo = m }
                 }
                 Self.landLate(arrival)
             }
@@ -11743,8 +11824,14 @@ struct ThreadView: View {
             present: {
                 arrival.landed = true
                 guard !presented else { return }
-                MediaPresentGate.present { viewerVideoArrival = arrival; viewerVideo = m }
+                MediaPresentGate.present { viewerVideoArrival = arrival; viewerVideoQuote = quote; viewerVideo = m }
             })
+    }
+
+    /// The hidden-text quote `msg` (the video cover's page) was opened for, if it is one.
+    private func quotedVideo(_ msg: Message) -> QuotedVideoOpen? {
+        guard let q = viewerVideoQuote, q.messageId == msg.id else { return nil }
+        return q
     }
 
     /// ⛔ THE KEYS GO DOWN WHEN MEDIA OPENS — owner, build 1150: keyboard up, tap a photo, and the

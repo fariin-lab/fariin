@@ -360,7 +360,8 @@ enum BubbleBody: Equatable {
         /// same card a text quote post draws, and the time under it.
         var quoteCard: LinkPreview? = nil
         /// A quote sent with its text hidden (2026-11-21): this media IS the quoted post's, and the
-        /// chip at its bottom left names the channel. A tap anywhere on it opens the post.
+        /// chip at its bottom left names the channel. A tap on the media opens the viewer on it, a tap
+        /// on the chip opens the post (owner 2026-11-21, `MessageRowCell`).
         var quoteChip: QuoteChip? = nil
     }
 

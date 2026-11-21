@@ -28,6 +28,10 @@ struct VideoPlayerScreen: View {
     // is wired by the conversation (same meaning as ImageViewerView.onDeleteForMe); nil elsewhere,
     // where a received video falls back to the plain local hide, exactly as the photo viewer does.
     var onDeleteForMe: ((Message) -> Void)? = nil
+    /// A hidden-text quote's video (owner 2026-11-21): the clip is the quoted post's, so the channel
+    /// is named on a "From" capsule that opens the post, and there is no Delete or Forward (the page
+    /// is no message of its own). `cid` is then the channel's, whose clear file this plays.
+    var quoteSource: QuoteViewerSource? = nil
     /// The chat opens this viewer as its poster starts flying (`ThreadView.openVideo`): until the
     /// poster lands only the controls show (fading in over it, as the reference gallery's bars do);
     /// the black, the picture and the sound wait for the landing. Everywhere else it opens landed.
@@ -365,7 +369,8 @@ struct VideoPlayerScreen: View {
 
     /// Forward rules for this clip: on this phone, sent, not deleted, not view-once, No Forwarding off.
     private var canForward: Bool {
-        localVideoURL != nil && message.sendState == nil && !message.deleted && !message.viewOnce && !forwardingLocked
+        // A quoted post's clip is no message to forward (`quoteSource`): the system share only.
+        quoteSource == nil && localVideoURL != nil && message.sendState == nil && !message.deleted && !message.viewOnce && !forwardingLocked
     }
 
     /// Share: the Share with grid when the clip may be forwarded; with No Forwarding on, only the
@@ -543,6 +548,12 @@ struct VideoPlayerScreen: View {
                 Text(unavailableWords.detail)
                     .font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.center).padding(.horizontal, 32)
+                // A quoted post's clip that cannot be fetched here: the post itself may still play.
+                if quoteSource != nil {
+                    Button("Open original") { openQuotedPost() }
+                        .font(.system(size: 15, weight: .semibold))
+                        .padding(.top, 4)
+                }
             }
             .foregroundStyle(.white)
         } else if loadFailed {
@@ -581,6 +592,14 @@ struct VideoPlayerScreen: View {
     // Video closes exactly like a photo: one pipeline, the UIKit animator pair. The button close
     // flies the poster home through MediaDismissHost, same as the drag (its no-geometry fallback
     // dismisses plainly, so closing is never blocked).
+    /// The quoted post, from the "From" capsule or "Open original": the viewer closes and the chat
+    /// opens the post once the close is under way.
+    private func openQuotedPost() {
+        guard let q = quoteSource else { return }
+        closeViewer()
+        q.open()
+    }
+
     private func closeViewer() {
         // Upright first: the flight home lands on a portrait chat.
         if fullScreen { setFullScreen(false) } else if isLandscape { holdPortraitUntilUpright() }
@@ -680,8 +699,8 @@ struct VideoPlayerScreen: View {
                 speed: speed,
                 canSave: !savingLocked,
                 // In a group Delete leads somewhere only when it can go for everyone (no Delete for Me).
-                canDelete: !ChatService.deletesOnlyForEveryone(cid: cid)
-                    || (isMine && ChatService.ownDeleteForEveryoneOpen(message, cid: cid)),
+                canDelete: quoteSource == nil && (!ChatService.deletesOnlyForEveryone(cid: cid)
+                    || (isMine && ChatService.ownDeleteForEveryoneOpen(message, cid: cid))),
                 actions: PlayerMoreMenu.Actions(setSpeed: { setSpeed($0) }, save: { save() },
                                                 delete: { confirmDelete = true })
             )
@@ -698,6 +717,10 @@ struct VideoPlayerScreen: View {
     /// (right). The row sits a fixed distance from the screen's bottom edge.
     private var bottomPanel: some View {
         VStack(spacing: 12) {
+            // Where a hidden-text quote's clip came from (owner 2026-11-21), above the controls.
+            if let q = quoteSource {
+                QuoteSourceCapsule(source: q) { openQuotedPost() }
+            }
             HStack {
                 Spacer()
                 PlayerSpeedMenu(speed: speed, setSpeed: SpeedSetter(run: { setSpeed($0) }))

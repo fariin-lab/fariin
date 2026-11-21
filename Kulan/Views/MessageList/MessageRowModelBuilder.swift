@@ -949,8 +949,8 @@ enum MessageRowModelBuilder {
 
     /// The card a quote draws for this reader: the server's answer, or the copy the message carries
     /// until then (see `quoteBody`). nil while neither is on hand. `fixed` (the quote preview) is
-    /// taken as it is.
-    private static func shownQuote(_ qid: String, snap: QuoteCard?, fixed: QuoteCard?) -> QuoteCard? {
+    /// taken as it is. Also what the chat opens a hidden-text quote's media from (`openQuotedMedia`).
+    static func shownQuote(_ qid: String, snap: QuoteCard?, fixed: QuoteCard?) -> QuoteCard? {
         if let fixed { return fixed }
         guard !qid.isEmpty else { return nil }
         // No server answer yet: the copy the message carries (2026-11-19, `QuoteCard.wire`) draws the
