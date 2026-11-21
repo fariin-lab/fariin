@@ -2275,7 +2275,9 @@ struct ChatsView: View {
         let pick = Binding<Int>(
             get: { folderFilterOn ? -1 : chatFilter },
             set: { v in
-                chatFilter = v
+                // Animated, so the header's "Chats / Unread" title eases in with the rows'
+                // cross-fade instead of jumping up in one frame.
+                withAnimation(.easeInOut(duration: 0.2)) { chatFilter = v }
                 chatFolders.select(ChatFolder.allChats.id)
             })
         return Section("Show") {
@@ -2592,7 +2594,9 @@ struct ChatsView: View {
                     VStack(spacing: 0) {
                         Text("Chats").font(.headline)
                         Text(filterName).font(.caption).foregroundStyle(.secondary)
+                            .contentTransition(.opacity)   // Unread -> Groups cross-fades
                     }
+                    .transition(.opacity)
                     .accessibilityElement(children: .combine)
                 }
             }
@@ -5786,18 +5790,31 @@ struct ChatRow: View, Equatable {
     // server has it), two grey = delivered (it reached their phone), two BLUE = read. Blue here and
     // not in the bubble: this row sits on the plain list background, where the brand blue always
     // reads; inside a coloured bubble it would vanish on the blue one (see `BubbleText.meta`).
+    /// The tick's state as one number, for the row's animation: none (not my message), sent,
+    /// delivered, read.
+    private var tickState: Int {
+        guard conv.lastIsMine(me) else { return 0 }
+        if conv.lastReadByOther(me) { return 3 }
+        return conv.lastDeliveredToOther(me) ? 2 : 1
+    }
+
     @ViewBuilder private var ticksView: some View {
         let read = conv.lastReadByOther(me)
         let delivered = read || conv.lastDeliveredToOther(me)
         // ⛔ HIS SVGs HERE TOO — owner, 2026-09-27: "double tick in the chat list, use my custom
         // SVG I sent before". The same drawn marks the bubbles use (`BubbleTicks`), scaled up to
         // sit beside the list's 15pt time.
-        Group {
+        // A ZStack and an id on the mark: one tick becoming two cross-fades in place (the two
+        // marks overlap while it runs) rather than swapping in one frame. See the animation on
+        // `tickState` at the end of the row.
+        ZStack {
             if let mark = BubbleTicks.image(delivered ? .read : .sent) {
                 // At its own drawn size, not stretched to 11pt — owner, 2026-09-27, "still looks
                 // big". A stretched bitmap also thickened and blurred the stroke.
                 Image(uiImage: mark)
                     .renderingMode(.template)
+                    .id(delivered)
+                    .transition(.opacity)
             }
         }
         // ⛔ `.caption` (12pt), UP FROM A FIXED 10 — owner, 2026-09-02, off build 725: "the one
@@ -5809,7 +5826,9 @@ struct ChatRow: View, Equatable {
         .font(.caption.weight(.bold))
         .foregroundStyle(read ? Color(hex: 0x0A84FF) : Color.secondary)
         // VoiceOver label for the tick glyph (audit L22): the drawn mark carries no text of its
-        // own, so without this it is a silent stop in the row.
+        // own, so without this it is a silent stop in the row. One element: the ZStack around
+        // the mark is a container, which a label alone would not make readable.
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(read ? "Read" : (delivered ? "Delivered" : "Sent"))
     }
 
@@ -6126,6 +6145,9 @@ struct ChatRow: View, Equatable {
         // A story posted or expired: the photo eases between 56 and the ringed size while the
         // ring fades (and grows) in or out, instead of both snapping in one frame.
         .animation(.smooth(duration: 0.3), value: storySeen.isEmpty)
+        // Sent, delivered, read: the tick's grey-to-blue and one-to-two ease (0.2 s), as the
+        // reference app's status mark moves between states on the same row.
+        .animation(.easeInOut(duration: 0.2), value: tickState)
         // Restarts on every raw typing-map change (see activityExpired above); no-op for quiet rows.
         .task(id: conv.typingRawKey) {
             activityExpired = false

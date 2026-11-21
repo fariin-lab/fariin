@@ -110,11 +110,18 @@ private struct ChatCardPicture: View {
     @State private var image: UIImage?
     @State private var failed = false
 
+    init(url: String, onFail: @escaping () -> Void) {
+        self.url = url
+        self.onFail = onFail
+        // A picture already in memory is there on the first frame: no grey square, no fade.
+        _image = State(initialValue: DiskImageCache.shared.memoryImage(for: url))
+    }
+
     var body: some View {
         if !failed {
             ZStack {
                 Color.gray.opacity(0.18)
-                if let image { Image(uiImage: image).resizable().scaledToFill() }
+                if let image { Image(uiImage: image).resizable().scaledToFill().transition(.opacity) }
             }
             .frame(width: 40, height: 40)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -122,19 +129,27 @@ private struct ChatCardPicture: View {
         }
     }
 
+    /// A picture that arrives later (disk or network) fades in over the grey square; the one the
+    /// view started with is left alone.
+    private func show(_ ui: UIImage) {
+        guard ui !== image else { return }
+        withAnimation(.easeOut(duration: 0.2)) { image = ui }
+    }
+
     private func load() async {
-        if let hit = await DiskImageCache.shared.image(for: url) { image = hit; return }
+        if let hit = await DiskImageCache.shared.image(for: url) { show(hit); return }
         if let u = URL(string: url),
            let got = try? await URLSession.shared.data(from: u),
            (got.1 as? HTTPURLResponse)?.statusCode == 200,
            let ui = UIImage(data: got.0) {
             DiskImageCache.shared.store(ui, data: got.0, for: url)
             guard !Task.isCancelled else { return }
-            image = ui
+            show(ui)
             return
         }
         guard !Task.isCancelled else { return }
-        failed = true
+        // The slot closes with an animation, so the words slide left instead of jumping.
+        withAnimation(.easeOut(duration: 0.2)) { failed = true }
         onFail()
     }
 }
