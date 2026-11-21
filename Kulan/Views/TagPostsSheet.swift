@@ -559,24 +559,25 @@ private struct TagPostsSkeleton: View {
     var onWallpaper = false
     @Environment(\.colorScheme) private var scheme
 
-    /// Media height per card; 0 = a text-only post.
-    private static let media: [CGFloat] = [200, 0, 180, 220, 0, 160]
-    /// Lines of words per card.
-    private static let lines: [Int] = [2, 3, 2, 2, 3, 2]
-    /// The last, shorter line's share of the text width, per card.
-    private static let shortLine: [CGFloat] = [0.55, 0.42, 0.62, 0.48, 0.7, 0.5]
+    // Minimal on purpose (owner 2026-11-21, "use minimalist skeleton"): no card frame, no channel
+    // line, no buttons. Each placeholder is one soft rounded block (the picture) and two short bars
+    // (the words), faint and with the same slow sweep.
+    /// Picture height per placeholder; 0 = a words-only post.
+    private static let media: [CGFloat] = [190, 0, 170, 0]
+    /// The two bars' widths, as shares of the column.
+    private static let bars: [(CGFloat, CGFloat)] = [(0.78, 0.46), (0.86, 0.58), (0.7, 0.4), (0.82, 0.5)]
 
     var body: some View {
         let dark = scheme == .dark
         GeometryReader { g in
-            let cardW = TagCard.width(in: g.size.width)
-            VStack(alignment: .leading, spacing: TagCard.gap) {
+            let w = TagCard.width(in: g.size.width)
+            VStack(alignment: .leading, spacing: 26) {
                 ForEach(Self.media.indices, id: \.self) { i in
-                    card(i, width: cardW, dark: dark)
+                    item(i, width: w, dark: dark)
                 }
             }
             .padding(.leading, TagCard.leftInset)
-            .padding(.top, 6)
+            .padding(.top, 10)
             .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
             .clipped()
         }
@@ -584,46 +585,26 @@ private struct TagPostsSkeleton: View {
         .accessibilityHidden(true)
     }
 
-    private func card(_ i: Int, width: CGFloat, dark: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: TagCard.radius, style: .continuous)
-        let tint = dark ? Color.white.opacity(0.12) : Color.black.opacity(0.07)
-        return inner(i, width: width, ink: tint)
-            // The sweep, sized by the card and cut to the same shapes.
+    private func item(_ i: Int, width: CGFloat, dark: Bool) -> some View {
+        let tint = dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)
+        return shapes(i, width: width, ink: tint)
             .overlay {
                 SkeletonSweep(dark: dark)
-                    .mask(alignment: .topLeading) { inner(i, width: width, ink: .white) }
+                    .mask(alignment: .topLeading) { shapes(i, width: width, ink: .white) }
             }
-            .background(shape.fill(TagCard.fill(dark)))
-            .overlay(shape.strokeBorder(TagCard.rim(dark), lineWidth: 1 / 3))
-            .clipShape(shape)
     }
 
-    /// The card's insides drawn in one ink: media, channel line, words.
-    private func inner(_ i: Int, width: CGFloat, ink: Color) -> some View {
+    /// One placeholder in one ink: the picture block and the two bars.
+    private func shapes(_ i: Int, width: CGFloat, ink: Color) -> some View {
         let mediaH = Self.media[i]
-        let textW = max(1, width - 28)
-        let n = Self.lines[i]
-        return VStack(alignment: .leading, spacing: 0) {
+        let (a, b) = Self.bars[i]
+        return VStack(alignment: .leading, spacing: 10) {
             if mediaH > 0 {
-                Rectangle().fill(ink).frame(width: width, height: mediaH)
+                RoundedRectangle(cornerRadius: TagCard.radius, style: .continuous)
+                    .fill(ink).frame(width: width, height: mediaH)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    SquircleShape().fill(ink).frame(width: 30, height: 30)
-                    Capsule().fill(ink).frame(width: min(96, textW * 0.34), height: 11)
-                    Capsule().fill(ink).frame(width: min(70, textW * 0.24), height: 9)
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(0..<n, id: \.self) { l in
-                        Capsule().fill(ink)
-                            .frame(width: textW * (l == n - 1 ? Self.shortLine[i] : 0.92), height: 11)
-                    }
-                }
-                .padding(.top, 2)
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, mediaH > 0 ? 12 : 14)
-            .padding(.bottom, 16)
+            Capsule().fill(ink).frame(width: width * a, height: 12)
+            Capsule().fill(ink).frame(width: width * b, height: 12)
         }
         .frame(width: width, alignment: .topLeading)
     }
