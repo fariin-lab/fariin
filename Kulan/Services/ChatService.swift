@@ -3352,8 +3352,10 @@ enum ChatService {
     /// Send a GIF (a public Giphy URL — public content, so NOT E2EE; we store the url directly).
     /// `caption` (owner 2026-11-21, a GIF's "Add Caption"): the words ride in `text`, sealed exactly
     /// as `sendImage` seals a photo's caption. The GIF itself stays a public url.
+    /// `quote` (2026-11-21): a quoted channel post rides the GIF the way it rides a photo
+    /// (`quoteWire`, its card's copy where messages go in the clear, the hidden-text choice).
     static func sendGif(cid: String, url: String, width: Double, height: Double, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
-                        caption: String = "") async throws {
+                        caption: String = "", quote: String? = nil) async throws {
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
         var captionCipher = ""
@@ -3399,6 +3401,7 @@ enum ChatService {
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
         }
         if let replyEnc { msg["replyTo"] = replyEnc }
+        if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post, as on a photo (2026-11-21)
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + "GIF", "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
@@ -3716,7 +3719,7 @@ enum ChatService {
             guard let gifUrl = m.imageUrl, !gifUrl.isEmpty else { throw ForwardError.sourceUnavailable }
             // The caption goes along, as a photo's does.
             try await sendGif(cid: targetCid, url: gifUrl, width: m.width ?? 200, height: m.height ?? 200, clientId: clientId, forwarded: forwarded,
-                              caption: m.text)
+                              caption: m.text, quote: quoteKept)
         } else if m.isFile {
             guard let s = m.fileUrl, let url = URL(string: s), let meta = m.enc,
                   let (cipher, _) = try? await MediaSession.shared.data(from: url),
