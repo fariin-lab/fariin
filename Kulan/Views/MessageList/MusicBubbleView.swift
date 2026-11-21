@@ -25,6 +25,10 @@ final class MusicPlayButton: UIView {
     var square = false { didSet { setNeedsLayout() } }
     var tint: UIColor = .label { didSet { refresh() } }
     var hasCover = false { didSet { refresh() } }
+    /// No cover: a faint wash of `tint` under a `tint` glyph instead of a solid `tint` fill. The
+    /// playlist's square (owner 2026-11-21, design PL3): a solid fill in a sent bubble read as a plain
+    /// white box.
+    var soft = false { didSet { if soft != oldValue { refresh() } } }
     var symbol = "play.fill" { didSet { if symbol != oldValue { refresh() } } }
     var glyphSize: CGFloat = 17 { didSet { refresh() } }
     /// nil = no ring; a value = the fraction downloaded; `busy` with nil fraction = a turning arc.
@@ -86,7 +90,7 @@ final class MusicPlayButton: UIView {
         cover.isHidden = !hasCover
         dim.isHidden = !hasCover
         let resolved = tint.resolvedColor(with: traitCollection)
-        let ink: UIColor = hasCover ? .white : Self.contrasting(with: resolved)
+        let ink: UIColor = hasCover ? .white : (soft ? resolved : Self.contrasting(with: resolved))
         glyph.image = UIImage(systemName: symbol,
                               withConfiguration: UIImage.SymbolConfiguration(pointSize: glyphSize, weight: .semibold))?
             .withRenderingMode(.alwaysTemplate)
@@ -122,7 +126,8 @@ final class MusicPlayButton: UIView {
         let path = square
             ? UIBezierPath(roundedRect: bounds, cornerRadius: 8)
             : UIBezierPath(ovalIn: bounds)
-        ctx.setFillColor(tint.resolvedColor(with: traitCollection).cgColor)
+        let fill = tint.resolvedColor(with: traitCollection)
+        ctx.setFillColor((soft ? fill.withAlphaComponent(0.16) : fill).cgColor)
         ctx.addPath(path.cgPath)
         ctx.fillPath()
     }
@@ -343,6 +348,7 @@ final class MusicBubbleView: UIView {
 
         button.frame = plan.button
         button.square = mu.isPlaylist
+        button.soft = mu.isPlaylist
         button.glyphSize = mu.isPlaylist ? 18 : 17
         button.tint = tint
         titleLabel.frame = plan.title
@@ -387,8 +393,9 @@ final class MusicBubbleView: UIView {
             clipWhileMoving()
         }
 
-        // Covers: a playlist's square and the single song's button take the first track's own cover
-        // once its tags are read; before that, the sealed thumbnail the sender attached.
+        // Covers: the main button is the sealed thumbnail the sender attached (the cover chosen in
+        // the send sheet), else the first song's own picture once its tags are read. Each playlist
+        // track its own picture, else that cover.
         configureCovers(sameMessage: sameMessage)
         for t in mu.tracks { MusicMetaStore.shared.ensure(t) }
         refreshCached()
@@ -398,31 +405,52 @@ final class MusicBubbleView: UIView {
     }
 
     private func configureCovers(sameMessage: Bool) {
-        guard let f = body, let mu = music, let first = mu.tracks.first else { return }
-        if let img = MusicMetaStore.shared.cover(first.id) {
-            button.cover.reset()
-            button.cover.image = img
+        guard let mu = music, let first = mu.tracks.first else { return }
+        let store = MusicMetaStore.shared
+        let mainRadius: CGFloat = mu.isPlaylist ? 8 : plan.map { $0.button.width / 2 } ?? 23
+        // A single song's preview picture is the cover the sender chose in the send sheet (owner
+        // 2026-11-21), else its own picture, so it wins over the tags read after the download.
+        if showListCover(on: button.cover, radius: mainRadius) {
             button.hasCover = true
-        } else if let local = f.localPreview {
-            button.hasCover = button.cover.showLocalBytes(local)
-        } else if let u = f.previewUrl, !u.isEmpty {
-            button.cover.configure(url: u, enc: f.previewEnc, cid: cid,
-                                   cornerRadius: mu.isPlaylist ? 8 : plan.map { $0.button.width / 2 } ?? 23)
-            button.hasCover = true
+        } else if let img = store.cover(first.id) {
+            // A playlist sent without a cover (none chosen, no picture in the first song).
+            showOwn(img, on: button)
         } else {
             if !sameMessage { button.cover.reset() }
             button.hasCover = false
         }
         for (i, r) in rows.enumerated() where i < mu.tracks.count {
-            if let img = MusicMetaStore.shared.cover(mu.tracks[i].id) {
-                r.button.cover.reset()
-                r.button.cover.image = img
+            if let img = store.cover(mu.tracks[i].id) {
+                showOwn(img, on: r.button)
+            } else if mu.isPlaylist, showListCover(on: r.button.cover, radius: 20) {
                 r.button.hasCover = true
             } else {
                 r.button.cover.reset()
                 r.button.hasCover = false
             }
         }
+    }
+
+    /// A song's own picture, decoded by `MusicMetaStore`. Set only when it changes, so a repaint does
+    /// not reset a picture that is already there.
+    private func showOwn(_ img: UIImage, on b: MusicPlayButton) {
+        if b.cover.image !== img {
+            b.cover.reset()
+            b.cover.image = img
+        }
+        b.hasCover = true
+    }
+
+    /// The message's sealed preview picture (the playlist's cover): my own bytes while it is sending,
+    /// else the uploaded file. false when the message has none.
+    private func showListCover(on v: RowImageView, radius: CGFloat) -> Bool {
+        guard let f = body else { return false }
+        if let local = f.localPreview, v.showLocalBytes(local) { return true }
+        if let u = f.previewUrl, !u.isEmpty {
+            v.configure(url: u, enc: f.previewEnc, cid: cid, cornerRadius: radius)
+            return true
+        }
+        return false
     }
 
     private func subscribe() {
@@ -518,16 +546,33 @@ final class MusicBubbleView: UIView {
         // The main button: a song's play button, or the playlist's cover.
         let mainId = st.current.isEmpty ? first.id : st.current
         let mainDownload = mu.tracks.first(where: { $0.id == mainId }).flatMap { downloads[$0.url] }
-        button.busy = uploading || st.loading == mainId
-        button.fraction = (st.loading == mainId) ? mainDownload?.fraction : nil
-        if !st.failed.isEmpty, st.failed == mainId, !button.busy {
-            button.symbol = "exclamationmark.triangle"
-        } else if st.playing {
-            button.symbol = "pause.fill"
-        } else if !st.current.isEmpty || st.progress > 0 || button.hasCover {
-            button.symbol = "play.fill"
+        // ⛔ AN OPEN PLAYLIST SHOWS A TRACK'S STATE ON THAT TRACK'S ROW ONLY (owner 2026-11-21,
+        // screenshot: tapping a row's download ringed the cover at the top too, two buttons saying
+        // the same thing). Open, the cover keeps its picture with a plain glyph: the "now playing"
+        // bars while a song of it plays, else play. Folded, the cover stands for the playlist and
+        // carries the ring and the pause of the song it is playing, as before.
+        if mu.isPlaylist && mu.expanded {
+            button.busy = uploading
+            button.fraction = nil
+            if st.playing {
+                button.symbol = "waveform"
+            } else if button.hasCover || !st.current.isEmpty || st.progress > 0 {
+                button.symbol = "play.fill"
+            } else {
+                button.symbol = "music.note.list"
+            }
         } else {
-            button.symbol = mu.isPlaylist ? "music.note.list" : "music.note"
+            button.busy = uploading || st.loading == mainId
+            button.fraction = (st.loading == mainId) ? mainDownload?.fraction : nil
+            if !st.failed.isEmpty, st.failed == mainId, !button.busy {
+                button.symbol = "exclamationmark.triangle"
+            } else if st.playing {
+                button.symbol = "pause.fill"
+            } else if !st.current.isEmpty || st.progress > 0 || button.hasCover {
+                button.symbol = "play.fill"
+            } else {
+                button.symbol = mu.isPlaylist ? "music.note.list" : "music.note"
+            }
         }
 
         if mu.isPlaylist {
@@ -537,8 +582,8 @@ final class MusicBubbleView: UIView {
                                                 MessageRowLayout.musicSubtitleFont, secondary)
         } else {
             let meta = store.meta(first.id)
-            titleLabel.attributedText = attr(meta?.title ?? first.plainTitle, MessageRowLayout.musicTitleFont, tint)
-            let artist = meta?.artist ?? (meta != nil ? "Unknown artist" : sizeLabel(first.fileSize))
+            titleLabel.attributedText = attr(first.title ?? meta?.title ?? first.plainTitle, MessageRowLayout.musicTitleFont, tint)
+            let artist = first.artist ?? meta?.artist ?? (meta != nil ? "Unknown artist" : sizeLabel(first.fileSize))
             subtitleLabel.attributedText = attr(artist, MessageRowLayout.musicSubtitleFont, secondary)
             let total = st.duration ?? meta.map(\.duration).flatMap { $0 > 0 ? $0 : nil }
             seek.progress = st.progress
@@ -559,13 +604,13 @@ final class MusicBubbleView: UIView {
             let t = mu.tracks[i]
             let meta = store.meta(t.id)
             let isCurrent = st.current == t.id
-            r.title.attributedText = attr(meta?.title ?? t.plainTitle, MessageRowLayout.musicTitleFont,
+            r.title.attributedText = attr(t.title ?? meta?.title ?? t.plainTitle, MessageRowLayout.musicTitleFont,
                                           isCurrent ? tint : tint.withAlphaComponent(0.95))
             let sub: String
             if isCurrent, let total = st.duration {
                 sub = "\(MusicFiles.clock(total * st.progress)) / \(MusicFiles.clock(total))"
             } else {
-                sub = meta?.artist ?? (meta != nil ? "Unknown artist" : sizeLabel(t.fileSize))
+                sub = t.artist ?? meta?.artist ?? (meta != nil ? "Unknown artist" : sizeLabel(t.fileSize))
             }
             r.subtitle.attributedText = attr(sub, MessageRowLayout.musicSubtitleFont, secondary)
             let loading = st.loading == t.id

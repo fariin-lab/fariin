@@ -30,6 +30,10 @@ struct MusicTrackRef: Equatable {
     /// The sender's own copy in the temporary folder ("sent-file-…"), so my own song plays without
     /// downloading and decrypting my own upload. nil on the receiving side.
     var ownCopy: String? = nil
+    /// The title and artist the sender typed (owner 2026-11-21, the send sheet's Edit). They win over
+    /// the song's own tags wherever the song is named. nil = not renamed.
+    var title: String? = nil
+    var artist: String? = nil
 
     /// The name to show before the tags are known: the file name without its extension.
     var plainTitle: String {

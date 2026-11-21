@@ -464,6 +464,14 @@ struct Message: Identifiable, Equatable, Codable {
     /// from `album` in memory for the same reason: everything that walks `album` means pictures.
     /// nil (not empty) when there is no playlist, so a chat cached before this field decodes as is.
     var tracks: [Track]? = nil
+    /// A playlist's name, sent on the first song's album item as `listName` (owner 2026-11-21, the
+    /// send sheet). Present (even "") = `text` is the CAPTION, as on a photo. nil = a playlist sent
+    /// before the caption existed, whose `text` IS its name.
+    var listName: String? = nil
+    /// A single song renamed in the Edit sheet (owner 2026-11-21): on the wire a one-item `album`
+    /// of `kind: "audio"` carrying the sealed `title` / `artist`. nil = its own tags.
+    var songTitle: String? = nil
+    var songArtist: String? = nil
     var localAlbum: [Data] = []       // optimistic album previews shown before upload
     var localAlbumIsVideo: [Bool] = [] // per optimistic item: is it a video? (→ play badge before upload)
     var createdAt: Date
@@ -735,6 +743,7 @@ struct Message: Identifiable, Equatable, Codable {
         m.duration = nil; m.waveform = []
         m.width = nil; m.height = nil; m.blurhash = nil; m.thumb = nil
         m.album = []; m.localAlbum = []; m.localAlbumIsVideo = []; m.tracks = nil
+        m.listName = nil; m.songTitle = nil; m.songArtist = nil
         m.linkPreview = nil
         m.stickerPack = nil; m.stickerId = nil; m.stickerEmoji = nil; m.stickerAnimated = nil
         m.replyTo = nil
@@ -946,6 +955,10 @@ struct Message: Identifiable, Equatable, Codable {
         var enc: EncMeta?
         var fileName: String
         var fileSize: Int
+        /// The title and artist the sender typed in the Edit sheet (owner 2026-11-21), sealed on the
+        /// wire like the caption. nil = not renamed: the song's own tags, else its file name.
+        var title: String? = nil
+        var artist: String? = nil
     }
 
     /// A playlist: two songs or more, in a file message.
@@ -998,6 +1011,7 @@ struct Message: Identifiable, Equatable, Codable {
         case imageUrl, audioUrl, videoUrl, thumbUrl, thumbEnc
         case fileUrl, fileName, fileSize, duration, waveform, enc
         case tracks   // 2026-11-21 playlists (optional, older caches decode)
+        case listName, songTitle, songArtist   // 2026-11-21 song send sheet (optional, older caches decode)
         case clientId, replyTo, storyMention, reactions, mentions, viewOnce, album
         case createdAt, width, blurhash, thumb, height
         case callerUid, callOutcome, callVideo, callDuration, callJoinedUids, callRungUids
@@ -1185,20 +1199,33 @@ struct Message: Identifiable, Equatable, Codable {
         // A playlist's songs (see `tracks`): the `kind: "audio"` items, which the photo reader above
         // has already passed over because they carry no `imageUrl`. Names are sealed per song in a
         // 1:1 exactly like a document's own (`fileNameEnc`), with the plain stand-in kept.
+        // The send sheet (owner 2026-11-21) adds the typed `title` / `artist` to each item and the
+        // playlist's `listName` to the first, all sealed like the caption; a seal that does not open
+        // reads as not renamed. One item alone is a single song's renamed title, not a playlist.
         if type == "file", let items = data["album"] as? [[String: Any]] {
-            let songs: [Track] = items.compactMap { d in
-                guard d["kind"] as? String == "audio" else { return nil }
+            let author = data["authorId"] as? String ?? ""
+            func opened(_ v: Any?) -> String? {
+                guard let sealed = v as? String, !sealed.isEmpty else { return nil }
+                let clear = crypto.decrypt(sealed, cid: cid, authorId: author)
+                return (clear.isEmpty || clear == "…" || clear == "🔒") ? nil : clear
+            }
+            let audio = items.filter { $0["kind"] as? String == "audio" }
+            let songs: [Track] = audio.map { d in
                 var name = d["fileName"] as? String ?? "Audio"
-                if let sealed = d["fileNameEnc"] as? String, !sealed.isEmpty {
-                    let clear = crypto.decrypt(sealed, cid: cid, authorId: data["authorId"] as? String ?? "")
-                    if !clear.isEmpty, clear != "…", clear != "🔒" { name = clear }
-                }
+                if let clear = opened(d["fileNameEnc"]) { name = clear }
                 return Track(url: d["fileUrl"] as? String ?? "",
                              enc: (d["enc"] as? [String: Any]).flatMap(EncMeta.init(map:)),
                              fileName: name,
-                             fileSize: (d["fileSize"] as? NSNumber)?.intValue ?? 0)
+                             fileSize: (d["fileSize"] as? NSNumber)?.intValue ?? 0,
+                             title: opened(d["title"]), artist: opened(d["artist"]))
             }
-            if songs.count >= 2 { tracks = songs }
+            if songs.count >= 2 {
+                tracks = songs
+                if let raw = audio.first?["listName"] as? String { listName = opened(raw) ?? "" }
+            } else if let only = songs.first {
+                songTitle = only.title
+                songArtist = only.artist
+            }
         }
         // ⛔ A ONE-ITEM ALBUM IS THE PHOTO OR VIDEO IT HOLDS — owner, 2026-08-28 and again
         // 2026-09-26: send two, cancel one, and the survivor drew beside a BLANK tile, because the
