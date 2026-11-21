@@ -525,7 +525,7 @@ enum MessageRowModelBuilder {
             // took the photo's run corners (one small corner where they meet), so the two looked
             // glued together. A file bubble always wears its own four round corners.
             radii: picture.map { BubbleRadii.uniform($0.cornerRadius) }
-                ?? (isFileBody(body) ? .uniform(BubbleMetrics.bigCorner) : .cluster(isMe: isMe, first: first, last: last)),
+                ?? (isFileBody(body) ? BubbleRadii.uniform(BubbleMetrics.bigCorner) : BubbleRadii.cluster(isMe: isMe, first: first, last: last)),
             // ⛔ CLAMPED TO NOW. A pending message carries THIS phone's clock while everything it is
             // compared against carries the server's, and the repository maintains a whole clock-offset
             // median because the two disagree. Ordering already corrects for it; display did not.
