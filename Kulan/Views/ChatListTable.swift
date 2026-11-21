@@ -824,7 +824,18 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         // BOTTOM since 2026-11-15: the bar sits above the tab bar now (`voiceNoteBarSlot`), so the
         // last rows scroll clear of it.
         guard abs(additionalSafeAreaInsets.bottom - h) > 0.5 else { return }
-        additionalSafeAreaInsets.bottom = h
+        // On screen, the list makes room on the bar's own spring (`VoiceNoteBar.body`, 0.34 / 0.86)
+        // instead of jumping, as `setFolderBarInset` does for the top; before it is on screen, at
+        // once. Reduce Motion: at once too, the bar itself only fades then.
+        guard view.window != nil, !UIAccessibility.isReduceMotionEnabled else {
+            additionalSafeAreaInsets.bottom = h
+            return
+        }
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.additionalSafeAreaInsets.bottom = h
+            self.view.layoutIfNeeded()
+        }
     }
 
     /// The Plus folder tabs' slot (see `ChatListTable.folderBarHeight`). TOP, and nothing else

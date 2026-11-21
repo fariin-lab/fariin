@@ -34,7 +34,25 @@ final class RowImageView: UIImageView {
     /// Opt-in, because the same view draws 34pt reply-quote thumbnails, where a spinner would be
     /// bigger than the picture.
     var showsLoadingIndicator = false
+    /// Opt-in: a picture that ARRIVES after `configure` returned (a disk read finishing, a download
+    /// landing, a just-sent picture decoded in the background) cross-fades in over 0.2 s instead of
+    /// appearing in one frame. A memory hit is set synchronously in `configure` and never fades, so
+    /// a cell scrolling in with its picture already cached draws it on its first frame as before.
+    /// Off by default: only the views that asked for it (the music covers) change.
+    var fadesArrival = false
     private var spinner: UIActivityIndicatorView?
+
+    /// Sets a picture that came back asynchronously; see `fadesArrival`.
+    private func land(_ img: UIImage?) {
+        guard fadesArrival, window != nil, image !== img else {
+            image = img
+            return
+        }
+        UIView.transition(with: self, duration: 0.2,
+                          options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.image = img
+        }
+    }
     /// The url whose REAL bytes are on screen — as opposed to `currentUrl`, which is only what was
     /// last asked for. A fetch that fails leaves the placeholder showing and this nil, so the next
     /// configure tries again instead of treating the blur as a finished picture.
@@ -286,7 +304,7 @@ final class RowImageView: UIImageView {
             }
             DispatchQueue.main.async {
                 guard let self, self.token == mine, self.localKey == key else { return }
-                self.image = img
+                self.land(img)
             }
         }
         return true

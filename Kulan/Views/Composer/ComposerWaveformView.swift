@@ -152,11 +152,25 @@ extension ComposerWaveformView {
 /// tick. The newest level stands at the right edge and older ones walk left; a quiet moment is a dot
 /// (a bar as tall as it is wide), sound rises into a bar. Nothing to tap: scrubbing is the review's.
 final class LiveLevelsView: UIView {
-    var levels: [Float] = [] { didSet { setNeedsDisplay() } }
+    /// ⛔ THE STRIP GLIDES, IT DOES NOT STEP. The levels arrive from the recorder's own 30 Hz timer
+    /// and this view is redrawn by a separate 30 fps display link; the two are not in step, so a
+    /// frame saw 0, 1 or 2 new samples and the bars jumped 0, 6 or 12pt. Now the time since the last
+    /// new sample moves the bars left by that fraction of a step, so they travel at one speed at the
+    /// display rate. Same draw count as before (one per display-link tick), no extra frames.
+    var levels: [Float] = [] {
+        didSet {
+            if levels != oldValue { lastSample = CACurrentMediaTime() }
+            setNeedsDisplay()
+        }
+    }
     var color: UIColor = .secondaryLabel { didSet { setNeedsDisplay() } }
 
     private static let barWidth: CGFloat = 3
     private static let spacing: CGFloat = 3
+    /// One recorder sample (`AudioRecorder.meterHz`, 30 Hz).
+    private static let sampleInterval: CFTimeInterval = 1.0 / 30
+    /// When `levels` last gained a sample.
+    private var lastSample: CFTimeInterval = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -173,11 +187,18 @@ final class LiveLevelsView: UIView {
         let step = Self.barWidth + Self.spacing
         let fit = Int((w + Self.spacing) / step)
         guard fit > 0 else { return }
-        let shown = Array(levels.suffix(fit))
+        // How far through the current sample we are, 0…1: the bars slide left by that much of a
+        // step, and the next sample's arrival shifts the array by one and starts again from 0. One
+        // extra bar on the left fills the edge while it slides; the layer clips it.
+        let phase = lastSample > 0
+            ? CGFloat(max(0, min(1, (CACurrentMediaTime() - lastSample) / Self.sampleInterval)))
+            : 0
+        let offset = phase * step
+        let shown = Array(levels.suffix(fit + 1))
         let path = UIBezierPath()
-        // Right-aligned: the newest sample's bar ends at the right edge.
+        // Right-aligned: the newest sample's bar ends at the right edge when it arrives.
         for (i, level) in shown.reversed().enumerated() {
-            let x = w - Self.barWidth - CGFloat(i) * step
+            let x = w - Self.barWidth - CGFloat(i) * step - offset
             let bh = max(Self.barWidth, h * CGFloat(max(0, min(1, level))))
             let bar = CGRect(x: x, y: (h - bh) / 2, width: Self.barWidth, height: bh)
             path.append(UIBezierPath(roundedRect: bar, cornerRadius: Self.barWidth / 2))

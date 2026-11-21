@@ -1062,7 +1062,20 @@ final class ChatComposerView: UIView {
                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
         stripControl.configuration = ctl
         stripControl.accessibilityLabel = s.reviewing ? "Keep recording" : "Pause and listen back"
-        waveform.decibels = s.previewDecibels
+        // The review strip's bars: the recorder's shape first, then the file's sampled one. That
+        // second arrival cross-dissolves (0.15 s) instead of re-drawing every bar in one frame. The
+        // first one (empty to bars) needs nothing: the strip itself is fading in at that moment.
+        if waveform.decibels != s.previewDecibels {
+            let next = s.previewDecibels
+            if !waveform.decibels.isEmpty, !next.isEmpty, waveform.window != nil {
+                UIView.transition(with: waveform, duration: 0.15,
+                                  options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                    self.waveform.decibels = next
+                }
+            } else {
+                waveform.decibels = next
+            }
+        }
         waveform.progress = s.previewProgress
         waveform.played = .label
         waveform.unplayed = .secondaryLabel

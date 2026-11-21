@@ -13404,6 +13404,9 @@ struct ThreadView: View {
             reviewingNote = true
             previewURL = url
             previewWaveform = wf
+            // The strip shows the recorder's own bars at once (never empty, never the previous
+            // pause's shorter shape); the file's sampled bars cross-fade over them when they land.
+            previewDecibels = SampledWaveform.seedDecibels(fromStoredBars: wf)
             previewProgress = 0
             impact(.light)
             // ⛔ WARM IT NOW, NOT ON THE TAP — owner, 2026-08-24: "when i click play is not realtime,

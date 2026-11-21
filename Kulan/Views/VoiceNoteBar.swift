@@ -17,6 +17,7 @@ import SwiftUI
 /// as a line along the capsule's bottom edge.
 struct VoiceNoteBar: View {
     @ObservedObject private var engine = VoiceNotePlayer.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The capsule's width, for turning a drag position into a point in the note.
     @State private var barWidth: CGFloat = 0
 
@@ -39,6 +40,13 @@ struct VoiceNoteBar: View {
     // The bar is a top inset; the chat list keeps itself at its top when the inset changes (see
     // `ChatListSelfSizingTable.adjustedContentInsetDidChange`), so nothing here signals it.
     var body: some View {
+        // THE IF SITS INSIDE A CONTAINER THAT ALWAYS EXISTS. The transition and the animation used
+        // to hang on the bar inside the branch, and a modifier inside an `if` cannot animate that
+        // branch's own insertion or removal, so the bar appeared and left in one frame. Keyed on
+        // `barVisible` out here, the bar slides up from the bottom and back (fades only with Reduce
+        // Motion). The chat list's inset follows on the same spring (`ChatListTable.setVoiceBarInset`).
+        // (The branch below keeps its old indentation, to keep this change small.)
+        ZStack {
         if engine.barVisible {
             HStack(spacing: 0) {
                 // Play AND pause, not pause alone. The bar now outlives a pause — it has to, because
@@ -141,9 +149,11 @@ struct VoiceNoteBar: View {
                 AppRouter.shared.pendingMessageId = engine.messageId
                 AppRouter.shared.pendingChatId = engine.cid
             }
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: engine.barVisible)
+            .transition(reduceMotion ? AnyTransition.opacity
+                        : AnyTransition.move(edge: .bottom).combined(with: .opacity))
         }
+        }
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: engine.barVisible)
     }
 
     private var progressLine: some View {

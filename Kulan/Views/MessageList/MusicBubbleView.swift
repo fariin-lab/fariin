@@ -43,6 +43,8 @@ final class MusicPlayButton: UIView {
         cover.contentMode = .scaleAspectFill
         cover.clipsToBounds = true
         cover.isUserInteractionEnabled = false
+        // A cover that comes back from disk or the network fades in rather than landing in a frame.
+        cover.fadesArrival = true
         addSubview(cover)
         dim.backgroundColor = UIColor.black.withAlphaComponent(0.32)
         dim.isUserInteractionEnabled = false
@@ -404,13 +406,27 @@ final class MusicBubbleView: UIView {
         paint()
     }
 
-    private func configureCovers(sameMessage: Bool) {
+    /// `animated`: called from the tag store's change on a bubble already on screen. A button whose
+    /// cover appears or changes then cross-fades (0.2 s) instead of switching in one frame: the tint
+    /// disc into the picture, or the sender's thumbnail into the song's own art. The swap itself is
+    /// still one atomic change, so there is never an empty frame between the old picture and the new.
+    private func configureCovers(sameMessage: Bool, animated: Bool = false) {
         guard let mu = music, let first = mu.tracks.first else { return }
         let store = MusicMetaStore.shared
+        let buttons: [MusicPlayButton] = [button] + rows.prefix(mu.tracks.count).map { $0.button }
+        let before: [(Bool, UIImage?)] = animated ? buttons.map { ($0.hasCover, $0.cover.image) } : []
+        defer {
+            if animated {
+                for (b, old) in zip(buttons, before)
+                where b.window != nil && (b.hasCover != old.0 || b.cover.image !== old.1) {
+                    Self.crossfade(b)
+                }
+            }
+        }
         let mainRadius: CGFloat = mu.isPlaylist ? 8 : plan.map { $0.button.width / 2 } ?? 23
         // A single song's preview picture is the cover the sender chose in the send sheet (owner
         // 2026-11-21), else its own picture, so it wins over the tags read after the download.
-        if showListCover(on: button.cover, radius: mainRadius) {
+        if showListCover(on: button.cover, radius: mainRadius, keepShown: sameMessage) {
             button.hasCover = true
         } else if let img = store.cover(first.id) {
             // A playlist sent without a cover (none chosen, no picture in the first song).
@@ -422,7 +438,7 @@ final class MusicBubbleView: UIView {
         for (i, r) in rows.enumerated() where i < mu.tracks.count {
             if let img = store.cover(mu.tracks[i].id) {
                 showOwn(img, on: r.button)
-            } else if mu.isPlaylist, showListCover(on: r.button.cover, radius: 20) {
+            } else if mu.isPlaylist, showListCover(on: r.button.cover, radius: 20, keepShown: sameMessage) {
                 r.button.hasCover = true
             } else {
                 r.button.cover.reset()
@@ -443,14 +459,29 @@ final class MusicBubbleView: UIView {
 
     /// The message's sealed preview picture (the playlist's cover): my own bytes while it is sending,
     /// else the uploaded file. false when the message has none.
-    private func showListCover(on v: RowImageView, radius: CGFloat) -> Bool {
+    ///
+    /// `keepShown`: the same message reconfigured (its upload just ended, so the cover moves from my
+    /// own bytes to the uploaded url). The picture already on screen stays up as the placeholder
+    /// until the url's copy lands, instead of blanking for the length of a disk read.
+    private func showListCover(on v: RowImageView, radius: CGFloat, keepShown: Bool = false) -> Bool {
         guard let f = body else { return false }
         if let local = f.localPreview, v.showLocalBytes(local) { return true }
         if let u = f.previewUrl, !u.isEmpty {
-            v.configure(url: u, enc: f.previewEnc, cid: cid, cornerRadius: radius)
+            v.configure(url: u, enc: f.previewEnc, cid: cid, cornerRadius: radius,
+                        placeholder: keepShown ? v.image : nil)
             return true
         }
         return false
+    }
+
+    /// One cross-fade of whatever changed in `v`'s layer tree this turn (a cover arriving, a label's
+    /// text). Added after the change in the same transaction, so it runs from the last frame drawn.
+    private static func crossfade(_ v: UIView, duration: CFTimeInterval = 0.2) {
+        let t = CATransition()
+        t.type = .fade
+        t.duration = duration
+        t.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        v.layer.add(t, forKey: "fariin.crossfade")
     }
 
     private func subscribe() {
@@ -463,9 +494,12 @@ final class MusicBubbleView: UIView {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.configureCovers(sameMessage: true)
+                let onScreen = self.window != nil
+                let metaBefore = self.paintedMeta
+                self.configureCovers(sameMessage: true, animated: onScreen)
                 self.refreshCached()
                 self.paint()
+                if onScreen { self.fadeLabelsForNewMeta(since: metaBefore) }
             }
             .store(in: &bag)
     }
@@ -536,11 +570,32 @@ final class MusicBubbleView: UIView {
         return bytes > 0 ? "\(bytes) B" : ""
     }
 
+    /// Which tracks had their tags read when `paint` last ran, by track. The tag store's sink compares
+    /// against it to find the songs whose text has just changed from the file name to the real one.
+    private var paintedMeta: [Bool] = []
+
+    /// The title, artist and length of a song whose tags were just read cross-fade (0.2 s) from the
+    /// file name and size, instead of all changing in one frame. Only the tracks that went from no
+    /// tags to tags; the 20 Hz playback paints never come here.
+    private func fadeLabelsForNewMeta(since old: [Bool]) {
+        guard let mu = music else { return }
+        for (i, has) in paintedMeta.enumerated() where has && !(i < old.count && old[i]) {
+            if i == 0 && !mu.isPlaylist {
+                for l in [titleLabel, subtitleLabel, timesLabel] where !l.isHidden { Self.crossfade(l) }
+            }
+            if i < rows.count, !rows[i].isHidden {
+                Self.crossfade(rows[i].title)
+                Self.crossfade(rows[i].subtitle)
+            }
+        }
+    }
+
     private func paint() {
         guard let f = body, let mu = music, let first = mu.tracks.first else { return }
         let st = paintState()
         painted = st
         let store = MusicMetaStore.shared
+        paintedMeta = mu.tracks.map { store.meta($0.id) != nil }
         let uploading = f.uploading
 
         // The main button: a song's play button, or the playlist's cover.

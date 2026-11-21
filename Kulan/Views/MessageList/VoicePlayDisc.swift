@@ -95,10 +95,61 @@ final class VoicePlayDiscControl: UIView {
     var isBusy: Bool = false {
         didSet {
             guard isBusy != oldValue else { return }
-            if isBusy { spinner.startAnimating() } else { spinner.stopAnimating() }
-            spinner.isHidden = !isBusy
+            let fade = fadeBusyEnd && !isBusy
+            fadeBusyEnd = false
+            glyph.layer.removeAllAnimations()
+            glyph.alpha = 1
+            spinner.alpha = 1
+            if isBusy { spinner.startAnimating() } else if !fade { spinner.stopAnimating() }
+            spinner.isHidden = !isBusy && !fade
             updateGlyph()
             setNeedsDisplay()
+            if fade { fadeSpinnerIntoGlyph() }
+        }
+    }
+
+    /// Set by `setBusy(false, animated: true)` on a blur disc, read once by `isBusy`'s didSet.
+    private var fadeBusyEnd = false
+
+    /// ⛔ BUSY → READY CROSS-FADES; PLAY ↔ PAUSE STAYS INSTANT (see the note on `draw`).
+    ///
+    /// The end of an upload, or of the download on a first play, used to turn the pale spinner disc
+    /// into the solid play disc in one frame. It now cross-fades over 0.2 s, the reference app's
+    /// beat for its own status disc. Only the busy-to-ready edge animates, only on screen, and only
+    /// when the caller says so (never in cell configure on a recycle). Going busy stays instant: the
+    /// spinner answers the tap at once.
+    func setBusy(_ busy: Bool, animated: Bool) {
+        guard busy != isBusy else { return }
+        guard animated, !busy, window != nil else {
+            isBusy = busy
+            return
+        }
+        if usesBlur {
+            // The blur is a backdrop and does not cross-dissolve cleanly, and it does not change
+            // here anyway: fade the spinner out and the glyph in over it.
+            fadeBusyEnd = true
+            isBusy = false
+        } else {
+            // Solid disc: the fill (22% → 100%), the spinner and the glyph are all this view's own
+            // pixels, so one cross-dissolve carries all three.
+            UIView.transition(with: self, duration: 0.2,
+                              options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.isBusy = false
+            }
+        }
+    }
+
+    private func fadeSpinnerIntoGlyph() {
+        glyph.alpha = 0
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            self.glyph.alpha = 1
+            self.spinner.alpha = 0
+        } completion: { [weak self] _ in
+            // Busy again meanwhile: the didSet already put the spinner back at full strength.
+            guard let self, !self.isBusy else { return }
+            self.spinner.stopAnimating()
+            self.spinner.isHidden = true
+            self.spinner.alpha = 1
         }
     }
 

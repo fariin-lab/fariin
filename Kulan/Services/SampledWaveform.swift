@@ -91,6 +91,17 @@ enum SampledWaveform {
         return downsample(decibels, to: count).map(normalize)
     }
 
+    /// `storedBars` run backwards: the recorder's live bars (0…100) as decibels, so the review strip
+    /// has a shape to draw the moment the note is paused, while the file is still being sampled. The
+    /// sampled array replaces it a moment later (the strip cross-fades). Exact inverse at the same
+    /// count, so a send before the sampling lands still ships the recorder's own bars.
+    static func seedDecibels(fromStoredBars bars: [Int]) -> [Float] {
+        bars.map { bar in
+            let norm = pow(max(0, min(1, Float(bar) / 100)), 1 / 0.85)
+            return silenceThreshold + norm * 50
+        }
+    }
+
     /// 2026-09-24 feature-audit: the reviewed decibels in the bubble's STORED form, so the reviewed
     /// shape is the one that ships. A message's `waveform` is 0…100 on the recorder's scale,
     /// `100 * ((dB + 50) / 50)^0.85` (AudioRecorder.perceptualLevel), which `WaveformBars.display`

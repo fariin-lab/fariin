@@ -88,7 +88,9 @@ final class VoiceBubbleView: UIView {
     func configure(_ v: BubbleBody.VoiceBody, plan: VoicePlan, tint: UIColor,
                    onMaterial: Bool, cid: String) {
         // A recycled cell showing another note starts from that note's own state, with no motion.
-        if body?.messageId != v.messageId { shownRunning = nil }
+        // The SAME note reconfigured on screen (its upload just finished) may animate its flips.
+        let sameNote = body?.messageId == v.messageId
+        if !sameNote { shownRunning = nil }
         self.body = v
         self.cid = cid
         self.tint = tint
@@ -120,7 +122,7 @@ final class VoiceBubbleView: UIView {
         unreadDot.backgroundColor = BubblePalette.accent
 
         subscribe()
-        paint()
+        paint(animated: sameNote && window != nil)
     }
 
     /// One subscription for the whole view, rebuilt on every configure so a recycled cell never
@@ -183,7 +185,8 @@ final class VoiceBubbleView: UIView {
         disc.showsPause = player.isPlaying(b.messageId) && !uploading
         // The upload's spinner and the player's are the same spinner: there is nothing to play
         // until the bytes land, and the disc is the one place that says so.
-        disc.isBusy = uploading || player.isLoading(b.messageId)
+        // Busy → ready cross-fades when this paint may animate (see `setBusy`); going busy is instant.
+        disc.setBusy(uploading || player.isLoading(b.messageId), animated: animated)
         disc.showsFailed = !disc.isBusy && player.loadFailed(b.messageId)
         let progress = player.progress(for: b.messageId)
         wave.progress = progress

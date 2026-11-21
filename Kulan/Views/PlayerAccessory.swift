@@ -129,6 +129,7 @@ struct PlayerTabAccessory: ViewModifier {
 struct PlayerAccessory: View {
     @ObservedObject private var engine = VoiceNotePlayer.shared
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var width: CGFloat = 0
     /// Which way the current drag goes, decided on its first move: across scrubs, down stops.
@@ -142,10 +143,16 @@ struct PlayerAccessory: View {
         HStack(spacing: inline ? 8 : 10) {
             cover(inline ? 28 : 36)
             labels
-            if !inline, !engine.isMusic { speedButton }
+            if !inline, !engine.isMusic { speedButton.transition(pieceTransition) }
             playButton
-            if !inline, engine.hasNext { nextButton }
+            if !inline, engine.hasNext { nextButton.transition(pieceTransition) }
         }
+        // Next, the speed mark and the artist line come and go with a short spring instead of in one
+        // frame (the last song of a playlist starting, a song after a voice note, the tags arriving),
+        // and the title column eases to its new place. Keyed to those three facts only, so the 20 Hz
+        // progress publishes animate nothing.
+        .animation(reduceMotion ? Animation.easeOut(duration: 0.2) : Animation.spring(response: 0.3, dampingFraction: 0.9),
+                   value: [engine.hasNext, engine.isMusic, subtitle != nil])
         .padding(.leading, inline ? 6 : 8)
         .padding(.trailing, inline ? 2 : 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -168,25 +175,40 @@ struct PlayerAccessory: View {
 
     // MARK: - Pieces
 
+    /// A button appearing in the bar: grows in from 0.8 with a fade, or only fades with Reduce Motion.
+    private var pieceTransition: AnyTransition {
+        reduceMotion ? AnyTransition.opacity : AnyTransition.opacity.combined(with: .scale(scale: 0.8))
+    }
+
     @ViewBuilder private func cover(_ s: CGFloat) -> some View {
         if engine.isMusic {
             let shape = RoundedRectangle(cornerRadius: s * 0.25, style: .continuous)
-            if let art = engine.musicCover {
-                Image(uiImage: art)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: s, height: s)
-                    .clipShape(shape)
-            } else {
-                shape
-                    .fill(Color.secondary.opacity(0.22))
-                    .frame(width: s, height: s)
-                    .overlay(
-                        Image(systemName: "music.note")
-                            .font(.system(size: s * 0.45, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    )
+            // The art cross-fades when it loads and when the playlist moves to the next song, rather
+            // than replacing the note box in one frame. Each picture is its own identity, so two
+            // different covers fade into each other; the bar's first frame animates nothing.
+            ZStack {
+                if let art = engine.musicCover {
+                    Image(uiImage: art)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: s, height: s)
+                        .clipShape(shape)
+                        .id(ObjectIdentifier(art))
+                        .transition(.opacity)
+                } else {
+                    shape
+                        .fill(Color.secondary.opacity(0.22))
+                        .frame(width: s, height: s)
+                        .overlay(
+                            Image(systemName: "music.note")
+                                .font(.system(size: s * 0.45, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        )
+                        .transition(.opacity)
+                }
             }
+            .frame(width: s, height: s)
+            .animation(.easeOut(duration: 0.2), value: engine.musicCover)
         } else {
             let who = sender
             // My own note: my initial under my photo, not a "Y" for "You".
@@ -207,6 +229,7 @@ struct PlayerAccessory: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
