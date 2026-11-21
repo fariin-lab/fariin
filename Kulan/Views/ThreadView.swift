@@ -2387,14 +2387,21 @@ struct ThreadView: View {
                 .presentationDragIndicator(.visible)
                 .environment(\.colorScheme, scheme)
         }
-        .sheet(isPresented: $attachFiles, onDismiss: reopenAttachIfAsked) {
+        .sheet(isPresented: $attachFiles, onDismiss: attachFilesDismissed) {
             AttachFilesPage(onBack: { attachFiles = false },   // the X just closes (owner)
                             onSendRecent: { url in
-                                Task { await sendDocument(url) }
+                                // A recent song goes through the song sheet like a fresh pick.
+                                if MusicFiles.isAudio(url: url) {
+                                    attachFilesClosing = true
+                                    handlePickedFile(.success([url]), closingSheet: true)
+                                } else {
+                                    Task { await sendDocument(url) }
+                                }
                                 attachFiles = false
                             },
                             onImported: { result in
                                 guard case .success = result else { return }
+                                attachFilesClosing = true
                                 handlePickedFile(result, closingSheet: true)
                                 attachFiles = false
                             },
@@ -6715,6 +6722,9 @@ struct ThreadView: View {
     @State private var screenshotEditor: ScreenshotSnapshot?
     /// The song send sheet (owner 2026-11-21), open over the chat after a pick that holds songs.
     @State private var playlistDraft: PlaylistDraft?
+    /// A song sheet ready before the Add files page finished closing; it presents on that page's onDismiss.
+    @State private var songDraftWaiting: PlaylistDraft?
+    @State private var attachFilesClosing = false
     /// The open draft's copied songs, removed when the sheet closes without sending.
     @State private var playlistUnsentFolder: URL?
 
@@ -8596,6 +8606,16 @@ struct ThreadView: View {
     /// The old spec (a 76×50 glass capsule per source with the label hanging below it) is what made
     /// three actions read as three loose blobs. See the row above.
     /// A page closed by its back button: the attach sheet comes back on the photos.
+    /// The Add files page is fully gone: a song sheet that was waiting for it presents now.
+    private func attachFilesDismissed() {
+        attachFilesClosing = false
+        reopenAttachIfAsked()
+        if let d = songDraftWaiting {
+            songDraftWaiting = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { presentSongDraft(d) }
+        }
+    }
+
     private func reopenAttachIfAsked() {
         guard attachReopen else { return }
         attachReopen = false
@@ -8810,15 +8830,29 @@ struct ThreadView: View {
             }
         }
         guard let draft else { return }
-        // A sheet cannot present while the picker (or the Add files page under it) is still leaving.
-        let settle = (closingSheet ? 0.65 : 0.35) - Date().timeIntervalSince(started)
-        if settle > 0 { try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000)) }
-        await MainActor.run {
-            // One sheet at a time (it covers the chat, so a second pick cannot really reach here).
-            guard playlistDraft == nil else { try? FileManager.default.removeItem(at: draft.folder); return }
-            playlistUnsentFolder = draft.folder
-            playlistDraft = draft
+        // ⛔ A sheet cannot present while the Add files page is still leaving, and a fixed wait was
+        // not enough on the device (owner 2026-11-21: "I don't see it"): the present was dropped.
+        // From that page the sheet waits for the page's own onDismiss; from the chat's own picker a
+        // short settle is enough.
+        if !closingSheet {
+            let settle = 0.35 - Date().timeIntervalSince(started)
+            if settle > 0 { try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000)) }
         }
+        await MainActor.run {
+            if closingSheet && (attachFilesClosing || attachFiles) {
+                if let old = songDraftWaiting { try? FileManager.default.removeItem(at: old.folder) }
+                songDraftWaiting = draft
+            } else {
+                presentSongDraft(draft)
+            }
+        }
+    }
+
+    private func presentSongDraft(_ draft: PlaylistDraft) {
+        // One sheet at a time (it covers the chat, so a second pick cannot really reach here).
+        guard playlistDraft == nil else { try? FileManager.default.removeItem(at: draft.folder); return }
+        playlistUnsentFolder = draft.folder
+        playlistDraft = draft
     }
 
     /// The sheet's Send, exactly as a pick used to send (owner 2026-11-21): one song is a song
