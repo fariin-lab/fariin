@@ -60,7 +60,7 @@ struct MediaTabBar: View {
     /// where a band of track is visible above and below the pill on every side.
     private static let pillInset: CGFloat = 4
     /// What each segment adds around its own words. This is what makes a long label a long segment.
-    private static let segmentHPad: CGFloat = 18
+    private static let segmentHPad: CGFloat = 16
     /// The page margin the track itself keeps.
     private static let pageInset: CGFloat = 16
 
@@ -148,82 +148,87 @@ struct MediaTabBar: View {
         // label has to shrink and it becomes the equal-width control again. Theirs cuts "Link" off
         // at the edge and that is correct behaviour, not an overflow bug.
         ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 0) {
-                    ForEach(Array(titles.enumerated()), id: \.offset) { i, title in
-                        segment(title, index: i).id(i)
-                    }
-                }
-                .padding(Self.pillInset)
-                // ⛔ ONE PILL, BEHIND EVERY SEGMENT, PLACED BY `progress` — NOT A PILL PER SEGMENT AND
-                // NOT `matchedGeometryEffect` ANY MORE.
-                //
-                // The effect it replaces could only interpolate between two finished layouts, and
-                // only when the change that produced them sat inside an animation. That is a
-                // handsome jump; it is not a follow. His report is precisely about the difference:
-                // at 10% of a swipe the pill had not moved at all, because nothing had changed yet
-                // for it to interpolate FROM. Now the position IS the drag.
-                //
-                // The spring that used to live here is gone with it. A spring on a value that
-                // already arrives once per frame is a second clock running beside the finger, which
-                // is the lag it was added to cure. A TAP still needs one, and gets it below, where
-                // there is no drag to fight.
-                // ⛔ THE LABELS UNDER THE PILL ARE CUT OUT OF THIS ROW, and a bright copy is drawn only
-                // inside the pill (the overlay below). That is how the reference app's strip reads:
-                // the words inside the lens are the selected style, the words outside it are not, and a
-                // word half inside the lens is half each while the pill travels.
-                .mask(alignment: .topLeading) {
-                    ZStack(alignment: .topLeading) {
-                        Rectangle()
-                        if let r = pillRect(progress) {
-                            Capsule()
-                                .frame(width: r.width, height: r.height)
-                                .offset(x: r.minX, y: r.minY)
-                                .blendMode(.destinationOut)
+            // One glass container for the track and the pill, so the two glass layers are drawn as
+            // one group instead of one stacked on the other.
+            GlassEffectContainer {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(Array(titles.enumerated()), id: \.offset) { i, title in
+                            segment(title, index: i).id(i)
                         }
                     }
-                    .compositingGroup()
-                }
-                // The public interactive glass pill, placed by `progress` every frame.
-                .background(alignment: .topLeading) {
-                    if let r = pillRect(progress) {
-                        Capsule()
-                            .fill(Color.clear)
-                            .glassEffect(.regular.interactive(), in: Capsule())
-                            .frame(width: r.width, height: r.height)
-                            .offset(x: r.minX, y: r.minY)
-                    }
-                }
-                .overlay(alignment: .topLeading) {
-                    if let r = pillRect(progress) {
-                        selectedCopy
-                            .mask(alignment: .topLeading) {
+                    .padding(Self.pillInset)
+                    // ⛔ ONE PILL, BEHIND EVERY SEGMENT, PLACED BY `progress` — NOT A PILL PER SEGMENT AND
+                    // NOT `matchedGeometryEffect` ANY MORE.
+                    //
+                    // The effect it replaces could only interpolate between two finished layouts, and
+                    // only when the change that produced them sat inside an animation. That is a
+                    // handsome jump; it is not a follow. His report is precisely about the difference:
+                    // at 10% of a swipe the pill had not moved at all, because nothing had changed yet
+                    // for it to interpolate FROM. Now the position IS the drag.
+                    //
+                    // The spring that used to live here is gone with it. A spring on a value that
+                    // already arrives once per frame is a second clock running beside the finger, which
+                    // is the lag it was added to cure. A TAP still needs one, and gets it below, where
+                    // there is no drag to fight.
+                    // ⛔ THE LABELS UNDER THE PILL ARE CUT OUT OF THIS ROW, and a bright copy is drawn only
+                    // inside the pill (the overlay below). That is how the reference app's strip reads:
+                    // the words inside the lens are the selected style, the words outside it are not, and a
+                    // word half inside the lens is half each while the pill travels.
+                    .mask(alignment: .topLeading) {
+                        ZStack(alignment: .topLeading) {
+                            Rectangle()
+                            if let r = pillRect(progress) {
                                 Capsule()
                                     .frame(width: r.width, height: r.height)
                                     .offset(x: r.minX, y: r.minY)
+                                    .blendMode(.destinationOut)
                             }
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                        }
+                        .compositingGroup()
                     }
+                    // The public glass pill, placed by `progress` every frame. Not interactive: interactive
+                    // glass swelled under each tap (the grey shapes, 2026-11-21).
+                    .background(alignment: .topLeading) {
+                        if let r = pillRect(progress) {
+                            Capsule()
+                                .fill(Color.clear)
+                                .glassEffect(.regular, in: Capsule())
+                                .frame(width: r.width, height: r.height)
+                                .offset(x: r.minX, y: r.minY)
+                        }
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if let r = pillRect(progress) {
+                            selectedCopy
+                                .mask(alignment: .topLeading) {
+                                    Capsule()
+                                        .frame(width: r.width, height: r.height)
+                                        .offset(x: r.minX, y: r.minY)
+                                }
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .coordinateSpace(.named("mediaTabRow"))
+                    .onPreferenceChange(MediaTabSegmentFrames.self) { frames = $0 }
+                    // No pager under the folder tabs: the pill eases to the picked tab (`animatesProgress`).
+                    .modifier(MediaTabProgressGlide(on: animatesProgress, progress: progress))
                 }
-                .coordinateSpace(.named("mediaTabRow"))
-                .onPreferenceChange(MediaTabSegmentFrames.self) { frames = $0 }
-                // No pager under the folder tabs: the pill eases to the picked tab (`animatesProgress`).
-                .modifier(MediaTabProgressGlide(on: animatesProgress, progress: progress))
+                .frame(height: Self.barHeight)
+                // ⛔ GLASS, AND THE OLD "DO NOT PUT GLASS ON THIS" WARNING NO LONGER APPLIES.
+                //
+                // That warning is real and it is still in the gallery beside the call site, but it was
+                // written about a DIFFERENT control. While this was Apple's stock segmented control, a
+                // glass capsule around it drew our pill outside Apple's own track — one pill inside
+                // another, which is what he circled on the fifth swing. There is no stock track any more.
+                // This bar draws its own, so glass REPLACES the flat fill rather than wrapping a second
+                // shape around a first, and there is nothing left to nest.
+                //
+                // On this public path the pill is plain glass inside the glass track; the bright
+                // label copy masked to it is what reads at a glance. (The lens path is `lensBar`.)
+                .liquidGlass(Capsule(), interactive: true)
             }
-            .frame(height: Self.barHeight)
-            // ⛔ GLASS, AND THE OLD "DO NOT PUT GLASS ON THIS" WARNING NO LONGER APPLIES.
-            //
-            // That warning is real and it is still in the gallery beside the call site, but it was
-            // written about a DIFFERENT control. While this was Apple's stock segmented control, a
-            // glass capsule around it drew our pill outside Apple's own track — one pill inside
-            // another, which is what he circled on the fifth swing. There is no stock track any more.
-            // This bar draws its own, so glass REPLACES the flat fill rather than wrapping a second
-            // shape around a first, and there is nothing left to nest.
-            //
-            // On this public path the pill is interactive glass inside the glass track; the bright
-            // label copy masked to it is what reads at a glance. (The lens path is `lensBar`.)
-            .liquidGlass(Capsule(), interactive: true)
             .padding(.horizontal, Self.pageInset)
             // ⛔ THE AUTO-SCROLL ANIMATES FOR A TAP AND NEVER FOR A SWIPE, AND THAT SPLIT IS A BUG FIX.
             //
@@ -260,11 +265,11 @@ struct MediaTabBar: View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(titles.enumerated()), id: \.offset) { i, title in
                 if let f = frames[i] {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Text(title)
                         badge(i)
                     }
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Color(uiColor: .label))
                         .lineLimit(1)
                         .fixedSize()
@@ -293,12 +298,13 @@ struct MediaTabBar: View {
             // is what every previous round here was trying to buy with a second animation.
             withAnimation(.snappy(duration: 0.3)) { selection = index }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Text(title)
                 badge(index)
             }
-                // Regular everywhere: the selected style is the copy drawn inside the pill.
-                .font(.system(size: 16, weight: .regular))
+                // The same style as the copy inside the pill (the lens strip's 15 medium): the pill,
+                // not the words, marks the pick.
+                .font(.system(size: 15, weight: .medium))
                 // ⛔ THE SYSTEM LABEL COLOURS, AND HARDCODED WHITE WAS THE BUG HE PHOTOGRAPHED.
                 //
                 // These were `Color.white` and `Color.white.opacity(0.55)`, which is fine on a dark
@@ -313,7 +319,7 @@ struct MediaTabBar: View {
                 // into. `UIColor.label` and `.secondaryLabel` are concrete adaptive colours, not
                 // hierarchy, so they follow light and dark WITHOUT following the tint. Both problems,
                 // one substitution.
-                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                .foregroundStyle(Color(uiColor: .label))
                 .lineLimit(1)
                 .fixedSize()                       // each segment is as wide as its own words
                 .padding(.horizontal, Self.segmentHPad)
