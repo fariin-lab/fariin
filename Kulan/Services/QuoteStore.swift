@@ -25,8 +25,41 @@ struct QuoteCard: Equatable, Codable {
     /// (owner 2026-11-08): the card shows, a tap says the channel is private.
     /// Optional so cards saved by older builds still decode.
     var locked: Bool? = nil
+    /// A quoted video's length in seconds, for the card's play badge (2026-11-21). Optional so cards
+    /// saved by older builds still decode; the server's answer does not carry it.
+    var duration: Double? = nil
 
     init(state: State) { self.state = state }
+
+    /// ⛔ A CHANNEL'S OWN MEDIA FILE ON R2 (2026-11-21, owner: "images/videos disappear when I
+    /// quote VE3"). Channel media uploaded since r2Media went on is stored as "r2:chat/{cid}/{file}",
+    /// not an https link, and the server's snapshot only kept https pictures, so every newer post
+    /// was quoted with no picture. Accepted: a group's or channel's folder only (a forwarded post
+    /// keeps the folder it came from), never a 1:1 chat's ("<uidA>_<uidB>", sealed end to end).
+    /// Any signed-in reader may fetch such a file (`mediaSign`), as the post itself.
+    static func isMediaRef(_ s: String) -> Bool {
+        guard s.count <= 512, s.hasPrefix("r2:chat/") else { return false }
+        let parts = s.dropFirst("r2:chat/".count).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return false }
+        let folder = parts[0], file = parts[1]
+        return !folder.contains("_") && !folder.contains(".") && !file.contains("..")
+    }
+
+    /// This card with the post's picture(s) and length taken from `other`, a card of the SAME post
+    /// that has them, when this one has none (the server's answer for a post whose media is on R2).
+    /// Only R2 files are taken over (`isMediaRef`), never another web address.
+    func keepingMedia(of other: QuoteCard) -> QuoteCard {
+        guard state == .ok, other.state == .ok, !cid.isEmpty, cid == other.cid, mid == other.mid,
+              kind != "text" else { return self }
+        var c = self
+        if c.image.isEmpty, Self.isMediaRef(other.image) {
+            c.image = other.image
+            let pics = (other.images ?? []).filter { Self.isMediaRef($0) }
+            c.images = pics.count >= 2 ? Array(pics.prefix(4)) : nil
+        }
+        if c.kind == "video", c.duration == nil { c.duration = other.duration }
+        return c
+    }
 
     init?(_ d: [String: Any]) {
         switch d["state"] as? String {
@@ -46,6 +79,12 @@ struct QuoteCard: Equatable, Codable {
         image = d["image"] as? String ?? ""
         images = d["images"] as? [String]
         locked = d["locked"] as? Bool
+        duration = Self.cleanDuration(d["dur"])
+    }
+
+    private static func cleanDuration(_ v: Any?) -> Double? {
+        guard let n = (v as? NSNumber)?.doubleValue, n.isFinite, n > 0, n <= 86_400 else { return nil }
+        return n
     }
 
     // ⛔ THE CARD TRAVELS IN THE MESSAGE (2026-11-19, owner: quoted posts in a channel sat on grey
@@ -71,9 +110,12 @@ struct QuoteCard: Equatable, Codable {
             guard let s = d[k] as? String else { return "" }
             return s.count > max ? String(s.prefix(max)) : s
         }
-        func url(_ s: String) -> String { s.count <= 2048 && s.hasPrefix("https://") ? s : "" }
         state = .ok
         cid = str("cid", 128)
+        // An https link, or a channel's R2 file (`isMediaRef`).
+        func url(_ s: String) -> String {
+            (s.count <= 2048 && s.hasPrefix("https://")) || Self.isMediaRef(s) ? s : ""
+        }
         mid = str("mid", 128)
         title = str("title", 256)
         photoUrl = url(d["photoUrl"] as? String ?? "")
@@ -86,6 +128,7 @@ struct QuoteCard: Equatable, Codable {
         let pics = ((d["images"] as? [Any]) ?? []).compactMap { $0 as? String }.map(url).filter { !$0.isEmpty }
         images = pics.isEmpty ? nil : Array(pics.prefix(4))
         locked = nil
+        duration = kind == "video" ? Self.cleanDuration(d["dur"]) : nil
         guard !title.isEmpty || !text.isEmpty || !image.isEmpty else { return nil }
     }
 
@@ -106,6 +149,7 @@ struct QuoteCard: Equatable, Codable {
         }
         if !image.isEmpty { w["image"] = image }
         if let images, !images.isEmpty { w["images"] = Array(images.prefix(4)) }
+        if kind == "video", let duration, duration > 0 { w["dur"] = Int(duration.rounded()) }
         return w
     }
 
@@ -366,7 +410,9 @@ struct QuoteCard: Equatable, Codable {
             var tries = 0
             for q in batch {
                 fetchedAt[q] = Date()
-                guard let d = got[q] as? [String: Any], let card = QuoteCard(d) else { continue }
+                guard let d = got[q] as? [String: Any], var card = QuoteCard(d) else { continue }
+                // The post's R2 picture this phone already had for it stays (`keepingMedia`).
+                if let old = cards[q] { card = card.keepingMedia(of: old) }
                 if cards[q] != card { cards[q] = card; changed = true }
                 // ⛔ "PRIVATE" FOR A CARD WITH A HOST IS NOT FINAL YET (audit Q1). The server lets a
                 // reader in through the hosting message only once that message's trigger has marked
@@ -425,12 +471,21 @@ struct QuoteCard: Equatable, Codable {
     /// emptied past 20, and a draft still holding an older token lost its quote).
     private var doneOrder: [String] = []
 
-    func start(cid: String, mid: String, picture: @escaping () async -> Data?) -> String {
+    /// `local`: the card as this phone drew it from the post on screen. Its R2 picture(s) and video
+    /// length fill in what the server's answer leaves out (`QuoteCard.keepingMedia`), so the bar, my
+    /// bubble and the copy the message carries keep the post's picture.
+    func start(cid: String, mid: String, local: QuoteCard? = nil,
+               picture: @escaping () async -> Data?) -> String {
         let token = UUID().uuidString
         pending[token] = Task { @MainActor in
             let pic = await picture()
             let r = try await Self.create(cid: cid, mid: mid, picture: pic)
-            return Made(qid: r.qid, card: r.card, picture: pic)
+            var card = r.card
+            if let local {
+                card = card.keepingMedia(of: local)
+                if card != r.card { QuoteStore.shared.seed(r.qid, card) }
+            }
+            return Made(qid: r.qid, card: card, picture: pic)
         }
         return token
     }

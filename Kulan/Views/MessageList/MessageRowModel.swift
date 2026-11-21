@@ -386,6 +386,10 @@ enum BubbleBody: Equatable {
         /// A quoted or linked POLL post (owner 2026-11-14): the poll the post's marker carries and
         /// where its votes live (the source channel and post). nil for every other card.
         var quotedPoll: QuotedPoll? = nil
+        /// A quoted VIDEO post (2026-11-21): its poster (`imageUrl`) wears a play badge, with its
+        /// length when the quote knows it ("2:35"). False / nil for every other card.
+        var quotedVideo: Bool = false
+        var videoDuration: String? = nil
     }
 
     /// The poll inside a quote or post-link card. Votes are read live from the ORIGINAL post.
