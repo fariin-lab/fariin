@@ -3350,9 +3350,21 @@ enum ChatService {
     }
 
     /// Send a GIF (a public Giphy URL — public content, so NOT E2EE; we store the url directly).
-    static func sendGif(cid: String, url: String, width: Double, height: Double, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false) async throws {
+    /// `caption` (owner 2026-11-21, a GIF's "Add Caption"): the words ride in `text`, sealed exactly
+    /// as `sendImage` seals a photo's caption. The GIF itself stays a public url.
+    static func sendGif(cid: String, url: String, width: Double, height: Double, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
+                        caption: String = "") async throws {
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
+        var captionCipher = ""
+        let trimmedCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCaption.isEmpty {
+            if let members {
+                captionCipher = (try? await Crypto.shared.sealForGroup(trimmedCaption, members: members, cid: cid)) ?? ""
+            } else {
+                captionCipher = (try? await Crypto.shared.encryptForConversation(cid, trimmedCaption)) ?? ""
+            }
+        }
         // The quote, sealed exactly the way the photo path seals it — group key when this is a
         // group, conversation key otherwise. A GIF was the ONE message type that could not carry a
         // reply: the bubble has always known how to draw one (`replyQuote` in the isGif branch), but
@@ -3378,7 +3390,7 @@ enum ChatService {
         let batch = db.batch()
         var msg: [String: Any] = [
             "type": "gif", "imageUrl": url, "width": width, "height": height,
-            "text": "", "authorId": uid, "createdAt": FieldValue.serverTimestamp(),
+            "text": captionCipher, "authorId": uid, "createdAt": FieldValue.serverTimestamp(),
             "clientTs": Date().timeIntervalSince1970 * 1000,
         ]
         if let clientId { msg["clientId"] = clientId }   // reconcile the optimistic bubble in place
@@ -3702,7 +3714,9 @@ enum ChatService {
                                 quote: quoteKept)
         } else if m.isGif {
             guard let gifUrl = m.imageUrl, !gifUrl.isEmpty else { throw ForwardError.sourceUnavailable }
-            try await sendGif(cid: targetCid, url: gifUrl, width: m.width ?? 200, height: m.height ?? 200, clientId: clientId, forwarded: forwarded)
+            // The caption goes along, as a photo's does.
+            try await sendGif(cid: targetCid, url: gifUrl, width: m.width ?? 200, height: m.height ?? 200, clientId: clientId, forwarded: forwarded,
+                              caption: m.text)
         } else if m.isFile {
             guard let s = m.fileUrl, let url = URL(string: s), let meta = m.enc,
                   let (cipher, _) = try? await MediaSession.shared.data(from: url),

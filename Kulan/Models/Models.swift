@@ -859,10 +859,12 @@ struct Message: Identifiable, Equatable, Codable {
     /// sending a GIF glides the chat to the newest message exactly like a text send. GIF was the one
     /// send type with no optimistic bubble: it only appeared on the server echo, which is why it never
     /// scrolled (user report).
-    init(localGifUrl: String, width: Double, height: Double, authorId: String, clientId: String, sendState: MessageSendState) {
+    /// `text` is the GIF's caption (2026-11-21, "Add Caption"), drawn under it like a photo's.
+    init(localGifUrl: String, width: Double, height: Double, authorId: String, clientId: String, sendState: MessageSendState,
+         text: String = "") {
         self.id = clientId
         self.authorId = authorId
-        self.text = ""
+        self.text = text
         self.type = "gif"
         self.clientId = clientId
         self.reactions = [:]

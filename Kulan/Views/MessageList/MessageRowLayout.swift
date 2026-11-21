@@ -4063,9 +4063,22 @@ enum MessageRowLayout {
         switch m.kind {
         case .photo: return photoBox(m, maxBubbleWidth: maxBubbleWidth)
         case .video: return videoBox(m, maxBubbleWidth: maxBubbleWidth)
-        case .gif:   return displayBox(width: m.pixelWidth, height: m.pixelHeight)
+        case .gif:   return gifBox(m, maxBubbleWidth: maxBubbleWidth)
         case .sticker: return stickerBox(width: m.pixelWidth, height: m.pixelHeight)
         }
+    }
+
+    /// A GIF's box: `displayBox`, plus the photo's caption floor when it carries a caption
+    /// (2026-11-21, "Add Caption"). A narrow GIF would otherwise squeeze its caption to a word a line;
+    /// the box widens up to the GIF's own 240 and the picture fills it (aspect fill), as a photo's does.
+    static func gifBox(_ m: BubbleBody.MediaBody, maxBubbleWidth: CGFloat) -> CGSize {
+        var box = displayBox(width: m.pixelWidth, height: m.pixelHeight)
+        if let text = m.caption?.text, !text.isEmpty {
+            let floor = min(maxBubbleWidth, 240,
+                            (text as NSString).size(withAttributes: [.font: BubbleMetrics.bodyFont]).width + 24)
+            box.width = max(box.width, floor)
+        }
+        return box
     }
 
     /// 2026-10-17 chat stickers: the art aspect-fit inside 160 × 160, never upscaled past it.
