@@ -1360,10 +1360,14 @@ private extension View {
     /// The chat list's folder tabs over the list. iOS 26: the page's top bar (`safeAreaBar`) is a
     /// CLEAR band the tabs' height, so the system's soft top edge reaches down under the tabs as well
     /// as the navigation bar (owner 2026-11-20: rows stayed crisp under the tabs, with a hard edge
-    /// above them). The tabs themselves float over the band as an overlay. The UIKit table also gets
-    /// the band registered as an edge element (`ChatListEdgeElementProbe`). Older iOS: the plain
-    /// inset, as before. Either way the table makes the tabs' room itself (`setFolderBarInset`), so
-    /// rows still start below the tabs at rest.
+    /// above them). The tabs themselves float over the band as an overlay. Older iOS: the plain
+    /// inset, as before.
+    ///
+    /// ⛔ 2026-11-21, build 1251: the system edge never showed on the phone with the tabs on, so the
+    /// table turns it off and draws its own band behind the title row and the tabs
+    /// (`ChatListTableController.headerBand`). This clear bar draws nothing; it stays only so the
+    /// page's layout is what it was. The table makes the tabs' room itself (`setFolderBarInset`),
+    /// so rows still start below the tabs at rest.
     ///
     /// ⛔ THE TABS ARE NOT INSIDE THE BAR (owner 2026-11-21, device screenshots, reported three
     /// times: with the folder tabs on, rows ran fully sharp under the title row AND the tabs, no soft
@@ -1384,7 +1388,6 @@ private extension View {
                 if bandHeight > 0 {
                     Color.clear
                         .frame(height: bandHeight)
-                        .background { ChatListEdgeElementProbe().allowsHitTesting(false) }
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }

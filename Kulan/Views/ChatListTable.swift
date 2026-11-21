@@ -869,7 +869,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
               let shot = tableView.snapshotView(afterScreenUpdates: false) else { return true }
         shot.frame = tableView.frame
         shot.isUserInteractionEnabled = false
-        view.addSubview(shot)
+        view.insertSubview(shot, aboveSubview: tableView)   // under the header band
         UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .beginFromCurrentState],
                        animations: { shot.alpha = 0 },
                        completion: { _ in shot.removeFromSuperview() })
@@ -897,8 +897,14 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
 
     func setSearching(_ on: Bool) {
         searchReleaseWork?.cancel()
-        if on { searchHold = true; return }
+        if on {
+            searchHold = true
+            if !searchCoversList { searchCoversList = true; setHeaderBandShown(false, animated: false) }
+            return
+        }
         guard searchHold || tableView.alpha < 1 else { return }
+        // The band comes back with the list (only if the list is scrolled).
+        if searchCoversList { searchCoversList = false; updateHeaderBand() }
         // The list comes back AT ONCE, fading in as the search page fades out (owner 2026-10-19:
         // "after X the chats appear late"; it waited the whole 0.5s hold first).
         revealAfterSearch()
@@ -929,6 +935,8 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         wasAtTopForSearch = abs(tableView.contentOffset.y + tableView.adjustedContentInset.top) < 1
         DiagLog.add("SEARCH# begin atTop=\(wasAtTopForSearch) y=\(Int(tableView.contentOffset.y)) top=\(Int(tableView.adjustedContentInset.top))")
         tableView.alpha = 0
+        searchCoversList = true
+        setHeaderBandShown(false, animated: false)
     }
 
     private func revealAfterSearch() {
@@ -1000,11 +1008,13 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-        // The system's soft top edge (owner 2026-11-20). With the folder tabs showing it reaches
-        // down under them too: the tab panel is an edge element of this table
-        // (`ChatListEdgeElementProbe`), so rows fade under the bar and the tabs alike.
-        tableView.topEdgeEffect.isHidden = false
-        tableView.topEdgeEffect.style = .soft
+        // ⛔ NO SYSTEM TOP EDGE ON THIS LIST — owner 2026-11-21, fourth report of the day, build 1251:
+        // rows ran fully sharp under the title row and the folder tabs. Three tries at the system's
+        // soft edge (607140bcd, a94afbc1f, 9cbe9b752) all failed on the phone. The list draws its own
+        // band now (`headerBand`), the thread view's proven header blur, and the system edge stays
+        // off so the two never stack.
+        tableView.topEdgeEffect.isHidden = true
+        view.addSubview(headerBand)   // above the table; the SwiftUI tabs and the bar are above both
 
         // The heading's height is computed from the headline font, so a change to the phone's text
         // size changes it. Nothing else asks the table to re-measure a header, and this is rare
@@ -1181,6 +1191,76 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         keepBarOnTable()
+        updateHeaderBand()
+    }
+
+    // MARK: - Header band
+
+    /// ⛔ THE CHAT LIST'S HEADER BACKGROUND IS OURS — owner 2026-11-21 (see `viewDidLoad`). The
+    /// chat's header blur (`ChatHeaderBlurView`, no wallpaper: a progressive blur under the page
+    /// colour at 0.85, eased out at the bottom) laid over the table, from the top of the screen to
+    /// `headerBandTail` below the rows' resting top, so it covers the title row and, when they show,
+    /// the folder tabs (their room is part of the table's top inset, `setFolderBarInset`). Only
+    /// while the list is scrolled; at rest at its top the header is clear. Hidden while search
+    /// covers the list. Takes no touches. Per scroll it costs one comparison; it fades only when
+    /// the list crosses its top.
+    private let headerBand: ChatHeaderBlurView = {
+        let v = ChatHeaderBlurView()
+        v.edgeSize = ChatListTableController.headerBandEdge
+        v.alpha = 0
+        v.isHidden = true
+        return v
+    }()
+    /// How far below the header the band reaches, and the height its fade runs over.
+    static let headerBandTail: CGFloat = 24
+    static let headerBandEdge: CGFloat = 40
+    /// What the band was last told to be (the fade may still be running).
+    private var headerBandShown = false
+    /// Search is up over the list (the field took focus, or SwiftUI says it is searching).
+    private var searchCoversList = false
+
+    /// The band's size from the table's resting top, then shown or hidden by the scroll position.
+    /// Cheap: it writes the frame only when it changed and fades only on a crossing.
+    private func updateHeaderBand() {
+        guard isViewLoaded else { return }
+        // The page can switch the system edge back on when it re-ties its bar; never two at once.
+        if !tableView.topEdgeEffect.isHidden { tableView.topEdgeEffect.isHidden = true }
+        let height = (max(0, tableView.adjustedContentInset.top) + Self.headerBandTail).rounded()
+        let frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: height)
+        if headerBand.frame != frame {
+            headerBand.frame = frame
+            headerBand.update(cid: "", screenSize: view.bounds.size)
+        }
+        if let i = view.subviews.firstIndex(of: headerBand), let t = view.subviews.firstIndex(of: tableView), i < t {
+            view.insertSubview(headerBand, aboveSubview: tableView)
+        }
+        let scrolled = tableView.contentOffset.y + tableView.adjustedContentInset.top > 0.5
+        setHeaderBandShown(scrolled && !searchCoversList, animated: !searchCoversList)
+    }
+
+    private func setHeaderBandShown(_ on: Bool, animated: Bool) {
+        guard on != headerBandShown else { return }
+        headerBandShown = on
+        guard animated, viewIfLoaded?.window != nil else {
+            headerBand.layer.removeAllAnimations()
+            headerBand.alpha = on ? 1 : 0
+            headerBand.isHidden = !on
+            return
+        }
+        if on { headerBand.isHidden = false }
+        UIView.animate(withDuration: 0.15, delay: 0,
+                       options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.headerBand.alpha = on ? 1 : 0
+        } completion: { _ in
+            // A fade-out that was overtaken by a fade-in leaves the band up.
+            if !self.headerBandShown { self.headerBand.isHidden = true }
+        }
+    }
+
+    /// The table's top inset moved (the search field's drawer, the folder tabs): the
+    /// band follows the header's new bottom. Inside the tabs' slide this runs in the same animation.
+    func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) {
+        updateHeaderBand()
     }
 
     /// ⛔ LET GO OF THE BAR WHEN A CHAT SLIDES OVER — owner, 2026-10-03: from the Archive the chat's
@@ -2345,6 +2425,9 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard let table = scrollView as? UITableView else { return }
         topCardHeader.pin(table)
+        // The header band: one comparison, a fade only when the list crosses its top.
+        let scrolled = table.contentOffset.y + table.adjustedContentInset.top > 0.5
+        setHeaderBandShown(scrolled && !searchCoversList, animated: true)
         ListAvatarVideos.shared.noteScroll(table)   // video pictures: nothing new while moving fast
     }
 
@@ -2853,77 +2936,4 @@ final class ChatListSectionHeader: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-}
-
-/// The folder tabs' panel as an edge element of the chat list (owner 2026-11-20). The system sizes a
-/// scroll view's top edge effect from the containers registered with it: the navigation bar on its
-/// own, and so the soft fade ended at the bar's bottom and rows stayed crisp under the tabs. This sits
-/// behind the panel (`folderTabsEdgeBar`), the panel's exact size, and registers it with the chat
-/// list's table so the effect reaches down under the tabs too. Draws nothing, takes no touches.
-///
-/// ⚠️ NOT AN EMPTY CONTAINER. The effect's shape is made by the container's descendants, and an
-/// interaction on a view with none draws nothing (the 2026-09-27 lesson in `NativeMessageList`), so
-/// it holds one clear element its own size.
-struct ChatListEdgeElementProbe: UIViewRepresentable {
-    func makeUIView(context: Context) -> ChatListEdgeElementProbeView { ChatListEdgeElementProbeView() }
-    func updateUIView(_ uiView: ChatListEdgeElementProbeView, context: Context) {}
-}
-
-final class ChatListEdgeElementProbeView: UIView {
-    private let element = UIView()
-    private let interaction = UIScrollEdgeElementContainerInteraction()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        isUserInteractionEnabled = false
-        element.backgroundColor = .clear
-        element.isUserInteractionEnabled = false
-        element.frame = bounds
-        element.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addSubview(element)
-        interaction.edge = .top
-        addInteraction(interaction)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        attachToList()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // The table can arrive in the hierarchy after this view does; one cheap check per pass
-        // until it is found.
-        if interaction.scrollView?.window == nil { attachToList() }
-    }
-
-    /// The chat list of THIS page: the nearest ancestor that holds a chat list table. A pushed
-    /// Archive or another tab is not under the same ancestor first.
-    private func attachToList() {
-        guard window != nil else { return }
-        if let current = interaction.scrollView, current.window != nil { return }
-        if let table = Self.chatList(above: self) { interaction.scrollView = table }
-    }
-
-    /// The chat list table of the page `view` is on: the nearest ancestor that holds one.
-    static func chatList(above view: UIView) -> ChatListSelfSizingTable? {
-        var up = view.superview
-        while let v = up {
-            if let table = firstList(in: v, depth: 0) { return table }
-            up = v.superview
-        }
-        return nil
-    }
-
-    private static func firstList(in v: UIView, depth: Int) -> ChatListSelfSizingTable? {
-        if let table = v as? ChatListSelfSizingTable { return table }
-        guard depth < 14 else { return nil }
-        for sub in v.subviews {
-            if let table = firstList(in: sub, depth: depth + 1) { return table }
-        }
-        return nil
-    }
 }
