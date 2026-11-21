@@ -34,6 +34,18 @@ final class MusicPlayButton: UIView {
     /// nil = no ring; a value = the fraction downloaded; `busy` with nil fraction = a turning arc.
     var fraction: Double? { didSet { refreshRing() } }
     var busy = false { didSet { if busy != oldValue { refreshRing() } } }
+    /// Set only inside `resetRing()`, so clearing `busy`/`fraction` there skips the animated path.
+    private var ringResetting = false
+
+    /// A recycled cell: ring hidden and busy/fraction cleared at once, with no fade-out carried
+    /// over onto the next message's row.
+    func resetRing() {
+        ringResetting = true
+        busy = false
+        fraction = nil
+        ringResetting = false
+        hideRingNow()
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -102,6 +114,7 @@ final class MusicPlayButton: UIView {
     }
 
     private func refreshRing() {
+        guard !ringResetting else { return }
         let show = busy || fraction != nil
         guard show else {
             // The file arrived: the ring fades out (0.2 s) instead of vanishing, then stops turning.
@@ -864,10 +877,9 @@ final class MusicBubbleView: UIView {
         painted = nil
         button.cover.reset()
         button.hasCover = false
-        button.busy = false
-        button.fraction = nil
+        button.resetRing()
         seek.progress = 0
-        for r in rows { r.button.cover.reset(); r.button.hasCover = false; r.button.busy = false; r.button.fraction = nil }
+        for r in rows { r.button.cover.reset(); r.button.hasCover = false; r.button.resetRing() }
         // An open or fold still moving belongs to the message that made it.
         let snaps = foldSnaps
         foldSnaps.removeAll()

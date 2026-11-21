@@ -5830,6 +5830,10 @@ struct ChatRow: View, Equatable {
         // the mark is a container, which a label alone would not make readable.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(read ? "Read" : (delivered ? "Delivered" : "Sent"))
+        // Sent, delivered, read: the tick's grey-to-blue and one-to-two ease (0.2 s), as the
+        // reference app's status mark moves between states on the same row. On the ticks only,
+        // so a sent message does not animate the row's preview, time or draft with it.
+        .animation(.easeInOut(duration: 0.2), value: tickState)
     }
 
     private var timeStr: String {
@@ -6145,9 +6149,6 @@ struct ChatRow: View, Equatable {
         // A story posted or expired: the photo eases between 56 and the ringed size while the
         // ring fades (and grows) in or out, instead of both snapping in one frame.
         .animation(.smooth(duration: 0.3), value: storySeen.isEmpty)
-        // Sent, delivered, read: the tick's grey-to-blue and one-to-two ease (0.2 s), as the
-        // reference app's status mark moves between states on the same row.
-        .animation(.easeInOut(duration: 0.2), value: tickState)
         // Restarts on every raw typing-map change (see activityExpired above); no-op for quiet rows.
         .task(id: conv.typingRawKey) {
             activityExpired = false

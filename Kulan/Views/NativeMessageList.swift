@@ -7680,13 +7680,19 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         if topId != lastDateId {
             guard let label = dayLabelFor(topId) else { return }
             lastDateId = topId
-            // A new day while the pill is up cross-fades the whole pill, words and width, instead of
-            // snapping (owner 2026-11-21, animation pass). Only when the day really changes, which
-            // is rare next to the scroll frames this runs on; a hidden pill just takes the words.
+            // A new day while the pill is up cross-fades the words and eases the width instead of
+            // snapping (owner 2026-11-21, animation pass). The dissolve runs on the label only, never
+            // on the glass, which would blink. Only when the day really changes, which is rare next
+            // to the scroll frames this runs on; a hidden pill just takes the words.
             if dateLabel.text != label, datePill.alpha > 0.01 {
-                UIView.transition(with: datePill, duration: 0.15,
+                UIView.transition(with: dateLabel, duration: 0.15,
                                   options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState]) {
                     self.dateLabel.text = label
+                }
+                if !UIAccessibility.isReduceMotionEnabled {
+                    UIView.animate(withDuration: 0.15, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                        self.datePill.superview?.layoutIfNeeded()
+                    }
                 }
             } else {
                 dateLabel.text = label

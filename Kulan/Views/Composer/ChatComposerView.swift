@@ -1038,13 +1038,16 @@ final class ChatComposerView: UIView {
         let onAccent = UIColor(Theme.onAccent(s.dark))
 
         // "+" ⇄ "…" while an attachment goes out: cross-dissolved when it is on screen, assigned
-        // only on a change (this runs on every keystroke).
+        // only on a change (this runs on every keystroke). Only the glyph's image view dissolves,
+        // never the whole button, or the glass itself blinks. (The "+" is a PDF asset, not a
+        // symbol, so the configuration's symbol Replace transition would not animate it.)
         if plusShowsBusy != s.attachBusy {
             let first = plusShowsBusy == nil
             plusShowsBusy = s.attachBusy
             let img = s.attachBusy ? UIImage(systemName: "ellipsis") : UIImage(named: "ic_composer_plus")
-            if !first, window != nil, !plusButton.isHidden, plusButton.alpha > 0.01 {
-                UIView.transition(with: plusButton, duration: 0.2,
+            if !first, window != nil, !plusButton.isHidden, plusButton.alpha > 0.01,
+               let glyph = plusButton.imageView {
+                UIView.transition(with: glyph, duration: 0.2,
                                   options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState],
                                   animations: { self.plusButton.configuration?.image = img })
             } else {
