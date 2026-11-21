@@ -294,6 +294,8 @@ final class MessageRowCell: UICollectionViewCell {
 
     func configure(_ m: MessageRowModel, plan: RowPlan, cid: String) {
         if case .bubble(let b) = plan.body { ReactDiag.drawn(m.id, chips: b.reactions.count) }
+        // A channel post's view count, and nothing else, changed on the row this cell already shows.
+        let viewsOnly = rowId == m.id && (model.map { Self.onlyViewsChanged($0, m) } ?? false)
         rowId = m.id
         model = m
         self.cid = cid
@@ -320,7 +322,17 @@ final class MessageRowCell: UICollectionViewCell {
         // same move works on a recycled cell (it starts from nothing), and an X during the way in
         // turns round in place.
         let shownShift = rowView.shownSelectionShift
-        rowView.apply(m, plan: plan, cid: cid)
+        if viewsOnly {
+            // ⛔ THE VIEW COUNT TICKS LIKE THE TICK DOES (owner 2026-11-21, animation pass: the eye's
+            // digits and the footer's width snapped). A new count changes the footer's width, so it
+            // cannot take the repaint path (`sameGeometry`), but it is the same quiet news as a read
+            // receipt: the footer cross-dissolves to the new number.
+            UIView.transition(with: rowView, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.rowView.apply(m, plan: plan, cid: cid)
+            }
+        } else {
+            rowView.apply(m, plan: plan, cid: cid)
+        }
         guard entering || leaving else { return }
         rowView.animateSelectionShift(from: shownShift, to: plan.selectionShift)
         rowView.animateSelectionSlide(entering: entering)
@@ -505,6 +517,17 @@ final class MessageRowCell: UICollectionViewCell {
         default:
             return false
         }
+    }
+
+    /// True when the two models differ only in a channel post's view count.
+    private static func onlyViewsChanged(_ a: MessageRowModel, _ b: MessageRowModel) -> Bool {
+        guard case .bubble(let x) = a.content, case .bubble(let y) = b.content,
+              x.meta.views != y.meta.views else { return false }
+        var row = x
+        row.meta.views = y.meta.views
+        var same = a
+        same.content = .bubble(row)
+        return same == b
     }
 
     /// The same test `BubbleText.meta` makes before it appends the tick's slot to the footer.

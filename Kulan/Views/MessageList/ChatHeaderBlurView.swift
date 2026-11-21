@@ -178,6 +178,11 @@ final class ChatHeaderBlurView: UIView {
         // resizable gradient image, expressed as gradient locations.
         let edge = min(Self.maxEdgeSize, bounds.height)
         let start = bounds.height > 0 ? max(0, (bounds.height - edge) / bounds.height) : 0
+        // Inside an animated resize (a pin or unpin, see `layoutHeaderBlur`) the mask eases from
+        // where it is drawn on the same clock as the views; any other layout lands it at once.
+        let duration = UIView.inheritedAnimationDuration
+        let shown = fadeMask.presentation() ?? fadeMask
+        let fromBounds = shown.bounds, fromPosition = shown.position, fromLocations = shown.locations
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         fadeMask.frame = bounds
@@ -185,5 +190,16 @@ final class ChatHeaderBlurView: UIView {
             NSNumber(value: Double(start) + (1 - Double(start)) * $0.doubleValue)
         }
         CATransaction.commit()
+        guard duration > 0, fromBounds != fadeMask.bounds else { return }
+        func ease(_ key: String, from: Any?) {
+            let a = CABasicAnimation(keyPath: key)
+            a.fromValue = from
+            a.duration = duration
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            fadeMask.add(a, forKey: "resize.\(key)")
+        }
+        ease("bounds", from: NSValue(cgRect: fromBounds))
+        ease("position", from: NSValue(cgPoint: fromPosition))
+        if let fromLocations { ease("locations", from: fromLocations) }
     }
 }

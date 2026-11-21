@@ -5908,7 +5908,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         topOverlayHeight = h
         datePillTop?.constant = 6 + h
         updateInsets()
-        layoutHeaderBlur()   // pin / unpin changes how far the header blur reaches
+        layoutHeaderBlur(animated: true)   // pin / unpin changes how far the header blur reaches
     }
 
     // MARK: - Keyboard
@@ -7529,12 +7529,27 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
 
     /// From the top of the screen to 34pt below the bar and never under 100pt, the reference chat's
     /// reach. `safeAreaInsets.top` on this full-screen view is the status bar plus the bar.
-    private func layoutHeaderBlur() {
+    private func layoutHeaderBlur(animated: Bool = false) {
         // A pinned bar keeps the full reach; without one the blur stops closer to the bar.
         let tail = topOverlayHeight > 0.5 ? ChatHeaderBlurView.tailBelowBar : ChatHeaderBlurView.tailBelowBarNoPin
         let height = max(ChatHeaderBlurView.minHeight, view.safeAreaInsets.top + tail)
         let frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: height)
-        if headerBlur.frame != frame { headerBlur.frame = frame }
+        if headerBlur.frame != frame {
+            // ⛔ ON A PIN OR UNPIN THE BLUR'S EDGE EASES WITH THE BAR (owner 2026-11-21, animation
+            // pass: the lower edge snapped 18pt while the pinned bar was still fading). Same length
+            // as the bar's 0.4 s; the blur view eases its fade mask in step (`layoutSubviews`).
+            // Never on the first frames, on a width change or for Reduce Motion.
+            if animated, didReveal, view.window != nil, !UIAccessibility.isReduceMotionEnabled,
+               headerBlur.frame.width == frame.width, headerBlur.frame.height > 0 {
+                UIView.animate(withDuration: 0.4, delay: 0,
+                               options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+                    self.headerBlur.frame = frame
+                    self.headerBlur.layoutIfNeeded()
+                }
+            } else {
+                headerBlur.frame = frame
+            }
+        }
         // The chat's own background, lined up with the screen (see `ChatHeaderBlurView`).
         headerBlur.update(cid: cid, screenSize: view.bounds.size)
         // Above the list, wherever the list is (it moves into the secure canvas and back).
@@ -7665,7 +7680,17 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         if topId != lastDateId {
             guard let label = dayLabelFor(topId) else { return }
             lastDateId = topId
-            dateLabel.text = label
+            // A new day while the pill is up cross-fades the whole pill, words and width, instead of
+            // snapping (owner 2026-11-21, animation pass). Only when the day really changes, which
+            // is rare next to the scroll frames this runs on; a hidden pill just takes the words.
+            if dateLabel.text != label, datePill.alpha > 0.01 {
+                UIView.transition(with: datePill, duration: 0.15,
+                                  options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState]) {
+                    self.dateLabel.text = label
+                }
+            } else {
+                dateLabel.text = label
+            }
         }
         if datePill.alpha < 1 {
             UIView.animate(withDuration: 0.15) { self.datePill.alpha = 1 }

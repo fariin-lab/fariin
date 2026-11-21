@@ -1045,6 +1045,31 @@ final class MessageRowView: UIView {
                 failBadgeLeaving = (snap, fb.frame)
             }
         }
+        // ⛔ A DATE CHIP OR THE UNREAD DIVIDER COMING OR GOING ON A ROW ALREADY SHOWN (owner
+        // 2026-11-21, animation pass): the only message of a day deleted gives the next row its
+        // chip, and a divider placed once the server answered lands on a row already on screen. The
+        // row changes height by the chip, so it takes the reaction path (the bubble eases, the rows
+        // it pushed slide) and the chip fades in, or fades out from a copy where it was drawn.
+        var dateChipArriving = false, dividerArriving = false
+        var chromeLeaving: [(snap: UIView, host: UIView, frame: CGRect)] = []
+        if model?.id == m.id, !UIAccessibility.isReduceMotionEnabled, let op = plan,
+           case .bubble(let ob) = op.body, case .bubble = p.body,
+           (op.dateHeader == nil) != (p.dateHeader == nil) || (op.divider == nil) != (p.divider == nil) {
+            if before == nil {
+                let keys = Self.reactionKeys(m) ?? []
+                before = captureBefore(ob, oldKeys: keys, newKeys: keys)
+            }
+            func leave(_ v: UIView?) {
+                guard let v, !v.isHidden, let host = v.superview,
+                      let snap = v.snapshotView(afterScreenUpdates: false) else { return }
+                chromeLeaving.append((snap, host, v.frame))
+            }
+            if op.dateHeader != nil, p.dateHeader == nil { leave(headerPill) }
+            if op.divider != nil, p.divider == nil { ([dividerLeft, dividerRight, dividerLabel] as [UIView?]).forEach { leave($0) } }
+            dateChipArriving = op.dateHeader == nil && p.dateHeader != nil
+            dividerArriving = op.divider == nil && p.divider != nil
+        }
+        let oldRowHeight = plan?.height ?? p.height
         // ⛔ A PLAYLIST OPENING OR FOLDING MOVES LIKE A REACTION (owner 2026-11-21: the chevron made
         // the bubble snap to its new height and the posts above jump). The same message with its
         // track list opened or closed takes the same path: the bubble eases to its new size on the
@@ -1109,6 +1134,35 @@ final class MessageRowView: UIView {
                 } completion: { [weak self] _ in
                     snap.removeFromSuperview()
                     self?.leavingSnaps.removeAll { $0 === snap }
+                }
+            }
+            // The date chip / unread divider (see above). They live on `fixedHost`, outside this
+            // view's layers, so `prepareForReuse` drops their fade by its key.
+            if before != nil {
+                var arriving: [UIView?] = []
+                if dateChipArriving { arriving.append(headerPill) }
+                if dividerArriving { arriving.append(contentsOf: [dividerLeft, dividerRight, dividerLabel]) }
+                for case let v? in arriving where !v.isHidden {
+                    let a = CABasicAnimation(keyPath: "opacity")
+                    a.fromValue = 0
+                    a.duration = 0.25
+                    a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    v.layer.add(a, forKey: Self.chromeFadeKey)
+                }
+                // A row that kept its bottom still moved its top by the change in height.
+                let dy = growsFromBottom ? p.height - oldRowHeight : 0
+                for leaving in chromeLeaving {
+                    let snap = leaving.snap
+                    snap.frame = leaving.frame.offsetBy(dx: 0, dy: dy)
+                    snap.isUserInteractionEnabled = false
+                    leaving.host.addSubview(snap)
+                    leavingSnaps.append(snap)
+                    UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut]) {
+                        snap.alpha = 0
+                    } completion: { [weak self] _ in
+                        snap.removeFromSuperview()
+                        self?.leavingSnaps.removeAll { $0 === snap }
+                    }
                 }
             }
             if let cornerFrom, case .bubble(let nb) = p.body { animateCorners(from: cornerFrom, size: nb.bubble.size) }
@@ -2226,6 +2280,9 @@ final class MessageRowView: UIView {
         l.sublayers?.forEach(dropReactionAnimations)
     }
 
+    /// The fade a date chip or the unread divider arrives with on a row already shown (`apply`).
+    private static let chromeFadeKey = "chrome.arrive.opacity"
+
     private struct ReactionBefore {
         var bubble: CGRect
         var rowHeight: CGFloat
@@ -3146,6 +3203,7 @@ final class MessageRowView: UIView {
         // reaction's animations on the fill, chips, body and the chrome above the box kept running
         // for up to 0.4s on the next row drawn here, morphing it from the old row's geometry.
         Self.dropReactionAnimations(layer)
+        ([headerPill, dividerLeft, dividerRight, dividerLabel] as [UIView?]).forEach { $0?.layer.removeAnimation(forKey: Self.chromeFadeKey) }
         // Emptied before the removals: a removal can run the fade's completion, which edits the list.
         let snaps = leavingSnaps
         leavingSnaps.removeAll()
