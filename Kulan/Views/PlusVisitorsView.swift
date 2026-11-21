@@ -205,9 +205,23 @@ struct PlusVisitorsView: View {
             var all = append ? rows : []
             let have = Set(all.map(\.id))
             all.append(contentsOf: got.filter { !have.contains($0.id) })
-            rows = all
+            // Names and photos this run already has go in BEFORE the rows show, so those rows draw
+            // filled on their first frame instead of as grey bars that fill a moment later.
+            for u in got.map(\.id) where profiles[u] == nil {
+                if let p = ProfileStore.shared.known(u) { profiles[u] = p }
+            }
             next = d["next"] as? String
-            phase = .on
+            if append {
+                // A further page while scrolling: plain, nothing animates under the finger.
+                rows = all
+                phase = .on
+            } else {
+                // The first page replaces the spinner: a short cross-fade, not a cut.
+                withAnimation(.smooth(duration: 0.25)) {
+                    rows = all
+                    phase = .on
+                }
+            }
             // The first page is the newest: the Settings button's faces follow it.
             if !append { PlusVisitors.shared.noteLatest(got.map(\.id)) }
             Task { await loadProfiles(got.map(\.id)) }
@@ -232,7 +246,9 @@ struct PlusVisitorsView: View {
             for u in want { g.addTask { (u, await ProfileStore.shared.fetch(u)) } }
             for await (u, p) in g {
                 // No answer: the row keeps its placeholder name; a pull to refresh asks again.
-                if let p { profiles[u] = p }
+                // Arrives from the network: the grey bar and silhouette fade into the name and
+                // photo instead of switching in one frame.
+                if let p { withAnimation(.easeOut(duration: 0.2)) { profiles[u] = p } }
             }
         }
     }

@@ -24,6 +24,7 @@ struct PlusView: View {
     /// Settings it is false and the normal back button does the job.
     private let asSheet: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The feature whose page the sheet opened on (a tap on its row).
     @State private var opened: Feature?
     /// The page has scrolled past the big "Fariin Plus" title: the bar shows its small title.
@@ -181,8 +182,19 @@ struct PlusView: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     // Owner 2026-11-20: the Subscribe button is always there for someone without Plus.
                     // While payments are off a tap says so; while the plans load it waits.
-                    if !subscribed { subscribeButton }
+                    if !subscribed {
+                        subscribeButton
+                            .transition(reduceMotion ? AnyTransition.opacity
+                                        : AnyTransition.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
+                // Both arrive from the App Store / the server after the page is up: the plans
+                // (spinner row -> two plan rows, the button's spinner -> its price), and Plus itself
+                // after a purchase or restore (plans and Restore go, Manage comes, the button slides
+                // away). Each settles smoothly instead of the page rearranging in one frame. Neither
+                // value changes on scroll or on the first frame.
+                .animation(.smooth(duration: 0.25), value: buy.products.count)
+                .animation(.smooth(duration: 0.3), value: subscribed)
                 .alert("Not Available Yet", isPresented: $notOnSale) {
                     Button("OK", role: .cancel) {}
                 } message: {
@@ -278,7 +290,9 @@ struct PlusView: View {
             } else {
                 // The longest plan first, as the reference app lists them.
                 ForEach(buy.products.sorted { months($0) > months($1) }, id: \.id) { p in
-                    Button { plan = p.id } label: { planRow(p) }
+                    // Animated so the check's symbol replace actually plays and the button's
+                    // price rolls to the other plan.
+                    Button { withAnimation(.snappy(duration: 0.2)) { plan = p.id } } label: { planRow(p) }
                         .tint(.primary)
                         .disabled(buy.busy)
                 }
@@ -367,6 +381,7 @@ struct PlusView: View {
                 Text(subscribeTitle)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
+                    .contentTransition(.numericText())
                     .opacity(buttonWaiting ? 0 : 1)
                 if buttonWaiting { ProgressView().tint(.white) }
             }

@@ -37,6 +37,7 @@ struct GroupInfoView: View {
         // below jumped up, then it came back and pushed them down). The visitor page fetches this
         // channel's media (`PublicGroupSheet.prefetchMedia`); this page used to start empty and wait.
         _media = State(initialValue: ChatService.cachedSharedMedia(cid) ?? [])
+        _mediaHint = State(initialValue: ChatService.SharedMediaPresence.count(cid))
         // The storage figure too, if this chat was measured before (owner 2026-10-31): no blank row.
         _storage = State(initialValue: ChatMediaStorage.known[cid])
     }
@@ -78,6 +79,10 @@ struct GroupInfoView: View {
     /// The first load of the link code and the media figures has run (see the `.task` in `core`).
     @State private var figuresLoaded = false
     @State private var media: [Message] = []
+    /// How many media this chat had last time (ChatService.SharedMediaPresence, on disk): reserves
+    /// the All Media card with placeholder tiles on the first frame, as the person page does, so it
+    /// does not appear late and push Members down. 0 = never had media, nothing is drawn.
+    @State private var mediaHint = 0
     @State private var showAllMedia = false
     @State private var viewerImage: Message?
     @State private var viewerVideo: Message?
@@ -102,6 +107,10 @@ struct GroupInfoView: View {
     @State private var showEdit = false
     @State private var editAtDescription = false   // Edit Group opened from "Add group description..."
     @State private var showGroupPhoto = false    // tap the photo → the same morph a person's photo uses
+    /// The bar while the photo is up (X instead of the back chevron and the story button). Split from
+    /// `showGroupPhoto` the way ContactInfoView does it: it fades out on open and back in as the close
+    /// BEGINS, with the same 0.28 s ease-out, while `showGroupPhoto` keeps the viewer up until it lands.
+    @State private var chromeHiddenForPhoto = false
     /// Add Story tapped below the story minimum: the explaining alert (owner 2026-11-08).
     @State private var storyTooSmall = false
     /// Statistics tapped below the minimum (owner 2026-11-15).
@@ -306,11 +315,17 @@ struct GroupInfoView: View {
     /// The page and its look. Split from `core` (2026-10-31): the one long chain timed out the
     /// release compiler's type check after the not-yet page joined it.
     private var coreBase: some View {
-        Group { if conv == nil { AnyView(notYetPage) } else { AnyView(page) } }
+        // The live conversation arriving swaps the spinner page for the real one: a cross-fade
+        // (`conv == nil` flips once; a page opened with the conversation in hand never animates).
+        Group {
+            if conv == nil { AnyView(notYetPage).transition(.opacity) }
+            else { AnyView(page).transition(.opacity) }
+        }
+            .animation(.easeOut(duration: 0.25), value: conv == nil)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
-            .navigationBarBackButtonHidden(showGroupPhoto)
+            .navigationBarBackButtonHidden(chromeHiddenForPhoto)
             // The person profile's bar over a photo (ContactInfoView `coreScrollWithBars`): no
             // material over the picture, the glass scheme for this OS, and the chevron held white
             // by the tint so it stays white through the iOS 26 flip.
@@ -323,6 +338,11 @@ struct GroupInfoView: View {
                     ProfilePhotoViewer(name: title, photoUrl: groupPhoto ?? "",
                                        sourceFrame: artRect.rect, landsSquare: true, squareCrop: true,
                                        squircle: isChannel, closeSignal: photoCloseTick,
+                                       onClosingBegan: {
+                                           withAnimation(.easeOut(duration: 0.28)) {
+                                               chromeHiddenForPhoto = false
+                                           }
+                                       },
                                        isPresented: $showGroupPhoto)
                         .ignoresSafeArea()
                 }
@@ -430,9 +450,16 @@ struct GroupInfoView: View {
                         .filter { ($0.isImage || $0.isVideo || $0.isAlbum) && !$0.predatesThisDevice }   // owner 2026-11-10
                         .reversed()
                         .flatMap { $0.expandedGalleryItems(cid: cid) }
-                    if !localMedia.isEmpty { media = Array(localMedia) }
+                    if !localMedia.isEmpty { setMedia(Array(localMedia), hint: mediaHint) }
                 }
-                if let fresh = await ChatService.sharedMedia(cid) { media = fresh }
+                // The same rules as the person page: the server's answer is authoritative; a failed
+                // load keeps what we have, and with nothing local drops the remembered guess so no
+                // grey tiles wait for media that will never come.
+                if let fresh = await ChatService.sharedMedia(cid) {
+                    setMedia(fresh, hint: fresh.count)
+                } else {
+                    setMedia(media, hint: media.count)
+                }
             }
             // 2026-10-20 (owner): after `FirestoreHub.swap` the call and requests listeners belong
             // to the stuck client. Let go of them off-main and attach again on the fresh one (the
@@ -597,8 +624,8 @@ struct GroupInfoView: View {
             // storage rows with Muted, what kind of channel it is, then Unfollow / Report.
             aboutCard
             followerStorageCard
-            if !media.isEmpty {
-                ProfileMediaCard(cid: cid, media: media, cardColor: cardColor,
+            if !media.isEmpty || mediaHint > 0 {
+                ProfileMediaCard(cid: cid, media: media, hint: mediaHint, cardColor: cardColor,
                                  onOpen: { m in if m.isVideo { viewerVideo = m } else { viewerImage = m } },
                                  onSeeAll: { showAllMedia = true })
             }
@@ -743,8 +770,8 @@ struct GroupInfoView: View {
         settingsCard
         // The bubble cloud is the admin panel's call (config/features memberCloud), live.
         if Flags.memberCloud(for: cid), !membersHidden, !isChannel { memberCloudCard }
-        if !media.isEmpty {
-            ProfileMediaCard(cid: cid, media: media, cardColor: cardColor,
+        if !media.isEmpty || mediaHint > 0 {
+            ProfileMediaCard(cid: cid, media: media, hint: mediaHint, cardColor: cardColor,
                              onOpen: { m in if m.isVideo { viewerVideo = m } else { viewerImage = m } },
                              onSeeAll: { showAllMedia = true })
         }
@@ -787,10 +814,10 @@ struct GroupInfoView: View {
                     // ⛔ TAP = STORY, HOLD = PHOTO, NO SHEET (owner 2026-11-08, replacing the same day's
                     // "Select an action" sheet): a tap opens the story when there is one, else the
                     // photo; a long press always opens the photo.
-                    .onTapGesture { if !openGroupStory() { showGroupPhoto = true } }
+                    .onTapGesture { if !openGroupStory() { openGroupPhoto() } }
                     .onLongPressGesture(minimumDuration: 0.4) {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        showGroupPhoto = true
+                        openGroupPhoto()
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Group photo")
@@ -1717,11 +1744,31 @@ struct GroupInfoView: View {
         }
     }
 
+    /// Media from the cache or the server. Only when that makes the All Media card appear or go
+    /// (the remembered count was wrong) does it animate, so the cards below slide instead of
+    /// jumping; refreshing the tiles of a card already on screen stays a plain write.
+    private func setMedia(_ next: [Message], hint: Int) {
+        let wasShown = !media.isEmpty || mediaHint > 0
+        let willShow = !next.isEmpty || hint > 0
+        if wasShown == willShow {
+            media = next; mediaHint = hint
+        } else {
+            withAnimation(.smooth(duration: 0.25)) { media = next; mediaHint = hint }
+        }
+    }
+
+    /// Opens the photo viewer. The viewer runs its own morph, so `showGroupPhoto` is set plainly;
+    /// only the bar fades, matching the close in `onClosingBegan`.
+    private func openGroupPhoto() {
+        showGroupPhoto = true
+        withAnimation(.easeOut(duration: 0.28)) { chromeHiddenForPhoto = true }
+    }
+
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
         // The bar sits above the viewer overlay and eats its touches, so the viewer's X is a bar
         // item, wired through closeSignal (ContactInfoView's rule). Otherwise the system's own
         // glass back button is the only thing up there (the mockup).
-        if showGroupPhoto {
+        if chromeHiddenForPhoto {
             ToolbarItem(placement: .topBarLeading) {
                 Button { photoCloseTick &+= 1 } label: {
                     Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))

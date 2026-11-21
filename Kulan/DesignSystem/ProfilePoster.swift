@@ -386,6 +386,10 @@ struct ProfilePosterHeader<Caption: View, Actions: View>: View {
                 // A shadow, never a plate: it lifts the text off a busy photo without putting a
                 // shape behind it, and it costs nothing on a photo that is already dark.
                 .shadow(color: .black.opacity(tone?.namePrefersDarkText == true ? 0 : 0.35), radius: 8, y: 1)
+                // The text turns dark (or light) WITH the photo's 0.25 s fade-in, not in the frame
+                // the photo lands. A tone already cached on the first frame never changes, so the
+                // first frame stays still.
+                .animation(.easeOut(duration: 0.25), value: tone?.namePrefersDarkText)
             actions()
                 .padding(.top, actionsTopSpacing)
         }

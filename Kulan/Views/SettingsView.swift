@@ -229,6 +229,10 @@ struct SettingsView: View {
     @State private var showQR = false
     @State private var showSearch = false
     @State private var showPhoto = false          // tap the avatar → full-screen photo morph
+    /// The bar's buttons while the photo is up (X instead of visitors, no search / Done). Split from
+    /// `showPhoto` the way ContactInfoView does it: they fade out on open and back in as the close
+    /// BEGINS, with the same 0.28 s ease-out, while `showPhoto` keeps the viewer up until it lands.
+    @State private var chromeHiddenForPhoto = false
     /// Whether a REAL photograph is on the avatar, as reported by the avatar itself rather than
     /// inferred from the url. See the `onPhotoResolved` note on `profileHeader`.
     @State private var meHasPhoto = false
@@ -674,7 +678,7 @@ struct SettingsView: View {
                 // belongs to the navigation bar, which eats overlay touches (same rule as
                 // ContactInfoView) — and QR/Edit/Done step aside so nothing floats over the photo.
                 ToolbarItem(placement: .topBarLeading) {
-                    if showPhoto {
+                    if chromeHiddenForPhoto {
                         Button { photoCloseTick &+= 1 } label: {
                             Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
                         }
@@ -686,7 +690,7 @@ struct SettingsView: View {
                 // ⛔ SEARCH, WHERE QR AND EDIT WERE — owner 2026-10-13: both are on the page now (Share
                 // profile, Edit profile), so the bar keeps one button, and it opens Settings search.
                 ToolbarItem(placement: .topBarTrailing) {
-                    if !showPhoto {
+                    if !chromeHiddenForPhoto {
                         Button { showSearch = true } label: { Image(systemName: "magnifyingglass") }
                             .tint(.primary)
                             .accessibilityLabel("Search settings")
@@ -694,7 +698,7 @@ struct SettingsView: View {
                 }
                 if !asTab {
                     ToolbarItem(placement: .topBarTrailing) {
-                        if !showPhoto { Button("Done") { dismiss() } }
+                        if !chromeHiddenForPhoto { Button("Done") { dismiss() } }
                     }
                 }
             }
@@ -711,6 +715,11 @@ struct SettingsView: View {
                                        sourceFrame: avatarFrame,
                                        landsSquare: true,
                                        closeSignal: photoCloseTick,
+                                       onClosingBegan: {
+                                           withAnimation(.easeOut(duration: 0.28)) {
+                                               chromeHiddenForPhoto = false
+                                           }
+                                       },
                                        isPresented: $showPhoto)
                         .ignoresSafeArea()
                 }
@@ -775,7 +784,12 @@ struct SettingsView: View {
                 .onTapGesture {
                     // No picture is not a dead tap: it opens the editor, which is where you go to
                     // put one there. That half was already right and is unchanged.
-                    if meHasPhoto { showPhoto = true } else { showEdit = true }
+                    if meHasPhoto {
+                        // The viewer runs its own morph; only the bar buttons fade (see
+                        // `chromeHiddenForPhoto`), matching the close.
+                        showPhoto = true
+                        withAnimation(.easeOut(duration: 0.28)) { chromeHiddenForPhoto = true }
+                    } else { showEdit = true }
                 }
             VStack(spacing: 8) {
                 // ⚠️ THE BADGE WAS NEVER DRAWN ON MY OWN NAME (owner 2026-08-11: "iam not seeing

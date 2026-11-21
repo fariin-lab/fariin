@@ -125,6 +125,17 @@ struct ContactInfoView: View {
             fallbackPhoto: conv.map { $0.photoUrl(for: me) } ?? photoUrl,
             fallbackPoster: conv.map { $0.posterUrl(for: me) } ?? posterUrl,
             iAmContact: PrivacyPrefs.mayViewPhotoOf(other)))
+        // MUTE AND BLOCK ON FRAME ONE TOO: the live conversation and my block list already know
+        // both, so the Mute tile, the Sounds row and the bottom card no longer draw "not muted, not
+        // blocked" and then flip when load()'s read lands. That read still runs and corrects them.
+        if !isSelf, previewUid == nil {
+            if let conv, !me.isEmpty {
+                let until = conv.mutedBy[me] ?? 0
+                _muted = State(initialValue: until > Date().timeIntervalSince1970 * 1000)
+                _mutedUntil = State(initialValue: until)
+            }
+            if !other.isEmpty { _blocked = State(initialValue: BlockList.snapshot.contains(other)) }
+        }
 
         // THE STORY IS KNOWN ON FRAME ONE TOO, for exactly the reason the photo is.
         //
@@ -973,6 +984,14 @@ struct ContactInfoView: View {
     /// inside `leadingCloseButton` where it is a plain `@ViewBuilder` and costs nothing.
     @ToolbarContentBuilder private var navLeading: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) { leadingCloseButton }
+    }
+
+    /// Opens the in-place photo viewer. The viewer runs its own morph, so `showProfilePhoto` is set
+    /// plainly; only the chrome (back chevron -> X, Edit, story ring) fades, with the same 0.28 s
+    /// ease-out the close uses in `onClosingBegan`, so open and close match.
+    private func openProfilePhoto() {
+        showProfilePhoto = true
+        withAnimation(.easeOut(duration: 0.28)) { chromeHiddenForPhoto = true }
     }
 
     /// ⛔ THERE IS NO CHEVRON OF OURS ANY MORE, AND THAT IS THE POINT.
@@ -2004,12 +2023,12 @@ struct ContactInfoView: View {
                 // ⛔ TAP = STORY, HOLD = PHOTO, NO SHEET (owner 2026-11-08): the story when there is
                 // one, else the photo. A long press (below) always opens the photo.
                 if let s = publicStory { openProfileStory(s, from: "profile-story") }
-                else if hasPhoto { showProfilePhoto = true; chromeHiddenForPhoto = true }
+                else if hasPhoto { openProfilePhoto() }
             }
             .onLongPressGesture(minimumDuration: 0.4) {
                 guard heroHasPhoto else { return }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                showProfilePhoto = true; chromeHiddenForPhoto = true
+                openProfilePhoto()
             }
             // Attached HERE, on the hero, not on the outer chain that already carries three alerts:
             // stacking presentations on one view is what made the Edit Photo sheet never appear.
@@ -2099,7 +2118,7 @@ struct ContactInfoView: View {
             onScroll: { _ in },
             // A tap is the PHOTO, always. The story has its own control in the toolbar now, so the
             // "which did you mean" sheet the round avatar needed is gone from this path.
-            onTap: { showProfilePhoto = true; chromeHiddenForPhoto = true },
+            onTap: { openProfilePhoto() },
             // NO LAYOUT FEEDBACK FROM THE DOWNLOAD. A failed load means "offline" as often as it
             // means "gone", and either way the answer lands seconds after the page did. The header
             // draws their letter on their own colour while it has no bitmap, which is a real large
@@ -2500,7 +2519,13 @@ struct ContactInfoView: View {
                                                         fallbackPoster: p.posterUrl,
                                                         iAmContact: PrivacyPrefs.mayViewPhotoOf(otherUid))
                     }
-                    if next.hasPhoto { headerFacts = next; break }
+                    // Late by nature (a network answer, after the page is up): the circle header
+                    // cross-fades into the poster, with the page and bar colours, instead of
+                    // swapping in one frame.
+                    if next.hasPhoto {
+                        withAnimation(.easeInOut(duration: 0.3)) { headerFacts = next }
+                        break
+                    }
                 }
               }
             }
@@ -2519,11 +2544,16 @@ struct ContactInfoView: View {
            let d = snap.data() {
             let me = AuthService.shared.uid ?? ""
             let muteUntil = ((d["mutedBy"] as? [String: Any])?[me] as? NSNumber)?.doubleValue ?? 0
-            muted = muteUntil > Date().timeIntervalSince1970 * 1000
-            mutedUntil = muteUntil
             // 2026-09-26 block rebuild: my list first (always current), the chat's old copy second.
-            blocked = BlockList.snapshot.contains(otherUid)
+            let isBlocked = BlockList.snapshot.contains(otherUid)
                 || ((d["blockedBy"] as? [String: Any])?[me] as? Bool ?? false)
+            // Usually the same as the frame-one seed (no change, nothing animates); when the server
+            // disagrees, the tile, the row and the bottom card change smoothly instead of popping.
+            withAnimation(.smooth(duration: 0.2)) {
+                muted = muteUntil > Date().timeIntervalSince1970 * 1000
+                mutedUntil = muteUntil
+                blocked = isBlocked
+            }
         }
         // 2026-09-24 decision D8: somebody blocked with no chat (or before one) is on my account's
         // block list only; the page must offer Unblock for them too.
@@ -2531,7 +2561,7 @@ struct ContactInfoView: View {
            let snap = try? await FirestoreHub.db.collection("users").document(me)
                .collection("blocked").document(otherUid).getDocument(),
            snap.exists {
-            blocked = true
+            withAnimation(.smooth(duration: 0.2)) { blocked = true }
         }
         // LOCAL FIRST, THE WAY THE REFERENCE APP DOES IT: its media gallery is a query over its own message
         // database, so it renders offline and instantly; it never asks the network for something it has
