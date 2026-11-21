@@ -877,6 +877,27 @@ final class LensTabStripHost: UIView {
         removeInteraction(interaction)
         edgeInteraction = nil
     }
+
+    /// The tag sheet's bar (`MediaTabBar.edgeLink`): the same edge element as `chatListEdge`, tied
+    /// to whichever results page is showing (the link moves it when the page changes). Nil for
+    /// every other bar.
+    var edgeLink: ScrollEdgeLink? {
+        didSet {
+            guard edgeLink !== oldValue else { return }
+            if let interaction = linkInteraction {
+                oldValue?.remove(interaction)
+                removeInteraction(interaction)
+                linkInteraction = nil
+            }
+            guard let edgeLink else { return }
+            let interaction = UIScrollEdgeElementContainerInteraction()
+            interaction.edge = .top
+            addInteraction(interaction)
+            linkInteraction = interaction
+            edgeLink.add(interaction)
+        }
+    }
+    private var linkInteraction: UIScrollEdgeElementContainerInteraction?
 }
 
 /// The resting lens's look, ported from the reference app: the backdrop under the lens itself, at a
@@ -963,6 +984,8 @@ struct LiquidLensTabStrip: UIViewRepresentable {
     var menu: ((Int) -> UIMenu?)? = nil
     /// The folder tabs: the bar's glass is an edge element of the chat list (`LensTabStripHost`).
     var chatListEdge = false
+    /// The tag sheet: the bar's glass is an edge element of the results page showing.
+    var edgeLink: ScrollEdgeLink? = nil
 
     func makeUIView(context: Context) -> LensTabStripHost {
         LensTabStripHost(frame: .zero)
@@ -970,6 +993,7 @@ struct LiquidLensTabStrip: UIViewRepresentable {
 
     func updateUIView(_ uiView: LensTabStripHost, context: Context) {
         uiView.chatListEdge = chatListEdge
+        uiView.edgeLink = edgeLink
         uiView.strip.onSelect = onSelect
         uiView.strip.menuProvider = menu
         uiView.strip.update(titles: titles, badges: badges, selection: selection, progress: progress,
