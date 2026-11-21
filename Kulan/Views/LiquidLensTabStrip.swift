@@ -969,52 +969,19 @@ final class LensTabStripHost: UIView {
         }
     }
 
-    /// The folder tabs only (`MediaTabBar.chatListEdge`): this bar's glass is an edge element of the
-    /// chat list's table, so the system's soft top edge reaches down under it (owner 2026-11-21:
-    /// rows were sharp under the tabs again once they became this bar). The glass view is a real
-    /// element for the effect to shape itself on, which the clear probe behind the bar
-    /// (`ChatListEdgeElementProbe`) is not. All Media leaves it off.
-    var chatListEdge = false {
-        didSet {
-            guard chatListEdge != oldValue else { return }
-            if chatListEdge { attachEdge() } else { detachEdge() }
-        }
-    }
-    private var edgeInteraction: UIScrollEdgeElementContainerInteraction?
+    // ⛔ NO SCROLL EDGE ELEMENT ON THIS BAR (owner 2026-11-21, device screenshots, three reports:
+    // with the folder tabs on, the chat list had no soft top edge at all, under the title row as
+    // well as the tabs). This glass was registered with the chat list's table as an edge element
+    // (`UIScrollEdgeElementContainerInteraction`). Everything in it is inside glass, and the system
+    // shapes its edge from what is NOT glass, so it added nothing; on the tag sheet the same
+    // registration drew no edge at all. The folder tabs now float OVER the list, outside its top bar,
+    // and the bar is a clear band (`folderTabsEdgeBar` in MainShell). Do not register it again.
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         // The display link holds the host; off the screen it stops, and the container is put back.
         if window == nil { stopFollow() }
         applyGlassTint()
-        if chatListEdge { attachEdge() }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // The table can reach the hierarchy after the bar does; one cheap check per pass until found.
-        if chatListEdge, edgeInteraction?.scrollView?.window == nil { attachEdge() }
-    }
-
-    private func attachEdge() {
-        guard window != nil else { return }
-        if let current = edgeInteraction?.scrollView, current.window != nil { return }
-        guard let table = ChatListEdgeElementProbeView.chatList(above: self) else { return }
-        if let interaction = edgeInteraction {
-            interaction.scrollView = table
-            return
-        }
-        let interaction = UIScrollEdgeElementContainerInteraction()
-        interaction.edge = .top
-        interaction.scrollView = table
-        addInteraction(interaction)
-        edgeInteraction = interaction
-    }
-
-    private func detachEdge() {
-        guard let interaction = edgeInteraction else { return }
-        removeInteraction(interaction)
-        edgeInteraction = nil
     }
 }
 
@@ -1101,15 +1068,12 @@ struct LiquidLensTabStrip: UIViewRepresentable {
     var badgesMuted: [Bool] = []
     var animatesProgress = false
     var menu: ((Int) -> UIMenu?)? = nil
-    /// The folder tabs: the bar's glass is an edge element of the chat list (`LensTabStripHost`).
-    var chatListEdge = false
 
     func makeUIView(context: Context) -> LensTabStripHost {
         LensTabStripHost(frame: .zero)
     }
 
     func updateUIView(_ uiView: LensTabStripHost, context: Context) {
-        uiView.chatListEdge = chatListEdge
         uiView.strip.onSelect = onSelect
         uiView.strip.menuProvider = menu
         uiView.strip.update(titles: titles, badges: badges, badgesMuted: badgesMuted, selection: selection,

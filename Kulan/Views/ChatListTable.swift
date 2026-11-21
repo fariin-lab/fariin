@@ -1174,6 +1174,8 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         guard page.contentScrollView(for: .top) !== tableView else { return }
         barReasserts += 1
         registerAsContentScrollView()
+        // The bar re-decides on its next layout, not on the setter alone (`NativeMessageList`).
+        navigationController?.navigationBar.setNeedsLayout()
     }
 
     override func viewDidLayoutSubviews() {
@@ -2906,8 +2908,7 @@ final class ChatListEdgeElementProbeView: UIView {
         if let table = Self.chatList(above: self) { interaction.scrollView = table }
     }
 
-    /// The chat list table of the page `view` is on: the nearest ancestor that holds one. Also used
-    /// by the folder tabs' glass (`LensTabStripHost.chatListEdge`).
+    /// The chat list table of the page `view` is on: the nearest ancestor that holds one.
     static func chatList(above view: UIView) -> ChatListSelfSizingTable? {
         var up = view.superview
         while let v = up {
