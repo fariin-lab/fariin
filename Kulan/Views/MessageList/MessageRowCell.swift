@@ -495,6 +495,7 @@ final class MessageRowCell: UICollectionViewCell {
                 && Self.hasTickSlot(x) == Self.hasTickSlot(y)
                 && x.quoteBar == y.quoteBar         // the "N Quotes" bar grows the bubble (check-3 2026-11-06)
                 && x.wide == y.wide                 // a channel post takes the whole width
+                && x.tagHeader == y.tagHeader       // the Tag Search channel row heads the bubble
                 && x.meta.signature == y.meta.signature
                 // The countdown is drawn over the footer and adds no size, so a change to it is
                 // geometry-neutral by construction — it belongs on the repaint path, which is what
