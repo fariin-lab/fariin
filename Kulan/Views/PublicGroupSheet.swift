@@ -821,7 +821,7 @@ struct PublicGroupInfoView: View {
             ImageViewerView(message: msg, cid: p.cid, rectScope: .profile)
         }
         .navigationDestination(isPresented: $showAllMedia) {
-            MediaGalleryView(cid: p.cid, title: p.title, photoUrl: p.photoUrl)
+            MediaGalleryView(cid: p.cid, title: p.title, photoUrl: p.photoUrl, isGroup: !p.isChannel)
         }
         .fullScreenCover(item: $viewerVideo) { msg in
             VideoPlayerScreen(message: msg, cid: p.cid, clipProvider: { nil }, rectScope: .profile)
