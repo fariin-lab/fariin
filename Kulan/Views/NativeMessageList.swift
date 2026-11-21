@@ -1256,12 +1256,16 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     /// Set straight from the post, before ThreadView's re-render brings the new height here.
     private var playlistOpenWatch: AnyCancellable?
     private var revealRow: (id: String, at: CFTimeInterval)?
+    /// A playlist the reader just opened OR folded, until its new height lands in `refreshVisible`,
+    /// which then moves the list round it by measurement (`slideRoundToggledPlaylist`).
+    private var playlistToggle: (id: String, at: CFTimeInterval)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         playlistOpenWatch = NotificationCenter.default.publisher(for: .musicPlaylistToggled)
             .sink { [weak self] note in
                 guard let self, let id = note.object as? String else { return }
+                self.playlistToggle = (id: id, at: CACurrentMediaTime())
                 if MusicPlaylistUI.isExpanded(id) {
                     self.revealRow = (id: id, at: CACurrentMediaTime())
                 } else {
@@ -3228,7 +3232,14 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     // finger. Those wait for the settle, where the correction is atomic and verified.
     private func refreshVisible(_ subset: [String]? = nil) {
         let width = collectionView.bounds.width
-        let listIsMoving = collectionView.isDragging || collectionView.isTracking || collectionView.isDecelerating
+        // A playlist's chevron tapped a moment ago. The tap is over, so a touch the scroll view may
+        // still count as tracking in this same turn is not a moving list.
+        let freshToggle = playlistToggle.flatMap { t -> String? in
+            guard CACurrentMediaTime() - t.at < 1.5, subset?.contains(t.id) == true else { return nil }
+            return t.id
+        }
+        let listIsMoving = collectionView.isDragging || collectionView.isDecelerating
+            || (collectionView.isTracking && freshToggle == nil)
         let reachable = listIsMoving
             ? viewportIndexPaths().compactMap { dataSource.itemIdentifier(for: $0) }
             : collectionView.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) }
@@ -3244,6 +3255,31 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         }
         target = target.filter { currentIds.contains($0) }
         guard !target.isEmpty else { return }
+        // ⛔ A PLAYLIST OPENING OR FOLDING MOVES THE LIST BY WHAT IT MEASURES (owner 2026-11-21, a
+        // screen recording: the posts above and the channel card jumped in one frame while the bubble
+        // was still small, and the bubble then grew down from a top it had already left). The
+        // reaction path predicts which way the row grows and slides the rows on one side; for this
+        // tap the list instead writes down where every row on screen is drawn, lands the new height
+        // and any correction of the offset in this turn, and slides EVERY row (the opened one too,
+        // and the card above the history) from where it was drawn. The bubble grows from its top
+        // inside its row; the row's own slide carries it, so at the newest message its bottom stays
+        // still and anywhere else its top does, whichever the offset did. Reduce Motion: a crossfade.
+        let toggleId = freshToggle.flatMap { target.contains($0) ? $0 : nil }
+        if toggleId != nil { playlistToggle = nil }
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        var drawnBefore: [String: CGFloat] = [:]
+        var toggledBottomBefore: CGFloat?
+        var headerBefore: CGFloat?
+        if let toggleId, !listIsMoving, !reduceMotion {
+            let y0 = collectionView.contentOffset.y
+            for cell in collectionView.visibleCells {
+                guard let ip = collectionView.indexPath(for: cell),
+                      let id = dataSource.itemIdentifier(for: ip) else { continue }
+                drawnBefore[id] = cell.frame.minY - y0
+                if id == toggleId { toggledBottomBefore = cell.frame.maxY - y0 }
+            }
+            if let hv = historyHeaderHost?.view { headerBefore = hv.frame.minY - y0 }
+        }
         // Before-map first: any of these measurements may change a height, and the correction has to be
         // computed against the frames as they stand right now.
         let beforeY = frameMinY(for: currentIds)
@@ -3323,7 +3359,15 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         }
         // Which way a row that grows from a reaction is drawn growing: up from its bottom when the
         // offset just took the whole growth (reader at the newest), else down from its top.
-        reactionGrowsFromBottom = pinBottom && abs(delta - grown) < 1
+        // A toggled playlist always grows from its top inside its row: the list's measured slide of
+        // the row decides where that top is drawn (see above).
+        reactionGrowsFromBottom = toggleId != nil ? false : (pinBottom && abs(delta - grown) < 1)
+        if toggleId != nil, heightChanged, reduceMotion, !listIsMoving {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.25
+            collectionView.layer.add(fade, forKey: "playlist.crossfade")
+        }
         if heightChanged {
             RxTrace.begin("refreshVisible grown=\(grown) pinBottom=\(pinBottom) delta=\(delta) y=\(collectionView.contentOffset.y) insetTop=\(collectionView.contentInset.top) moving=\(listIsMoving)")
         }
@@ -3372,8 +3416,63 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         // `apply` (visible cells are reconfigured at once), so the growth is already recorded.
         if !listIsMoving {
             collectionView.layoutIfNeeded()
-            moveNeighboursWithReactionGrowth(target)
+            if let toggleId, !reduceMotion {
+                // Any correction the apply's completion would make (the reader at the newest kept
+                // there, a short chat's top inset) is made now, before the frames are measured, so
+                // it is part of the slide and not a jump after the first frame.
+                if heightChanged {
+                    restoreReaderPosition()
+                    collectionView.layoutIfNeeded()
+                }
+                slideRoundToggledPlaylist(toggleId, rows: target, drawnBefore: drawnBefore,
+                                          toggledBottomBefore: toggledBottomBefore, headerBefore: headerBefore)
+            } else {
+                moveNeighboursWithReactionGrowth(target)
+            }
             if heightChanged { revealOpenedPlaylist(in: target, bottomKept: pinBottom) }
+        }
+    }
+
+    /// The slide for a playlist opened or folded (`refreshVisible`). Every row on screen, the toggled
+    /// one included, and the history card above the rows are drawn back where they were and glide to
+    /// their new places on the list's 0.4 s curve, the curve the bubble grows on. A row that was not
+    /// on screen before takes the move of the rows on its side of the playlist: above it, the
+    /// playlist's own top; below it, the playlist's bottom.
+    private func slideRoundToggledPlaylist(_ source: String, rows: [String], drawnBefore: [String: CGFloat],
+                                           toggledBottomBefore: CGFloat?, headerBefore: CGFloat?) {
+        // The row views also recorded their growth for `moveNeighboursWithReactionGrowth`; this pass
+        // measures instead, so the record is spent here and no later pass can use it.
+        for id in rows {
+            guard let ip = dataSource.indexPath(for: id),
+                  let cell = collectionView.cellForItem(at: ip) as? MessageRowCell else { continue }
+            _ = cell.takeReactionGrowth()
+        }
+        guard !drawnBefore.isEmpty else { return }
+        let y = collectionView.contentOffset.y
+        let sourceIP = dataSource.indexPath(for: source)
+        let sourceCell = sourceIP.flatMap { collectionView.cellForItem(at: $0) }
+        let topShift: CGFloat? = sourceCell.flatMap { c in drawnBefore[source].map { $0 - (c.frame.minY - y) } }
+        let bottomShift: CGFloat? = sourceCell.flatMap { c in toggledBottomBefore.map { $0 - (c.frame.maxY - y) } }
+        func slide(_ layer: CALayer, by shift: CGFloat?) {
+            guard let shift, abs(shift) > 0.5 else { return }
+            let a = CABasicAnimation(keyPath: "transform.translation.y")
+            a.fromValue = shift
+            a.toValue = 0
+            a.isAdditive = true
+            a.duration = MessageRowView.reactionDuration
+            a.timingFunction = MessageRowView.reactionCurve
+            layer.add(a, forKey: "reaction.neighbour.\(UUID().uuidString)")
+        }
+        for cell in collectionView.visibleCells {
+            guard let ip = collectionView.indexPath(for: cell) else { continue }
+            if let id = dataSource.itemIdentifier(for: ip), let was = drawnBefore[id] {
+                slide(cell.layer, by: was - (cell.frame.minY - y))
+            } else if let sourceIP {
+                slide(cell.layer, by: ip < sourceIP ? topShift : bottomShift)
+            }
+        }
+        if let hb = headerBefore, let hv = historyHeaderHost?.view {
+            slide(hv.layer, by: hb - (hv.frame.minY - y))
         }
     }
 

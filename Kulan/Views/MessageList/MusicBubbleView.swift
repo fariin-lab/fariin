@@ -331,6 +331,10 @@ final class MusicBubbleView: UIView {
     private let chevron = UIImageView()
     private let chevronDisc = UIView()
     private var rows: [MusicTrackRowView] = []
+    /// The open playlist's tracks live in here: from the header's bottom to the last track's, and
+    /// clipped. Opening or folding, its height eases with the bubble on the row's curve, so the
+    /// tracks show top-down inside the growing bubble and never over the caption below them.
+    private let rowsClip = UIView()
 
     private var body: BubbleBody.FileBody?
     private var music: BubbleBody.FileBody.Music?
@@ -361,6 +365,8 @@ final class MusicBubbleView: UIView {
         chevron.contentMode = .center
         chevron.isUserInteractionEnabled = false
         chevronDisc.addSubview(chevron)
+        rowsClip.clipsToBounds = true
+        addSubview(rowsClip)
         let tap = UITapGestureRecognizer(target: self, action: #selector(tappedChevron))
         chevronDisc.addGestureRecognizer(tap)
 
@@ -382,8 +388,11 @@ final class MusicBubbleView: UIView {
             && !UIAccessibility.isReduceMotionEnabled
         let oldRowCount = self.plan?.rows.count ?? 0
         var shownBefore: [Int] = []
+        var clipFrom: CGRect?
         if toggled {
             for (i, r) in rows.enumerated() where i < oldRowCount && !r.isHidden { shownBefore.append(i) }
+            clipFrom = Self.shownFrame(rowsClip)
+            dropFoldSnaps()
             foldOut(rows: shownBefore.filter { $0 >= plan.rows.count })
         }
         body = f
@@ -411,33 +420,41 @@ final class MusicBubbleView: UIView {
         chevronDisc.isHidden = plan.chevron == nil
         if let r = plan.chevron {
             chevronDisc.frame = r
-            chevron.frame = chevronDisc.bounds
+            // ⛔ ONE GLYPH THAT TURNS (owner 2026-11-21: mid-move the chevron looked like an "L" or a
+            // clock hand, two symbols swapping while one spun). Always the down chevron; open, it is
+            // turned half round. Bounds and centre, never `frame`, under a transform.
+            chevron.bounds = CGRect(origin: .zero, size: r.size)
+            chevron.center = CGPoint(x: r.width / 2, y: r.height / 2)
             chevronDisc.backgroundColor = tint.withAlphaComponent(0.14)
-            chevron.image = UIImage(systemName: mu.expanded ? "chevron.up" : "chevron.down",
+            chevron.image = UIImage(systemName: "chevron.down",
                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))?
                 .withRenderingMode(.alwaysTemplate)
             chevron.tintColor = tint
+            chevron.transform = mu.expanded ? CGAffineTransform(rotationAngle: .pi) : .identity
         }
 
-        // The track rows, reused across configures.
+        // The track rows, reused across configures, inside their clip (clip coordinates).
+        let clipTop = plan.button.maxY
+        let clipBottom = max(clipTop, plan.rows.last?.maxY ?? clipTop)
+        rowsClip.frame = CGRect(x: 0, y: clipTop, width: bounds.width, height: clipBottom - clipTop)
         while rows.count < plan.rows.count {
             let r = MusicTrackRowView()
-            addSubview(r)
+            rowsClip.addSubview(r)
             rows.append(r)
         }
         for (i, r) in rows.enumerated() {
             r.isHidden = i >= plan.rows.count
             guard i < plan.rows.count else { continue }
-            r.frame = plan.rows[i]
+            r.frame = plan.rows[i].offsetBy(dx: 0, dy: -clipTop)
             r.button.tint = tint
             r.line.playedColor = tint
             r.line.restColor = tint.withAlphaComponent(0.2)
             r.onTap = { [weak self] in self?.tappedTrack(i) }
         }
         if toggled {
+            if let clipFrom { moveClip(from: clipFrom) }
             foldIn(rows: (0..<plan.rows.count).filter { !shownBefore.contains($0) })
             spinChevron(opening: mu.expanded)
-            clipWhileMoving()
         }
 
         // Covers: the main button is the sealed thumbnail the sender attached (the cover chosen in
@@ -777,16 +794,46 @@ final class MusicBubbleView: UIView {
     // MARK: - Open / fold motion
     //
     // The row view eases the bubble (and this view's bounds) from the old size to the new one on the
-    // list's curve and slides the posts it pushed. Here: the track rows. Opening, each new row fades
-    // in and drops into place a beat after the one above it; folding, pictures of the rows fade out
-    // and lift. This view clips for the length of the move, so rows only show inside the bubble as
-    // it grows and leave with it as it shrinks. Keys start with "reaction" so a recycle drops them
-    // with the rest of the row's motion (`MessageRowView.dropReactionAnimations`).
+    // list's curve, and the list slides the posts around it. Here: the tracks' clip (`rowsClip`)
+    // eases its height on the same curve, so the tracks are uncovered top-down inside the growing
+    // bubble and covered again bottom-up as it shrinks, always above the caption, which rides the
+    // bubble's bottom (owner 2026-11-21: the tracks were drawn over the caption). Opening, each new
+    // track also fades in and drops a few points into place, a beat after the one above it;
+    // folding, pictures of the tracks fade and lift inside the closing clip. Keys start with
+    // "reaction" so a recycle drops them with the rest of the row's motion
+    // (`MessageRowView.dropReactionAnimations`).
 
-    /// Pictures of folded rows still fading out, so a recycle can take them away.
+    /// Pictures of folded rows still fading out, so a recycle or the next toggle can take them away.
     private var foldSnaps: [UIView] = []
-    /// Bumped by every open or fold, so an older clip release cannot end a newer move's clip early.
-    private var clipSeq = 0
+
+    /// Where the clip is drawn: mid-move, the frame in flight, so a second tap starts from there.
+    private static func shownFrame(_ v: UIView) -> CGRect {
+        guard v.layer.animation(forKey: "reaction.music.clip.size") != nil,
+              let p = v.layer.presentation() else { return v.frame }
+        return p.frame
+    }
+
+    /// The clip's top stays under the header; its height eases from `old` to the new one.
+    private func moveClip(from old: CGRect) {
+        let new = rowsClip.frame
+        guard abs(old.height - new.height) > 0.5 || abs(old.minY - new.minY) > 0.5 else { return }
+        let size = CABasicAnimation(keyPath: "bounds.size")
+        size.fromValue = NSValue(cgSize: old.size)
+        size.duration = MessageRowView.reactionDuration
+        size.timingFunction = MessageRowView.reactionCurve
+        rowsClip.layer.add(size, forKey: "reaction.music.clip.size")
+        let pos = CABasicAnimation(keyPath: "position")
+        pos.fromValue = NSValue(cgPoint: CGPoint(x: old.midX, y: old.midY))
+        pos.duration = MessageRowView.reactionDuration
+        pos.timingFunction = MessageRowView.reactionCurve
+        rowsClip.layer.add(pos, forKey: "reaction.music.clip.position")
+    }
+
+    private func dropFoldSnaps() {
+        let snaps = foldSnaps
+        foldSnaps.removeAll()
+        snaps.forEach { $0.removeFromSuperview() }
+    }
 
     private func foldIn(rows fresh: [Int]) {
         let now = CACurrentMediaTime()
@@ -802,7 +849,7 @@ final class MusicBubbleView: UIView {
             fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
             l.add(fade, forKey: "reaction.music.fade")
             let slide = CABasicAnimation(keyPath: "transform.translation.y")
-            slide.fromValue = CGFloat(-10)
+            slide.fromValue = CGFloat(-8)
             slide.toValue = CGFloat(0)
             slide.duration = MessageRowView.reactionDuration
             slide.beginTime = start
@@ -812,17 +859,26 @@ final class MusicBubbleView: UIView {
         }
     }
 
+    /// The tracks a fold takes away leave as pictures inside the clip, where they were drawn: they
+    /// fade and lift a little while the clip closes over them from the bottom.
     private func foldOut(rows gone: [Int]) {
         for i in gone where i < rows.count {
             let r = rows[i]
             guard !r.isHidden, let snap = r.snapshotView(afterScreenUpdates: false) else { continue }
             snap.frame = r.frame
             snap.isUserInteractionEnabled = false
-            addSubview(snap)
+            rowsClip.addSubview(snap)
             foldSnaps.append(snap)
-            UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut]) {
+            let lift = CABasicAnimation(keyPath: "transform.translation.y")
+            lift.fromValue = CGFloat(0)
+            lift.toValue = CGFloat(-8)
+            lift.duration = MessageRowView.reactionDuration
+            lift.timingFunction = MessageRowView.reactionCurve
+            lift.fillMode = .forwards
+            lift.isRemovedOnCompletion = false
+            snap.layer.add(lift, forKey: "reaction.music.lift")
+            UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut]) {
                 snap.alpha = 0
-                snap.transform = CGAffineTransform(translationX: 0, y: -10)
             } completion: { [weak self] _ in
                 snap.removeFromSuperview()
                 self?.foldSnaps.removeAll { $0 === snap }
@@ -830,25 +886,24 @@ final class MusicBubbleView: UIView {
         }
     }
 
-    /// The chevron turns over instead of swapping: the new glyph starts half a turn round, where it
-    /// looks like the old one.
+    /// ONE chevron turning half round on a spring with no bounce (owner 2026-11-21), down to up when
+    /// opening and back the same way when folding. The model transform is already the end state
+    /// (`configure`); a second tap mid-turn starts from the angle on screen.
     private func spinChevron(opening: Bool) {
-        let a = CABasicAnimation(keyPath: "transform.rotation.z")
-        a.fromValue = opening ? -CGFloat.pi : CGFloat.pi
-        a.toValue = CGFloat(0)
-        a.duration = MessageRowView.reactionDuration
-        a.timingFunction = MessageRowView.reactionCurve
-        chevron.layer.add(a, forKey: "reaction.music.chevron")
-    }
-
-    private func clipWhileMoving() {
-        clipSeq &+= 1
-        let seq = clipSeq
-        clipsToBounds = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + MessageRowView.reactionDuration + 0.05) { [weak self] in
-            guard let self, self.clipSeq == seq else { return }
-            self.clipsToBounds = false
+        let key = "reaction.music.chevron"
+        var from: CGFloat = opening ? 0 : .pi
+        if chevron.layer.animation(forKey: key) != nil,
+           let n = chevron.layer.presentation()?.value(forKeyPath: "transform.rotation.z") as? NSNumber {
+            var v = CGFloat(n.doubleValue)
+            if v < -0.01 { v += 2 * .pi }   // a half turn reads back as -pi as well as pi
+            from = min(max(v, 0), .pi)
         }
+        let a = CASpringAnimation(perceptualDuration: 0.35, bounce: 0)
+        a.keyPath = "transform.rotation.z"
+        a.fromValue = from
+        a.toValue = opening ? CGFloat.pi : CGFloat(0)
+        a.duration = a.settlingDuration
+        chevron.layer.add(a, forKey: key)
     }
 
     // MARK: - Touch ownership
@@ -881,11 +936,9 @@ final class MusicBubbleView: UIView {
         seek.progress = 0
         for r in rows { r.button.cover.reset(); r.button.hasCover = false; r.button.resetRing() }
         // An open or fold still moving belongs to the message that made it.
-        let snaps = foldSnaps
-        foldSnaps.removeAll()
-        snaps.forEach { $0.removeFromSuperview() }
-        clipSeq &+= 1
-        clipsToBounds = false
+        dropFoldSnaps()
+        rowsClip.layer.removeAllAnimations()
+        chevron.layer.removeAllAnimations()
     }
 }
 
