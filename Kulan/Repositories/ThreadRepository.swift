@@ -2640,8 +2640,8 @@ final class ThreadRepository {
 
     /// The window already holds a message from before my Clear Chat, so nothing older can show.
     private var holdsClearCut: Bool {
-        // Either cut: my Clear Chat, or the owner's Clear Messages (`clearCuts`).
-        let cut = max(myChatClearedAtMillis, Self.clearCuts[cid] ?? 0)
+        // Either cut: my Clear Chat, or the owner's Clear Messages (`pendingClearCuts`).
+        let cut = max(myChatClearedAtMillis, Self.pendingClearCuts[cid] ?? 0)
         guard cut > 0,
               let oldest = byId.values.lazy.map(\.createdAt).min() else { return false }
         return oldest.timeIntervalSince1970 * 1000 <= cut
@@ -2653,7 +2653,7 @@ final class ThreadRepository {
     // dropped: everything up to the cut is only hidden here, so Undo puts it back at once. The cut
     // stays after the clear has run, so a listener answer that still holds the old messages before
     // the server's delete lands never draws them again. Main thread, as `live` is.
-    private static var clearCuts: [String: Double] = [:]
+    private static var pendingClearCuts: [String: Double] = [:]
 
     /// Hide everything in `cid` up to now (or `ms`, a saved cut) and give back the cut, in server ms.
     @MainActor @discardableResult
@@ -2665,7 +2665,7 @@ final class ThreadRepository {
                .map({ $0.createdAt.timeIntervalSince1970 * 1000 }).max() {
             cut = max(cut, newest)
         }
-        clearCuts[cid] = max(clearCuts[cid] ?? 0, cut)
+        pendingClearCuts[cid] = max(pendingClearCuts[cid] ?? 0, cut)
         live[cid]?.value?.rebuild()
         return cut
     }
@@ -2673,14 +2673,14 @@ final class ThreadRepository {
     /// Undo (or a clear the server refused): the hidden messages come straight back.
     @MainActor
     static func showAfterClearUndo(_ cid: String) {
-        guard clearCuts.removeValue(forKey: cid) != nil else { return }
+        guard pendingClearCuts.removeValue(forKey: cid) != nil else { return }
         live[cid]?.value?.rebuild()
     }
 
-    /// Hidden by a Clear Messages that is waiting for its Undo or has run (`clearCuts`). Every
+    /// Hidden by a Clear Messages that is waiting for its Undo or has run (`pendingClearCuts`). Every
     /// sent message up to the cut, stamped by the server or not.
     private func hiddenByClear(_ m: Message) -> Bool {
-        guard let cut = Self.clearCuts[cid] else { return false }
+        guard let cut = Self.pendingClearCuts[cid] else { return false }
         return m.sendState == nil && m.createdAt.timeIntervalSince1970 * 1000 <= cut
     }
 
