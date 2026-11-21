@@ -103,8 +103,30 @@ final class MusicPlayButton: UIView {
 
     private func refreshRing() {
         let show = busy || fraction != nil
-        ring.isHidden = !show
-        guard show else { ring.removeAnimation(forKey: "spin"); return }
+        guard show else {
+            // The file arrived: the ring fades out (0.2 s) instead of vanishing, then stops turning.
+            // Off screen (a recycle), or already hidden or fading: at once / nothing to do.
+            if ring.isHidden || ring.opacity == 0 { if ring.isHidden { ring.removeAnimation(forKey: "spin") }; return }
+            guard window != nil else { hideRingNow(); return }
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.2)
+            CATransaction.setCompletionBlock { [weak self] in
+                guard let self, !(self.busy || self.fraction != nil) else { return }
+                self.hideRingNow()
+            }
+            ring.opacity = 0   // a free-standing layer: this animates implicitly, on the 0.2 above
+            CATransaction.commit()
+            return
+        }
+        if ring.isHidden || ring.opacity != 1 {
+            // Back on (or a fade-out cut short): fully visible at once.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ring.removeAnimation(forKey: "opacity")
+            ring.opacity = 1
+            ring.isHidden = false
+            CATransaction.commit()
+        }
         if let f = fraction {
             ring.removeAnimation(forKey: "spin")
             ring.transform = CATransform3DIdentity
@@ -121,6 +143,16 @@ final class MusicPlayButton: UIView {
                 ring.add(a, forKey: "spin")
             }
         }
+    }
+
+    private func hideRingNow() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ring.removeAnimation(forKey: "opacity")
+        ring.isHidden = true
+        ring.opacity = 1
+        CATransaction.commit()
+        ring.removeAnimation(forKey: "spin")
     }
 
     override func draw(_ rect: CGRect) {
@@ -498,7 +530,7 @@ final class MusicBubbleView: UIView {
                 let metaBefore = self.paintedMeta
                 self.configureCovers(sameMessage: true, animated: onScreen)
                 self.refreshCached()
-                self.paint()
+                self.paint(animated: onScreen)
                 if onScreen { self.fadeLabelsForNewMeta(since: metaBefore) }
             }
             .store(in: &bag)
@@ -517,7 +549,7 @@ final class MusicBubbleView: UIView {
                 guard let self else { return }
                 self.downloads[url] = state
                 if case .done = state { self.refreshCached(); if let m = self.music { m.tracks.forEach { MusicMetaStore.shared.ensure($0) } } }
-                self.paint()
+                self.paint(animated: self.window != nil)
             }
         }
     }
@@ -553,7 +585,7 @@ final class MusicBubbleView: UIView {
 
     private func paintIfChanged() {
         guard paintState() != painted else { return }
-        paint()
+        paint(animated: window != nil)
     }
 
     private var secondary: UIColor {
@@ -590,7 +622,9 @@ final class MusicBubbleView: UIView {
         }
     }
 
-    private func paint() {
+    /// `animated`: a player, download or tag change on a bubble that is on screen. Only what appears
+    /// or goes (a track's download badge, its progress line) fades; `configure` never animates.
+    private func paint(animated: Bool = false) {
         guard let f = body, let mu = music, let first = mu.tracks.first else { return }
         let st = paintState()
         painted = st
@@ -681,14 +715,14 @@ final class MusicBubbleView: UIView {
                 r.button.symbol = "music.note"
             }
             let here = i < cached.count && cached[i]
-            r.badge.isHidden = here || loading || uploading || t.url.isEmpty
+            r.badge.setShownFading(!(here || loading || uploading || t.url.isEmpty), animated: animated)
             r.badge.image = UIImage(systemName: "arrow.down.circle.fill")
             r.badge.tintColor = tint
             // The arrow is cut out of the filled circle; the opposite colour behind it shows it.
             r.badge.backgroundColor = MusicPlayButton.contrasting(with: tint.resolvedColor(with: traitCollection))
             r.badge.layer.cornerRadius = 8
             r.badge.clipsToBounds = true
-            r.line.isHidden = !isCurrent
+            r.line.setShownFading(isCurrent, animated: animated)
             r.line.progress = isCurrent ? st.progress : 0
         }
     }
@@ -840,5 +874,36 @@ final class MusicBubbleView: UIView {
         snaps.forEach { $0.removeFromSuperview() }
         clipSeq &+= 1
         clipsToBounds = false
+    }
+}
+
+extension UIView {
+    /// Shows or hides a small piece of a bubble (a badge, a line, a dot). Animated: a 0.2 s alpha
+    /// fade, hidden only once the fade ends, so it never vanishes in one frame. Not animated (cell
+    /// configure, off screen): at once, with any fade in flight dropped and the alpha restored.
+    /// "Shown" is the model state, so a 20 Hz repaint asking for what is already under way does
+    /// nothing.
+    func setShownFading(_ on: Bool, animated: Bool, duration: TimeInterval = 0.2) {
+        guard animated, window != nil else {
+            if isHidden == !on && alpha == 1 { return }   // already exactly that
+            layer.removeAnimation(forKey: "opacity")
+            alpha = 1
+            isHidden = !on
+            return
+        }
+        guard on != (!isHidden && alpha > 0.01) else { return }
+        if on, isHidden {
+            alpha = 0
+            isHidden = false
+        }
+        UIView.animate(withDuration: duration, delay: 0,
+                       options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+            self.alpha = on ? 1 : 0
+        } completion: { _ in
+            // Not brought back meanwhile: hide it, and leave the alpha ready for the next show.
+            guard self.alpha < 0.01 else { return }
+            self.isHidden = true
+            self.alpha = 1
+        }
     }
 }

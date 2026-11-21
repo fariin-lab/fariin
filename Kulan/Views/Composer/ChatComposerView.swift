@@ -1319,6 +1319,8 @@ final class ChatComposerView: UIView {
             overlayGroup.alpha = 1
             overlayGroup.transform = .identity
             lockTarget.isHidden = false
+            // A new hold starts with the lock open, set at once: no replace left over from the last.
+            setLockClosed(false, animated: false)
             startPulse()
         } else {
             // ⛔ ITS EXIT IS THE ONE THING IN THE LOCK THAT IS NOT ON THE CONTROL SPRING — the
@@ -1375,12 +1377,30 @@ final class ChatComposerView: UIView {
         let d = clampedDrag
         discGroup.transform = CGAffineTransform(translationX: d.width, y: d.height)
         let p = lockProgress
-        lockIcon.image = UIImage(systemName: p > 0.7 ? "lock.fill" : "lock.open.fill",
-                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        // The shackle closes with the system's symbol replace when the drag passes 70%, and opens the
+        // same way if the finger comes back. Set only when it flips, not on every drag tick.
+        setLockClosed(p > 0.7, animated: true)
         lockChevron.alpha = 1 - p
         lockTarget.transform = CGAffineTransform(scaleX: 0.92 + p * 0.12, y: 0.92 + p * 0.12)
         // Fade the hint as the finger slides toward the cancel threshold.
         holdHint.alpha = 1.0 - min(1.0, -d.width / 90.0) * 0.6
+    }
+
+    /// What the lock icon shows now; nil before the first hold.
+    private var lockShownClosed: Bool?
+
+    private func setLockClosed(_ closed: Bool, animated: Bool) {
+        guard closed != lockShownClosed else { return }
+        let first = lockShownClosed == nil
+        lockShownClosed = closed
+        guard let img = UIImage(systemName: closed ? "lock.fill" : "lock.open.fill",
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        else { return }
+        if animated, !first, lockIcon.window != nil, !UIAccessibility.isReduceMotionEnabled {
+            lockIcon.setSymbolImage(img, contentTransition: .replace)
+        } else {
+            lockIcon.image = img
+        }
     }
 
     private func refreshArmed() {

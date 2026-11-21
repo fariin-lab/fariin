@@ -239,8 +239,11 @@ final class VoiceBubbleView: UIView {
         // into `b.unplayed` at build time — this only needs the part that changes while the chat is
         // open, which is the note that was just heard.
         let heard = PlayedVoice.shared.ids.contains(b.messageId)
-        unreadDot.isHidden = !b.unplayed || heard || player.isPlaying(b.messageId)
+        let dotHidden = !b.unplayed || heard || player.isPlaying(b.messageId)
             || player.progress(for: b.messageId) > 0
+        // On the first play the dot fades out (0.2 s) rather than vanishing, as the SwiftUI bubble
+        // did. Only that edge animates; a configure (recycle) sets it at once, alpha restored.
+        unreadDot.setShownFading(!dotHidden, animated: animated && dotHidden)
 
         let rate = player.rate(for: cid)
         speedPill.attributedText = NSAttributedString(
