@@ -46,6 +46,12 @@ struct QuoteCard: Equatable, Codable {
     var fileUrl: String? = nil
     var fileName: String? = nil
     var fileSize: Int? = nil
+    /// A quoted video's own file (2026-11-21, owner: a quote sent with its text hidden opens its
+    /// media in the viewer): the post's clip, stored in the clear in the channel's own folder
+    /// (`isPostFile`), so the viewer can play it. Read off the post by the phone that quotes it and
+    /// carried in the message's copy; the server's answer has none. nil = only the poster is known.
+    /// Optional so cards saved by older builds still decode.
+    var video: String? = nil
 
     init(state: State) { self.state = state }
 
@@ -96,6 +102,12 @@ struct QuoteCard: Equatable, Codable {
     /// An https link or a channel's R2 file (`isMediaRef`), else "".
     fileprivate static func cardUrl(_ s: String) -> String {
         (s.count <= 2048 && s.hasPrefix("https://")) || isMediaRef(s) ? s : ""
+    }
+
+    /// A video card's clip (`video`), only a file in its own channel's folder (`isPostFile`).
+    fileprivate mutating func readVideo(_ d: [String: Any]) {
+        guard kind == "video", let v = d["video"] as? String, Self.isPostFile(v, cid: cid) else { return }
+        video = v
     }
 
     /// The music fields this card leaves in a message's copy.
@@ -165,6 +177,16 @@ struct QuoteCard: Equatable, Codable {
         return !folder.contains("_") && !folder.contains(".") && !file.contains("..")
     }
 
+    /// A file stored in channel `cid`'s own folder (2026-11-21, a quoted video's clip): its R2 file
+    /// ("r2:chat/{cid}/{file}"), or its Firebase Storage link ("…/o/chat%2F{cid}%2F…"). Anything
+    /// else, a web address or another chat's file, is never taken as the post's clip.
+    static func isPostFile(_ s: String, cid: String) -> Bool {
+        guard !cid.isEmpty, !cid.contains("_"), s.count <= 2048 else { return false }
+        if isMediaRef(s) { return s.hasPrefix("r2:chat/\(cid)/") }
+        guard let u = URL(string: s), u.scheme == "https", u.host == "firebasestorage.googleapis.com" else { return false }
+        return s.contains("/o/chat%2F\(cid)%2F")
+    }
+
     /// This card with the post's picture(s) and length taken from `other`, a card of the SAME post
     /// that has them, when this one has none (the server's answer for a post whose media is on R2).
     /// Only R2 files are taken over (`isMediaRef`), never another web address.
@@ -178,6 +200,8 @@ struct QuoteCard: Equatable, Codable {
             c.images = pics.count >= 2 ? Array(pics.prefix(4)) : nil
         }
         if c.kind == "video", c.duration == nil { c.duration = other.duration }
+        // The clip itself (2026-11-21), only a file in this post's own channel folder.
+        if c.kind == "video", c.video == nil, let v = other.video, Self.isPostFile(v, cid: c.cid) { c.video = v }
         if c.verified == nil { c.verified = other.verified }
         // A song's line as this phone read it from the tags ("<artist> · 3:07"), over the server's
         // "Song"; the file when the answer has none (an R2 file only).
@@ -212,6 +236,7 @@ struct QuoteCard: Equatable, Codable {
         duration = Self.cleanDuration(d["dur"])
         verified = d["verified"] as? Bool
         readMusic(d, url: Self.cardUrl)
+        readVideo(d)
     }
 
     private static func cleanDuration(_ v: Any?) -> Double? {
@@ -263,6 +288,7 @@ struct QuoteCard: Equatable, Codable {
         duration = kind == "video" ? Self.cleanDuration(d["dur"]) : nil
         verified = d["verified"] as? Bool
         readMusic(d, url: url)
+        readVideo(d)
         guard !title.isEmpty || !text.isEmpty || !image.isEmpty || kind == "music" else { return nil }
     }
 
@@ -286,6 +312,7 @@ struct QuoteCard: Equatable, Codable {
         if kind == "video", let duration, duration > 0 { w["dur"] = Int(duration.rounded()) }
         if let verified { w["verified"] = verified }
         writeMusic(&w)
+        if kind == "video", let video, Self.isPostFile(video, cid: cid) { w["video"] = video }
         return w
     }
 

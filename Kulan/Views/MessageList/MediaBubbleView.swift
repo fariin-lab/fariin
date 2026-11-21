@@ -189,6 +189,9 @@ final class MediaBubbleView: UIView {
         quoteChip?.alpha = a
     }
 
+    /// The channel chip's frame in this view, when one is shown (a hidden-text quote's media).
+    var quoteChipFrame: CGRect? { quoteChip.flatMap { $0.isHidden ? nil : $0.frame } }
+
     func configure(_ m: BubbleBody.MediaBody, plan: MediaPlan, cid: String) {
         flightKey = m.flightKey
         // The picture. A gif is its own view because it animates; everything else is one image.
@@ -838,6 +841,9 @@ final class AlbumBubbleView: UIView {
         }
     }
 
+    /// The channel chip's frame in this view, when one is shown (a hidden-text quote's album).
+    var quoteChipFrame: CGRect? { quoteChip.flatMap { $0.isHidden ? nil : $0.frame } }
+
     func configure(_ a: BubbleBody.AlbumBody, plan: AlbumPlan, cid: String) {
         flightKeys = a.tiles.map(\.flightKey)
         while tiles.count < plan.tiles.count {
@@ -1361,7 +1367,7 @@ enum MediaPlayGlyph {
 
 /// The channel's photo, name and tick on a quoted post's media (2026-11-21, a quote sent with its
 /// text hidden): a dark capsule at the media's bottom left. It draws only; the row routes the tap
-/// (anywhere on the media opens the post).
+/// (`MessageRowView.hitsQuoteChip`: the chip opens the post, the rest of the media the viewer).
 final class QuoteChipView: UIView {
     private enum M {
         static let height: CGFloat = 28, photo: CGFloat = 20, seal: CGFloat = 13
