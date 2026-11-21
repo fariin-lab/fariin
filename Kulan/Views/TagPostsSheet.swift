@@ -303,6 +303,10 @@ struct TagPostsSheet: View {
     @State private var all: TagPostsLoader
     @State private var following: TagPostsLoader
     @Environment(\.colorScheme) private var scheme
+    /// Ties the tab bar's glass to the page showing, for the soft top edge (`ScrollEdgeLink`).
+    @State private var edge = ScrollEdgeLink()
+    /// The header's height (the X, the title, the tabs): each list starts below it and scrolls under it.
+    @State private var headerH: CGFloat = 0
     private var plus: PlusStore { PlusStore.shared }
 
     init(tag: String, hostCid: String, startTab: Int, onClose: @escaping () -> Void,
@@ -324,31 +328,14 @@ struct TagPostsSheet: View {
     private var shown: TagPostsLoader { tab == 1 ? following : all }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
+        Group {
             if locked {
-                TagPostsLocked(tag: tag)
-            } else {
-                // The All Media bar itself (owner 2026-11-21: exactly that bar). The paged TabView
-                // below reports no live offset, so the pill glides to the picked tab on its own, the
-                // way the chat folder tabs drive it (`animatesProgress`). A tap's animation is the
-                // bar's own (`MediaTabBar` wraps the write), and the pages follow it.
-                MediaTabBar(titles: ["All Channels", "Following"],
-                            selection: Binding(get: { tab }, set: { tab = $0 }),
-                            progress: CGFloat(tab),
-                            animatesProgress: true)
-                    .padding(.bottom, 8)
-                TabView(selection: Binding(get: { tab }, set: { v in
-                    withAnimation(.spring(duration: 0.4)) { tab = v }
-                })) {
-                    TagPostsPage(loader: all, hostCid: hostCid, active: tab == 0,
-                                 onOpen: onOpen, onTag: tagTapped)
-                        .tag(0)
-                    TagPostsPage(loader: following, hostCid: hostCid, active: tab == 1,
-                                 onOpen: onOpen, onTag: tagTapped)
-                        .tag(1)
+                VStack(spacing: 0) {
+                    header
+                    TagPostsLocked(tag: tag)
                 }
-                .tabViewStyle(.page(indexDisplayMode: .never))
+            } else {
+                pages
             }
         }
         .background {
@@ -357,6 +344,49 @@ struct TagPostsSheet: View {
         }
         .onChange(of: all.phase) { _, p in if p == .off { onClose() } }
         .onChange(of: following.phase) { _, p in if p == .off { onClose() } }
+    }
+
+    /// ⛔ THE RESULTS RUN UNDER THE HEADER (owner 2026-11-21: the header was a dark block and the
+    /// cards were cut off sharp under it). The pages fill the sheet and the header (X, title, tabs)
+    /// floats over their top; each list starts below it (`topInset`) and scrolls under it, and the
+    /// system's soft top edge covers the header: no fill, no line of our own.
+    ///
+    /// An OVERLAY, not `safeAreaBar`: over a paged TabView the bar's inset reaches the TabView, not
+    /// the lists inside it, so it only reserved a strip (All Media found this on the phone, see
+    /// `MediaGalleryView`). The system's edge on a UIKit list needs UIKit elements registered with
+    /// it: the tab bar's glass (`edgeLink`, moved to the page showing) and each list's own clear
+    /// box over the header (`TagResultsHost`).
+    private var pages: some View {
+        TabView(selection: Binding(get: { tab }, set: { v in
+            withAnimation(.spring(duration: 0.4)) { tab = v }
+        })) {
+            TagPostsPage(loader: all, hostCid: hostCid, active: tab == 0, page: 0, edge: edge,
+                         topInset: headerH, onOpen: onOpen, onTag: tagTapped)
+                .tag(0)
+            TagPostsPage(loader: following, hostCid: hostCid, active: tab == 1, page: 1, edge: edge,
+                         topInset: headerH, onOpen: onOpen, onTag: tagTapped)
+                .tag(1)
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .overlay(alignment: .top) {
+            VStack(spacing: 0) {
+                header
+                // The All Media bar itself (owner 2026-11-21: exactly that bar). The paged TabView
+                // reports no live offset, so the pill glides to the picked tab on its own, the way
+                // the chat folder tabs drive it (`animatesProgress`). A tap's animation is the
+                // bar's own (`MediaTabBar` wraps the write), and the pages follow it.
+                MediaTabBar(titles: ["All Channels", "Following"],
+                            selection: Binding(get: { tab }, set: { tab = $0 }),
+                            progress: CGFloat(tab),
+                            animatesProgress: true,
+                            edgeLink: edge)
+                    .padding(.bottom, 8)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                if abs(h - headerH) > 0.5 { headerH = h }
+            }
+        }
+        .onChange(of: tab, initial: true) { _, t in edge.show(page: t) }
     }
 
     private func tagTapped(_ t: String) {
@@ -399,18 +429,27 @@ private struct TagPostsPage: View {
     let loader: TagPostsLoader
     let hostCid: String
     let active: Bool
+    /// This page's place in the pager, and the link that ties the tab bar's glass to its list.
+    let page: Int
+    let edge: ScrollEdgeLink
+    /// The header floating over the page's top: the list's first card starts below it.
+    let topInset: CGFloat
     let onOpen: (ForwardSource) -> Void
     let onTag: (String) -> Void
 
     var body: some View {
         ZStack {
             TagResultsList(results: loader.results,
+                           page: page,
+                           edge: edge,
+                           topInset: topInset,
                            onOpen: { r in if let f = r.source { onOpen(f) } },
                            onTag: onTag,
                            onNearEnd: { loader.loadMore() })
             // Shown at once (no fade in), gone in 0.2 s when the first page lands.
             if loader.phase == .loading && loader.results.isEmpty {
                 TagPostsSkeleton(onWallpaper: WallpaperStore.shared.hasWallpaper(for: hostCid))
+                    .padding(.top, topInset)
                     .transition(.opacity)
             }
             if loader.phase == .ready && loader.results.isEmpty {
@@ -459,6 +498,7 @@ private struct TagPostsPage: View {
         .liquidGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, topInset)
     }
 
     /// A glass row at the bottom: "Couldn't load more" with Retry, or Show More after empty pages.
@@ -915,13 +955,16 @@ private struct TagPostCard: View {
 
 private struct TagResultsList: UIViewRepresentable {
     let results: [TagPostResult]
+    let page: Int
+    let edge: ScrollEdgeLink
+    let topInset: CGFloat
     let onOpen: (TagPostResult) -> Void
     let onTag: (String) -> Void
     let onNearEnd: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> UICollectionView {
+    func makeUIView(context: Context) -> TagResultsHost {
         let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(300))
         let item = NSCollectionLayoutItem(layoutSize: size)
         let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
@@ -940,15 +983,21 @@ private struct TagResultsList: UIViewRepresentable {
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
         cv.addGestureRecognizer(tap)
+        // The system's soft top edge under the header floating over this list (owner 2026-11-21).
+        cv.topEdgeEffect.isHidden = false
+        cv.topEdgeEffect.style = .soft
         context.coordinator.cv = cv
-        return cv
+        edge.register(cv, page: page)
+        return TagResultsHost(list: cv)
     }
 
-    func updateUIView(_ cv: UICollectionView, context: Context) {
+    func updateUIView(_ host: TagResultsHost, context: Context) {
         let c = context.coordinator
         c.onOpen = onOpen
         c.onTag = onTag
         c.onNearEnd = onNearEnd
+        host.setTopInset(topInset)
+        edge.register(host.list, page: page)
         c.update(results: results)
     }
 
@@ -1065,6 +1114,112 @@ private struct TagResultsList: UIViewRepresentable {
             } else {
                 UIApplication.shared.open(url)
             }
+        }
+    }
+}
+
+/// One page's list, the full height of the page, with the header's room kept as a top content
+/// inset so the cards start below the header and scroll under it. Over its top sits a clear box the
+/// header's size, an edge element of the list, so the system's soft top edge reaches down to the
+/// header's bottom (the tab bar's glass is one too, `ScrollEdgeLink`). The box takes no touches.
+///
+/// ⚠️ THE BOX HOLDS A REAL ELEMENT. The edge's shape comes from the container's descendants (labels,
+/// images, glass, controls), and a container with none draws nothing (the 2026-09-27 lesson in
+/// `NativeMessageList`), so it holds a clear image view its own size.
+final class TagResultsHost: UIView {
+    let list: UICollectionView
+    private let edgeBox = UIView()
+    private let edgeElement = UIImageView(image: TagResultsHost.clearImage)
+    private let edgeInteraction = UIScrollEdgeElementContainerInteraction()
+    private var topInset: CGFloat = 0
+
+    private static let clearImage: UIImage = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+
+    init(list: UICollectionView) {
+        self.list = list
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        list.frame = bounds
+        list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(list)
+        edgeBox.backgroundColor = .clear
+        edgeBox.isUserInteractionEnabled = false
+        edgeElement.contentMode = .scaleToFill
+        edgeElement.isUserInteractionEnabled = false
+        edgeElement.isAccessibilityElement = false
+        edgeBox.addSubview(edgeElement)
+        addSubview(edgeBox)
+        edgeInteraction.edge = .top
+        edgeInteraction.scrollView = list
+        edgeBox.addInteraction(edgeInteraction)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let box = CGRect(x: 0, y: 0, width: bounds.width, height: topInset)
+        if edgeBox.frame != box {
+            edgeBox.frame = box
+            edgeElement.frame = edgeBox.bounds
+        }
+    }
+
+    /// The header's height. A list resting at its top stays at its top as the header grows (the
+    /// count line comes in under the title once the first page lands); a scrolled one is left alone.
+    func setTopInset(_ h: CGFloat) {
+        let h = max(0, h.rounded())
+        guard abs(h - topInset) > 0.5 else { return }
+        let atTop = list.contentOffset.y <= -list.adjustedContentInset.top + 1
+        topInset = h
+        list.contentInset.top = h
+        list.verticalScrollIndicatorInsets.top = h
+        if atTop {
+            list.contentOffset.y = -list.adjustedContentInset.top
+        }
+        setNeedsLayout()
+    }
+}
+
+/// The tag sheet's pages and the UIKit edge elements over them that are not part of any one page
+/// (the tab bar's glass, `LensTabStripHost.edgeLink`). An edge element serves one list at a time, so
+/// the link points every element it holds at the list of the page showing, and again when the page
+/// changes or a list arrives.
+@MainActor
+final class ScrollEdgeLink {
+    private struct WeakList { weak var view: UIScrollView? }
+
+    private var lists: [Int: WeakList] = [:]
+    private var active = 0
+    private let interactions = NSHashTable<UIScrollEdgeElementContainerInteraction>.weakObjects()
+
+    private var current: UIScrollView? { lists[active]?.view }
+
+    func register(_ list: UIScrollView, page: Int) {
+        guard lists[page]?.view !== list else { return }
+        lists[page] = WeakList(view: list)
+        retarget()
+    }
+
+    func show(page: Int) {
+        guard page != active else { return }
+        active = page
+        retarget()
+    }
+
+    func add(_ interaction: UIScrollEdgeElementContainerInteraction) {
+        interactions.add(interaction)
+        interaction.scrollView = current
+    }
+
+    func remove(_ interaction: UIScrollEdgeElementContainerInteraction) {
+        interactions.remove(interaction)
+    }
+
+    private func retarget() {
+        let list = current
+        for interaction in interactions.allObjects where interaction.scrollView !== list {
+            interaction.scrollView = list
         }
     }
 }
