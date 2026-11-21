@@ -666,7 +666,7 @@ struct Message: Identifiable, Equatable, Codable {
         case "file": own = fileUrl
         default: own = nil
         }
-        return ChatService.storagePath(ofDownloadURL: own).map(MediaOrigin.key(forPath:))
+        return ChatService.originPath(ofDownloadURL: own).map(MediaOrigin.key(forPath:))
     }
     /// WHAT TO DRAW BEFORE THE REAL BYTES EXIST, and every media bubble asks this one question
     /// rather than each deciding for itself.
@@ -983,7 +983,7 @@ struct Message: Identifiable, Equatable, Codable {
         /// What this item's file is called for the media cache: `origin`, else its own storage path.
         var mediaOrigin: String? {
             MediaOrigin.valid(origin)
-                ?? ChatService.storagePath(ofDownloadURL: isVideo ? videoUrl : imageUrl).map(MediaOrigin.key(forPath:))
+                ?? ChatService.originPath(ofDownloadURL: isVideo ? videoUrl : imageUrl).map(MediaOrigin.key(forPath:))
         }
     }
 

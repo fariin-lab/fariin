@@ -3801,6 +3801,19 @@ enum ChatService {
         return parts[1].removingPercentEncoding
     }
 
+    /// The path a media file's ORIGIN key is made from (shared contract with Android, 2026-11-21).
+    /// Our storage addresses as above, and also R2 addresses: "r2:<path>" gives <path>, only under
+    /// "chat/" and never with "..". Since group and channel media moved to R2, without this no group
+    /// or channel file had an origin, so a channel video forwarded into a 1:1 was always downloaded
+    /// again. Only for the origin key: the instant forward still takes `storagePath` and refuses R2.
+    static func originPath(ofDownloadURL s: String?) -> String? {
+        if let p = storagePath(ofDownloadURL: s) { return p }
+        guard let s, s.hasPrefix("r2:") else { return nil }
+        let path = String(s.dropFirst(3))
+        guard path.hasPrefix("chat/"), !path.contains("..") else { return nil }
+        return path
+    }
+
     /// ⛔ FORWARD WITHOUT SENDING THE FILE AGAIN. The old way downloaded the file, decrypted it,
     /// sealed it again and uploaded it again: a 60 MB video was two full transfers (and a video went
     /// through the whole send pipeline again). The reference app forwards by pointing at what the
