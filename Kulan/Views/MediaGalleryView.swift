@@ -229,6 +229,31 @@ struct MediaGalleryView: View {
         derived = Self.makeDerived(all, filter: mediaFilter, cid: cid)
     }
 
+    /// `all` and the lists built from it, changed in ONE step, so a caller's `withAnimation` covers
+    /// the grid too: tiles that stay move to their new places, new ones fade in, removed ones fade
+    /// out (the reference app animates its media grid the same way). This replaced an
+    /// `onChange(of: all)` that rebuilt a frame later, outside any animation, which is why every
+    /// change used to jump. Every write to `all` after `init` goes through here.
+    private func replaceAll(_ new: [Message]) {
+        all = new
+        rebuildDerived()
+    }
+
+    /// The Show filter, with the grid rebuilt in the same animation (see `replaceAll`).
+    private func setFilter(_ f: MediaFilter) {
+        guard f != mediaFilter else { return }
+        withAnimation(Self.gridMove) {
+            mediaFilter = f
+            rebuildDerived()
+        }
+    }
+
+    /// How the grid moves when its contents change after the first frame: a short snappy spring,
+    /// or no movement at all with Reduce Motion on.
+    private static var gridMove: Animation? {
+        UIAccessibility.isReduceMotionEnabled ? nil : .snappy(duration: 0.25)
+    }
+
     private static func makeDerived(_ all: [Message], filter mediaFilter: MediaFilter, cid: String) -> Derived {
         var d = Derived()
         d.expandedAll = all.flatMap { $0.expandedGalleryItems(cid: cid) }.filter { !Self.isGone($0) }
@@ -399,8 +424,8 @@ struct MediaGalleryView: View {
         // reached. Three glass controls over the photographs, and no line anywhere.
         // The selection bar is the system's bottom toolbar now (see `toolbar`), not an overlay.
         // The derived lists follow their inputs, and nothing else (see `Derived`).
-        .onChange(of: all) { _, _ in rebuildDerived() }
-        .onChange(of: mediaFilter) { _, _ in rebuildDerived() }
+        // `all` and the Show filter rebuild the derived lists where they are set: `replaceAll`,
+        // `setFilter`.
         .task {
             // STABLE via a persistent-backed store, so reopen is instant: render the cached list
             // synchronously first â€” no full-screen spinner on reopen â€” then refresh in the background
@@ -410,7 +435,9 @@ struct MediaGalleryView: View {
             func visible(_ m: [Message]) -> [Message] { m.filter { !Self.isGone($0) } }
             // The cached copy is already in state from `init` (2026-10-17); this only covers a cache
             // that filled after the page was built.
-            if !loaded, let cached = GalleryCache.store[cid] { all = visible(cached); loaded = true }
+            if !loaded, let cached = GalleryCache.store[cid] {
+                withAnimation(.easeOut(duration: 0.2)) { replaceAll(visible(cached)); loaded = true }
+            }
             // nil = the load failed: keep the cached gallery on screen instead of wiping it (2026-09-24).
             // With nothing cached either, one more try after a moment: a first open offline showed
             // "no media" for a group full of it (audit 2026-10-20).
@@ -419,13 +446,21 @@ struct MediaGalleryView: View {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 answer = await ChatService.galleryContent(cid)
             }
-            guard let fetched = answer else { loaded = true; return }
+            guard let fetched = answer else {
+                withAnimation(.easeOut(duration: 0.2)) { loaded = true }
+                return
+            }
             let fresh = visible(fetched)
             // Silent refresh: an unchanged answer writes nothing, so nothing on screen moves.
-            if fresh != all { all = fresh }
+            // A first load fades the grid in over the skeleton; a refresh that changes the list
+            // moves the tiles to their new places instead of jumping.
+            let anim: Animation? = loaded ? Self.gridMove : Animation.easeOut(duration: 0.2)
+            withAnimation(anim) {
+                if fresh != all { replaceAll(fresh) }
+                loaded = true
+            }
             GalleryCache.store[cid] = fresh
             GalleryDiskCache.shared.store(cid, Self.galleryRelevant(fresh))
-            loaded = true
         }
         .fullScreenCover(item: $viewerImage) { msg in
             // No system .zoom any more: MediaOpen flies the tapped tile's media (see flyOpen),
@@ -714,9 +749,9 @@ struct MediaGalleryView: View {
         Menu {
             if tab == .media {
                 Section("Show") {
-                    filterButton("All Media", mediaFilter == .all) { mediaFilter = .all }
-                    filterButton("Photos", mediaFilter == .photos) { mediaFilter = .photos }
-                    filterButton("Videos", mediaFilter == .videos) { mediaFilter = .videos }
+                    filterButton("All Media", mediaFilter == .all) { setFilter(.all) }
+                    filterButton("Photos", mediaFilter == .photos) { setFilter(.photos) }
+                    filterButton("Videos", mediaFilter == .videos) { setFilter(.videos) }
                 }
             }
             // Always present INSIDE the menu, disabled when there is nothing to select. A SwiftUI Menu
@@ -760,7 +795,7 @@ struct MediaGalleryView: View {
     private func grid(_ items: [Message], sections groups: [(title: String, items: [Message])],
                       emptyIcon: String, emptyText: String) -> some View {
         ScrollView {
-            if !loaded { gridSkeleton }
+            if !loaded { gridSkeleton.transition(.opacity) }
             if loaded && items.isEmpty { emptyState(emptyIcon, emptyText) }
             LazyVStack(alignment: .leading, spacing: 22) {
                 // KEYED BY POSITION, NOT BY TITLE. `id: \.title` assumed two groups can never carry
@@ -1000,9 +1035,13 @@ struct MediaGalleryView: View {
         } else if m.isGif, let url = m.imageUrl {
             AnimatedGifView(url: url)
         } else if m.isVideo, let url = m.thumbUrl {
-            SecureImageView(imageUrl: url, enc: m.thumbEnc, cid: cid)
+            // The message's own preview (inline thumb, then blurhash) holds the tile while the
+            // picture loads, as in the chat bubble, and the picture fades in over it.
+            SecureImageView(imageUrl: url, enc: m.thumbEnc, cid: cid,
+                            placeholderImage: m.previewImage, showsProgress: false)
         } else if let url = m.imageUrl {
-            SecureImageView(imageUrl: url, enc: m.enc, cid: cid)
+            SecureImageView(imageUrl: url, enc: m.enc, cid: cid,
+                            placeholderImage: m.previewImage, showsProgress: false)
         } else {
             Rectangle().fill(Color.gray.opacity(0.18))
         }
@@ -1344,10 +1383,17 @@ struct MediaGalleryView: View {
             }
             let gone = ids.subtracting(refused)
             await MainActor.run {
-                all.removeAll { gone.contains($0.id) }
-                GalleryCache.store[cid] = all   // keep the reopen cache in sync (no deleted-media flash)
-                GalleryDiskCache.shared.store(cid, Self.galleryRelevant(all))   // and the relaunch copy
-                exitSelection()
+                var next = all
+                next.removeAll { gone.contains($0.id) }
+                // The deleted tiles fade out and the rest slide up into the gap; the selection
+                // circles and the bottom bar leave in the same animation.
+                let anim: Animation? = UIAccessibility.isReduceMotionEnabled ? nil : Animation.easeInOut(duration: 0.25)
+                withAnimation(anim) {
+                    replaceAll(next)
+                    exitSelection()
+                }
+                GalleryCache.store[cid] = next   // keep the reopen cache in sync (no deleted-media flash)
+                GalleryDiskCache.shared.store(cid, Self.galleryRelevant(next))   // and the relaunch copy
                 if !refused.isEmpty { deleteFailed = true }
                 // In a group what cannot go for everyone stays; say so rather than nothing.
                 else if kept > 0 { ToastNotice.show(kept == 1 ? "1 item can't be deleted for everyone" : "\(kept) items can't be deleted for everyone") }

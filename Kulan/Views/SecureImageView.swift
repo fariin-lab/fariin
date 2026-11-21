@@ -24,6 +24,9 @@ struct SecureImageView: View {
     /// thumbnail, a document tile). A chat photo must not use it: decoding one on the main thread
     /// is exactly the scroll hitch the async path exists to avoid.
     var smallSync: Bool = false
+    /// False where a grid of small tiles would wear a spinner on every one (All Media): the preview
+    /// alone says the photo is on its way, as in the reference app's media grid.
+    var showsProgress: Bool = true
 
     @State private var image: UIImage?
     @State private var failed = false
@@ -120,7 +123,7 @@ struct SecureImageView: View {
     @ViewBuilder private var stateOverlay: some View {
         if waitingTap {
             downloadBadge
-        } else if downloading {
+        } else if downloading, showsProgress {
             if let p = progress {
                 progressRing(p)          // theirs: `progress(Float)`
             } else {

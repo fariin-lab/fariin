@@ -82,7 +82,7 @@ struct AnimatedGifView: UIViewRepresentable {
             // The view may have been REUSED for a different GIF while this was in flight (grid
             // reuse): only assign if it still wants THIS url, the "wrong GIF flashes" bug.
             guard coord.loadedURL == requested else { return }
-            v.show(movie)
+            v.show(movie, animated: true)
         }
     }
 }
@@ -233,13 +233,25 @@ class GifPlayerImageView: UIImageView {
     private var generation = 0
     private var showingWhole = false
 
-    func show(_ m: GifMovie?) {
+    /// `animated`: the movie arrived from an async load. When it fills an empty view it cross-fades
+    /// in over the grey fill (0.2 s), the way the reference app fades in a GIF's first frame. A
+    /// cache hit passes false and is on the first frame. Reduce Motion: no fade.
+    func show(_ m: GifMovie?, animated: Bool = false) {
         if m == nil, movie == nil, image == nil { return }
         if let m, m === movie { return }
+        let fade = animated && movie == nil && m != nil && window != nil && !UIAccessibility.isReduceMotionEnabled
         generation += 1
         movie = m
         index = 0; pendingFrame = nil; nextIndex = -1; decoding = false; due = 0; showingWhole = false
-        image = m?.still
+        if fade {
+            UIView.transition(with: self, duration: 0.2,
+                              options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.image = m?.still
+            }
+        } else {
+            layer.removeAnimation(forKey: kCATransition)   // a reused view never finishes the last fade
+            image = m?.still
+        }
         updatePlayback()
     }
 

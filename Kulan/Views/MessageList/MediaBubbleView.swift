@@ -69,7 +69,7 @@ final class RowGifView: GifPlayerImageView {
             // bytes were not an image at all (an error page, an empty body).
             guard let movie else { return }
             self.displayedURL = url
-            self.show(movie)
+            self.show(movie, animated: true)
         }
     }
 
@@ -422,6 +422,12 @@ final class MediaDownloadOverlay {
     /// The row is on screen (willDisplay / didEndDisplaying), and the clip whose opening it fetches.
     private var onScreen = false
     private var preloadingId: String?
+    /// The badge has drawn a state for the current target, so a change after that is a change the
+    /// eye can see and gets animated. False on every configure: the first state is drawn as is.
+    private var badgeShown = false
+    /// Bumped whenever the badge is shown again, so a fade-out still running cannot hide it after.
+    private var hideGen = 0
+    private var hiding = false
 
     init(host: UIView, playBadge: UIView?) {
         self.host = host
@@ -433,6 +439,8 @@ final class MediaDownloadOverlay {
     /// nil, or a file that is already on the phone: nothing is drawn and taps open as before.
     func configure(_ t: Target?, frame: CGRect) {
         reset()
+        badgeShown = false
+        if hiding, let badge { cancelHide(badge) }
         if let p = preloadingId, p != t?.itemId { ChatVideoStream.cancelPreload(itemId: p); preloadingId = nil }
         guard let t, let host, !isLocal(t) else { badge?.isHidden = true; return }
         target = t
@@ -521,8 +529,24 @@ final class MediaDownloadOverlay {
         guard let t = target, let v = badge else { return }
         switch state {
         case .done:
-            v.isHidden = true
-            if t.isVideo { playBadge?.isHidden = false }
+            // Seen arriving: the disc leaves the way the reference app's status node does (fade
+            // with a slight shrink, 0.2 s) and the play button fades back. Already done on the
+            // first callback after a configure: hidden at once, nothing to watch.
+            let animate = badgeShown && !v.isHidden && v.window != nil
+            badgeShown = false
+            if animate { hideAnimated(v) } else { v.isHidden = true }
+            if t.isVideo, let pb = playBadge {
+                if animate, pb.isHidden {
+                    let to = pb.alpha
+                    pb.alpha = 0
+                    pb.isHidden = false
+                    UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                        pb.alpha = to
+                    }
+                } else {
+                    pb.isHidden = false
+                }
+            }
             reset()
             return
         case .failed(true) where t.isVideo:
@@ -540,13 +564,44 @@ final class MediaDownloadOverlay {
         default:
             break
         }
+        if hiding { cancelHide(v) }
         v.isHidden = false
         if t.isVideo { playBadge?.isHidden = true }
         switch state {
         case .waitingTap, .none: askSizeIfNeeded(t.url)
         default: break
         }
-        v.show(state, size: MediaDownloads.shared.knownSize(for: t.url), isVideo: t.isVideo)
+        v.show(state, size: MediaDownloads.shared.knownSize(for: t.url), isVideo: t.isVideo,
+               animated: badgeShown)
+        badgeShown = true
+    }
+
+    /// Fade with a slight shrink, then hidden. Reduce Motion: the fade alone.
+    private func hideAnimated(_ v: MediaDownloadBadge) {
+        hideGen &+= 1
+        hiding = true
+        let gen = hideGen
+        let shrink = !UIAccessibility.isReduceMotionEnabled
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            v.alpha = 0
+            if shrink { v.transform = CGAffineTransform(scaleX: 0.8, y: 0.8) }
+        } completion: { [weak self] _ in
+            guard let self, self.hideGen == gen else { return }
+            self.hiding = false
+            v.isHidden = true
+            v.transform = .identity
+            v.alpha = self.alpha
+        }
+    }
+
+    /// Stops a running fade-out and puts the badge back to its resting transform and alpha, before
+    /// anything sets its frame or shows it again.
+    private func cancelHide(_ v: MediaDownloadBadge) {
+        hideGen &+= 1
+        hiding = false
+        v.layer.removeAllAnimations()
+        v.transform = .identity
+        v.alpha = alpha
     }
 
     /// The tap on the media, asked BEFORE it opens anything. True when the tap was the download's:
@@ -612,7 +667,13 @@ final class MediaDownloadBadge: UIView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ state: MediaDownloadState, size: Int64?, isVideo: Bool) {
+    /// The glyph on show, so a progress tick (many a second) neither rebuilds the symbol image nor
+    /// re-runs the change animation.
+    private var shownSymbol: String?
+
+    /// `animated`: this badge already showed a state for the same item, so a new glyph (arrow to X,
+    /// X to retry) cross-fades instead of snapping. The first state after a configure never animates.
+    func show(_ state: MediaDownloadState, size: Int64?, isVideo: Bool, animated: Bool = false) {
         let symbol: String
         var fraction: Double? = nil
         var sizeText: String? = nil
@@ -635,10 +696,21 @@ final class MediaDownloadBadge: UIView {
             symbol = "arrow.down"
             if let size { sizeText = Self.mb(size) }
         }
-        icon.image = UIImage(systemName: symbol,
-                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .bold))
-        track.isHidden = !showsRing
-        ring.isHidden = !showsRing
+        let symbolChanged = symbol != shownSymbol
+        let ringOn = showsRing
+        let glyph = symbolChanged
+            ? UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .bold))
+            : nil
+        // The reference app cross-fades its status glyph (0.2 s) when the state changes.
+        if animated, symbolChanged, shownSymbol != nil, window != nil {
+            UIView.transition(with: disc, duration: 0.2,
+                              options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.applyGlyph(glyph, ringOn: ringOn)
+            }
+        } else {
+            applyGlyph(glyph, ringOn: ringOn)
+        }
+        shownSymbol = symbol
         if showsRing {
             if let fraction {
                 stopSpin()
@@ -658,6 +730,12 @@ final class MediaDownloadBadge: UIView {
         pill.isHidden = text == nil
         pillLabel.text = text
         setNeedsLayout()
+    }
+
+    private func applyGlyph(_ glyph: UIImage?, ringOn: Bool) {
+        if let glyph { icon.image = glyph }
+        track.isHidden = !ringOn
+        ring.isHidden = !ringOn
     }
 
     private static func mb(_ bytes: Int64) -> String {
@@ -1050,6 +1128,9 @@ final class UploadRingView: UIView {
     /// The last value handed to `onCancelled`, so `paint` — which runs many times a second while an
     /// upload is progressing — tells its owner only when the answer actually changes.
     private var lastCancelled: Bool?
+    /// `paint` drew this ring running since the last `stop`, so its settling is something the eye
+    /// sees and fades out instead of vanishing.
+    private var paintedLive = false
 
     /// Where this ring's bytes are filed: a single photo's `clientId`, an album tile's
     /// "clientId#index". The cell reads it back to know what the X cancels.
@@ -1104,6 +1185,8 @@ final class UploadRingView: UIView {
         finishing = false
         arc.removeAllAnimations()
         arc.strokeEnd = 0
+        layer.removeAllAnimations()          // a fade-out still running for the last item
+        paintedLive = false
         alpha = 1                            // a recycled cell must not inherit a hidden ring
         onCancelled = nil
         lastCancelled = nil
@@ -1143,7 +1226,22 @@ final class UploadRingView: UIView {
             onCancelled?(cancelled)
         }
         let settled = cancelled || sendFailed || MediaSend.shared.isItemDone(key)
-        alpha = settled ? 0 : 1
+        if settled, paintedLive, alpha > 0, window != nil {
+            // Seen finishing (or cancelled, or failed): the ring fades out over 0.25 s rather than
+            // vanishing in one frame. Only a ring that was drawn running on this configure; one
+            // that is already settled when its cell is configured is simply not shown.
+            paintedLive = false
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.alpha = 0
+            }
+        } else if settled {
+            paintedLive = false
+            if alpha != 0 { alpha = 0 }
+        } else {
+            if !paintedLive { layer.removeAllAnimations() }   // running again (a retry): no fade left over
+            paintedLive = true
+            alpha = 1
+        }
         guard !settled else { stopSpinning(); return }
 
         // ⛔ ZERO IS "WAITING ITS TURN", NOT A FILL (owner 2026-09-30, two album screenshots: some
