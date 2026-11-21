@@ -260,8 +260,7 @@ struct QuotesPage: View {
         if isMusic(post) {
             let name = post.isPlaylist ? (post.listName ?? "") : (post.songTitle ?? "")
             let head = name.isEmpty ? post.text : name
-            return head.isEmpty ? kindName(post) : head + "
-" + (post.isPlaylist ? kindName(post) : "Song")
+            return head.isEmpty ? kindName(post) : head + "\n" + (post.isPlaylist ? kindName(post) : "Song")
         }
         return post.text.isEmpty ? kindName(post) : post.text
     }
