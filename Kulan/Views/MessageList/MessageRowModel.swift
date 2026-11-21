@@ -486,6 +486,19 @@ struct BubbleRow: Equatable {
     var shareable: Bool = false
     /// "N Quotes" along a channel post's bottom (owner 2026-11-06); nil when nobody quoted it.
     var quoteBar: QuoteBarChrome? = nil
+    /// The Tag Search sheet only (owner 2026-11-21, design "N2"): the channel's row at the very top
+    /// of the post's bubble, before its media or words. nil everywhere else, so chats and channels
+    /// draw exactly as before. The sheet clears `sender` when it sets this.
+    var tagHeader: TagHeaderChrome? = nil
+}
+
+/// The channel row inside a Tag Search result: its photo, name, verified seal, the post's time,
+/// and an "Open" capsule on the right (the whole row opens the post, like any tap on the result).
+struct TagHeaderChrome: Equatable {
+    var name: String
+    var photoUrl: String?
+    var verified: Bool
+    var time: String
 }
 
 /// The quotes bar's content: the count and up to three quoting channels' photos ("" = none).

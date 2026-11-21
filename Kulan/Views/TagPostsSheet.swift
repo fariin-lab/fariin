@@ -7,9 +7,10 @@ import FirebaseFunctions
 //
 // A tap on a #hashtag or $cashtag in a channel post opens a full-height sheet with every PUBLIC
 // channel post that uses it, newest first, under two tabs: All Channels and Following (a sideways
-// swipe switches them too). Each result is a small "from" line (the channel's picture, name, tick and
-// time) and then the post drawn by the REAL channel row (`MessageRowModelBuilder` + `MessageRowLayout`
-// + `MessageRowCell`, `isChannel`), so it looks exactly like the post in its channel: media, views,
+// swipe switches them too). Each result is the post drawn by the REAL channel row
+// (`MessageRowModelBuilder` + `MessageRowLayout` + `MessageRowCell`, `isChannel`) with the channel's
+// row (picture, name, tick, time, "Open") inside the bubble's top (`BubbleRow.tagHeader`, owner
+// 2026-11-21), so it looks like the post in its channel: media, views,
 // time, edited, the Reply row and the round share button. Reactions are left off.
 // A tap on a result opens the channel at that post (`ThreadView.openForwardSource`, the route the
 // "Forwarded from" line uses); a tag inside a result opens a new search on top.
@@ -565,7 +566,8 @@ private struct TagPostsLocked: View {
     }
 }
 
-/// "From" above a result: the channel's small rounded-square picture, its name, its tick and the time.
+/// "From" above a result whose bubble cannot hold the channel row (a sticker, a big emoji): the
+/// channel's small rounded-square picture, its name, its tick and the time.
 private struct TagFromLine: View {
     let result: TagPostResult
 
@@ -731,12 +733,32 @@ private struct TagResultsList: UIViewRepresentable {
                 searchTerm: "",
                 nameFor: { _ in name }, avatarFor: { _ in nil },
                 resolveOriginal: { _ in nil })
-            guard let model = MessageRowModelBuilder.model(
+            guard var model = MessageRowModelBuilder.model(
                 for: r.message, at: 0, ctx: ctx, isFirstInCluster: true, isLastInCluster: true,
                 dateHeader: nil, topSpacing: 0) else { return nil }
+            // The channel's row goes INSIDE the post, at the top of its bubble (owner 2026-11-21,
+            // design "N2"), in place of the line that floated above it. It replaces the channel's
+            // in-bubble name too. A post with no bubble to hold it (a sticker, a big emoji) keeps
+            // the old line above (`hasPill`).
+            if case .bubble(var b) = model.content {
+                b.tagHeader = TagHeaderChrome(
+                    name: name, photoUrl: r.photoUrl, verified: r.verified,
+                    time: ActivityTime.listTime(r.message.createdAt.timeIntervalSince1970 * 1000))
+                if MessageRowLayout.holdsTagHeader(b) {
+                    b.sender = nil
+                    model.content = .bubble(b)
+                }
+            }
             let plan = MessageRowLayout.plan(model, width: width)
             drawn[r.id] = (model, plan)
             return (model, plan)
+        }
+
+        /// Whether this post still needs the old line above it: only when its bubble cannot hold
+        /// the channel row (a sticker, a big emoji).
+        private func hasPill(_ r: TagPostResult, width: CGFloat) -> Bool {
+            guard let d = row(r, width: max(1, width)), case .bubble(let b) = d.model.content else { return true }
+            return b.tagHeader == nil || !MessageRowLayout.tagInBubble(b)
         }
 
         // MARK: Data source
@@ -751,8 +773,13 @@ private struct TagResultsList: UIViewRepresentable {
             if indexPath.item == 0 {
                 let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.fromId, for: indexPath)
                 cell.backgroundConfiguration = .clear()
-                cell.contentConfiguration = UIHostingConfiguration { TagFromLine(result: r) }
-                    .margins(.all, 0)
+                // Empty when the channel row is inside the post (the usual case).
+                if hasPill(r, width: collectionView.bounds.width) {
+                    cell.contentConfiguration = UIHostingConfiguration { TagFromLine(result: r) }
+                        .margins(.all, 0)
+                } else {
+                    cell.contentConfiguration = nil
+                }
                 return cell
             }
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: MessageRowCell.reuseId,
@@ -768,7 +795,11 @@ private struct TagResultsList: UIViewRepresentable {
                             sizeForItemAt indexPath: IndexPath) -> CGSize {
             let w = max(1, collectionView.bounds.width)
             guard results.indices.contains(indexPath.section) else { return CGSize(width: w, height: 1) }
-            if indexPath.item == 0 { return CGSize(width: w, height: Self.fromHeight) }
+            if indexPath.item == 0 {
+                // 1pt, not 0, when the row is inside the post: the flow layout is kept away from
+                // zero-height items. The section's 14pt gap below each post stays as it was.
+                return CGSize(width: w, height: hasPill(results[indexPath.section], width: w) ? Self.fromHeight : 1)
+            }
             let h = row(results[indexPath.section], width: w)?.plan.height ?? 1
             return CGSize(width: w, height: max(1, h))
         }
