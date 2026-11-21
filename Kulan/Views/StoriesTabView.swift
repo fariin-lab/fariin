@@ -283,8 +283,9 @@ struct StoriesTabView: View {
         .alert("Hide Stories?", isPresented: hidePrompt, presenting: hideTarget) { g in
             Button("Hide Stories", role: .destructive) {
                 StoryPrefs.setHidden(g.authorUid, true)
-                // What takes them off the grid — see `visibleFriends`.
-                prefsTick += 1
+                // What takes them off the grid — see `visibleFriends`. Animated, so the row or card
+                // fades out and the ones below close up, as the folds on this page already do.
+                withAnimation(.easeInOut(duration: 0.25)) { prefsTick += 1 }
             }
             Button("Cancel", role: .cancel) {}
         } message: { g in
@@ -762,6 +763,13 @@ struct StoriesTabView: View {
         .padding(.top, 4)
     }
 
+    /// Which of the three My Story rows the list shows: 0 uploading, 1 posted, 2 Add Story. The same
+    /// test as the branches in `friendsList`, so the crossfade fires exactly when the row changes.
+    private var myRowPhase: Int {
+        if storyBudget.uploading { return 0 }
+        return StoriesRepository.shared.mine?.stories.isEmpty == false ? 1 : 2
+    }
+
     /// FRIENDS AS A LIST — owner, 2026-10-11, the layout on his screenshot. See `StoryListRow`.
     /// Same doors as the grid: a tap opens the story, a hold opens the same menu, the camera on my
     /// own row opens the composer. The picture registers under the group's id, so the morph and the
@@ -792,6 +800,10 @@ struct StoriesTabView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Posted Stories")
+            // ONE SLOT, THREE ROWS: Uploading, posted, Add Story. A ZStack so the handover is a
+            // crossfade in place (0.3s, the chat-list strip's `applyMyCard`), not two rows stacked
+            // for the length of the fade. Only a change of row animates; see `myRowPhase`.
+            ZStack(alignment: .topLeading) {
             if storyBudget.uploading {
                 // ⛔ THE SAME STACK THROUGH A SEND — owner, 2026-10-11, with the reference app's own My
                 // Story cell as the model: its stack is its two NEWEST stories, and a story still
@@ -865,6 +877,8 @@ struct StoriesTabView: View {
                 }
                 .buttonStyle(.plain)
             }
+            }
+            .animation(.easeInOut(duration: 0.3), value: myRowPhase)
 
             // ⛔ VIEWED UPDATES, A SECOND LIST — owner, 2026-10-11, with the reference: a person
             // moves under "Viewed updates" once every story of theirs is watched, and the section
@@ -1044,7 +1058,7 @@ struct StoriesTabView: View {
                 CMAction(title: "View Profile", icon: "ic_account") { profileGroup = g },
                 CMAction(title: "Unhide Story", icon: "tray.and.arrow.up") {
                     StoryPrefs.toggleHidden(g.authorUid)
-                    prefsTick += 1
+                    withAnimation(.easeInOut(duration: 0.25)) { prefsTick += 1 }   // moves back up, animated
                 }]) { return t }
         }
         return nil

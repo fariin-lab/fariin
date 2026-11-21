@@ -192,6 +192,7 @@ struct StoryDetailView: View {
     // MARK: Public Properties
     @ObservedObject var viewModel: StoryViewModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State var model: StoryUIModel
     @Binding var isPresented: Bool
@@ -1302,7 +1303,11 @@ private extension StoryDetailView {
                     .offset(y: emojiViewPosition)
                     .opacity(messageViewPosition == 0 ? 0 : 1)
                 }
-                
+                // Typing hides the grid and clearing the box brings it back, inside the 0.18s
+                // `MessageView` writes `showEmoji` with.
+                .transition(reduceMotion ? .opacity
+                            : AnyTransition.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+
                 if startAnimate {
                     EmojiReactionView(
                         dissmis: $startAnimate,

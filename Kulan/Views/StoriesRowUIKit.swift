@@ -977,19 +977,38 @@ final class StoryCardUIView: UIControl {
         // avatarName: what the LETTER CIRCLE falls back to when there is no photo. The label is "My
         // Story" but the circle must use the real name — label-as-avatar-name drew a purple "M"
         // while Edit Profile drew the correct initial (device report).
-        applyCover(coverUrl, name: meName, avatar: mePhoto,
-                   emptyAvatarScale: 0.48,
-                   showBigBadge: !hasCover && seen.isEmpty)
+        // ⛔ COVER ↔ EMPTY CROSSFADES, as `setSeen` does for the ring (0.3s): deleting the last story
+        // or posting one with no upload card used to cut from the photo to the centred avatar and
+        // its big plus in one frame. Only for a card already on screen and visible — a first layout,
+        // or this card waiting behind the uploading card at alpha 0, paints at once.
+        let coverFlips = animated && didLayoutOnce && alpha > 0.01 && cover.isHidden == hasCover
+        let apply = {
+            self.applyCover(coverUrl, name: meName, avatar: mePhoto,
+                            emptyAvatarScale: 0.48,
+                            showBigBadge: !hasCover && seen.isEmpty)
 
-        if hasCover {
-            corner.isHidden = false
-            corner.avatarView.configure(name: meName, photoUrl: mePhoto, size: StoryCornerCircle.avatar)
-            addSmallBadgeIfNeeded()
-            smallBadge?.isHidden = false
-            corner.setSeen(seen, hairlineWhenEmpty: true, animated: animated && didLayoutOnce)
+            if hasCover {
+                self.corner.isHidden = false
+                self.corner.avatarView.configure(name: meName, photoUrl: mePhoto, size: StoryCornerCircle.avatar)
+                self.addSmallBadgeIfNeeded()
+                self.smallBadge?.isHidden = false
+                // Inside the card's own crossfade the ring rides along rather than starting a second one.
+                self.corner.setSeen(seen, hairlineWhenEmpty: true,
+                                    animated: animated && self.didLayoutOnce && !coverFlips)
+            } else {
+                self.corner.isHidden = true
+                self.smallBadge?.isHidden = true
+            }
+        }
+        if coverFlips {
+            UIView.transition(with: heroBox, duration: 0.3,
+                              options: [.transitionCrossDissolve, .curveEaseInOut, .allowUserInteraction],
+                              animations: {
+                                  apply()
+                                  self.layoutIfNeeded()
+                              })
         } else {
-            corner.isHidden = true
-            smallBadge?.isHidden = true
+            apply()
         }
         setRectKey(MediaOpenRects.key(.storyRow, heroKey ?? Self.emptyMyStoryKey))
     }

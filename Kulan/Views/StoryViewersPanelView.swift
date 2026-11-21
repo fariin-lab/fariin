@@ -57,7 +57,7 @@ final class StoryViewersPanelView: UIView {
             // so without this the Friends tab would answer with whatever the conversation list said
             // the first time that tab was opened. Cleared before the filter runs, never after.
             friendUids = []
-            applyFilter()
+            applyFilter(animateArrivals: true)
             askRewatch()
         }
     }
@@ -131,8 +131,38 @@ final class StoryViewersPanelView: UIView {
     var isLoading = false {
         didSet {
             guard isLoading != oldValue else { return }
-            loadingView.isHidden = !isLoading
+            // The skeleton FADES off the real rows (0.2s) rather than cutting to them.
+            setSkeletonShown(isLoading && !showingReplies, animated: !isLoading)
             updateEmptyState()
+        }
+    }
+
+    /// True while the skeleton is fading out; `updateEmptyState` leaves it to finish.
+    private var skeletonFading = false
+
+    /// The one writer of the skeleton's visibility. Showing is instant (and stops a fade); hiding
+    /// fades over 0.2s when asked and the panel is on screen, with `isHidden` set in the
+    /// completion, since `isHidden` itself cannot animate.
+    private func setSkeletonShown(_ show: Bool, animated: Bool) {
+        if show {
+            if skeletonFading {
+                skeletonFading = false
+                loadingView.layer.removeAllAnimations()
+            }
+            loadingView.alpha = 1
+            loadingView.isHidden = false
+            return
+        }
+        guard !loadingView.isHidden, !skeletonFading else { return }
+        guard animated, window != nil else { loadingView.isHidden = true; return }
+        skeletonFading = true
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            self.loadingView.alpha = 0
+        } completion: { _ in
+            guard self.skeletonFading else { return }
+            self.skeletonFading = false
+            self.loadingView.isHidden = true
+            self.loadingView.alpha = 1
         }
     }
 
@@ -577,7 +607,10 @@ final class StoryViewersPanelView: UIView {
         if (search.text ?? "").isEmpty { onSearchActive?(false) }
     }
 
-    private func applyFilter() {
+    /// `animateArrivals`: a fresh viewers list from the sheet. When the only difference from the
+    /// rows on screen is people who were not there before, they are inserted (they slide in at their
+    /// place, usually the top) instead of the whole list being reloaded under the finger.
+    private func applyFilter(animateArrivals: Bool = false) {
         let me = AuthService.shared.uid ?? ""
         // A group story's second tab is its reply thread, oldest first as it arrives.
         if showingReplies {
@@ -610,13 +643,48 @@ final class StoryViewersPanelView: UIView {
         if !q.isEmpty { v = v.filter { $0.name.localizedCaseInsensitiveContains(q) } }
         // Reactions first, then most recent — the same order the SwiftUI sheet used, kept so the
         // list does not reorder itself the day this replaces it.
+        let old = filtered
         filtered = v.sorted { a, b in
             let ar = !(a.reaction ?? "").isEmpty, br = !(b.reaction ?? "").isEmpty
             if ar != br { return ar }
             return a.viewedAt > b.viewedAt
         }
-        table.reloadData()
+        // ⚠️ `numberOfRows` MUST STILL READ THE OLD COUNT. A table that has never asked its data
+        // source would ask now, get the NEW count, and the insert would not add up; that case and
+        // every other mismatch takes the plain reload.
+        if animateArrivals, let inserted = Self.arrivals(from: old, to: filtered), !inserted.isEmpty,
+           window != nil, frozenOffsetY == nil,
+           table.numberOfSections == 1, table.numberOfRows(inSection: 0) == old.count {
+            let rows = inserted.map { IndexPath(row: $0, section: 0) }
+            table.performBatchUpdates {
+                self.table.insertRows(at: rows, with: UIAccessibility.isReduceMotionEnabled ? .fade : .top)
+            }
+        } else {
+            table.reloadData()
+        }
         updateEmptyState()
+    }
+
+    /// The rows to insert when `new` is `old` plus people who were not in it, every old row
+    /// unchanged and in the same order; nil for anything else (a removal, a reorder, a changed
+    /// reaction, an empty start), which reloads as before. A big batch also reloads.
+    private static func arrivals(from old: [StoryViewerInfo], to new: [StoryViewerInfo]) -> [Int]? {
+        guard !old.isEmpty, new.count >= old.count, new.count - old.count <= 20 else { return nil }
+        let oldIds = Set(old.map(\.id))
+        var inserted: [Int] = []
+        var j = 0
+        for (i, v) in new.enumerated() {
+            if oldIds.contains(v.id) {
+                guard j < old.count else { return nil }
+                let o = old[j]
+                guard o.id == v.id, o.name == v.name, o.photoUrl == v.photoUrl,
+                      o.viewedAt == v.viewedAt, o.reaction == v.reaction else { return nil }
+                j += 1
+            } else {
+                inserted.append(i)
+            }
+        }
+        return j == old.count ? inserted : nil
     }
 
     private func scrollRepliesToEnd(animated: Bool) {
@@ -657,7 +725,7 @@ final class StoryViewersPanelView: UIView {
         // Group story replies (owner 2026-10-23): their own empty line, and the viewers' skeleton
         // never stands over the thread.
         if !showingViewsOff { emptyLabel.text = showingReplies ? "No replies yet" : "No views yet" }
-        loadingView.isHidden = !isLoading || showingReplies
+        setSkeletonShown(isLoading && !showingReplies, animated: false)
         emptyLabel.isHidden = showingReplies ? !filteredReplies.isEmpty : (isLoading || !filtered.isEmpty)
     }
 

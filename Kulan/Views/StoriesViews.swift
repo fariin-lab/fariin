@@ -116,6 +116,11 @@ struct StoryRingView: View {
                 .rotationEffect(.degrees(-90))                            // first segment starts at the top
             }
         }
+        // A gradient stroke cannot interpolate into a grey one, so a watched segment would flip in
+        // one frame even inside an animation. A new identity per seen-pattern lets an ANIMATED
+        // change crossfade the old ring into the new one, the way the strip's UIKit ring does
+        // (`setSeen`). Outside an animation it is the same one-frame swap it always was.
+        .id(seen)
     }
 }
 
@@ -5918,12 +5923,29 @@ struct StoryViewer: View {
     static let ownerFooterHeight: CGFloat = 52
     /// Hand the CURRENT contents of the bar to the page that draws it. Called wherever any of it can
     /// change: a new count landing, the item changing, an upload starting or finishing.
-    private func publishOwnerBar() {
+    ///
+    /// `countsLanded`: a fetch answered for the story already on screen. Only then do the numbers
+    /// roll and the faces fade in (0.25s snappy). A story CHANGING paints its numbers in one frame,
+    /// as the reference app's footer does: they belong to a different story, not a newer answer.
+    private func publishOwnerBar(countsLanded: Bool = false) {
         let m = StoryOwnerBarModel.shared
-        m.faces = barViewers?.recent ?? []
-        m.count = barViewers?.count ?? 0
-        m.reactions = barViewers?.reactionCount ?? 0
-        m.reposts = barViewers?.repostCount ?? 0
+        let sameStory = m.storyId == currentStoryId
+        m.storyId = currentStoryId
+        let faces = barViewers?.recent ?? []
+        let count = barViewers?.count ?? 0
+        let reactions = barViewers?.reactionCount ?? 0
+        let reposts = barViewers?.repostCount ?? 0
+        let writeStats = {
+            m.faces = faces
+            m.count = count
+            m.reactions = reactions
+            m.reposts = reposts
+        }
+        if countsLanded && sameStory {
+            withAnimation(.snappy(duration: 0.25)) { writeStats() }
+        } else {
+            writeStats()
+        }
         let s = currentStory
         m.oneTimeFull = (s?.oneTime ?? false) && s?.recipientsLeft == 0
         m.uploading = isUploadingItem
@@ -5992,7 +6014,7 @@ struct StoryViewer: View {
                                         recent: v.recent.map(\.id), reposts: v.repostCount)
                     // The one on screen paints as soon as ITS answer lands, whichever order they
                     // arrive in — the group is not awaited as a batch for exactly that reason.
-                    if id == currentStoryId { barViewers = v; publishOwnerBar() }
+                    if id == currentStoryId { barViewers = v; publishOwnerBar(countsLanded: true) }
                 }
             }
         }
@@ -6073,7 +6095,7 @@ struct StoryViewer: View {
         countsTick &+= 1
         StoryCountCache.put(id, count: v.count, reactions: v.reactionCount,
                             recent: v.recent.map(\.id), reposts: v.repostCount)
-        if id == currentStoryId { barViewers = v; publishOwnerBar() }
+        if id == currentStoryId { barViewers = v; publishOwnerBar(countsLanded: true) }
     }
 
     /// THE COUNTER FIRST, THE RECEIPTS ONLY IF THERE IS NO COUNTER.
@@ -6386,6 +6408,9 @@ struct UploadingStoryHandoff: View {
     var count = 0
     var reactions = 0
     var reposts = 0
+    /// Whose numbers these are, so a late answer for the SAME story can animate and a new story
+    /// cannot. No view reads it.
+    @ObservationIgnored var storyId: String?
     var oneTimeFull = false
     /// The still-uploading placeholder wears the cancel bar instead of the Views bar.
     var uploading = false
@@ -6409,6 +6434,13 @@ struct StoryOwnerStats: View {
     let oneTimeFull: Bool
     let reposts: Int
     let reactions: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// How a face or a stat chip comes and goes when a late count lands. It only plays inside that
+    /// animation (`publishOwnerBar(countsLanded:)`); a story change paints them in one frame.
+    private var arrive: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.6))
+    }
 
     var body: some View {
         HStack(spacing: 18) {
@@ -6418,21 +6450,31 @@ struct StoryOwnerStats: View {
                         ForEach(faces) { v in
                             AvatarView(name: v.name, photoUrl: v.photoUrl, size: 26)
                                 .overlay(Circle().stroke(.black, lineWidth: 1.5))
+                                .transition(arrive)
                         }
                     }
+                    .transition(arrive)
                 } else if !oneTimeFull && !StoryPrefs.viewReceiptsOn {
                     StoryViewsOffIcon()   // 2026-10-17, receipts off (owner)
                 } else {
                     Image(systemName: oneTimeFull ? "1.circle" : "eye")
                         .font(.subheadline).foregroundStyle(.white)
+                        .transition(.opacity)
                 }
                 // The label carries the one-time state rather than a second chip beside it.
                 Text(oneTimeFull ? "Once viewer is full" : "\(count) View\(count == 1 ? "" : "s")")
                     .font(.subheadline.weight(.medium)).foregroundStyle(.white)
                     .lineLimit(1)
+                    .contentTransition(.numericText(value: Double(count)))
             }
-            if reposts > 0 { stat(Image("ic_repost").renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22), reposts) }
-            if reactions > 0 { stat(Image(systemName: "heart").font(.system(size: 19, weight: .regular)), reactions) }
+            if reposts > 0 {
+                stat(Image("ic_repost").renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22), reposts)
+                    .transition(arrive)
+            }
+            if reactions > 0 {
+                stat(Image(systemName: "heart").font(.system(size: 19, weight: .regular)), reactions)
+                    .transition(arrive)
+            }
         }
     }
 
@@ -6441,6 +6483,7 @@ struct StoryOwnerStats: View {
         HStack(spacing: 6) {
             icon
             Text("\(n)").font(.subheadline.weight(.medium)).monospacedDigit()
+                .contentTransition(.numericText(value: Double(n)))
         }
         .foregroundStyle(.white)
     }

@@ -275,7 +275,13 @@ private extension MessageView {
             .lineLimit(1...5)
             .focused($replyFocused)
             .modifier(ReplyPillStyle())
-            .onChange(of: text, perform: { newValue in showEmoji = newValue.isEmpty })
+            // The reaction grid fades out on the first letter and back when the box is empty again.
+            // Written only when it actually flips, so the rest of the typing path stays one compare.
+            .onChange(of: text, perform: { newValue in
+                let show = newValue.isEmpty
+                guard show != showEmoji else { return }
+                withAnimation(.easeOut(duration: 0.18)) { showEmoji = show }
+            })
             // clearText is a TOGGLE (its value flips each send) — assigning it to showEmoji hid
             // the emoji strip after every 2nd reply. After a send the field is empty, so always show.
             .onChange(of: clearText, perform: { _ in text = ""; showEmoji = true })

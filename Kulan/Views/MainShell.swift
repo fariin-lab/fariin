@@ -5106,6 +5106,24 @@ struct ChatRow: View, Equatable {
     private static let ringedSide: CGFloat = 58
     private static let ringedPhotoSide: CGFloat = 50
 
+    /// What the ring last drew, and for whom. A ring changing for the SAME person (a story posted,
+    /// one expiring, one watched) animates over 0.3s like the stories strip's; a reused cell taking a
+    /// DIFFERENT person paints in one frame, so scrolling never animates. A reference type in
+    /// `@State` so reading and noting it in `body` never schedules another render.
+    private final class RingMemo {
+        var convId: String?
+        var seen: [Bool] = []
+    }
+    @State private var ringMemo = RingMemo()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The animation for this render's ring change, or nil when there is nothing to animate.
+    private func ringAnimation() -> Animation? {
+        defer { ringMemo.convId = conv.id; ringMemo.seen = storySeen }
+        guard ringMemo.convId == conv.id, ringMemo.seen != storySeen else { return nil }
+        return .easeInOut(duration: 0.3)
+    }
+
     // The 15s self-clear the THREAD's typing already had, applied to the row (audit HIGH: a sender
     // whose app died mid-typing/recording labeled this row "typing…"/"recording…" FOREVER, across
     // restarts, hiding the real preview). task(id: typingRawKey) restarts the window whenever the
@@ -5897,6 +5915,9 @@ struct ChatRow: View, Equatable {
                             .transition(reduceMotion ? AnyTransition.opacity : .opacity.combined(with: .scale(scale: 0.9)))
                     }
                 }
+                // The photo's 56 ↔ 50 and the ring coming, going or greying move together, only when
+                // the change is this row's own — see `ringAnimation`.
+                .animation(ringAnimation(), value: storySeen)
                 // ⛔ DISAPPEARING MESSAGES ON = A TIMER ON THE PHOTO — owner, 2026-09-29, with the
                 // reference's list: a small round badge at the photo's lower right, cut out of the
                 // photo by a ring of the page colour. Drawn after the story ring so it sits on top.
