@@ -5481,6 +5481,23 @@ struct ChatRow: View, Equatable {
         if c.hasPrefix("🎬 ") { return String(c.dropFirst("🎬 ".count)) }   // mixed album → "3 Media"
         return "Photo"
     }
+    /// Which kind of line `previewContent` is showing, as one small number: the call line, the
+    /// blocked line, recording / typing / sending, the two drafts, or the message itself (0). The
+    /// preview cross-fades when this changes and only then, so a new message's words still swap in
+    /// place, as before. The same order as `previewContent`; keep the two in step.
+    private var previewKind: Int {
+        if onCall { return 1 }
+        if conv.leaksBlocked(me) { return 2 }
+        if !activityExpired {
+            if recordingLabel != nil { return 3 }
+            if typingLabel != nil { return 4 }
+            if sendingLabel != nil { return 5 }
+        }
+        if voiceDraftSecs > 0 { return 6 }
+        if !draft.isEmpty { return 7 }
+        return 0
+    }
+
     // Preview area, in priority order: live call → blocked freeze → live typing → 2+ unread count →
     // unsent draft → photo thumbnail → media/call badge → say-hello → decrypted text.
     /// ⛔ THE "N NEW MESSAGES" BRANCH IS DELETED, AND IT WAS HIS OWN ORDER BOTH TIMES. He asked for
@@ -5938,7 +5955,13 @@ struct ChatRow: View, Equatable {
                         // out, so a bare newline can measure as one line and reserve half of what is
                         // wanted. A space on each side makes both lines real.
                         Text(" \n ").font(.subheadline).hidden().accessibilityHidden(true)
+                        // "typing…", "recording…", a draft or the call line comes and goes with a
+                        // short cross-fade, as the reference app's row does (0.15 s there). Never
+                        // when the cell is reused for another chat: that is a different row, not a
+                        // change, so a new `conv.id` drops the animation.
                         previewContent
+                            .transaction(value: conv.id) { $0.animation = nil }
+                            .animation(.easeInOut(duration: 0.2), value: previewKind)
                     }
                     Spacer(minLength: 8)
                     // Status tick now lives in the right column — under the timestamp, beside the pin.

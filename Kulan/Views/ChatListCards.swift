@@ -411,6 +411,21 @@ final class ChatListCardHeader {
         guard visible else {
             setHeight(target, on: t)
             t.contentOffset.y += target - gap
+            pin(t)
+            // Pinned over the rows (the list is scrolled and `pin` holds the card under the search
+            // bar): the space is made at once, off screen, but the card itself fades in where it
+            // sits instead of appearing in one frame.
+            guard box.transform.ty > 0 else { return }
+            box.alpha = 0
+            animating = true
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                self.box.alpha = 1
+            } completion: { _ in
+                self.box.alpha = 1
+                self.animating = false
+                self.resize(animated: true)
+                self.settle()
+            }
             return
         }
         setHeight(gap, on: t)
@@ -429,10 +444,16 @@ final class ChatListCardHeader {
     private func leave() {
         guard let t = table, let h = host else { finishLeave(); return }
         guard headerVisible(t) else {
-            let delta = box.frame.height - gap
-            t.tableHeaderView = nil
-            t.contentOffset.y -= delta
-            finishLeave()
+            // Pinned over the rows: fade the card (and its ground) out where it sits first, then
+            // take its space away off screen, so the chats under it come into view instead of the
+            // card vanishing in one frame. Scrolled away (pinning off), there is nothing to see.
+            guard box.transform.ty > 0 else { removeOffScreen(t); return }
+            animating = true
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseIn, .allowUserInteraction]) {
+                self.box.alpha = 0
+            } completion: { _ in
+                self.removeOffScreen(t)
+            }
             return
         }
         animating = true
@@ -444,6 +465,18 @@ final class ChatListCardHeader {
             t.tableHeaderView = nil
             self.finishLeave()
         }
+    }
+
+    /// The header out with the scroll position moved by the same amount, so the chats being read
+    /// do not shift.
+    private func removeOffScreen(_ t: UITableView) {
+        let delta = box.frame.height - gap
+        t.tableHeaderView = nil
+        // Not past the top: a scroll back up during the fade in `leave` would otherwise leave the
+        // list resting above its own first row.
+        t.contentOffset.y = max(t.contentOffset.y - delta, -t.adjustedContentInset.top)
+        box.alpha = 1
+        finishLeave()
     }
 
     private func finishLeave() {
