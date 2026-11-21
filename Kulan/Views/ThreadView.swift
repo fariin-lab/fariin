@@ -611,6 +611,7 @@ struct ThreadView: View {
     // says whether this bubble's quote is a door at all, which is all the namespace was really
     // doing for the last few builds.)
     @State private var newWhileAway = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var unreadOnOpen = 0
     @State private var firstUnreadId: String?
     @State private var unreadJumpUsed = false   // owner 2026-10-21: the arrow's first-unread stop is spent
@@ -1016,6 +1017,11 @@ struct ThreadView: View {
                             jumpToBottomButton
                         }
                     }
+                    // ⛔ THE ARROW'S SPRING SITS ON ITS CONTAINER (owner 2026-11-21, animation pass:
+                    // the arrow popped in and out). On the arrow itself it was on the very view being
+                    // inserted and removed, and the flag is set bare, so the transition ran with no
+                    // animation at all.
+                    .animation(.spring(response: 0.32, dampingFraction: 0.72), value: jumpButtonShown)
                     // ⛔ ABOVE THE COMPOSER, MEASURED WHERE THE COMPOSER IS PUT. This was a bare 10,
                     // which worked only while the bar was SwiftUI's `safeAreaBar` and grew the bottom
                     // safe area. The bar is UIKit's now, so the padding started at the keyboard and the
@@ -1533,9 +1539,11 @@ struct ThreadView: View {
     // ⛔ NOT IN THE LONG-PRESS PREVIEW — owner, 2026-09-27, composer and arrow ringed: "in preview
     // don't show the composer and the arrow button". A preview is the messages only.
     private var showsJumpButton: Bool { !preview && (showJumpButton || newWhileAway > 0) }
+    /// What actually puts the arrow on screen (it also hides while a voice note records).
+    private var jumpButtonShown: Bool { showsJumpButton && !recordingHeld && !recordLocked }
 
     @ViewBuilder private var jumpToBottomButton: some View {
-        if showsJumpButton && !recordingHeld && !recordLocked {   // hide the down-arrow while recording
+        if jumpButtonShown {   // hide the down-arrow while recording
             Button {
                 // Two-stage: if there are unread messages I haven't reached yet, jump
                 // to the FIRST unread; otherwise glide to the newest message.
@@ -1605,16 +1613,21 @@ struct ThreadView: View {
                                 // Owner 2026-10-23: Liquid Glass, tinted with that same blue, like
                                 // the arrow it sits on (was a flat blue capsule).
                                 .liquidGlass(Capsule(), tint: Theme.defaultBubble(dark))
+                                .contentTransition(.numericText(value: Double(newWhileAway)))
                                 .offset(y: -9)
+                                .transition(reduceMotion ? AnyTransition.opacity
+                                            : AnyTransition.scale.combined(with: .opacity))
                         }
                     }
+                    // The count rolls to its new number and the badge grows in and out (owner
+                    // 2026-11-21, animation pass: it popped).
+                    .animation(.spring(response: 0.32, dampingFraction: 0.72), value: newWhileAway)
             }
             .padding(.trailing, composerSide)   // the composer's edge, reported by the controller that places it
             // On the keyboard's own curve, as the bar is: its side inset changes inside the keyboard
             // block in UIKit, and without this the button snapped 29 → 20 while the bar slid.
             .animation(keyboard.systemAnimation, value: composerSide)
-            .transition(.scale.combined(with: .opacity))
-            .animation(.spring(response: 0.32, dampingFraction: 0.72), value: showsJumpButton)
+            .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.scale.combined(with: .opacity))
         }
     }
 

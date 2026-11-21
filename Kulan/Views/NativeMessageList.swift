@@ -3834,6 +3834,12 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         // last post jumped the chat up and left a gap over the composer). Every row under a deleted one
         // moves up the same way, so any removal while the reader sits at the newest settles the list.
         let newestWentAway = wasAtNewest && ids.count < oldSet.count
+        // A live delete (one bubble or a bulk delete) fades the leaving rows and slides the rest
+        // closed instead of snapping (see `captureRemovalMotion`). Only a pure removal on screen.
+        let removalMotion: RemovalMotion? = (didReveal && updateReason == .live && scrollTarget == nil
+            && !pagedOlder && !glide && ids.count < oldSet.count && newSet.isSubset(of: oldSet)
+            && !isUserScrolling && !collectionView.isDecelerating)
+            ? captureRemovalMotion(leaving: oldSet.subtracting(newSet)) : nil
         dataSource.apply(snapshot, animatingDifferences: false) { [weak self] in
             guard let self else { return }
             self.layout.pendingContentOffsetAdjustment = 0   // never let the fallback channel go stale
@@ -3889,6 +3895,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             holdReaderAfterLand(ids: ids, wasAtNewest: wasAtNewest, anchor: landedAnchor,
                                 adjustment: adjustment, reason: updateReason)
         }
+        if let removalMotion { runRemovalMotion(removalMotion, ids: ids) }
 
         // Re-flow the just-inserted bubble at its FINAL cell width. UIHostingConfiguration lays a freshly
         // inserted cell's SwiftUI out at the pre-final width and does NOT re-flow it until a later update
@@ -4673,6 +4680,90 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             let bound = self.maxContentOffsetY
             self.collectionView.contentOffset = CGPoint(x: 0, y: bound)
             self.lastStableOffset = bound
+        }
+    }
+
+    /// What a live delete needs from the list as it stood BEFORE the rows left: where each visible
+    /// row sat (content coordinates) and a still copy of every leaving row that was on screen.
+    private struct RemovalMotion {
+        let offsetY: CGFloat
+        let minY: [String: CGFloat]
+        let ghosts: [UIView]
+    }
+
+    /// ⛔ A DELETED BUBBLE LEAVES, IT DOES NOT VANISH (owner 2026-11-21, animation pass). The
+    /// reference app fades a removed bubble out while shrinking it (0.15 s) and moves the rows
+    /// around it into the gap on the list's own curve. Here the snapshot still lands in one pass
+    /// without animation (every offset rule below depends on that); a still copy of each leaving row
+    /// is laid where it was and faded out, and the rows that moved are slid from their old place.
+    /// Nil when no leaving row is on screen (a window trim) or too many are (a window swap).
+    private func captureRemovalMotion(leaving: Set<String>) -> RemovalMotion? {
+        var minY: [String: CGFloat] = [:]
+        var leavingCells: [UICollectionViewCell] = []
+        for ip in collectionView.indexPathsForVisibleItems {
+            guard let id = dataSource.itemIdentifier(for: ip),
+                  let cell = collectionView.cellForItem(at: ip) else { continue }
+            if leaving.contains(id) { leavingCells.append(cell) } else { minY[id] = cell.frame.minY }
+        }
+        guard !leavingCells.isEmpty, leavingCells.count <= 12, !minY.isEmpty else { return nil }
+        // A copy of protected content comes out blank in a restricted chat, so there the rows
+        // only slide closed.
+        let ghosts: [UIView] = captureOn ? [] : leavingCells.compactMap { (cell: UICollectionViewCell) -> UIView? in
+            guard let ghost = cell.snapshotView(afterScreenUpdates: false) else { return nil }
+            ghost.frame = cell.frame
+            ghost.isUserInteractionEnabled = false
+            return ghost
+        }
+        return RemovalMotion(offsetY: collectionView.contentOffset.y, minY: minY, ghosts: ghosts)
+    }
+
+    private func runRemovalMotion(_ m: RemovalMotion, ids: [String]) {
+        // Only once UIKit holds THIS snapshot: before that the cells are still the old ones.
+        guard dataSource.snapshot().itemIdentifiers == ids else { return }
+        collectionView.layoutIfNeeded()
+        let offset = collectionView.contentOffset.y
+        let reduce = UIAccessibility.isReduceMotionEnabled
+        // The rows that moved, from where they were drawn to where they are now. A row that was off
+        // screen before takes the shift of its nearest neighbour that was not.
+        if !reduce {
+            let cells = collectionView.visibleCells.sorted { $0.frame.minY < $1.frame.minY }
+            var shifts: [CGFloat?] = cells.map { (cell: UICollectionViewCell) -> CGFloat? in
+                guard let ip = collectionView.indexPath(for: cell),
+                      let id = dataSource.itemIdentifier(for: ip),
+                      let wasY = m.minY[id] else { return nil }
+                return (wasY - m.offsetY) - (cell.frame.minY - offset)
+            }
+            for i in shifts.indices where shifts[i] == nil {
+                let before = shifts[..<i].lastIndex { $0 != nil }.flatMap { shifts[$0] }
+                let after = shifts[(i + 1)...].first { $0 != nil } ?? nil
+                shifts[i] = before ?? after
+            }
+            for (cell, shift) in zip(cells, shifts) {
+                guard let shift, abs(shift) > 0.5 else { continue }
+                let a = CABasicAnimation(keyPath: "transform.translation.y")
+                a.fromValue = shift
+                a.toValue = 0
+                a.isAdditive = true
+                a.duration = MessageRowView.reactionDuration
+                a.timingFunction = MessageRowView.reactionCurve
+                cell.layer.add(a, forKey: "removal.neighbour.\(UUID().uuidString)")
+            }
+        }
+        guard !m.ghosts.isEmpty else { return }
+        // Each copy stays where the row was ON SCREEN, whatever the offset did to hold the reader.
+        let below = collectionView.visibleCells.min { $0.frame.minY < $1.frame.minY }
+        for ghost in m.ghosts {
+            ghost.frame.origin.y += offset - m.offsetY
+            if let below { collectionView.insertSubview(ghost, belowSubview: below) }
+            else { collectionView.addSubview(ghost) }
+        }
+        UIView.animate(withDuration: reduce ? 0.2 : 0.15, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+            for ghost in m.ghosts {
+                ghost.alpha = 0
+                if !reduce { ghost.transform = CGAffineTransform(scaleX: 0.6, y: 0.6) }
+            }
+        } completion: { _ in
+            m.ghosts.forEach { $0.removeFromSuperview() }
         }
     }
 

@@ -1004,6 +1004,26 @@ final class MessageRowView: UIView {
             }
             before?.words = captureWords()
         }
+        // ⛔ A LINK CARD ATTACHING LATER MOVES LIKE AN EDIT (owner 2026-11-21, animation pass). The
+        // other side's text lands first and its card in a second write; the words do not change, so
+        // the edit path above stays quiet and the bubble jumped taller with the card already in it.
+        // The same message gaining its card takes the reaction path (the bubble eases to its new
+        // size, the rows it pushed slide with it) and the card fades in (`defer` below).
+        var cardArriving = false
+        if model?.id == m.id, !UIAccessibility.isReduceMotionEnabled,
+           case .bubble(let orow)? = model?.content, case .bubble(let nrow) = m.content,
+           case .text(let ot) = orow.body, case .text(let nt) = nrow.body,
+           ot.linkPreview == nil, nt.linkPreview != nil,
+           case .bubble(let ob)? = plan?.body {
+            cardArriving = true
+            if before == nil {
+                let keys = Self.reactionKeys(m) ?? []
+                before = captureBefore(ob, oldKeys: keys, newKeys: keys)
+            }
+        }
+        // A message deleted for everyone turns into the tombstone through the edit path (its words
+        // change); the slashed circle is new there and fades in with the new words.
+        let tombIconWasShown = !(tombstoneIcon?.isHidden ?? true)
         // ⛔ A PLAYLIST OPENING OR FOLDING MOVES LIKE A REACTION (owner 2026-11-21: the chevron made
         // the bubble snap to its new height and the posts above jump). The same message with its
         // track list opened or closed takes the same path: the bubble eases to its new size on the
@@ -1033,6 +1053,18 @@ final class MessageRowView: UIView {
         let dark = traitCollection.userInterfaceStyle == .dark
         defer {
             if let before, case .bubble(let nb) = p.body { animateReactionChange(from: before, to: nb) }
+            if before != nil {
+                func fadeIn(_ v: UIView?) {
+                    guard let v, !v.isHidden else { return }
+                    let a = CABasicAnimation(keyPath: "opacity")
+                    a.fromValue = 0
+                    a.duration = 0.25
+                    a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    v.layer.add(a, forKey: "reaction.arrive.opacity")
+                }
+                if cardArriving { fadeIn(linkView) }
+                if before?.words != nil, !tombIconWasShown { fadeIn(tombstoneIcon) }
+            }
             if let cornerFrom, case .bubble(let nb) = p.body { animateCorners(from: cornerFrom, size: nb.bubble.size) }
             // Owner audit 2026-10-06 chat #39: the direction is for this pass only. Left set, it was
             // read by a later pass the list had not decided it for. Back to the fixed-top default.
@@ -2178,6 +2210,7 @@ final class MessageRowView: UIView {
         switch b {
         case .text(let t): return t.text + "|\(t.bold)"
         case .jumbomoji(let e): return e
+        case .tombstone(let w): return w
         case .media(let mb): return (mb.caption?.text ?? "") + "|\(mb.caption?.bold ?? [])"
         case .album(let ab): return (ab.caption?.text ?? "") + "|\(ab.caption?.bold ?? [])"
         default: return nil
