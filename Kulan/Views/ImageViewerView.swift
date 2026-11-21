@@ -577,10 +577,23 @@ struct ImageViewerView: View {
                 CaptureProtected { zoomPage(img, m).ignoresSafeArea() }.ignoresSafeArea()
             } else {
                 zoomPage(img, m)
+                    .transition(.opacity)
             }
         } else {
-            ProgressView().tint(.white)
-                .task { await load(m) }
+            // Not in memory yet: the same preview the bubble just showed (inline thumb, then
+            // blurhash), fitted where the photo will land, with the spinner over it. `load` fades
+            // the photo in over it. A one-time photo has no preview, so it keeps the bare spinner.
+            ZStack {
+                if let preview = m.previewImage {
+                    Image(uiImage: preview)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                ProgressView().tint(.white)
+            }
+            .transition(.opacity)
+            .task { await load(m) }
         }
     }
 
@@ -891,7 +904,12 @@ struct ImageViewerView: View {
         if let data = m.localImageData, let ui = UIImage(data: data) { loaded[m.id] = ui; return }
         guard let u = m.imageUrl else { return }
         if let mem = DiskImageCache.shared.memoryImage(u) { loaded[m.id] = mem; return }
-        if let cached = await DiskImageCache.shared.image(for: u) { loaded[m.id] = cached; return }
+        // The two async arrivals fade in over the preview page (see `realPagerPage`). The memory
+        // hits above are already drawn on the first frame by `cachedImage`, so they stay instant.
+        if let cached = await DiskImageCache.shared.image(for: u) {
+            withAnimation(.easeOut(duration: 0.2)) { loaded[m.id] = cached }
+            return
+        }
         // Not cached yet → download the ciphertext + decrypt (same path SecureImageView uses).
         if let url = URL(string: u), let meta = m.enc,
            let (cipher, _) = try? await MediaSession.shared.data(from: url),
@@ -905,7 +923,7 @@ struct ImageViewerView: View {
                 let bounded = raw.boundedForDisplay()
                 return (bounded === raw ? raw.preparingForDisplay() : bounded) ?? raw
             }.value
-            loaded[m.id] = img
+            withAnimation(.easeOut(duration: 0.2)) { loaded[m.id] = img }
             if let img, !m.viewOnce { DiskImageCache.shared.store(img, data: dec, for: u) }
             // A view-once photo from someone else is spent on the server now, with the picture
             // already in hand, not when this viewer closes.

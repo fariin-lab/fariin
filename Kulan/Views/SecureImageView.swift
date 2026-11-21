@@ -57,10 +57,14 @@ struct SecureImageView: View {
                                         : DiskImageCache.shared.memoryImage(imageUrl))
         return ZStack {
             if let shown {
+                // Fades in over whatever held its place when it arrives from disk or the network
+                // (`load`). A memory hit is drawn on the first frame and never animates.
                 if fill {
                     Image(uiImage: shown).resizable().scaledToFill()
+                        .transition(.opacity)
                 } else {
                     Image(uiImage: shown).resizable().scaledToFit()
+                        .transition(.opacity)
                 }
             } else if failed {
                 Rectangle().fill(Color.gray.opacity(0.18))
@@ -174,7 +178,12 @@ struct SecureImageView: View {
         // Cell reuse: the url changed → drop the previous image so we never show the WRONG photo.
         image = nil; failed = false; progress = nil
         // Disk hit → show instantly, no network or decrypt.
-        if let cached = await DiskImageCache.shared.image(for: imageUrl) { image = cached; return }
+        // Both async arrivals below fade in (the reference app fades a grid tile or photo in when
+        // its bytes come back); the memory hit above stays instant.
+        if let cached = await DiskImageCache.shared.image(for: imageUrl) {
+            withAnimation(.easeOut(duration: 0.2)) { image = cached }
+            return
+        }
         // Photos auto-download policy: hold the network fetch until tapped.
         if gated, !userRequested, !AutoDownloadPrefs.allowedNow(.photos) {
             waitingTap = true
@@ -205,7 +214,7 @@ struct SecureImageView: View {
             autoLimit: held ? MediaAutoDownloader.photoAutoBytes : nil,
             finish: MediaFetch.photoFinisher(url: url, enc: enc, cid: cid))
         if ok, let stored = await DiskImageCache.shared.image(for: url) {
-            image = stored
+            withAnimation(.easeOut(duration: 0.2)) { image = stored }
             return
         }
         // A task cancelled because the cell moved on to another photo is not a failure; the shared

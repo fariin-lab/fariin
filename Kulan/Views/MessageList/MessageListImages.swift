@@ -139,14 +139,17 @@ final class RowImageView: UIImageView {
         // tile, not thumbnails. A nine-photo album scrolling in did that nine times inside one
         // frame. `smallImageSync`'s own comment forbids it for full-size photos. A disk hit now
         // takes the Task below, which decodes off the main thread, behind the placeholder.
-        if !keepShown { image = placeholder }
+        if !keepShown {
+            layer.removeAnimation(forKey: kCATransition)   // a fade still running for the last url
+            image = placeholder
+        }
         inFlight = url
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             if let cached = await DiskImageCache.shared.fillImage(for: url, pixels: px) {
                 guard self.token == mine else { return }
-                self.image = cached
+                self.showArrived(cached, for: url)
                 self.loadedUrl = url
                 self.loadedPixels = px
                 if self.inFlight == url { self.inFlight = nil }
@@ -193,7 +196,7 @@ final class RowImageView: UIImageView {
                     // again instead of waiting on a load that is over.
                     if self.inFlight == url { self.inFlight = nil }
                     guard let img else { return }
-                    self.image = img
+                    self.showArrived(img, for: url)
                     self.loadedUrl = url
                     self.loadedPixels = px
                 }
@@ -209,6 +212,23 @@ final class RowImageView: UIImageView {
     private func unwatch() {
         if let w = watching { MediaDownloads.shared.stopObserving(w.url, w.id) }
         watching = nil
+    }
+
+    /// A picture that came back from the disk or the network, put on screen. When it replaces the
+    /// placeholder (the inline thumb, the blurhash, the grey fill) it cross-fades in, the way the
+    /// reference app fades a photo in over its blurred preview. A sharper copy of a picture already
+    /// shown (`loadedUrl` is this url) swaps straight in, as do the memory hits in `configure`,
+    /// which never reach here, so a cached photo is still on the first frame with no fade.
+    /// Reduce Motion: no fade.
+    private func showArrived(_ img: UIImage, for url: String) {
+        guard loadedUrl != url, window != nil, !UIAccessibility.isReduceMotionEnabled else {
+            image = img
+            return
+        }
+        UIView.transition(with: self, duration: 0.2,
+                          options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.image = img
+        }
     }
 
     /// The optimistic local copy on show, by its bytes. See `showLocalBytes`.
@@ -278,6 +298,7 @@ final class RowImageView: UIImageView {
         loadedUrl = nil
         loadedPixels = .zero
         inFlight = nil
+        layer.removeAnimation(forKey: kCATransition)   // a recycled cell never finishes the last photo's fade
         image = nil
         setLoading(false)
     }
