@@ -119,6 +119,9 @@ struct GifPickerView: View {
     /// Opened from the sticker panel's GIF Search (owner 2026-10-31): the sheet comes up with the
     /// search field already open and typing.
     var startSearching = false
+    /// Long-press "Add Caption" (2026-11-21): the chat opens its caption screen for this GIF.
+    /// Nil hides the item.
+    var onCaption: ((GiphyService.Gif) -> Void)? = nil
     @State private var searching = false
     /// Drives `NativeSearchField` (a UIKit field, so a plain flag rather than @FocusState).
     @State private var searchFocused = false
@@ -522,7 +525,13 @@ struct GifPickerView: View {
             // Long press = the native menu, on the SwiftUI layer rather than the UIKit gif view.
             // A gesture attached to the animated view itself can silently never fire, because the
             // touch lands in its UIImageView — the same reason the tap lives on an overlay.
+            // 2026-11-21: the GIF lifts large and playing (`GifMenuPreview`'s size), and the menu
+            // opens with Send and Add Caption.
             .contextMenu {
+                Button { pick(g) } label: { Label("Send", systemImage: "paperplane") }
+                if let onCaption {
+                    Button { onCaption(g) } label: { Label("Add Caption", systemImage: "text.below.photo") }
+                }
                 let favourite = GifFavorites.contains(g.url)
                 Button {
                     favourite ? GifFavorites.remove(g.url) : GifFavorites.add(g)
@@ -541,6 +550,10 @@ struct GifPickerView: View {
                         Label("Remove from Recent", systemImage: "clock.badge.xmark")
                     }
                 }
+            } preview: {
+                let size = GifMenuPreview.size(for: g)
+                AnimatedGifView(url: g.url)
+                    .frame(width: size.width, height: size.height)
             }
     }
 

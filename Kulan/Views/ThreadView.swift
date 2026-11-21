@@ -2267,7 +2267,8 @@ struct ThreadView: View {
                           },
                           embedded: true,
                           onBack: { showGifPicker = false },
-                          startSearching: gifPickerSearching)
+                          startSearching: gifPickerSearching,
+                          onCaption: { gif in openGifCaption(gif) { showGifPicker = false } })
                 .presentationDragIndicator(.visible)
                 .environment(\.colorScheme, scheme)
         }
@@ -2309,7 +2310,8 @@ struct ThreadView: View {
                               attachGif = false
                           },
                           embedded: true,
-                          onBack: { attachGif = false })   // the X just closes (owner)
+                          onBack: { attachGif = false },   // the X just closes (owner)
+                          onCaption: { gif in openGifCaption(gif) { attachGif = false } })
                 .modifier(EdgeSwipeBack { attachReopen = true; attachGif = false })
                 .presentationDragIndicator(.visible)
                 .environment(\.colorScheme, scheme)
@@ -7140,7 +7142,8 @@ struct ThreadView: View {
     /// editable inside the window; the server holds the same window (firestore.rules
     /// `editAllowedNow`, plus a small clock margin) and the same mute.
     /// A message whose words are a CAPTION: it stands without them, so an edit may add or remove them.
-    static func captionOptional(_ m: Message) -> Bool { m.isImage || m.isVideo || m.isAlbum || m.isFile }
+    /// A GIF too (2026-11-21, "Add Caption"): its caption can be edited, added or removed like a photo's.
+    static func captionOptional(_ m: Message) -> Bool { m.isImage || m.isVideo || m.isAlbum || m.isFile || m.isGif }
 
     private func canEdit(_ m: Message) -> Bool {
         // ⛔ NEVER A FORWARDED MESSAGE — owner, 2026-09-29, Edit offered on a forwarded Fariin post:
@@ -7151,7 +7154,7 @@ struct ThreadView: View {
             && !m.isFeatureMarker && !m.viewOnce && m.sendState == nil
             // A photo, video, album or file with NO caption is editable too (owner 2026-11-15: a
             // channel video sent without words had no Edit, so adding text meant uploading again).
-            // Edit then adds the caption. Other bodiless messages (stickers, GIFs) stay out.
+            // Edit then adds the caption. A GIF too since it can carry one (2026-11-21); stickers stay out.
             && (!m.text.isEmpty || Self.captionOptional(m))
             // ⛔ A CHANNEL POST HAS NO WINDOW (owner 2026-11-05): the owner and admins who post may
             // correct a post at any age, as in the reference app. Only admins post, so only they get
@@ -12767,6 +12770,14 @@ struct ThreadView: View {
             if sendHeldBack(.sendStickers, .gifs) { return }
             sendGif(g)
         }
+        // A GIF's long-press "Add Caption" in the panel (2026-11-21): the panel goes down with the
+        // field (the GIF Search timing), then the caption screen opens over the chat.
+        a.captionGif = { g in
+            if mediaHeldBackWhileEditing() { return }
+            if sendHeldBack(.sendStickers, .gifs) { return }
+            inputFocused = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { openGifCaption(g) }
+        }
         // ⛔ 2026-10-19, owner: the photo library "jumps" open from the panel's Create tile, not the
         // native slide. It was presented in the SAME instant the field resigned, so the sheet's rise
         // ran over the panel's fall in the same frames (the GIF button's build 681 report). Now the
@@ -12935,7 +12946,7 @@ struct ThreadView: View {
     /// message"). The bubble lands locally the moment you pick — and that local insert is what fires
     /// the send glide to the newest message. GIF was the one send type without an optimistic bubble:
     /// it only appeared on the server echo, which never scrolled.
-    private func sendGif(_ gif: GiphyService.Gif) {
+    private func sendGif(_ gif: GiphyService.Gif, caption: String = "") {
         // Demo: as sendPhoto — no local representation for media, so no-op (audit).
         if DemoMode.isDemoConversation(cid) { return }
         let clientId = UUID().uuidString
@@ -12948,14 +12959,29 @@ struct ThreadView: View {
                      text: replyQuoteText($0))
         }
         var pending = Message(localGifUrl: gif.url, width: gif.width, height: gif.height,
-                              authorId: me, clientId: clientId, sendState: .sending)
+                              authorId: me, clientId: clientId, sendState: .sending, text: caption)
         pending.replyTo = reply
         repo.addPending(pending)
         withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
         Task {
             // Surface failures — the old try? made a failed send look like a dead tap.
-            do { try await ChatService.sendGif(cid: cid, url: gif.url, width: gif.width, height: gif.height, replyTo: reply, clientId: clientId, group: isGroup ? groupMembers : nil) }
+            do { try await ChatService.sendGif(cid: cid, url: gif.url, width: gif.width, height: gif.height, replyTo: reply, clientId: clientId, group: isGroup ? groupMembers : nil,
+                                               caption: caption) }
             catch { await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't send the GIF. Check your connection and try again." } }
+        }
+    }
+
+    /// "Add Caption" on a held GIF (2026-11-21): the caption screen (`GifCaptionDoor`), then ONE GIF
+    /// message carrying the words. Opened over whatever is on top, so from the GIF page it covers
+    /// that sheet; `closeSheet` puts the sheet away once the GIF has gone (or the screen was sent
+    /// with an edit opened meanwhile, which the send refuses like every other GIF door).
+    private func openGifCaption(_ gif: GiphyService.Gif, closeSheet: (() -> Void)? = nil) {
+        GifCaptionDoor.present(gif) { caption in
+            closeSheet?()
+            if mediaHeldBackWhileEditing() { return }
+            if sendHeldBack(.sendStickers, .gifs) { return }
+            GifRecents.note(gif)
+            sendGif(gif, caption: caption)
         }
     }
 

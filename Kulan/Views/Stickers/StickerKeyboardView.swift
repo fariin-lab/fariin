@@ -64,6 +64,8 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     var onCreate: () -> Void = {}
     /// A GIF tapped in the panel's own GIFs tab.
     var onSendGif: (GiphyService.Gif) -> Void = { _ in }
+    /// A GIF's long-press "Add Caption" (2026-11-21): the host opens its caption screen.
+    var onCaptionGif: (GiphyService.Gif) -> Void = { _ in }
     /// Search in the GIFs tab hands off to the host's GIF sheet when set.
     var onOpenGifSearch: (() -> Void)?
     /// Host window and focus hand-offs for growing GIF search to full screen in place.
@@ -253,6 +255,10 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         gifGrid.onSend = { [weak self] g in
             self?.onSendGif(g)
             self?.collapseExpansion()   // a send shrinks the grown panel, as the reference app's does
+        }
+        gifGrid.onCaption = { [weak self] g in
+            self?.onCaptionGif(g)
+            self?.collapseExpansion()
         }
         // ⛔ SEARCH OPENS THE GIF SHEET (owner 2026-10-31): browsing stays in the panel like stickers;
         // Search closes the panel and brings up the tall GIF sheet, and swiping that down just closes

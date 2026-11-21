@@ -268,6 +268,8 @@ struct ChatComposerActions {
     var createSticker: () -> Void = {}
     /// A GIF tapped in the panel's own GIFs tab (2026-10-17).
     var sendGif: (GiphyService.Gif) -> Void = { _ in }
+    /// A GIF's long-press "Add Caption" in the panel (2026-11-21): the chat opens the caption screen.
+    var captionGif: (GiphyService.Gif) -> Void = { _ in }
     /// The camera, from its button in the field (owner 2026-10-15: moved here from the attach sheet).
     var camera: () -> Void = {}
     var send: () -> Void = {}

@@ -14,6 +14,8 @@ import ImageIO
 
 final class PanelGifGrid: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UITextFieldDelegate {
     var onSend: (GiphyService.Gif) -> Void = { _ in }
+    /// Long-press "Add Caption" (2026-11-21): the host opens the caption screen for this GIF.
+    var onCaption: (GiphyService.Gif) -> Void = { _ in }
     var onSearch: () -> Void = {}
     var onCancelSearch: () -> Void = {}
     var onSearchFieldEnded: () -> Void = {}
@@ -521,15 +523,29 @@ final class PanelGifGrid: UIView, UICollectionViewDataSource, UICollectionViewDe
         if searching { onCancelSearch() }
     }
 
-    /// Long press: Add to / Remove from Favorites on any GIF; Remove from Recent on the Recent shelf.
+    /// Long press (2026-11-21): the GIF large and playing over the menu, then Send, Add Caption,
+    /// Add to / Remove from Favorites, and Remove from Recent on the Recent shelf.
     func collectionView(_ cv: UICollectionView, contextMenuConfigurationForItemsAt ips: [IndexPath],
                         point: CGPoint) -> UIContextMenuConfiguration? {
         guard let ip = ips.first, gifs.indices.contains(ip.item) else { return nil }
         let g = gifs[ip.item]
         let onRecent = shelf == .recent && !hasQuery && !searching
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: {
+            MainActor.assumeIsolated { GifMenuPreview(g) }
+        }) { _ in
             MainActor.assumeIsolated {
                 var items: [UIMenuElement] = []
+                items.append(UIAction(title: "Send", image: UIImage(systemName: "paperplane")) { [weak self] _ in
+                    guard let self else { return }
+                    GifRecents.note(g)
+                    self.onSend(g)
+                    if self.searching { self.onCancelSearch() }
+                })
+                items.append(UIAction(title: "Add Caption", image: UIImage(systemName: "text.below.photo")) { [weak self] _ in
+                    guard let self else { return }
+                    self.onCaption(g)
+                    if self.searching { self.onCancelSearch() }
+                })
                 if GifFavorites.contains(g.url) {
                     items.append(UIAction(title: "Remove from Favorites", image: UIImage(systemName: "star.slash")) { [weak self] _ in
                         GifFavorites.remove(g.url); self?.refreshAfterEdit()
