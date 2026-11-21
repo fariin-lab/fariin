@@ -258,6 +258,9 @@ struct GlassConfirmAlert: View {
 /// hosts the same bar over the same `LeaveGroupUndo` state. `notice`: the chat list's folder line.
 struct LeaveUndoBar: View {
     var notice: String? = nil
+    /// An open chat hosting the bar (owner 2026-11-21: Clear Messages goes back to the chat with
+    /// the Undo bar): only that chat's own clear and its failure show there.
+    var onlyChat: String? = nil
     /// The Undo bar following a finger down (swiped away = done now).
     @State private var undoDragY: CGFloat = 0
 
@@ -268,11 +271,12 @@ struct LeaveUndoBar: View {
 
     var body: some View {
         let leave = LeaveGroupUndo.shared
+        let showsBar = barShown(leave)
         VStack(spacing: 8) {
             // ⛔ SOLID, WITH THE PHOTO (owner 2026-10-31: the glass bar was near invisible, he found
             // Undo too late and lost his channel). The group's photo and name so it says what went,
             // and a ring counting down the seconds left; Undo at the far end, 40 pt tall.
-            if let title = leave.barTitle {
+            if showsBar, let title = leave.barTitle {
                 Button { withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { leave.undo() } } label: {
                     HStack(spacing: 10) {
                         TimelineView(.periodic(from: .now, by: 0.1)) { ctx in
@@ -291,10 +295,8 @@ struct LeaveUndoBar: View {
                             .frame(width: 24, height: 24)
                         }
                         AvatarView(name: title, photoUrl: leave.barPhoto, size: 24)
-                            .avatarSquircle(leave.barKind == .deleteChannel)
-                        Text(leave.barKind == .deleteGroup ? "Group deleted."
-                             : leave.barKind == .deleteChannel ? "Channel deleted."
-                             : leave.barIsChannel ? "You left the channel." : "You left the group.")
+                            .avatarSquircle(leave.barKind == .deleteChannel || (leave.barKind.isClear && leave.barIsChannel))
+                        Text(Self.words(leave))
                             .font(.subheadline).lineLimit(1)
                         // Hugs its words, not the screen's width (owner 2026-10-31: full width was too long).
                         Text("Undo").font(.subheadline.weight(.semibold)).padding(.leading, 6)
@@ -322,12 +324,12 @@ struct LeaveUndoBar: View {
                 // Rises from below and settles, sinks away the same way.
                 .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.9, anchor: .bottom)))
             }
-            if let failure = leave.failure {
+            if let failure = leave.failure, failureShown(leave) {
                 Text(failure)
                     .font(.footnote).foregroundStyle(.red)
                     .padding(.horizontal, 16).padding(.vertical, 10)
                     .liquidGlass(Capsule())
-                    .onTapGesture { leave.failure = nil }
+                    .onTapGesture { leave.failure = nil; leave.failureCid = nil }
                     .transition(.opacity)
             }
             // Plus chat folders: "Added to Work", "Removed from Work", "Already in Work" (G2, G3).
@@ -346,5 +348,30 @@ struct LeaveUndoBar: View {
         .padding(.bottom, 8)   // just above the tab bar (the layer already ends at its top)
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: leave.barTitle)
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: notice)
+    }
+
+    /// What the bar says went. A clear: "All posts cleared." in a channel, "History cleared." in a group.
+    private static func words(_ leave: LeaveGroupUndo) -> String {
+        switch leave.barKind {
+        case .deleteGroup: return "Group deleted."
+        case .deleteChannel: return "Channel deleted."
+        case .clearAll: return leave.barIsChannel ? "All posts cleared." : "History cleared."
+        case .leave, .unfollow: return leave.barIsChannel ? "You left the channel." : "You left the group."
+        }
+    }
+
+    /// An open chat shows only its own clear. Every other place shows the rest, and a clear only
+    /// while its chat is not the one on screen (a wide window shows the list and the chat together).
+    private func barShown(_ leave: LeaveGroupUndo) -> Bool {
+        if let onlyChat { return leave.barKind.isClear && leave.barCid == onlyChat }
+        guard leave.barKind.isClear, let cid = leave.barCid else { return true }
+        return cid != AppRouter.shared.activeChatId
+    }
+
+    /// The same split for a failure: a failed clear is said in its own open chat.
+    private func failureShown(_ leave: LeaveGroupUndo) -> Bool {
+        if let onlyChat { return leave.failureCid == onlyChat }
+        guard let cid = leave.failureCid else { return true }
+        return cid != AppRouter.shared.activeChatId
     }
 }

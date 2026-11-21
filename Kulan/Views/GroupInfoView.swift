@@ -1068,30 +1068,22 @@ struct GroupInfoView: View {
     /// also said (2026-10-19 fix round), so a mute that did not take is not left unexplained.
 
     /// Clear Messages: the server deletes them all (ChatService.clearGroupMessages, which also empties
-    /// the open chat on this phone). The row says "Clearing…" until it answers; a refusal is said.
+    /// the open chat on this phone).
     /// ⛔ EMPTY AT THE TAP (owner 2026-11-19: "Clearing…" sat on the row; the reference app shows the
-    /// chat empty at once). This phone hides everything up to now and drops its copies straight
-    /// away, the toast says it, and the server deletes behind. A refusal is still said.
+    /// chat empty at once).
+    /// ⛔ WITH AN UNDO, AS LEAVE HAS (owner 2026-11-21: "when I clear and go to the message page
+    /// there should be the undo bar counting 5 seconds, working exactly like when I leave a
+    /// channel"; the old toast sat over posts still on screen). The chat empties on this phone at
+    /// once, the chat's own Undo bar counts 5 s, and the server clear runs only after that (or when
+    /// the chat is left or the app goes away). Undo puts everything back; nothing was sent. A
+    /// refusal is said on the bar's failure line. See `LeaveGroupUndo` kind `.clearAll`.
     private func clearAllMessages() {
         guard iAmOwner, !clearingAll else { return }
-        clearingAll = true
-        let channel = isChannel
-        let cid = cid
-        ThreadRepository.clearedForMe(cid, atMillis: Date().timeIntervalSince1970 * 1000)
-        ThreadRepository.clearedOnServer(cid)
-        ToastNotice.show(channel ? "All posts were cleared." : "All messages were cleared.")
+        LeaveGroupUndo.shared.start(cid: cid, title: conv?.displayName(me) ?? (isChannel ? "the channel" : "the group"),
+                                    kind: .clearAll)
         // Back to the chat, now empty (owner 2026-11-19: "after it is cleared, go to the channel
         // or group chat by itself").
         dismiss()
-        Task {
-            do {
-                try await ChatService.clearGroupMessages(cid: cid)
-                await MainActor.run { clearingAll = false }
-            } catch {
-                let msg = error.localizedDescription
-                await MainActor.run { clearingAll = false; actionError = msg }
-            }
-        }
     }
 
     /// The action sheet's Delete Channel: the server deletes it for everyone; the chat closes and
