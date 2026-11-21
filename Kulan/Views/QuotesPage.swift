@@ -256,12 +256,25 @@ struct QuotesPage: View {
         // "fariin-poll:eyJ..."). Same words the quote card in a chat uses.
         if let poll = PollCard.parse(post.text) { return "Poll: \(poll.question)" }
         if post.text.range(of: Message.featureMarkerPattern, options: .regularExpression) != nil { return kindName(post) }
+        // A song or playlist: its name, then what it is ("Playlist · 2 songs"), like its card in the chat.
+        if isMusic(post) {
+            let name = post.isPlaylist ? (post.listName ?? "") : (post.songTitle ?? "")
+            let head = name.isEmpty ? post.text : name
+            return head.isEmpty ? kindName(post) : head + "
+" + (post.isPlaylist ? kindName(post) : "Song")
+        }
         return post.text.isEmpty ? kindName(post) : post.text
     }
 
-    private func hasPicture(_ m: Message) -> Bool { !m.album.isEmpty || m.type == "image" || m.type == "video" }
+    private func hasPicture(_ m: Message) -> Bool {
+        !m.album.isEmpty || m.type == "image" || m.type == "video" || isMusic(m)
+    }
+    /// A song or a playlist (owner 2026-11-21: a quoted playlist showed as a bare text card here).
+    private func isMusic(_ m: Message) -> Bool { m.isPlaylist || (m.type == "file" && MusicFiles.isAudio(fileName: m.fileName)) }
 
     private func kindIcon(_ m: Message) -> String {
+        if m.isPlaylist { return "music.note.list" }
+        if isMusic(m) { return "music.note" }
         if !m.album.isEmpty { return "photo.on.rectangle" }
         if PollCard.parse(m.text) != nil { return "chart.bar.xaxis" }
         switch m.type {
