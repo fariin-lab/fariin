@@ -68,7 +68,8 @@ final class AudioRecorder {
     /// there is nothing left to stall — see LiveWaveform.
     var liveStamp = Date.distantPast
     static let liveInterval: TimeInterval = 0.1   // 10Hz — must match the `liveTick % 3` gate below
-    private var liveTick = 0
+    /// One per meter sample (30 Hz), quiet or loud. The locked bar's strip glides from it.
+    private(set) var liveTick = 0
     private var liveSeq = 0
     private var allLevels: [Float] = []
 

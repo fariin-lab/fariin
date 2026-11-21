@@ -44,7 +44,7 @@ final class RowImageView: UIImageView {
 
     /// Sets a picture that came back asynchronously; see `fadesArrival`.
     private func land(_ img: UIImage?) {
-        guard fadesArrival, window != nil, image !== img else {
+        guard fadesArrival, window != nil, image !== img, !UIAccessibility.isReduceMotionEnabled else {
             image = img
             return
         }
@@ -162,7 +162,6 @@ final class RowImageView: UIImageView {
             image = placeholder
         }
         inFlight = url
-        let askedAt = CACurrentMediaTime()
 
         Task { @MainActor [weak self] in
             guard let self else { return }

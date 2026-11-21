@@ -625,13 +625,13 @@ enum ChatWallpapers {
         bumpVersionArrived()   // an admin's change, from the snapshot: the open chat crossfades
     }
 
-    /// ⛔ A WALLPAPER THAT ARRIVES ON ITS OWN FADES IN — an admin's or the other person's change from
-    /// a snapshot, or a shared photo that finished downloading while the chat is open. These bumps
-    /// came with no transaction, so the background, and the "set a wallpaper for both of you" note,
-    /// cut in one frame. A 0.3s ease, the same crossfade `ChatWallpaperBackground` runs; only the
-    /// views whose picture actually changed animate. Changes the reader makes keep their own path.
+    /// A wallpaper that arrives on its own: an admin's or the other person's change from a snapshot,
+    /// or a shared photo that finished downloading while the chat is open. Bumped plainly, with no
+    /// transaction: `ChatWallpaperBackground` crossfades its own picture, and the "set a wallpaper
+    /// for both of you" note animates itself (`ThreadView.sharedWallpaperNotice`), so nothing else
+    /// that reads `version` animates with it.
     private func bumpVersionArrived() {
-        withAnimation(.easeInOut(duration: 0.3)) { version &+= 1 }
+        version &+= 1
     }
 
     /// The group's wallpaper as this phone can draw it now, or nil to use this phone's own pick.

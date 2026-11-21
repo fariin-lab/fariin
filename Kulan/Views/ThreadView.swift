@@ -910,7 +910,17 @@ struct ThreadView: View {
     /// owner 2026-11-19 (Fariin Plus sharedWallpaper): the other person set this chat's wallpaper for
     /// both of you. A small centred note, once per new wallpaper, with the way back to your own. It
     /// says nothing about Plus: the person reading it may not have it or know of it.
-    @ViewBuilder private var sharedWallpaperNotice: some View {
+    ///
+    /// An always-present container carrying the note's own animation: the store bumps `version`
+    /// plainly, so this note is the only thing here that fades with it.
+    private var sharedWallpaperNotice: some View {
+        let store = WallpaperStore.shared
+        let _ = store.version
+        return VStack(spacing: 0) { sharedWallpaperNote }
+            .animation(.easeInOut(duration: 0.3), value: !isGroup && store.pairNote(cid, me: me) != nil)
+    }
+
+    @ViewBuilder private var sharedWallpaperNote: some View {
         let store = WallpaperStore.shared
         let _ = store.version
         if !isGroup, let s = store.pairNote(cid, me: me) {
@@ -932,7 +942,7 @@ struct ThreadView: View {
             .liquidGlass(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 16).padding(.top, 6)
-            // Arrives with the wallpaper's own crossfade (`WallpaperStore.bumpVersionArrived`), in
+            // Arrives with the wallpaper's crossfade (`sharedWallpaperNotice` animates it), in
             // the pin bar's way: a fade from a hair smaller at its top, never a slide under the header.
             .transition(reduceMotion ? AnyTransition.opacity
                         : AnyTransition.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))

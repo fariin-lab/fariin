@@ -158,10 +158,13 @@ final class LiveLevelsView: UIView {
     /// new sample moves the bars left by that fraction of a step, so they travel at one speed at the
     /// display rate. Same draw count as before (one per display-link tick), no extra frames.
     var levels: [Float] = [] {
-        didSet {
-            if levels != oldValue { lastSample = CACurrentMediaTime() }
-            setNeedsDisplay()
-        }
+        didSet { setNeedsDisplay() }
+    }
+    /// The recorder's sample counter (`AudioRecorder.liveTick`). A new value is a new sample, even
+    /// in silence, where `levels` (the last 80, all at the floor) does not change: the strip keeps
+    /// gliding instead of parking a step to the left with a gap at the right edge.
+    var sampleTick = 0 {
+        didSet { if sampleTick != oldValue { lastSample = CACurrentMediaTime() } }
     }
     var color: UIColor = .secondaryLabel { didSet { setNeedsDisplay() } }
 
@@ -169,7 +172,7 @@ final class LiveLevelsView: UIView {
     private static let spacing: CGFloat = 3
     /// One recorder sample (`AudioRecorder.meterHz`, 30 Hz).
     private static let sampleInterval: CFTimeInterval = 1.0 / 30
-    /// When `levels` last gained a sample.
+    /// When the recorder last gained a sample (`sampleTick`).
     private var lastSample: CFTimeInterval = 0
 
     override init(frame: CGRect) {

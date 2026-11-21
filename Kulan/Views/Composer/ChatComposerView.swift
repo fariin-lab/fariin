@@ -706,6 +706,8 @@ final class ChatComposerView: UIView {
         cfg.contentInsets = .zero
         cfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: size, weight: weight)
         cfg.baseForegroundColor = color
+        // A new image swaps the glyph only (the send arrow ⇄ checkmark), the glass stays put.
+        cfg.symbolContentTransition = UISymbolContentTransition(.replace)
         // ⛔ `bakeColor` TINTS THE GLYPH INTO THE IMAGE instead of leaving it to
         // `baseForegroundColor` — owner, 2026-08-26: "Delete icon make it red", and it was already
         // `.systemRed` here.
@@ -1236,7 +1238,7 @@ final class ChatComposerView: UIView {
     private var sendGlyph = "arrow.up"
 
     /// Arrow ⇄ checkmark (an inline edit opening or closing). A button that stays on screen
-    /// cross-dissolves the glyph; one that is shrinking away keeps the glyph it had until it is
+    /// replaces the glyph; one that is shrinking away keeps the glyph it had until it is
     /// hidden (`apply`'s finish calls this again), so the old picture never flips on its way out.
     /// Assigned only on a change — this runs on every keystroke.
     private func syncSendGlyph() {
@@ -1245,14 +1247,8 @@ final class ChatComposerView: UIView {
         let onScreen = window != nil && !sendButton.isHidden
         if onScreen && targetAlpha(for: sendButton) == 0 { return }
         sendGlyph = want
-        let img = UIImage(systemName: want)
-        if onScreen && sendButton.alpha > 0.01 {
-            UIView.transition(with: sendButton, duration: 0.2,
-                              options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState],
-                              animations: { self.sendButton.configuration?.image = img })
-        } else {
-            sendButton.configuration?.image = img
-        }
+        // The configuration's `symbolContentTransition` (set in `glassButton`) swaps the glyph.
+        sendButton.configuration?.image = UIImage(systemName: want)
     }
 
     // MARK: - Banners
@@ -1394,7 +1390,10 @@ final class ChatComposerView: UIView {
 
     fileprivate func tick() {
         refreshTimers()
-        if shown.recordLocked && !shown.reviewing { liveWave.levels = recorder.levels }
+        if shown.recordLocked && !shown.reviewing {
+            liveWave.sampleTick = recorder.liveTick
+            liveWave.levels = recorder.levels
+        }
         // Eased toward the recorder's level: up quickly, down slowly, as a VU meter falls.
         let raw = CGFloat(recorder.levels.last ?? 0)
         shownLevel += (raw - shownLevel) * (raw > shownLevel ? 0.45 : 0.15)
@@ -2773,18 +2772,18 @@ final class IconButton: UIControl {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     /// What `icon` is showing, so a pass that asks for the same glyph again does nothing. `nil`
-    /// until the first `swapIcon`: that one lands at once (the picture `init` gave may differ).
+    /// until the first `swapIcon`, which still animates when on screen: a first call that brings
+    /// the same picture `init` gave dissolves into itself, a real change (GIF → keyboard) glides.
     private var iconKey: String?
 
     /// Changes the glyph only when `key` changes. On screen it cross-dissolves over 0.2s (with an
     /// optional tint change inside the same transition), or with `replace` uses the SF Symbols
-    /// Replace transition the system players use; off screen, hidden or the first time, at once.
+    /// Replace transition the system players use; off screen or hidden, at once.
     func swapIcon(_ image: UIImage?, key: String, tint: UIColor? = nil, replace: Bool = false) {
         guard key != iconKey else { return }
-        let first = iconKey == nil
         iconKey = key
         let img = image?.withRenderingMode(.alwaysTemplate)
-        guard !first, window != nil, !isHidden, alpha > 0.01 else {
+        guard window != nil, !isHidden, alpha > 0.01 else {
             icon.image = img
             if let tint { icon.tintColor = tint }
             return

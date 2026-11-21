@@ -78,8 +78,17 @@ final class ConnectionStatus {
     /// unchanged value writes nothing, so the many "still online" answers repaint no header.
     private func setState(_ new: State) {
         guard new != state else { return }
-        withAnimation(.easeInOut(duration: 0.25)) { state = new }
+        if animatesChanges {
+            withAnimation(.easeInOut(duration: 0.25)) { state = new }
+        } else {
+            state = new
+        }
     }
+
+    /// False until the app has first become active. A cold launch with no network sets
+    /// "Waiting for network" before its first frame is up: that is part of the first frame, drawn
+    /// at once, not a change to fade in. `ConnectionTitleLabel` reads it for its own fade too.
+    @ObservationIgnored private(set) var animatesChanges = false
 
     /// Is there a route off this device at all. `SessionRecovery` reads it so an outage is not
     /// mistaken for a stuck stream.
@@ -185,6 +194,7 @@ final class ConnectionStatus {
                 MainActor.assumeIsolated { self?.stopHeartbeat() }
             })
         if UIApplication.shared.applicationState != .background { startHeartbeat() }
+        if UIApplication.shared.applicationState == .active { animatesChanges = true }
         listenInSync()
         armWatchdog()
     }
@@ -257,6 +267,7 @@ final class ConnectionStatus {
     /// Back on screen: a probe that died in the background is attached again, and a server that has
     /// been quiet for a minute is asked once, so a stall that began off screen is noticed.
     private func becameActive() {
+        animatesChanges = true
         activeSince = Date()
         armWatchdog()
         startHeartbeat()
@@ -625,12 +636,17 @@ struct ConnectionTitleLabel: View {
             .frame(maxWidth: .infinity)
             .overlay {
                 label
-                    .frame(maxWidth: p.width)
-                    .offset(x: p.shift)
+                    // Never animated, not even inside the state change's own transaction
+                    // (`ConnectionStatus.setState`): a new text moves the label at once, it never
+                    // slides across the bar.
+                    .animation(nil) { $0.frame(maxWidth: p.width).offset(x: p.shift) }
                     // Not drawn until the slot is measured, so the words never show at the slot's
                     // own position and then jump sideways to the centre; they fade in once placed.
-                    // Only the opacity animates here, never the offset.
-                    .animation(.easeOut(duration: 0.2)) { $0.opacity(slot.width > 0 ? 1 : 0) }
+                    // Only the opacity animates here, never the offset. No fade before the app is
+                    // first up (a cold launch offline draws the words with its first frame).
+                    .animation(ConnectionStatus.shared.animatesChanges ? Animation.easeOut(duration: 0.2) : nil) {
+                        $0.opacity(slot.width > 0 ? 1 : 0)
+                    }
             }
             .onGeometryChange(for: CGRect.self) { proxy in
                 let r = proxy.frame(in: .global)

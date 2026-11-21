@@ -2047,9 +2047,9 @@ struct ChatsView: View {
                     chatSearch = ""
                 },
                 // The search reports whether it is up (`clearCovers` closes it before a door moves).
-                // Animated, so the folder tabs' own transition (`folderBarLayer`) plays as the
-                // search opens and closes instead of the bar dropping out and back in one frame.
-                onSearchingChange: { on in withAnimation(.easeOut(duration: 0.25)) { searchPresented = on } },
+                // Plain: only the folder tabs animate this (`folderBarLayer` carries its own
+                // animation), the tab bar and the list's cards change at once.
+                onSearchingChange: { on in searchPresented = on },
                 // "Did you mean …?" (owner 2026-10-31): the suggestion goes into the field.
                 onSuggest: { chatSearch = $0 })
         )
@@ -2314,7 +2314,16 @@ struct ChatsView: View {
 
     /// The Plus chat folder tabs over the list (owner 2026-11-19): only while folders are in use,
     /// hidden while searching, dimmed in Select mode. Everyone else gets nothing here.
-    @ViewBuilder private var folderBarLayer: some View {
+    ///
+    /// An always-present container, so the search opening and closing animates the tabs' own
+    /// transition here and nowhere else (`searchPresented` itself is written plainly: the tab bar
+    /// and the list's cards follow it at once, as they always did).
+    private var folderBarLayer: some View {
+        VStack(spacing: 0) { folderBarContent }
+            .animation(.easeOut(duration: 0.25), value: searchPresented)
+    }
+
+    @ViewBuilder private var folderBarContent: some View {
         if chatFolders.active && !searchPresented {
             ChatFolderBar(folders: chatFolders.folders, selected: chatFolders.selectedId,
                           stats: folderCountMemo.stats(list: repo.conversations, official: officialChannel.listEntry,
