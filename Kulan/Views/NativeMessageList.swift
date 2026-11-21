@@ -7759,7 +7759,15 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         // method were two authors of one constraint, and the bottom one was NEVER written until the
         // first keyboard event — the composer rested on the screen edge (his 2026-08-26 report).
         // Coming back from selection / search / a blocked chat — see `hideComposer`.
-        if bar.isHidden {
+        // The reference fades the returning panel in from 0 inside the same layout transition that
+        // re-pins it, so the bar, its container and the list bottom arrive on one clock. Only a bar
+        // that is coming BACK on a live screen fades; its first appearance lands at once.
+        let cameBack = bar.isHidden
+        let fadeBack = cameBack && view.window != nil
+        if cameBack {
+            composerGhost?.removeFromSuperview()
+            composerGhost = nil
+            if fadeBack { bar.alpha = 0 }
             bar.isHidden = false
             barTopPin?.isActive = true
         }
@@ -7767,8 +7775,27 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         positionBottomBar()
         bar.actions = actions
         bar.apply(state)
-        resizeBottomBar()
+        if fadeBack {
+            let moveLayout = !UIAccessibility.isReduceMotionEnabled
+            UIView.animate(withDuration: 0.2, delay: 0,
+                           options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                bar.alpha = 1
+                if moveLayout {
+                    self.resizeBottomBar()
+                    self.view.layoutIfNeeded()
+                }
+            }
+            if !moveLayout { resizeBottomBar() }
+        } else {
+            resizeBottomBar()
+        }
     }
+
+    /// A picture of the composer at the moment it left, fading out where it stood while SwiftUI's
+    /// bar (selection, search, blocked) takes the bottom. The real bar is hidden AT ONCE, so every
+    /// "hidden means hidden" guard in this file stays true from the first frame — only this
+    /// static copy is still on screen, and it takes no touches.
+    private var composerGhost: UIView?
 
     /// ⛔ THE COMPOSER LEAVES WHEN SOMETHING ELSE TAKES THE BOTTOM. The reference SWAPS its bottom
     /// bar — `updateBottomBar` installs the one the conversation currently needs and the previous
@@ -7783,10 +7810,35 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     /// list has always run in.
     func hideComposer() {
         guard let bar = composerBar, !bar.isHidden else { return }
+        // The reference fades the dismissed panel to 0 on the layout transition. Ours fades a
+        // snapshot (see `composerGhost`) so the real bar can be hidden this frame, as before.
+        let live = view.window != nil && bar.bounds.width > 1 && bar.alpha > 0.01
+        if live, let ghost = bar.snapshotView(afterScreenUpdates: false) {
+            composerGhost?.removeFromSuperview()
+            ghost.frame = bar.convert(bar.bounds, to: view)
+            ghost.isUserInteractionEnabled = false
+            view.insertSubview(ghost, aboveSubview: bottomBarContainer)
+            composerGhost = ghost
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .beginFromCurrentState],
+                           animations: { ghost.alpha = 0 },
+                           completion: { [weak self, weak ghost] _ in
+                guard let ghost else { return }
+                ghost.removeFromSuperview()
+                if self?.composerGhost === ghost { self?.composerGhost = nil }
+            })
+        }
         bar.isHidden = true
         barTopPin?.isActive = false
         bottomBarHeight?.constant = 0
-        updateInsets()
+        if live, !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.2, delay: 0,
+                           options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                self.updateInsets()
+                self.view.layoutIfNeeded()
+            }
+        } else {
+            updateInsets()
+        }
     }
 
     /// The bar changed height — a reply preview arrived or left, the text grew a line.
