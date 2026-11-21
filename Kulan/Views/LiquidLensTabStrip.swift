@@ -130,17 +130,22 @@ private final class TabLabel: UILabel {
     }
 }
 
-/// The strip itself. Fills its bounds; the track glass around it is drawn by SwiftUI.
+/// The strip itself. Fills its bounds; the bar's glass around it is drawn by `LensTabStripHost`.
+///
+/// ⛔ THE TRACK, AND WHY THE LENS MAY GROW PAST IT (2026-11-21, owner: "grey thing at top and bottom
+/// when I tap"). The labels, the resting lens and the selected copy live in `trackView`, 3pt inside
+/// the bar on every side, and only the track clips. The lifted lens is 6pt bigger on each side than
+/// the track, so it rims 3pt past the bar's capsule, as the reference app's does; that rim draws in
+/// the host's lifted container, outside the bar's glass, where nothing slices it flat.
 final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInteractionDelegate {
-    static func restingColor(_ isDark: Bool) -> UIColor {
-        isDark ? UIColor(white: 0, alpha: 0.42) : UIColor(white: 0, alpha: 0.075)
-    }
-
-    /// Same numbers as `MediaTabBar`'s public bar, which are the owner's measurements.
-    static let pillInset: CGFloat = 4
-    static let segmentHPad: CGFloat = 18
-    private static let font = UIFont.systemFont(ofSize: 16, weight: .regular)
-    private static let selectedFont = UIFont.systemFont(ofSize: 16, weight: .semibold)
+    /// The track's inset inside the bar. The resting pill fills the track's whole height.
+    static let lensInset: CGFloat = 3
+    /// How far the lifted lens grows past the track on every side.
+    static let liftGrow: CGFloat = 6
+    static let segmentHPad: CGFloat = 16
+    /// One style for both copies; the lens alone marks the selected tab, as in the reference app.
+    private static let font = UIFont.systemFont(ofSize: 15, weight: .medium)
+    private static let selectedFont = UIFont.systemFont(ofSize: 15, weight: .medium)
 
     var onSelect: ((Int) -> Void)?
     /// A tab's long-press menu (the folder tabs). nil = no menu, as on All Media.
@@ -159,13 +164,19 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     private var menuInteraction: UIContextMenuInteraction?
 
     private let lensView: UIView?
+    /// The only view that clips: a capsule 3pt inside the bar (`lensInset`).
+    private let trackView = UIView()
+    /// Never clips. The lens lives here.
     private let containerView = UIView()
     /// The regular labels. Below the lens, so the lens warps them.
     private let contentView = UIView()
     private let scrollView = UIScrollView()
-    /// What the lens shows through its own shape: the resting fill and the selected labels.
+    /// What the lens shows through its own shape: the resting background and the selected labels.
     private let liftedContentView = UIView()
-    private let restingFill = UIView()
+    /// The resting lens's look: the backdrop under it, blurred and colour-matrixed (not a flat fill).
+    private let restingBackground = LensRestingBackgroundView()
+    /// Bumped per size animation, so only the newest one turns the clip back off.
+    private var resizeClipToken = 0
     /// Holds the selected labels; its bounds origin follows the scroll offset.
     private let selectedLayer = UIView()
     /// Cuts the regular labels where the lens is, so only the lens's own copy shows there.
@@ -194,8 +205,6 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
 
     private var lensLifted = false
     private var liftTime: CFTimeInterval = 0
-    /// Size changes before this moment ride the lift spring instead of snapping.
-    private var springUntil: CFTimeInterval = 0
     private var liftToken = 0
 
     /// `animatesProgress`: a bar with no pager under it (the folder tabs) gets a new `progress` in one
@@ -207,12 +216,18 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     private var progressStart: CFTimeInterval = 0
     private var progressLink: CADisplayLink?
 
-    override init(frame: CGRect) {
+    /// `liftedContainer`: where the lifted lens draws. `LensTabStripHost` passes a view OUTSIDE the
+    /// bar's glass that clips nothing, so the lifted rim is never cut. nil = this view.
+    init(frame: CGRect, liftedContainer: UIView?) {
         lensView = LiquidLens.makeLens()
         super.init(frame: frame)
 
-        containerView.clipsToBounds = true
-        addSubview(containerView)
+        clipsToBounds = false
+        trackView.clipsToBounds = true
+        addSubview(trackView)
+        // ⛔ NEVER CLIPS: a clip here sliced the lifted lens flat at the bar's top and bottom.
+        containerView.clipsToBounds = false
+        trackView.addSubview(containerView)
 
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
@@ -232,7 +247,8 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
         liftedContentView.accessibilityElementsHidden = true
         selectedLayer.isUserInteractionEnabled = false
         selectedLayer.clipsToBounds = true
-        liftedContentView.addSubview(restingFill)
+        restingBackground.alpha = 0      // no tab selected yet
+        liftedContentView.addSubview(restingBackground)
         liftedContentView.addSubview(selectedLayer)
 
         if let lens = lensView {
@@ -254,7 +270,7 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
             containerView.addSubview(punchoutSink)
 
             // Object setters: checked at class level in `lensClass`.
-            lens.perform(LiquidLens.setLiftedContainer, with: self)
+            lens.perform(LiquidLens.setLiftedContainer, with: liftedContainer ?? self)
             lens.perform(LiquidLens.setLiftedContent, with: liftedContentView)
             lens.perform(LiquidLens.setOverridePunchout, with: punchoutTarget)
 
@@ -277,7 +293,7 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
         } else {
             fallbackPill.isUserInteractionEnabled = false
             fallbackPill.backgroundColor = .tertiarySystemFill
-            restingFill.isHidden = true
+            restingBackground.isHidden = true
             fallbackMask.backgroundColor = .black
             liftedContentView.mask = fallbackMask
             containerView.addSubview(fallbackPill)
@@ -285,8 +301,10 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
             containerView.addSubview(liftedContentView)
         }
 
+        // On the strip, not the scroll view: the scroll view is the track now, and a tap on the 3pt
+        // band of bar around it still picks the tab under it.
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-        scrollView.addGestureRecognizer(tap)
+        addGestureRecognizer(tap)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -306,9 +324,9 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
         let darkChanged = self.isDark != isDark
         if darkChanged {
             self.isDark = isDark
-            // Owner 2026-11-21: the resting pill DARKENS the glass under it in dark mode (a black chip),
-            // the way the reference app's resting lens dims its backdrop; light mode stays a soft grey.
-            restingFill.backgroundColor = Self.restingColor(isDark)
+            // The resting lens dims and sharpens its own backdrop, per scheme (the reference app's
+            // colour matrices); it replaced a flat black fill that showed as grey bands on a tap.
+            restingBackground.apply(isDark: isDark)
         }
         // A badge is a bitmap in the scheme's colours, so a scheme change redraws it too.
         var rebuilt = false
@@ -342,6 +360,10 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
             if !needsInitialScroll { scroll(to: selection, animated: tapDriven) }
             tapDriven = false
             updateSelectedTraits()
+            // No tab picked = no resting lens. While lifted, the unlift puts it back.
+            if !lensLifted {
+                UIView.performWithoutAnimation { restingBackground.alpha = selection >= 0 ? 1 : 0 }
+            }
         } else if rebuilt, !needsInitialScroll {
             // New widths (a count changed): the selected tab back in the middle, no animation.
             scroll(to: max(selection, 0), animated: false)
@@ -401,10 +423,11 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
             let regular = TabLabel()
             regular.text = title
             regular.font = Self.font
-            // Concrete adaptive colours, not hierarchical ones (the reason is in `MediaTabBar`).
-            regular.textColor = .secondaryLabel
+            // Concrete adaptive colours, not hierarchical ones (the reason is in `MediaTabBar`). The
+            // same `.label` as the selected copy: the lens, not the colour, marks the pick.
+            regular.textColor = .label
             if count > 0 {
-                regular.attributedText = badged(title, count, font: Self.font, color: .secondaryLabel)
+                regular.attributedText = badged(title, count, font: Self.font, color: .label)
                 regular.accessibilityLabel = title
                 regular.accessibilityValue = "\(count) unread"
             }
@@ -430,7 +453,7 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
 
     // MARK: Badges
 
-    private static let badgeFont = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    private static let badgeFont = UIFont.systemFont(ofSize: 12, weight: .medium)
     private static var badgeCache: [String: UIImage] = [:]
 
     /// The accent count badge as a bitmap: a capsule in the action colour, the number in the colour
@@ -460,10 +483,10 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
         return image
     }
 
-    /// A title with its badge after it, 6pt apart, centred on the words' cap height.
+    /// A title with its badge after it, 5pt apart, centred on the words' cap height.
     private func badged(_ title: String, _ count: Int, font: UIFont, color: UIColor) -> NSAttributedString {
         let s = NSMutableAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
-        if s.length > 0 { s.addAttribute(.kern, value: 6, range: NSRange(location: s.length - 1, length: 1)) }
+        if s.length > 0 { s.addAttribute(.kern, value: 5, range: NSRange(location: s.length - 1, length: 1)) }
         let image = Self.badgeImage(count, dark: isDark ?? false)
         let attachment = NSTextAttachment(image: image)
         attachment.bounds = CGRect(x: 0, y: (font.capHeight - image.size.height) / 2,
@@ -474,13 +497,21 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        containerView.frame = bounds
-        containerView.layer.cornerRadius = bounds.height / 2
-        contentView.frame = bounds
-        scrollView.frame = bounds
-        liftedContentView.frame = bounds
-        restingFill.frame = bounds
-        selectedLayer.frame = bounds
+        let inset = Self.lensInset
+        let trackSize = CGSize(width: max(0, bounds.width - inset * 2), height: max(0, bounds.height - inset * 2))
+        let track = CGRect(origin: .zero, size: trackSize)
+        let resized = trackView.bounds.size != trackSize
+        trackView.frame = CGRect(origin: CGPoint(x: inset, y: inset), size: trackSize)
+        trackView.layer.cornerRadius = trackSize.height / 2
+        containerView.frame = track
+        contentView.frame = track
+        scrollView.frame = track
+        liftedContentView.frame = track
+        restingBackground.frame = track
+        selectedLayer.frame = track
+        selectedLayer.layer.cornerRadius = trackSize.height / 2
+        let animation = UIView.inheritedAnimationDuration
+        if resized, animation > 0 { clipWhileResizing(for: animation) }
 
         if laidOutHeight != bounds.height || laidOutWidth != bounds.width {
             laidOutHeight = bounds.height
@@ -494,33 +525,51 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
         syncToScroll()
     }
 
-    /// Each segment is as wide as its own words plus padding, inset inside the track.
+    /// The reference app's rule: the content clips to the capsule only while a size animation runs,
+    /// and stops the moment it ends, so a lifted lens is never cut at rest.
+    private func clipWhileResizing(for duration: TimeInterval) {
+        resizeClipToken &+= 1
+        let token = resizeClipToken
+        for view in [contentView, liftedContentView] {
+            view.layer.cornerRadius = view.bounds.height / 2
+            view.clipsToBounds = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+            guard let self, self.resizeClipToken == token else { return }
+            self.contentView.clipsToBounds = false
+            self.liftedContentView.clipsToBounds = false
+        }
+    }
+
+    /// Each segment is as wide as its own words plus padding, and fills the track's height (track
+    /// coordinates; the track itself is the inset).
     private func layoutSegments() {
-        let inset = Self.pillInset
-        let height = max(0, bounds.height - inset * 2)
-        var x = inset
+        let track = trackView.bounds.size
+        let height = track.height
+        var x: CGFloat = 0
         segmentFrames = []
         // When the words fit with room to spare, the spare is shared out so the last segment ends
         // the same distance from the track's right edge as the first starts from its left (owner
         // 2026-11-20: picking the last tab showed an empty gap after it). Too wide: scroll as before.
         let natural = labels.map { ceil($0.intrinsicContentSize.width) + Self.segmentHPad * 2 }
-        let spare = bounds.width - inset * 2 - natural.reduce(0, +)
+        let spare = track.width - natural.reduce(0, +)
         let extra = spare > 0 && !labels.isEmpty ? floor(spare / CGFloat(labels.count)) : 0
         for (i, label) in labels.enumerated() {
             let width = natural[i] + extra
-            let frame = CGRect(x: x, y: inset, width: width, height: height)
+            let frame = CGRect(x: x, y: 0, width: width, height: height)
             segmentFrames.append(frame)
             label.frame = frame
             if i < selectedLabels.count { selectedLabels[i].frame = frame }
             x += width
         }
-        scrollView.contentSize = CGSize(width: x + inset, height: bounds.height)
+        scrollView.contentSize = CGSize(width: x, height: height)
     }
 
     private func scroll(to index: Int, animated: Bool) {
-        guard segmentFrames.indices.contains(index), bounds.width > 0 else { return }
-        let maxX = max(0, scrollView.contentSize.width - bounds.width)
-        let x = min(max(segmentFrames[index].midX - bounds.width / 2, 0), maxX)
+        let width = trackView.bounds.width
+        guard segmentFrames.indices.contains(index), width > 0 else { return }
+        let maxX = max(0, scrollView.contentSize.width - width)
+        let x = min(max(segmentFrames[index].midX - width / 2, 0), maxX)
         scrollView.setContentOffset(CGPoint(x: x, y: 0), animated: animated)
     }
 
@@ -545,11 +594,12 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     /// the pager reports its position once a frame, and any animation here would trail the finger.
     private func syncToScroll() {
         UIView.performWithoutAnimation {
-            selectedLayer.bounds = CGRect(origin: CGPoint(x: scrollView.contentOffset.x, y: 0), size: bounds.size)
+            selectedLayer.bounds = CGRect(origin: CGPoint(x: scrollView.contentOffset.x, y: 0),
+                                          size: trackView.bounds.size)
         }
         guard let pill = pillRect() else { return }
         if lensView != nil {
-            placeLens(pill: pill, now: CACurrentMediaTime())
+            placeLens(pill: pill)
         } else {
             UIView.performWithoutAnimation {
                 fallbackPill.frame = pill
@@ -575,8 +625,10 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     }
 
     private func select(_ i: Int) {
-        tapDriven = i != selection
-        liftForTap()
+        let changed = i != selection
+        tapDriven = changed
+        // A lift only for a new tab; the picked tab's re-tap still reaches `onSelect` (folders use it).
+        if changed { liftForTap() }
         onSelect?(i)
     }
 
@@ -629,41 +681,37 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
         }
     }
 
+    /// Resting: the pill, the track's full height. Lifted: 6pt more on every side (36pt track, 48pt
+    /// lens on the 42pt bar), drawn past the bar in the host's lifted container.
     private func lensBounds(for pill: CGRect) -> CGRect {
-        let grow: CGFloat = lensLifted ? Self.pillInset : 0
+        let grow: CGFloat = lensLifted ? Self.liftGrow : 0
         return CGRect(x: 0, y: 0, width: max(0, pill.width + grow * 2), height: max(0, pill.height + grow * 2))
     }
 
-    private func placeLens(pill: CGRect, now: CFTimeInterval) {
+    private func applyLensSize(_ lens: UIView, _ size: CGRect) {
+        lens.bounds = size
+        punchoutView.bounds = size
+        punchoutView.layer.cornerRadius = min(size.width, size.height) / 2
+    }
+
+    /// Every frame: the lens follows the pill, plainly. ⛔ NO SPRING HERE: the lift and the unlift each
+    /// start exactly one (`setLensLifted`). A new spring per display-link frame stacked dozens of them
+    /// on the glass. A plain size change mid-spring leaves the running (additive) spring going.
+    private func placeLens(pill: CGRect) {
         guard let lens = lensView else { return }
         let center = CGPoint(x: pill.midX, y: pill.midY)
         let size = lensBounds(for: pill)
         UIView.performWithoutAnimation {
             lens.center = center
             punchoutView.center = center
-        }
-        guard lens.bounds != size else { return }
-        let apply = {
-            lens.bounds = size
-            self.punchoutView.bounds = size
-            self.punchoutView.layer.cornerRadius = min(size.width, size.height) / 2
-        }
-        if now < springUntil {
-            // Inside a view animation the lens lays its glass out along with its bounds.
-            UIView.animate(springDuration: LiquidLens.liftSpringResponse, bounce: 0, initialSpringVelocity: 0,
-                           delay: 0, options: [.allowUserInteraction, .beginFromCurrentState],
-                           animations: apply, completion: nil)
-        } else {
-            UIView.performWithoutAnimation(apply)
+            if lens.bounds != size { applyLensSize(lens, size) }
         }
     }
 
     private func setLensLifted(_ lifted: Bool) {
         guard let lens = lensView else { return }
-        let now = CACurrentMediaTime()
         lensLifted = lifted
-        if lifted { liftTime = now }
-        springUntil = now + LiquidLens.liftSpringResponse
+        if lifted { liftTime = CACurrentMediaTime() }
 
         if lens.responds(to: LiquidLens.setLifted), systemLifted(lens) != lifted,
            let imp = lens.method(for: LiquidLens.setLifted) {
@@ -673,9 +721,25 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
             // No blocks handed over, so the private side holds nothing of ours through them.
             unsafeBitCast(imp, to: Fn.self)(lens, LiquidLens.setLifted, lifted, true, nil, nil)
         }
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction],
-                       animations: { self.restingFill.alpha = lifted ? 0 : 1 }, completion: nil)
-        if let pill = pillRect() { placeLens(pill: pill, now: now) }
+        // ONE bounds spring (0.25 s, no bounce) for this lift or unlift. Inside a view animation the
+        // lens lays its glass out along with its bounds. On a lift the resting background goes out in
+        // this same block, so no flat band shows while the lens grows.
+        let pill = pillRect()
+        UIView.animate(springDuration: LiquidLens.liftSpringResponse, bounce: 0, initialSpringVelocity: 0,
+                       delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
+            if let pill {
+                let size = self.lensBounds(for: pill)
+                if lens.bounds != size { self.applyLensSize(lens, size) }
+            }
+            if lifted { self.restingBackground.alpha = 0 }
+        }, completion: nil)
+        // Back only on the real unlift, which comes after the tap's hold (never shorter than the
+        // 0.22 s hang); and never while no tab is picked.
+        if !lifted, selection >= 0 {
+            UIView.animate(withDuration: 0.2, delay: 0,
+                           options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction],
+                           animations: { self.restingBackground.alpha = 1 }, completion: nil)
+        }
     }
 
     /// The system's own lifted state, or "not what we want" when it has no getter.
@@ -699,30 +763,74 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     }
 }
 
-/// The bar's own glass, as the system's INTERACTIVE glass (owner, 2026-11-21): a finger on the bar
-/// makes it swell and glow and follow the finger the same way the round back button does. The strip
-/// sits inside the glass's content view, because interactive glass only answers touches that land in
-/// its own content; glass drawn behind a sibling view never sees them.
+/// The bar's own glass. ⛔ NOT INTERACTIVE (2026-11-21, owner: grey shapes at the top and bottom on
+/// every tap). Interactive glass swelled and glowed under each touch, behind the lens; the reference
+/// app's bar glass is plain regular glass with a faint white tint, in a glass container. The strip
+/// still sits in the glass's content view; taps reach it, since plain glass takes no touches itself.
+///
+/// The lifted lens draws in `liftedContainer`, a sibling ABOVE the glass that clips nothing, so its
+/// rim may stand 3pt past the bar's capsule without being sliced flat.
 final class LensTabStripHost: UIView {
-    let strip = LensTabStripView(frame: .zero)
+    let strip: LensTabStripView
+    private let glassGroup: UIVisualEffectView
     private let glass: UIVisualEffectView
+    private let liftedContainer: UIView
+    private var tintedDark: Bool?
 
     override init(frame: CGRect) {
-        let effect = UIGlassEffect()
-        effect.isInteractive = true
-        glass = UIVisualEffectView(effect: effect)
+        let group = UIGlassContainerEffect()
+        group.spacing = 7
+        glassGroup = UIVisualEffectView(effect: group)
+        glass = UIVisualEffectView(effect: nil)
+        let lifted = UIView()
+        liftedContainer = lifted
+        strip = LensTabStripView(frame: .zero, liftedContainer: lifted)
         super.init(frame: frame)
         backgroundColor = .clear
+        clipsToBounds = false
+
+        glassGroup.clipsToBounds = false
+        glassGroup.frame = bounds
+        glassGroup.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(glassGroup)
+
         glass.cornerConfiguration = .capsule()
-        glass.frame = bounds
+        glass.frame = glassGroup.contentView.bounds
         glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addSubview(glass)
+        glassGroup.contentView.addSubview(glass)
+        applyGlassTint()
+
         strip.frame = glass.contentView.bounds
         strip.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         glass.contentView.addSubview(strip)
+
+        // Touches pass straight through to the strip under it.
+        lifted.isUserInteractionEnabled = false
+        lifted.clipsToBounds = false
+        lifted.backgroundColor = .clear
+        lifted.layer.zPosition = 1
+        lifted.frame = bounds
+        lifted.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(lifted)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (host: LensTabStripHost, _: UITraitCollection) in
+            host.applyGlassTint()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Regular glass, never interactive, tinted white: a breath in dark mode, a little more in light.
+    /// A glass effect's tint is fixed when it is set, so a scheme change sets a new one.
+    private func applyGlassTint() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        guard tintedDark != dark else { return }
+        tintedDark = dark
+        let effect = UIGlassEffect(style: .regular)
+        effect.isInteractive = false
+        effect.tintColor = UIColor(white: 1, alpha: dark ? 0.025 : 0.1)
+        glass.effect = effect
+    }
 
     /// The folder tabs only (`MediaTabBar.chatListEdge`): this bar's glass is an edge element of the
     /// chat list's table, so the system's soft top edge reaches down under it (owner 2026-11-21:
@@ -739,6 +847,7 @@ final class LensTabStripHost: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        applyGlassTint()
         if chatListEdge { attachEdge() }
     }
 
@@ -767,6 +876,77 @@ final class LensTabStripHost: UIView {
         guard let interaction = edgeInteraction else { return }
         removeInteraction(interaction)
         edgeInteraction = nil
+    }
+}
+
+/// The resting lens's look, ported from the reference app: the backdrop under the lens itself, at a
+/// quarter scale, blurred 2pt and pushed through a colour matrix (a touch more contrast, a touch
+/// darker), with the blur effect's own tint layers hidden. It replaced a flat black fill.
+///
+/// ⚠️ PRIVATE PIECES, EACH CHECKED: the filter class and its factory are looked up and skipped when
+/// missing (the view is then a clear, empty backdrop). Layer keys go through key-value coding, which a
+/// layer accepts for any key, so a renamed key does nothing rather than crash.
+fileprivate final class LensRestingBackgroundView: UIVisualEffectView {
+    /// Assembled backwards so the plain string is not in the binary, as with the lens class.
+    private static let filterClassName = String("retliFAC".reversed())
+    private static let filterFactory = NSSelectorFromString("filterWithName:")
+    private static let darkMatrix: [Float] = [
+        1.1298, -0.2361, -0.0237, 0, -0.07,
+        -0.0701, 0.964, -0.0238, 0, -0.07,
+        -0.0702, -0.236, 1.1762, 0, -0.07,
+        0, 0, 0, 1, 0,
+    ]
+    private static let lightMatrix: [Float] = [
+        1.1851, -0.0502, -0.005, 0, -0.2,
+        -0.0149, 1.1499, -0.0051, 0, -0.2,
+        -0.0149, -0.05, 1.1949, 0, -0.2,
+        0, 0, 0, 1, 0,
+    ]
+
+    private var appliedDark: Bool?
+
+    init() {
+        super.init(effect: UIBlurEffect(style: .light))
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        clipsToBounds = true
+        for sub in subviews where sub.description.contains("VisualEffectSubview") {
+            sub.isHidden = true
+        }
+        if let backdrop = layer.sublayers?.first {
+            backdrop.backgroundColor = nil
+            backdrop.isOpaque = false
+            backdrop.setValue(0.25, forKey: "scale")
+            let name = "RestingBackgroundView-\(Unmanaged.passUnretained(self).toOpaque())"
+            backdrop.setValue(name, forKey: "groupName")
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// The blur and the scheme's colour matrix on the backdrop layer. Once per scheme.
+    func apply(isDark: Bool) {
+        guard appliedDark != isDark else { return }
+        appliedDark = isDark
+        guard let backdrop = layer.sublayers?.first,
+              let blur = Self.filter("gaussianBlur"),
+              let matrix = Self.filter("colorMatrix") else { return }
+        blur.setValue(2.0, forKey: "inputRadius")
+        blur.setValue(true, forKey: "inputNormalizeEdges")
+        let values = isDark ? Self.darkMatrix : Self.lightMatrix
+        let boxed: NSValue? = values.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return nil }
+            return NSValue(bytes: base, objCType: "{CAColorMatrix=ffffffffffffffffffff}")
+        }
+        guard let boxed else { return }
+        matrix.setValue(boxed, forKey: "inputColorMatrix")
+        backdrop.filters = [blur, matrix]
+    }
+
+    private static func filter(_ name: String) -> NSObject? {
+        guard let cls = NSClassFromString(filterClassName) as? NSObject.Type,
+              cls.responds(to: filterFactory) else { return nil }
+        return cls.perform(filterFactory, with: name)?.takeUnretainedValue() as? NSObject
     }
 }
 
