@@ -1032,10 +1032,13 @@ enum ChatService {
     /// channel for everyone, on the server (groups:clearGroupMessages). A big chat takes more than
     /// one call: the server answers `more` with its cut-off, and the next call carries it, so a
     /// message sent meanwhile is kept. Then this phone's copies go (ThreadRepository.clearedOnServer).
-    static func clearGroupMessages(cid: String) async throws {
+    /// `before` (server ms): the cut from the moment Clear was confirmed, so a message sent during
+    /// the 5 s Undo window stays (the server takes it when it is within the last hour, else now).
+    static func clearGroupMessages(cid: String, before: Double? = nil) async throws {
         let call = Functions.functions(region: "me-central1").httpsCallable("clearGroupMessages")
         call.timeoutInterval = 540
         var data: [String: Any] = ["cid": cid]
+        if let before, before > 0 { data["before"] = Int64(before) }
         for _ in 0..<12 {
             let res = try await call.call(data)
             let d = res.data as? [String: Any] ?? [:]

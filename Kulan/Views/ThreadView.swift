@@ -1372,6 +1372,17 @@ struct ThreadView: View {
                     .allowsHitTesting(false)
                 }
             }
+            .overlay(alignment: .bottom) { clearUndoLayer }
+    }
+
+    /// ⛔ CLEAR MESSAGES COMES BACK TO THE CHAT WITH THE UNDO BAR (owner 2026-11-21: "working exactly
+    /// like when I leave a channel"). The chat list's bar over the same `LeaveGroupUndo` state, only
+    /// for this chat's own clear, above the composer on the jump arrow's lift.
+    private var clearUndoLayer: some View {
+        LiftReader(box: composerLift) { lift, _ in
+            LeaveUndoBar(onlyChat: cid)
+                .padding(.bottom, lift + 4)
+        }
     }
 
     // Floating jump-to-bottom button — appears when scrolled up, with a count of messages that arrived
@@ -2977,6 +2988,9 @@ struct ThreadView: View {
                                            after: VoiceNotePlayer.shared.messageId)
             // Only what this screen opened (a suspended group opens nothing; see onAppear).
             if repoOpened { repo.close(); repoOpened = false }
+            // Leaving the chat runs its waiting Clear Messages now, as backgrounding does (owner
+            // 2026-11-21). Its cut stays, so the next open draws nothing old.
+            LeaveGroupUndo.shared.commitClear(of: cid)
             groupCallListener?.remove(); groupCallListener = nil
             // Only when it is still ours: a chat pushed over this one has already claimed it.
             if AppRouter.shared.activeChatId == cid { AppRouter.shared.activeChatId = nil }
@@ -3736,7 +3750,7 @@ struct ThreadView: View {
             !HiddenMessages.isHidden(id) && !repo.pinnedGone.contains(id)
                 && repo.items.first(where: { $0.id == id })?.deleted != true
                 && repo.pinnedPreviews[id]?.deleted != true
-                && !(repo.pinnedPreviews[id].map(repo.isClearedForMe) ?? false)   // Clear Chat
+                && !(repo.pinnedPreviews[id].map(repo.isClearedHere) ?? false)   // Clear Chat, Clear Messages
                 && !pinPredatesThisDevice(id)
         }
     }

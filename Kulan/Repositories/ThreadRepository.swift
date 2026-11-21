@@ -747,7 +747,7 @@ final class ThreadRepository {
         // first frame and vanished when the first snapshot landed. Same filter, and the burn timer
         // armed for whatever is still counting down.
         let now = Date()
-        messages = cached.filter { m in (m.expiresAt.map { now < $0 } ?? true) && !isClearedForMe(m) }
+        messages = cached.filter { m in (m.expiresAt.map { now < $0 } ?? true) && !isClearedHere(m) }
         if let first = messages.first?.id, Self.savedWholeFrom(cid) == first { cacheLooksWhole = true }
         didInitialLoad = true
         refreshItems(reason: .initial)
@@ -2467,7 +2467,7 @@ final class ThreadRepository {
         // window rather than the filtered view, so a blocked or expired message still contributes a
         // sample. `refreshItems` reuses whatever this leaves behind.
         recomputeClockOffsets(byId.values)
-        var msgs = byId.values.filter { !hiddenByBlock($0) && !isClearedForMe($0) }
+        var msgs = byId.values.filter { !hiddenByBlock($0) && !isClearedHere($0) }
         if Conversation.Right.isChannel(cid) { msgs = msgs.compactMap(Self.channelNotice) }
         if !replyCountOverlay.isEmpty { msgs = applyReplyCountOverlay(msgs) }
         // Deletes the user has made but the server has not confirmed yet (see markDeletedLocally).
@@ -2640,10 +2640,52 @@ final class ThreadRepository {
 
     /// The window already holds a message from before my Clear Chat, so nothing older can show.
     private var holdsClearCut: Bool {
-        guard myChatClearedAtMillis > 0,
+        // Either cut: my Clear Chat, or the owner's Clear Messages (`clearCuts`).
+        let cut = max(myChatClearedAtMillis, Self.clearCuts[cid] ?? 0)
+        guard cut > 0,
               let oldest = byId.values.lazy.map(\.createdAt).min() else { return false }
-        return oldest.timeIntervalSince1970 * 1000 <= myChatClearedAtMillis
+        return oldest.timeIntervalSince1970 * 1000 <= cut
     }
+
+    // ⛔ CLEAR MESSAGES HAS AN UNDO (owner 2026-11-21: "there should be the undo bar counting 5
+    // seconds, working exactly like when I leave a channel"). The chat empties at the tap and the
+    // server's clear runs 5 s later (`LeaveGroupUndo`, kind `.clearAll`). Until then nothing is
+    // dropped: everything up to the cut is only hidden here, so Undo puts it back at once. The cut
+    // stays after the clear has run, so a listener answer that still holds the old messages before
+    // the server's delete lands never draws them again. Main thread, as `live` is.
+    private static var clearCuts: [String: Double] = [:]
+
+    /// Hide everything in `cid` up to now (or `ms`, a saved cut) and give back the cut, in server ms.
+    @MainActor @discardableResult
+    static func hideForClear(_ cid: String, upToMillis ms: Double? = nil) -> Double {
+        var cut = ms ?? ServerClock.now.timeIntervalSince1970 * 1000
+        // A message stamped a little ahead of this phone's server clock was still on his screen.
+        if ms == nil, let r = live[cid]?.value,
+           let newest = r.byId.values.filter({ $0.sendState == nil })
+               .map({ $0.createdAt.timeIntervalSince1970 * 1000 }).max() {
+            cut = max(cut, newest)
+        }
+        clearCuts[cid] = max(clearCuts[cid] ?? 0, cut)
+        live[cid]?.value?.rebuild()
+        return cut
+    }
+
+    /// Undo (or a clear the server refused): the hidden messages come straight back.
+    @MainActor
+    static func showAfterClearUndo(_ cid: String) {
+        guard clearCuts.removeValue(forKey: cid) != nil else { return }
+        live[cid]?.value?.rebuild()
+    }
+
+    /// Hidden by a Clear Messages that is waiting for its Undo or has run (`clearCuts`). Every
+    /// sent message up to the cut, stamped by the server or not.
+    private func hiddenByClear(_ m: Message) -> Bool {
+        guard let cut = Self.clearCuts[cid] else { return false }
+        return m.sendState == nil && m.createdAt.timeIntervalSince1970 * 1000 <= cut
+    }
+
+    /// Hidden by either clear: my Clear Chat or the owner's Clear Messages (the pin bar asks this).
+    func isClearedHere(_ m: Message) -> Bool { isClearedForMe(m) || hiddenByClear(m) }
 
     /// Clear Chat from this phone: hide at once, before the chat document's echo comes back.
     @MainActor

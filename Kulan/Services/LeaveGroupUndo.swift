@@ -21,7 +21,13 @@ final class LeaveGroupUndo {
 
     /// `unfollow`: a channel I only follow (owner 2026-11-16: leaving one showed no Undo bar; it
     /// unfollowed at the tap). Same 5 s window, then `ChannelService.unfollow`.
-    enum Kind: String { case leave, deleteGroup, deleteChannel, unfollow }
+    /// `clearAll`: the owner's Clear Messages (owner 2026-11-21: "the undo bar counting 5 seconds,
+    /// working exactly like when I leave a channel"). The chat STAYS open and in the list; only its
+    /// messages are hidden (`ThreadRepository.hideForClear`), then `ChatService.clearGroupMessages`.
+    enum Kind: String {
+        case leave, deleteGroup, deleteChannel, unfollow, clearAll
+        var isClear: Bool { self == .clearAll }
+    }
 
     /// Groups hidden from my lists and screens while their leave is waiting, each with the ACCOUNT that
     /// hid it.
@@ -49,14 +55,20 @@ final class LeaveGroupUndo {
     private(set) var barIsChannel = false
     /// When the bar's time runs out, for its countdown ring.
     private(set) var barEnds = Date()
+    /// The chat the bar is about, so an open chat shows only its own clear's bar (`LeaveUndoBar.onlyChat`).
+    private(set) var barCid: String?
 
     /// 5 s, the reference app's time (owner 2026-10-31: 8 felt long). The bar is now solid with a
     /// countdown, so it is seen at once; a swipe down sends it away early (`commit`).
     static let window: TimeInterval = 5
     /// A leave that failed when it finally ran: shown so it is never silent.
     var failure: String?
+    /// The chat of a failed clear: its own open chat says it (`LeaveUndoBar.onlyChat`). Nil for the rest.
+    var failureCid: String?
 
     @ObservationIgnored private var pending: (cid: String, title: String, kind: Kind)?
+    /// A waiting clear's cut (server ms): what it hides now and what the server deletes.
+    @ObservationIgnored private var pendingCut: Double = 0
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var resign: NSObjectProtocol?
 
@@ -74,7 +86,8 @@ final class LeaveGroupUndo {
 
     private func save(_ p: (cid: String, title: String, kind: Kind)?) {
         if let p, let uid = AuthService.shared.uid {
-            UserDefaults.standard.set(["uid": uid, "cid": p.cid, "title": p.title, "kind": p.kind.rawValue],
+            UserDefaults.standard.set(["uid": uid, "cid": p.cid, "title": p.title, "kind": p.kind.rawValue,
+                                       "cut": String(Int64(pendingCut))],
                                       forKey: Self.savedKey)
         } else {
             UserDefaults.standard.removeObject(forKey: Self.savedKey)
@@ -86,7 +99,10 @@ final class LeaveGroupUndo {
               let uid = d["uid"], let cid = d["cid"] else { return }
         let title = d["title"] ?? "the group"
         let kind = Kind(rawValue: d["kind"] ?? "") ?? .leave
-        hide(cid, for: uid)
+        // A clear keeps the chat; only its messages up to the saved cut stay hidden.
+        let cut = Double(d["cut"] ?? "") ?? 0
+        if kind.isClear { ThreadRepository.hideForClear(cid, upToMillis: cut > 0 ? cut : nil) }
+        else { hide(cid, for: uid) }
         Task { @MainActor [weak self] in
             // Signed in as that account first (up to 30 s); another account never runs it.
             for _ in 0..<60 where AuthService.shared.uid == nil {
@@ -94,11 +110,12 @@ final class LeaveGroupUndo {
             }
             guard let self else { return }
             guard AuthService.shared.uid == uid else {
-                self.unhide(cid)
+                if kind.isClear { ThreadRepository.showAfterClearUndo(cid) } else { self.unhide(cid) }
                 if AuthService.shared.uid != nil { self.save(nil) }
                 return
             }
             self.pending = (cid, title, kind)
+            self.pendingCut = cut
             self.commit()
         }
     }
@@ -114,8 +131,11 @@ final class LeaveGroupUndo {
     func start(cid: String, title: String, kind: Kind = .leave) {
         if pending != nil { commit() }
         pending = (cid, title, kind)
+        // A clear: the chat stays, its messages go from the screen at once (nothing dropped yet).
+        pendingCut = kind.isClear ? ThreadRepository.hideForClear(cid) : 0
         save(pending)
-        hide(cid)
+        if !kind.isClear { hide(cid) }
+        barCid = cid
         barKind = kind
         barIsChannel = kind == .unfollow || kind == .deleteChannel || Conversation.Right.isChannel(cid)
         let me = AuthService.shared.uid ?? ""
@@ -133,18 +153,32 @@ final class LeaveGroupUndo {
     /// Taken back: nothing was ever sent to the server, so the group simply comes back.
     func undo() {
         timer?.cancel(); timer = nil
-        if let p = pending { unhide(p.cid) }
+        if let p = pending {
+            // A clear: the messages come straight back, nothing was sent.
+            if p.kind.isClear { ThreadRepository.showAfterClearUndo(p.cid) } else { unhide(p.cid) }
+        }
         pending = nil
         save(nil)
         barTitle = nil
+        barCid = nil
+    }
+
+    /// The chat on screen is being left: its waiting clear runs now, as on backgrounding (owner
+    /// 2026-11-21). Nothing else waiting is touched.
+    func commitClear(of cid: String) {
+        guard let p = pending, p.kind.isClear, p.cid == cid else { return }
+        commit()
     }
 
     /// Run the leave. The group stays hidden through it; on a failure it comes back, with the reason.
     func commit() {
         timer?.cancel(); timer = nil
         guard let p = pending else { return }
+        let cut = pendingCut
         pending = nil
+        pendingCut = 0
         barTitle = nil
+        barCid = nil
         // Time to finish when this runs because the app is going away (audit 2026-10-25).
         let bg = BackgroundTime(name: "group-leave")
         Task { @MainActor [weak self] in
@@ -154,6 +188,14 @@ final class LeaveGroupUndo {
                 case .leave: try await ChatService.leaveGroup(cid: p.cid)
                 case .unfollow: try await ChannelService.unfollow(cid: p.cid)
                 case .deleteGroup, .deleteChannel: try await GroupInviteService.deleteGroup(cid: p.cid)
+                case .clearAll:
+                    // The clear that ran at the tap before (owner 2026-11-08): the server deletes up
+                    // to the cut, then this phone's copies go (`clearedOnServer`, inside the call).
+                    // The cut stays on the screen, so nothing old is drawn again meanwhile.
+                    try await ChatService.clearGroupMessages(cid: p.cid, before: cut)
+                    ThreadRepository.clearedForMe(p.cid, atMillis: cut > 0 ? cut : ServerClock.now.timeIntervalSince1970 * 1000)
+                    self?.save(nil)
+                    return
                 }
                 self?.save(nil)
                 // A channel left or deleted: its stored posts leave this phone (audit C5; a
@@ -165,8 +207,10 @@ final class LeaveGroupUndo {
             } catch {
                 // Shown and given back; not retried at every launch.
                 self?.save(nil)
-                self?.unhide(p.cid)
-                let what = p.kind == .leave || p.kind == .unfollow ? "leave" : "delete"
+                if p.kind.isClear { ThreadRepository.showAfterClearUndo(p.cid) } else { self?.unhide(p.cid) }
+                let what = p.kind.isClear ? "clear"
+                    : p.kind == .leave || p.kind == .unfollow ? "leave" : "delete"
+                self?.failureCid = p.kind.isClear ? p.cid : nil
                 self?.failure = "Couldn't \(what) \"\(p.title)\". Check your connection and try again."
             }
         }
