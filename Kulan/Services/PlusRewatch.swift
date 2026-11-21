@@ -16,6 +16,16 @@ enum PlusRewatch {
     /// storyId -> (when asked, viewer uid -> repeat views).
     private static var store: [String: (at: Date, counts: [String: Int])] = [:]
     private static var inFlight: Set<String> = []
+    /// Callers waiting for a story's ask to SETTLE (answered, failed or no longer wanted), each told
+    /// once. The viewers sheet holds its list for this so the chips land with the rows (owner
+    /// 2026-11-21: they still popped in after the rows).
+    private static var settleWaiters: [String: [SettleWaiter]] = [:]
+
+    @MainActor private final class SettleWaiter {
+        private var cont: CheckedContinuation<Void, Never>?
+        init(_ c: CheckedContinuation<Void, Never>) { cont = c }
+        func fire() { cont?.resume(); cont = nil }
+    }
     /// Everyone who asked while a call for that story was already running. All of them hear the
     /// answer, not only the first asker (the panel asks from init, then again when its list lands).
     private static var waiting: [String: [@MainActor ([String: Int]) -> Void]] = [:]
@@ -54,6 +64,31 @@ enum PlusRewatch {
         UserDefaults.standard.set(order, forKey: k + ".order")
     }
 
+    /// When my own story has no numbers in hand yet (none this sitting, none saved on this phone)
+    /// and its ask is running, returns once that ask settles, or after `limit` seconds at most (a
+    /// callable offline can hang for a minute; the list must not wait behind that). Everything else
+    /// returns at once: numbers in hand draw with the rows and the answer only corrects them, and
+    /// somebody else's story has no numbers to wait for. Starts no ask and adds no wait of its own.
+    static func settle(_ storyId: String, limit: TimeInterval) async {
+        guard shows, store[storyId] == nil, disk()[storyId] == nil, inFlight.contains(storyId),
+              StoriesRepository.shared.mine?.stories.contains(where: { $0.id == storyId }) == true
+        else { return }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let w = SettleWaiter(c)
+            settleWaiters[storyId, default: []].append(w)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(max(0, limit) * 1_000_000_000))
+                w.fire()
+            }
+        }
+    }
+
+    private static func fireSettled(_ storyId: String) {
+        let ws = settleWaiters[storyId] ?? []
+        settleWaiters[storyId] = nil
+        for w in ws { w.fire() }
+    }
+
     /// Asks the server for a story's numbers, unless asked within the last 20 seconds. `done` runs on
     /// the main actor with the new numbers, only when they changed.
     static func refresh(_ storyId: String, done: @escaping @MainActor ([String: Int]) -> Void) {
@@ -70,6 +105,7 @@ enum PlusRewatch {
             defer {
                 inFlight.remove(storyId)
                 waiting[storyId] = nil
+                fireSettled(storyId)
             }
             let r = try? await Functions.functions(region: "me-central1")
                 .httpsCallable("plusStoryRewatch").call(["storyId": storyId])
@@ -106,5 +142,7 @@ enum PlusRewatch {
         store = [:]
         inFlight = []
         waiting = [:]
+        for (_, ws) in settleWaiters { for w in ws { w.fire() } }
+        settleWaiters = [:]
     }
 }

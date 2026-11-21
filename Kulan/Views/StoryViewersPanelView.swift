@@ -57,6 +57,10 @@ final class StoryViewersPanelView: UIView {
             // so without this the Friends tab would answer with whatever the conversation list said
             // the first time that tab was opened. Cleared before the filter runs, never after.
             friendUids = []
+            // The rewatch numbers in hand go in BEFORE the rows are built (owner 2026-11-21: the
+            // chips came after the rows). Built first and reloaded a moment later, the rows were
+            // drawn without them, and that reload also cut the arrivals' slide-in short.
+            takeHeldRewatch()
             applyFilter(animateArrivals: true)
             askRewatch()
         }
@@ -74,23 +78,67 @@ final class StoryViewersPanelView: UIView {
         didSet { if oldValue != previewRewatch { askRewatch() } }
     }
 
+    /// Viewers whose chip landed after their row was on screen: theirs fades in (`RewatchChipFade`).
+    /// Emptied with every new list.
+    private var rewatchFadeIds: Set<String> = []
+
+    private var rewatchAsked: Bool {
+        PlusRewatch.shows && !viewers.isEmpty && !viewersReadOnly && OfficialStoryViews.rawId(storyId) == nil
+    }
+
+    /// The numbers already in hand, taken without redrawing: the rows about to be built use them.
+    private func takeHeldRewatch() {
+        rewatchFadeIds = []
+        if let shown = previewRewatch { rewatch = shown; return }
+        rewatch = rewatchAsked ? PlusRewatch.counts(storyId) : [:]
+    }
+
     private func askRewatch() {
         updateRewatchHint()
         if let shown = previewRewatch {
             if shown != rewatch { rewatch = shown; if !showingReplies { table.reloadData() } }
             return
         }
-        guard PlusRewatch.shows, !viewers.isEmpty, !viewersReadOnly,
-              OfficialStoryViews.rawId(storyId) == nil else {
+        guard rewatchAsked else {
             if !rewatch.isEmpty { rewatch = [:]; if !showingReplies { table.reloadData() } }
             return
         }
         let held = PlusRewatch.counts(storyId)
-        if held != rewatch { rewatch = held; if !showingReplies { table.reloadData() } }
+        if held != rewatch { showLateRewatch(held) }
         PlusRewatch.refresh(storyId) { [weak self] counts in
             guard let self, counts != self.rewatch else { return }
-            self.rewatch = counts
-            if !self.showingReplies { self.table.reloadData() }
+            self.showLateRewatch(counts)
+        }
+    }
+
+    /// Numbers that land while the rows are already on screen. Only the chips change: the rows are
+    /// reconfigured in place (not reloaded), and a chip that was not there fades in where it sits,
+    /// in the room the row's spacer already gives it, so nothing else on the row moves.
+    private func showLateRewatch(_ counts: [String: Int]) {
+        let old = rewatch
+        rewatch = counts
+        for (uid, n) in counts where n > 0 && (old[uid] ?? 0) == 0 { rewatchFadeIds.insert(uid) }
+        guard !showingReplies else { return }
+        let rows = table.indexPathsForVisibleRows ?? []
+        if !rows.isEmpty, table.numberOfSections == 1, table.numberOfRows(inSection: 0) == filtered.count {
+            table.reconfigureRows(at: rows)
+        } else {
+            table.reloadData()
+        }
+    }
+
+    /// Plus answers after launch: a panel opened before that answer asks for its chips then, rather
+    /// than at the next list refresh. `onChange` is one-shot and fires just before the change, so the
+    /// work hops to the next main-actor turn and re-arms there (as `StoriesRowUIKit` does).
+    private func watchPlus() {
+        withObservationTracking {
+            _ = PlusRewatch.shows
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.watchPlus()
+                self.askRewatch()
+            }
         }
     }
 
@@ -321,6 +369,7 @@ final class StoryViewersPanelView: UIView {
         // Rewatch numbers asked the moment the panel exists, not after the viewer list lands (owner
         // 2026-11-20: the chips came in late). `askRewatch` then finds them already in hand.
         if OfficialStoryViews.rawId(storyId) == nil { PlusRewatch.refresh(storyId) { _ in } }
+        watchPlus()
         // ALWAYS DARK (owner 2026-08-05: "search in viewer plz make it dark mode always"). Inherited
         // from the sheet in practice, set here as well so a panel is correct on its own terms — the
         // SYSTEM pieces (the search field's text, placeholder, loupe and cursor, the table's scroll
@@ -886,6 +935,7 @@ extension StoryViewersPanelView: UITableViewDataSource, UITableViewDelegate {
                 onBlock: { [weak self] in self?.onBlock?(v) },
                 isHidden: StoryAudienceStore.shared.isHidden(v.id),
                 rewatch: rewatch[v.id] ?? 0,
+                rewatchFadeIn: rewatchFadeIds.contains(v.id),
                 // owner 2026-10-25: no "…" on a group story's viewers, the poster's own included.
                 // Nor on an official Fariin story's (owner 2026-10-27): nothing to hide or block there.
                 readOnly: viewersReadOnly || isGroupStory || OfficialStoryViews.rawId(storyId) != nil))

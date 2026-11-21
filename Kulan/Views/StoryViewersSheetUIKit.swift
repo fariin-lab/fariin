@@ -1173,6 +1173,8 @@ struct StoryViewerRowContent: View {
     /// FARIIN PLUS, STORY REWATCH (owner 2026-11-19): how many times this person came back to the
     /// story. 0 draws nothing; only ever non-zero for a Plus author (see `PlusRewatch`).
     var rewatch: Int = 0
+    /// The chip landed after the row was on screen (owner 2026-11-21): it fades in where it sits.
+    var rewatchFadeIn: Bool = false
     @State private var rewatchTip = false
     /// A group story's admin who did not post it (owner 2026-10-23): the list only, no "…" menu.
     var readOnly: Bool = false
@@ -1238,6 +1240,9 @@ struct StoryViewerRowContent: View {
                             .padding(.horizontal, 14).padding(.vertical, 10)
                             .presentationCompactAdaptation(.popover)
                     }
+                    .modifier(RewatchChipFade(enabled: rewatchFadeIn))
+                    // One chip per person: a reused row showing somebody else starts its own fade.
+                    .id(viewer.id)
             }
             if !readOnly {
                 Menu {
@@ -1263,6 +1268,22 @@ struct StoryViewerRowContent: View {
         // the row saying where the menu is.
         //
         // `rowActions` stays exactly where it was, behind the "…". Nothing about the menu changes.
+    }
+
+    /// A rewatch chip that lands after its row fades in over 0.25 s (owner 2026-11-21: they popped in).
+    /// It sits in the room the row's spacer gives it, so the name and the "…" do not move.
+    private struct RewatchChipFade: ViewModifier {
+        let enabled: Bool
+        @State private var shown = false
+        init(enabled: Bool) { self.enabled = enabled }
+        func body(content: Content) -> some View {
+            content
+                .opacity(enabled && !shown ? 0 : 1)
+                .onAppear {
+                    guard enabled, !shown else { return }
+                    withAnimation(.easeOut(duration: 0.25)) { shown = true }
+                }
+        }
     }
 
     /// The ↻ chip beside a person who watched the story again (approved preview "7 REWATCH"): the
@@ -1500,9 +1521,18 @@ struct StoryViewersSheet: UIViewRepresentable {
             guard tasks[id] == nil else { return }
             // A forced re-ask keeps the list that is already on screen rather than emptying it behind
             // a spinner: the people who watched are still the people who watched, plus whoever is new.
-            if StoryViewerListCache.get(id) == nil { view?.setLoading(true, for: id) }
+            let held = StoryViewerListCache.get(id) != nil
+            if !held { view?.setLoading(true, for: id) }
             tasks[id] = Task { [weak self] in
-                let people = await StoriesService.shared.fetchViewers(storyId: id)
+                async let fetched = StoriesService.shared.fetchViewers(storyId: id)
+                // ⛔ THE REWATCH CHIPS COME WITH THE ROWS (owner 2026-11-21: the rows showed, then the
+                // ↻ pills popped in a moment later). The list read and the rewatch ask (started when
+                // the panel was built) run side by side, and a first paint behind the skeleton waits
+                // for both, so the rows are drawn once with their chips. Only when this story has
+                // no numbers in hand at all, and never past 1.5 s: an ask that hangs (offline) must
+                // not hold the list. A list already on screen never waits; its chips fade in.
+                if !held { await PlusRewatch.settle(id, limit: 1.5) }
+                let people = await fetched
                 await MainActor.run {
                     guard let self else { return }
                     self.tasks[id] = nil

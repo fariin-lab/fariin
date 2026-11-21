@@ -6042,6 +6042,13 @@ struct StoryViewer: View {
             return
         }
         let id = currentStoryId
+        // My story's rewatch numbers are asked while it plays (owner 2026-11-21: the ↻ chips came
+        // after the viewers' rows), so the viewers sheet usually opens with them already in hand.
+        // Throttled inside (one ask per story per 20 s); nothing is asked unless the feature is on.
+        if let s = currentStory, s.id == id, s.authorUid == me, !me.isEmpty,
+           OfficialStoryViews.rawId(id) == nil {
+            PlusRewatch.refresh(id) { _ in }
+        }
         if lastBarViewersStoryId != id {
             lastBarViewersStoryId = id
             // ⚠️ THIS STORY'S OWN LAST ANSWER, NOT AN EMPTY BAR — the second half of his "the count
