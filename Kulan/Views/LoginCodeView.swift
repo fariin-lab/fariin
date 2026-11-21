@@ -123,6 +123,10 @@ struct LoginCodeView: View {
                 }
                 .padding(.top, 36).padding(.bottom, 12)
 
+                // One step's form crossfades into the next (email -> code -> new password), with
+                // the `.animation(value: step)` below, instead of the whole form swapping in a frame.
+                // A Group so the transition reaches every view of the branch; it adds no layout.
+                Group {
                 if step == .newPassword {
                     // Whose account this is, so nobody sets a password on the wrong one.
                     HStack(spacing: 10) {
@@ -225,6 +229,8 @@ struct LoginCodeView: View {
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
+                }
+                .transition(.opacity)
 
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.red)
@@ -233,6 +239,7 @@ struct LoginCodeView: View {
                 Spacer()
             }
             .padding(.horizontal, 24)
+            .animation(.easeInOut(duration: 0.25), value: step)
         }
         .navigationBarTitleDisplayMode(.inline)
         // Signed in already on the password step: Back would land on the login form while signed in.

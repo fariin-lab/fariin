@@ -1121,6 +1121,7 @@ struct CallsView: View {
                     // Shimmer only for an account with history on this device — a fresh sign-up goes
                     // straight to the empty state instead of fake rows (same rule as the chat list).
                     CallListSkeleton()
+                        .transition(.opacity)
                 } else {
                     List(selection: $selection) {   // stable binding (Set selects only in edit mode) -> smooth edit transition
                         // Call links sit on top of the history, the create row first. The create row
@@ -1214,8 +1215,12 @@ struct CallsView: View {
                     // count on the scroll-to-bottom button in ThreadView. Every swipe action in this
                     // list already names its own colour, so nothing else here moves.
                     .tint(Theme.defaultBubble(dark))
+                    .transition(.opacity)
                 }
             }
+            // The shimmer hands over to the real list with a short crossfade when history arrives,
+            // not a hard cut. Keyed on `hasLoaded` only, so nothing else on this tab is touched.
+            .animation(.easeOut(duration: 0.2), value: repo.hasLoaded)
             .voiceNoteBarSlot()   // under the search field (owner, 2026-09-29)
             .navigationTitle("Calls")
             // Live group calls (2026-10-20): follow my groups while the tab is up.

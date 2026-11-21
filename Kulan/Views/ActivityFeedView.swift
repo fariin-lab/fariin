@@ -19,6 +19,8 @@ struct ActivityFeedView: View {
     @State private var visible = false
     /// A reaction row with more than one person: who reacted, as a sheet (owner 2026-11-09, design 3).
     @State private var reactors: ActivityItem?
+    /// The All / Unread chips' grey capsule, so it slides from one chip to the other.
+    @Namespace private var chipCapsule
 
     private var shown: [ActivityItem] {
         let blocks = BlockList.snapshot
@@ -35,7 +37,15 @@ struct ActivityFeedView: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 6)
+            // Only the chips move on a tap: the capsule slides to the chip picked. The list under
+            // them just shows the answer, the Calls tab's rule for a filter (owner 2026-08-13).
+            .animation(.snappy(duration: 0.25), value: chipFilter)
 
+            // The first answer from the listener fades in (rows, or "No activity yet") instead of
+            // popping into the blank page in one frame (the `.animation(value: store.loaded)` on
+            // this VStack; `loaded` flips once per open, so later pages and a chip tap are not
+            // animated). A Group so the fade reaches every view of the branch; it adds no layout.
+            Group {
             if store.failed && store.items.isEmpty {
                 // The listener ended with an error (audit A20): say so, with a way back.
                 Spacer()
@@ -67,7 +77,10 @@ struct ActivityFeedView: View {
                     }
                 }
             }
+            }
+            .transition(.opacity)
         }
+        .animation(.easeOut(duration: 0.2), value: store.loaded)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(.systemBackground))
         .navigationTitle("Activity")
@@ -134,7 +147,13 @@ struct ActivityFeedView: View {
                 .foregroundStyle(on ? Color.primary : Color.secondary)
                 .padding(.horizontal, 14)
                 .frame(height: 32)
-                .background(on ? Color(.tertiarySystemFill) : Color.clear, in: Capsule())
+                .background {
+                    // One capsule, matched between the two chips (see `chipCapsule`).
+                    if on {
+                        Capsule().fill(Color(.tertiarySystemFill))
+                            .matchedGeometryEffect(id: "chip", in: chipCapsule)
+                    }
+                }
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

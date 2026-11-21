@@ -1622,6 +1622,7 @@ struct CallContainer<Content: View>: View {
     @ViewBuilder var content: Content
     private var call: CallService { CallService.shared }
     @ObservedObject private var group = GroupCallService.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showGroupRestore = false   // bar tap re-presents the group call UI
     /// Audit M-087, 2026-10-07: a multi-person call that is up OR still joining. The card, its tap
     /// and the restore cover all follow this, so a call minimized mid-join can be brought back.
@@ -1673,6 +1674,9 @@ struct CallContainer<Content: View>: View {
             if groupLive && group.minimized { GroupFloatingCallWindow() }
         }
         .overlay {
+            // A ZStack only so the end-of-call animation below has something to sit on; the card
+            // alone decides its size and place, as before.
+            ZStack {
             if showsFloatingCall {
                 // ⛔ NO TRANSITION AND NO ANIMATION ON THIS. The card must simply BE THERE the instant
                 // `minimized` flips, because it is the shape the zoom is flying into.
@@ -1687,8 +1691,20 @@ struct CallContainer<Content: View>: View {
                 //
                 // The matched-geometry morph between card and tab stays — that is a DIFFERENT moment,
                 // with no cover involved and nothing else animating.
+                //
+                // THE ONE EXCEPTION IS THE WAY OUT WHEN THE CALL ENDS: the card used to be cut out
+                // after its "Call ended" second. Insertion stays `.identity` (the rule above), and
+                // the removal only animates in the transaction where the call reaches `.idle` (the
+                // `.animation` below); a tap that restores the call screen leaves `state` alone,
+                // so the card still goes at once for the zoom there.
                 FloatingCallWindow()
+                    .transition(.asymmetric(
+                        insertion: .identity,
+                        removal: reduceMotion ? AnyTransition.opacity
+                                              : AnyTransition.opacity.combined(with: .scale(scale: 0.9))))
             }
+            }
+            .animation(.easeOut(duration: 0.25), value: call.state == .idle)
         }
         .environment(\.callZoomNamespace, callZoom)
         // An invite to a multi-person call, over whatever screen is open. Last overlay = top-most.

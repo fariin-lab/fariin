@@ -425,13 +425,21 @@ struct DiscoverChannelsView: View {
         groupsLoading = true
         do {
             let fresh = try await ExploreCache.fetchGroups(priority: priority)
-            if fresh != groupRows { groupRows = fresh }   // unchanged: nothing redrawn, nothing moves
-            groupsFailed = false; groupsLoaded = true
+            // The server's answer eases in (skeleton out, rows in, a refresh's new rows into place)
+            // instead of swapping in one frame. Network answers only: the kept list above stays instant.
+            withAnimation(Self.answerAnimation) {
+                if fresh != groupRows { groupRows = fresh }   // unchanged: nothing redrawn, nothing moves
+                groupsFailed = false
+            }
+            groupsLoaded = true
             if tab == .groups { noteFirstRows("groups", from: "network", count: fresh.count) }
         }
-        catch { groupsFailed = true }
-        groupsLoading = false
+        catch { withAnimation(Self.answerAnimation) { groupsFailed = true } }
+        withAnimation(Self.answerAnimation) { groupsLoading = false }
     }
+
+    /// How a network answer lands in either tab's list (`load`, `loadGroups`).
+    private static let answerAnimation: Animation = .easeOut(duration: 0.2)
 
     /// One EXPLORE# diag line per tab per open: ms from the page's making to its first rows, and where
     /// they came from.
@@ -530,12 +538,14 @@ struct DiscoverChannelsView: View {
         loading = true
         do {
             let fresh = try await ExploreCache.fetchChannels()
-            if fresh != rows { rows = fresh }   // unchanged: nothing redrawn, nothing moves
-            failed = false
+            withAnimation(Self.answerAnimation) {   // see `loadGroups`
+                if fresh != rows { rows = fresh }   // unchanged: nothing redrawn, nothing moves
+                failed = false
+            }
             noteFirstRows("channels", from: "network", count: fresh.count)
         }
-        catch { failed = true }
-        loading = false
+        catch { withAnimation(Self.answerAnimation) { failed = true } }
+        withAnimation(Self.answerAnimation) { loading = false }
     }
 }
 
