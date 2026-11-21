@@ -13121,6 +13121,9 @@ struct ThreadView: View {
         .frame(height: CGFloat(min(shown.count, 4)) * Self.mentionRowHeight)
         .clipShape(shape)
         .liquidGlass(shape)
+        // The card's height and its rows move together as the filter narrows, instead of the top
+        // edge snapping between 4, 3, 2 and 1 rows on each keystroke.
+        .animation(.easeOut(duration: 0.18), value: shown.map { $0.uid })
         .task { loadMentionHandles() }
     }
 

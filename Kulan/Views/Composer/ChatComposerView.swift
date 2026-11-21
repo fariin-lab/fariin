@@ -117,6 +117,8 @@ final class ChatComposerView: UIView {
     private var pendingFocus: Bool?
     private let recorder: AudioRecorder
     private var lastHeight: CGFloat = M.button
+    /// False until the first `apply` has run: the bar's first height lands at once, never animated.
+    private var appliedOnce = false
     private var lastMeasuredWidth: CGFloat = 0
 
     // MARK: - Views
@@ -812,8 +814,20 @@ final class ChatComposerView: UIView {
         let finish: (Bool) -> Void = { [weak self] _ in
             guard let self else { return }
             for b in [self.plusButton, self.trashButton, self.sendButton] where b.alpha == 0 { b.isHidden = true }
+            self.syncSendGlyph()   // a glyph change held back while the button left
         }
-        if let clock { clock.run(changes, done: finish) } else { changes(); finish(true) }
+        // ⛔ TEXT PUSHED IN BY THE CHAT (an @-mention name, a draft) can wrap a line while `hasText`
+        // stays true, so no clock is picked above. Typing the same wrap by hand grows on the 0.25s
+        // critically damped spring in `textViewDidChange`; a height change here rides that same
+        // spring instead of snapping the bar and the list. Never on the bar's first pass.
+        let firstPass = !appliedOnce
+        appliedOnce = true
+        if let clock { clock.run(changes, done: finish) }
+        else if heightChanged, !firstPass, window != nil {
+            UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: changes, completion: finish)
+        } else { changes(); finish(true) }
 
         // Side channels — disjoint views, their own clocks.
         if old.recordingHeld != new.recordingHeld { setOverlay(shown: new.recordingHeld) }
@@ -1022,7 +1036,7 @@ final class ChatComposerView: UIView {
 
         plusButton.configuration?.image = s.attachBusy ? UIImage(systemName: "ellipsis")
                                                        : UIImage(named: "ic_composer_plus")
-        sendButton.configuration?.image = UIImage(systemName: s.editing && !s.recordLocked ? "checkmark" : "arrow.up")
+        syncSendGlyph()
         // ⛔ THE CHAT'S OWN COLOUR, NOT A FIXED BLUE — both sends (text and voice) resolve the same
         // tint, so a chat colour cannot reach one and miss the other.
         sendButton.configuration?.baseBackgroundColor = s.sendTint
@@ -1205,6 +1219,29 @@ final class ChatComposerView: UIView {
         return (s.hasText && !s.recordLocked) ? 1 : 0
     }
 
+    /// The glyph the send button is showing now ("arrow.up" is what `glassButton` built it with).
+    private var sendGlyph = "arrow.up"
+
+    /// Arrow ⇄ checkmark (an inline edit opening or closing). A button that stays on screen
+    /// cross-dissolves the glyph; one that is shrinking away keeps the glyph it had until it is
+    /// hidden (`apply`'s finish calls this again), so the old picture never flips on its way out.
+    /// Assigned only on a change — this runs on every keystroke.
+    private func syncSendGlyph() {
+        let want = shown.editing && !shown.recordLocked ? "checkmark" : "arrow.up"
+        guard want != sendGlyph else { return }
+        let onScreen = window != nil && !sendButton.isHidden
+        if onScreen && targetAlpha(for: sendButton) == 0 { return }
+        sendGlyph = want
+        let img = UIImage(systemName: want)
+        if onScreen && sendButton.alpha > 0.01 {
+            UIView.transition(with: sendButton, duration: 0.2,
+                              options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState],
+                              animations: { self.sendButton.configuration?.image = img })
+        } else {
+            sendButton.configuration?.image = img
+        }
+    }
+
     // MARK: - Banners
 
     private func syncBanners(from old: [ChatComposerBanner], to new: [ChatComposerBanner]) {
@@ -1214,7 +1251,9 @@ final class ChatComposerView: UIView {
             bannerViews[id] = nil
             Clock.text.run({ v.alpha = 0 }, done: { _ in v.removeFromSuperview() })
         }
+        var top: CGFloat = 0   // the same stacking `layoutSubviews` uses: pinned to the pill's top
         for b in new {
+            defer { top += ComposerBannerView.height(for: b) }
             if let v = bannerViews[b.id] {
                 v.configure(b, accent: accent)
             } else {
@@ -1228,6 +1267,16 @@ final class ChatComposerView: UIView {
                 v.alpha = 0
                 pill.contentView.insertSubview(v, belowSubview: fieldRow)
                 bannerViews[b.id] = v
+                // ⛔ ITS FIRST FRAME IS ITS FINAL ONE, SET OUTSIDE THE ANIMATION. Left at `.zero`, its
+                // first real frame (and its children's first layout) landed inside the clock below,
+                // so the title, thumbnail and X slid out of the pill's corner while it faded. The
+                // reference lays a new panel out immediately and only fades it; so does this.
+                let landing = CGRect(x: 0, y: top, width: pill.bounds.width,
+                                     height: ComposerBannerView.height(for: b))
+                UIView.performWithoutAnimation {
+                    v.frame = landing
+                    v.layoutIfNeeded()
+                }
                 Clock.text.run { v.alpha = 1 }
             }
         }
@@ -1961,8 +2010,9 @@ extension ChatComposerView: UITextViewDelegate {
             (textView.inputView as? StickerKeyboardView)?.tearDownSearchOverlay()
             textView.inputView = nil
         }
-        gifButton.icon.image = (on ? UIImage(named: "ic_keyboard") : UIImage(named: "ic_gif"))?
-            .withRenderingMode(.alwaysTemplate)
+        // On the same 0.2s as the camera beside it, cross-dissolved rather than flipped.
+        gifButton.swapIcon(on ? UIImage(named: "ic_keyboard") : UIImage(named: "ic_gif"),
+                           key: on ? "keyboard" : "gif")
         gifButton.accessibilityLabel = on ? "Keyboard" : "GIF"
         // The camera's own rule, not the sticker button's (which may be hidden for this group).
         let cameraAlpha: CGFloat = on ? 0 : ((!shown.recordingActive && !shown.hasText && !shown.textOnly) ? 1 : 0)
@@ -2708,6 +2758,35 @@ final class IconButton: UIControl {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// What `icon` is showing, so a pass that asks for the same glyph again does nothing. `nil`
+    /// until the first `swapIcon`: that one lands at once (the picture `init` gave may differ).
+    private var iconKey: String?
+
+    /// Changes the glyph only when `key` changes. On screen it cross-dissolves over 0.2s (with an
+    /// optional tint change inside the same transition), or with `replace` uses the SF Symbols
+    /// Replace transition the system players use; off screen, hidden or the first time, at once.
+    func swapIcon(_ image: UIImage?, key: String, tint: UIColor? = nil, replace: Bool = false) {
+        guard key != iconKey else { return }
+        let first = iconKey == nil
+        iconKey = key
+        let img = image?.withRenderingMode(.alwaysTemplate)
+        guard !first, window != nil, !isHidden, alpha > 0.01 else {
+            icon.image = img
+            if let tint { icon.tintColor = tint }
+            return
+        }
+        if replace, let img, img.isSymbolImage, tint == nil {
+            icon.setSymbolImage(img, contentTransition: .replace)
+            return
+        }
+        UIView.transition(with: icon, duration: 0.2,
+                          options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState],
+                          animations: {
+            self.icon.image = img
+            if let tint { self.icon.tintColor = tint }
+        })
+    }
 
     @objc private func tapFired() {
         guard isEnabled else { return }

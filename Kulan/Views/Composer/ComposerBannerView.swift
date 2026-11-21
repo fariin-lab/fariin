@@ -318,7 +318,7 @@ final class ThumbImageView: UIImageView {
                 let img = await DiskImageCache.shared.image(for: url)
                 await MainActor.run {
                     guard let self, self.key == url else { return }
-                    self.image = img
+                    self.fadeIn(img)
                 }
             }
         case .gif(let url):
@@ -332,9 +332,18 @@ final class ThumbImageView: UIImageView {
             Task { @MainActor [weak self] in
                 let movie = await GifStore.load(url)
                 guard let self, self.key == url else { return }
-                self.image = movie?.still
+                self.fadeIn(movie?.still)
             }
         }
+    }
+
+    /// A picture that arrived AFTER the card was already up: cross-dissolved in over the grey
+    /// plate rather than popping (the reference fades async thumbnails in). Memory-cache hits above
+    /// are assigned at once and never come through here.
+    private func fadeIn(_ img: UIImage?) {
+        guard let img, window != nil else { image = img; return }
+        UIView.transition(with: self, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction],
+                          animations: { self.image = img })
     }
 }
 
