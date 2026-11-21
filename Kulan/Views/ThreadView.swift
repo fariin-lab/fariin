@@ -932,6 +932,10 @@ struct ThreadView: View {
             .liquidGlass(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 16).padding(.top, 6)
+            // Arrives with the wallpaper's own crossfade (`WallpaperStore.bumpVersionArrived`), in
+            // the pin bar's way: a fade from a hair smaller at its top, never a slide under the header.
+            .transition(reduceMotion ? AnyTransition.opacity
+                        : AnyTransition.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             .onAppear { store.pairNoteShown(cid, at: s.at) }
         }
     }
@@ -1286,7 +1290,9 @@ struct ThreadView: View {
             // list untouched, so watching the raw list never fired and the bar kept a stale index
             // (and, on the last pin, a stale height).
             .onChange(of: visiblePinIds) { _, ids in
-                pinIndex = max(0, ids.count - 1)
+                // On the banner's own spring, like tap-to-cycle: the index follows a pin arriving or
+                // leaving in the same slide as the content (see `pinnedBar`'s value animation).
+                withAnimation(chromeSpring) { pinIndex = max(0, ids.count - 1) }
                 // The bar's height is reported by a GeometryReader ON the bar — when the last pin is
                 // removed the bar unmounts and nothing reports 0, so the floating date pill stayed at
                 // the lowered position forever (user report). Reset explicitly.
@@ -3798,8 +3804,9 @@ struct ThreadView: View {
     /// (its height above, sliding down) on a 0.4 s spring and back up the same way on the last unpin,
     /// the messages riding with it. Clipped to its own band so it never draws over the header.
     @ViewBuilder private var pinnedBar: some View {
+        let ids = visiblePinIds
         VStack(spacing: 0) {
-            if !visiblePinIds.isEmpty {
+            if !ids.isEmpty {
                 pinnedBarContent
                     // ⛔ FADES WHERE IT IS, NOT UP (owner 2026-11-05: on Unpin the bar slid up under
                     // the header and sat there behind the back button). A glass bar is not cut by
@@ -3808,7 +3815,13 @@ struct ThreadView: View {
             }
         }
         .clipped()
-        .animation(.spring(duration: 0.4, bounce: 0), value: visiblePinIds.isEmpty)
+        .animation(.spring(duration: 0.4, bounce: 0), value: ids.isEmpty)
+        // ⛔ A PIN ARRIVING OR LEAVING WHILE THE BAR STAYS (someone pins in the open chat, or 1 of
+        // 3 is unpinned) slides the content and resizes the indicator on the reference banner's
+        // 0.3s critically damped spring, the same one tap-to-cycle uses. The listener writes the
+        // pin list with no transaction, so the `.id(pid)` slide never ran. Outer of the two, so the
+        // bar's own 0.4s arrival above still wins when the bar itself comes or goes.
+        .animation(chromeSpring, value: ids)
     }
 
     @ViewBuilder private var pinnedBarContent: some View {
@@ -3882,6 +3895,7 @@ struct ThreadView: View {
                         Text(author).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
                         if ids.count > 1 {
                             Text("\(idx + 1)/\(ids.count)").font(.caption2).foregroundStyle(.secondary)
+                                .contentTransition(.numericText())
                         }
                     }
                     Text(msg.map { m in
@@ -3962,8 +3976,12 @@ struct ThreadView: View {
                         PinBarMenuButton(
                             canUnpin: !isGroup || (conversation?.adminCan(me, .pinMessages) ?? false),
                             onUnpin: {
-                                unpin(pid)
-                                if pinIndex > 0 { pinIndex -= 1 }   // keep index valid after removal
+                                // One transaction: the pin leaves and the index steps back on the
+                                // banner spring, so the next pin slides in instead of cutting.
+                                withAnimation(chromeSpring) {
+                                    unpin(pid)
+                                    if pinIndex > 0 { pinIndex -= 1 }   // keep index valid after removal
+                                }
                             },
                             onSeeAll: { showPinnedSheet = true })
                     }
@@ -7381,13 +7399,13 @@ struct ThreadView: View {
         let q = searchTerm
         guard q.count >= 2 else {
             searchRun.cancel()   // a run still matching an older term drops its answer
-            searchMatches = []; lastSearchText = nil
+            setSearchMatches([]); lastSearchText = nil
             return
         }
         if !force, q == lastSearchText { return }   // identical query → no re-run (dedup)
         lastSearchText = q
         let terms = ChatSearch.queryTerms(q)
-        guard !terms.isEmpty else { searchRun.cancel(); searchMatches = []; return }
+        guard !terms.isEmpty else { searchRun.cancel(); setSearchMatches([]); return }
 
         // How far from the NEWEST match the user currently is (preserved across refinement).
         let distanceFromNewest = searchMatches.isEmpty ? 0 : max(0, (searchMatches.count - 1) - searchIndex)
@@ -7434,7 +7452,7 @@ struct ThreadView: View {
 
     private func applySearchMatches(_ found: [InChatMessage], distanceFromNewest: Int, focusedId: String?,
                                     navigate: Bool) {
-        searchMatches = found
+        setSearchMatches(found)
 
         guard !searchMatches.isEmpty else { return }
         searchIndex = max(0, (searchMatches.count - 1) - min(distanceFromNewest, searchMatches.count - 1))
@@ -7443,6 +7461,20 @@ struct ThreadView: View {
             return
         }
         goToCurrentMatch()
+    }
+
+    /// ⛔ THE RESULTS CHROME FADES IN AND OUT, it does not pop. The count pill, Show as List, the
+    /// floating arrows and the results list are all gated on whether there are matches, and each has
+    /// a transition that never ran because the matches were written with no transaction. Only a flip
+    /// between none and some animates: a refinement that keeps results (every further keystroke,
+    /// the silent refresh on a new message) is a plain write, so typing and the results list's own
+    /// diff stay as cheap as before.
+    private func setSearchMatches(_ found: [InChatMessage]) {
+        if searchMatches.isEmpty != found.isEmpty {
+            withAnimation(.easeInOut(duration: 0.2)) { searchMatches = found }
+        } else {
+            searchMatches = found
+        }
     }
 
     private func stepSearch(_ delta: Int) {
@@ -7920,7 +7952,17 @@ struct ThreadView: View {
                 // real call past 4 h. Zombies (last person crashed) are closed by the server's sweep,
                 // which shuts any active doc whose media room is empty.
                 let active = (d?["active"] as? Bool) ?? false
-                groupCallActive = active
+                // ⛔ A CALL STARTING OR ENDING WHILE THE CHAT IS OPEN SLIDES the call bar in over
+                // the pin bar's place (and back) on the pin bar's own 0.4s spring; it replaced the
+                // pins in one frame. A snapshot from the cache is what was already true when the
+                // chat opened, so it lands without animation, as the first frame should.
+                if groupCallActive != active, snap?.metadata.isFromCache == false {
+                    withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.4, bounce: 0)) {
+                        groupCallActive = active
+                    }
+                } else {
+                    groupCallActive = active
+                }
                 groupCallVideo = (d?["video"] as? Bool) ?? false
             }
     }
@@ -11608,12 +11650,17 @@ struct ThreadView: View {
                 Button { if searchAsList { setSearchAsList(false) } } label: {
                     Text(searchCountText)
                         .font(.system(size: 15)).foregroundStyle(.secondary)
+                        // "3 of 12" → "4 of 12" rolls, as the reference's counter does.
+                        .contentTransition(.numericText())
                         .padding(.horizontal, 16).frame(height: 40)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .allowsHitTesting(searchAsList)
                 .liquidGlass(Capsule(), interactive: false)
+                // The pill's own text and width follow on a short ease (a String compare per pass;
+                // it changes only when a search answer lands or the reader steps).
+                .animation(.easeInOut(duration: 0.2), value: searchCountText)
             }
             Spacer()
             if !searchMatches.isEmpty {
@@ -13735,8 +13782,13 @@ private struct CallBarOrPin<Pin: View>: View {
         showCall && !service.isActive && !service.connecting && !service.waitingForApproval
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        if callShown { bar.transition(.move(edge: .top).combined(with: .opacity)) } else { pin() }
+        if callShown {
+            bar.transition(reduceMotion ? AnyTransition.opacity
+                           : AnyTransition.move(edge: .top).combined(with: .opacity))
+        } else { pin() }
     }
 
     /// "Video Chat" / "Voice Chat" over "4 participants" (owner 2026-10-20, with his picture).

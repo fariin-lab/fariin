@@ -622,7 +622,16 @@ enum ChatWallpapers {
         }
         guard changed else { return }
         UserDefaults.standard.set(groupShared, forKey: Self.groupSharedKey)
-        version &+= 1
+        bumpVersionArrived()   // an admin's change, from the snapshot: the open chat crossfades
+    }
+
+    /// ⛔ A WALLPAPER THAT ARRIVES ON ITS OWN FADES IN — an admin's or the other person's change from
+    /// a snapshot, or a shared photo that finished downloading while the chat is open. These bumps
+    /// came with no transaction, so the background, and the "set a wallpaper for both of you" note,
+    /// cut in one frame. A 0.3s ease, the same crossfade `ChatWallpaperBackground` runs; only the
+    /// views whose picture actually changed animate. Changes the reader makes keep their own path.
+    private func bumpVersionArrived() {
+        withAnimation(.easeInOut(duration: 0.3)) { version &+= 1 }
     }
 
     /// The group's wallpaper as this phone can draw it now, or nil to use this phone's own pick.
@@ -727,7 +736,7 @@ enum ChatWallpapers {
             await MainActor.run {
                 let store = WallpaperStore.shared
                 store.groupFetching.remove(link)
-                if saved { store.version &+= 1 }   // observed: the open chat redraws with it
+                if saved { store.bumpVersionArrived() }   // observed: the open chat crossfades to it
                 else {
                     store.groupPhotoKnown.remove(id)   // S10: the next snapshot asks again
                     DiagLog.add("GROUPWP# fetch failed id=\(id)")
@@ -820,7 +829,7 @@ enum ChatWallpapers {
         }
         guard changed else { return }
         persistPairs()
-        version &+= 1
+        bumpVersionArrived()   // the other person's change, from the snapshot
     }
 
     /// The chat's shared wallpaper as this phone can draw it now, or nil to use this phone's own.
@@ -978,7 +987,7 @@ enum ChatWallpapers {
                 let store = WallpaperStore.shared
                 if saved {
                     store.pairFetching.remove(id)
-                    store.version &+= 1   // observed: the open chat redraws with it
+                    store.bumpVersionArrived()   // observed: the open chat crossfades to it
                 } else {
                     DiagLog.add("PAIRWP# fetch failed id=\(id)")
                     DispatchQueue.main.asyncAfter(deadline: .now() + 60) { WallpaperStore.shared.pairFetching.remove(id) }
@@ -1194,9 +1203,26 @@ struct ChatWallpaperBackground: View {
         // The owner's dimness on top of any real wallpaper (not the plain background); never on the
         // copy rendered for the bubble blur, which is dimmed by the wash instead.
         let isNone: Bool = { if case .none = store.wallpaper(for: cid) { return true }; return false }()
-        picture
-            .overlay(includesScrim && !isNone && dim > 0
-                     ? Color.black.opacity(min(WallpaperDim.max, dim)) : Color.clear)
+        let key = pictureKey
+        // ⛔ A NEW PICTURE CROSSFADES OVER THE OLD ONE (0.3s), keyed on WHICH picture is drawn, so a
+        // version bump for another chat, a light ↔ dark switch or the first frame move nothing.
+        ZStack {
+            picture
+                .id(key)
+                .transition(.opacity)
+        }
+        .animation(.easeInOut(duration: 0.3), value: key)
+        .overlay(includesScrim && !isNone && dim > 0
+                 ? Color.black.opacity(min(WallpaperDim.max, dim)) : Color.clear)
+    }
+
+    /// Which picture `picture` draws, as a value: the wallpaper, and for a photo whether its file
+    /// has landed (it draws the plain background until it has).
+    private var pictureKey: String {
+        let _ = store.version
+        let w = store.wallpaper(for: cid)
+        if case .photo(let id) = w { return "photo:\(id):\(store.libraryImage(id) != nil)" }
+        return String(describing: w)
     }
 
     @ViewBuilder private var picture: some View {
