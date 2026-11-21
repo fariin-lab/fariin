@@ -1015,7 +1015,10 @@ extension LocalMessageDB {
             if m.viewOnce { return "🎤 One-time voice message" }
             guard let d = m.duration, d > 0 else { return "🎤 Voice message" }
             return "🎤 Voice message · " + ChatService.voiceDurationLabel(d)
-        case "file": return "📄 File"
+        case "file":
+            // A playlist or a song says so (owner 2026-11-21), in the words the send writes.
+            if m.isPlaylist { return "🎵 \(m.tracks?.count ?? 0) songs" }
+            return MusicFiles.isAudio(fileName: m.fileName) ? "🎵 Song" : "📄 File"
         case "gif": return "GIF"
         case "call":
             // A declined call reads as missed everywhere (owner 2026-08-12).
