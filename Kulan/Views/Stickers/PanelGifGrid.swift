@@ -332,12 +332,15 @@ final class PanelGifGrid: UIView, UICollectionViewDataSource, UICollectionViewDe
         UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.layoutStrip()
         }
-        showShelf()
+        showShelf(animated: true)
         grid.setContentOffset(CGPoint(x: 0, y: -grid.adjustedContentInset.top), animated: false)
     }
 
     /// The chosen shelf's GIFs into the grid. Not while a typed search is on screen.
-    private func showShelf() {
+    /// `animated` (a shelf tapped in the bar): the grid and the empty line cross-fade, and a mood
+    /// shelf not fetched yet keeps the shelf that was showing until its GIFs land, then fades to them,
+    /// instead of going blank and filling at once.
+    private func showShelf(animated: Bool = false) {
         guard !hasQuery else { return }
         switch shelf {
         case .recent: gifs = GifRecents.all()
@@ -348,7 +351,6 @@ final class PanelGifGrid: UIView, UICollectionViewDataSource, UICollectionViewDe
             if let cached = moodGifs[shelf] {
                 gifs = cached
             } else {
-                gifs = []
                 let s = shelf
                 moodTask = Task { @MainActor [weak self] in
                     let list = await GiphyService.shared.search(s.term)
@@ -356,13 +358,34 @@ final class PanelGifGrid: UIView, UICollectionViewDataSource, UICollectionViewDe
                     self.moodGifs[s] = list
                     guard self.shelf == s, !self.hasQuery, !self.searching else { return }
                     self.gifs = list
-                    self.grid.reloadData()
-                    self.updateEmpty()
+                    self.swapGrid(animated: true)
                 }
+                // Not on screen, or no shelf worth keeping: blank as before.
+                if !(animated && window != nil && !gifs.isEmpty) {
+                    gifs = []
+                    swapGrid(animated: false)
+                }
+                return
             }
         }
-        grid.reloadData()
-        updateEmpty()
+        swapGrid(animated: animated)
+    }
+
+    /// Reload the grid and the empty line; with `animated`, as one 0.2 s cross-fade (opacity only,
+    /// so the same with Reduce Motion). Never while the panel is off screen.
+    private func swapGrid(animated: Bool) {
+        guard animated, window != nil else {
+            grid.reloadData()
+            updateEmpty()
+            return
+        }
+        UIView.transition(with: grid, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.grid.reloadData()
+            self.grid.layoutIfNeeded()
+        }
+        UIView.transition(with: emptyLabel, duration: 0.2, options: [.transitionCrossDissolve]) {
+            self.updateEmpty()
+        }
     }
 
     /// The panel came back on screen: a GIF sent or favorited elsewhere since shows now.
@@ -567,9 +590,28 @@ final class PanelGifGrid: UIView, UICollectionViewDataSource, UICollectionViewDe
     }
 
     /// Redraw only when the list just edited is the one on screen; Trending and results stay put.
+    /// The removed GIF fades out and the later tiles slide back one place (a batch delete); Reduce
+    /// Motion, or a grid not in step with `gifs`, gets a cross-fade instead.
     private func refreshAfterEdit() {
         guard !hasQuery, !searching, shelf == .recent || shelf == .favorites else { return }
-        showShelf()
+        let old = gifs.map(\.url)
+        guard window != nil, !UIAccessibility.isReduceMotionEnabled,
+              grid.numberOfSections == 1, grid.numberOfItems(inSection: 0) == old.count
+        else { showShelf(animated: window != nil); return }
+        gifs = shelf == .recent ? GifRecents.all() : GifFavorites.all()
+        let changes = gifs.map(\.url).difference(from: old)
+        guard !changes.isEmpty else { return }
+        grid.performBatchUpdates {
+            for change in changes {
+                switch change {
+                case .remove(let at, _, _): self.grid.deleteItems(at: [IndexPath(item: at, section: 0)])
+                case .insert(let at, _, _): self.grid.insertItems(at: [IndexPath(item: at, section: 0)])
+                }
+            }
+        }
+        UIView.transition(with: emptyLabel, duration: 0.2, options: [.transitionCrossDissolve]) {
+            self.updateEmpty()
+        }
     }
 }
 

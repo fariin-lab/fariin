@@ -1282,7 +1282,10 @@ private extension StoryDetailView {
         let index = getCurrentIndex()
         switch story.config.storyType {
         case .message(_, let emojis, _):
-            if let emojis, showEmoji {
+            if let emojis {
+                // Typing the first letter fades the row out, clearing the text fades it back
+                // (`MessageView` flips `showEmoji` animated); the reference app fades its reaction row.
+                if showEmoji {
                 VStack {
                     Spacer()
                     EmojiView(
@@ -1307,7 +1310,9 @@ private extension StoryDetailView {
                 // `MessageView` writes `showEmoji` with.
                 .transition(reduceMotion ? .opacity
                             : AnyTransition.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                }
 
+                // Outside `showEmoji`: a reaction already flying finishes even if a letter is typed.
                 if startAnimate {
                     EmojiReactionView(
                         dissmis: $startAnimate,
@@ -1318,9 +1323,10 @@ private extension StoryDetailView {
                     // FINISHING — and that difference froze the whole page.
                     //
                     // `isAnimationStarted` is raised in this view's `onAppear` and lowered ONLY in
-                    // its `didCompletedAnimation`. But it lives inside `if let emojis, showEmoji`,
+                    // its `didCompletedAnimation`. It used to live inside `if let emojis, showEmoji`,
                     // and `MessageView` sets `showEmoji = text.isEmpty` — so typing one character
-                    // into the reply box unmounts it mid-flight and that completion never runs.
+                    // into the reply box unmounted it mid-flight and that completion never ran
+                    // (it sits outside `showEmoji` now; a story change can still unmount it).
                     // The flag then stands for ever, and it drives two things at once:
                     // `isTimerRunning` (the bar stops) and `isTapDisabled` (both tap zones die). Tap
                     // a reaction, type a letter, and the story is completely inert.

@@ -333,7 +333,10 @@ struct ReactorsSheet: View {
     var me: String = ""
     var onRemoveMine: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: String?  // nil = All
+    /// The one grey capsule slides from tab to tab (as the reference app's list does).
+    @Namespace private var tabPill
 
     /// (emoji, count), most-popular first, ties by emoji: the same order as the bubble's pills.
     private var tabs: [(emoji: String, count: Int)] {
@@ -360,11 +363,20 @@ struct ReactorsSheet: View {
 
     private func tab(_ label: String, emoji: String?) -> some View {
         let on = activeEmoji == emoji
-        return Button { selected = emoji } label: {
+        // The capsule and the list below change on one transaction: rows fade in and out as the
+        // capsule moves. Reduce Motion: a short fade, and each tab its own capsule (nothing slides).
+        return Button {
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy(duration: 0.25)) { selected = emoji }
+        } label: {
             Text(label)
                 .font(.subheadline.weight(on ? .semibold : .regular))
                 .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(Capsule().fill(on ? Color.secondary.opacity(0.22) : Color.clear))
+                .background {
+                    if on {
+                        Capsule().fill(Color.secondary.opacity(0.22))
+                            .matchedGeometryEffect(id: reduceMotion ? "tab-" + (emoji ?? "all") : "tab", in: tabPill)
+                    }
+                }
                 .foregroundStyle(.primary)
         }
         .buttonStyle(.plain)

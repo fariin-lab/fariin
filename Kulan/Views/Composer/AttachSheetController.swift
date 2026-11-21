@@ -855,13 +855,22 @@ final class AttachSheetController: UIViewController, UIGestureRecognizerDelegate
 
     // MARK: - Keyboard
 
-    @objc private func keyboardWillShow() {
+    // The home-band pad goes and comes back on the keyboard's own curve (it snapped while the keys slid).
+    @objc private func keyboardWillShow(_ n: Notification) {
         keyboardUp = true
-        setBottom(0)
+        withAnimation(Self.keyboardAnimation(n)) { setBottom(0) }
     }
-    @objc private func keyboardWillHide() {
+    @objc private func keyboardWillHide(_ n: Notification) {
         keyboardUp = false
-        setBottom(bottomPad(forTop: sheetTop))
+        withAnimation(Self.keyboardAnimation(n)) { setBottom(bottomPad(forTop: sheetTop)) }
+    }
+    /// The notification's duration and curve as a SwiftUI animation, the same mapping as
+    /// `KeyboardWatcher.systemAnimation` (curve 7 = the keyboard's own bezier).
+    private static func keyboardAnimation(_ n: Notification) -> Animation {
+        let reported = (n.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        let d = reported > .ulpOfOne ? reported : 0.25
+        let curve = (n.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+        return curve == 7 ? .timingCurve(0.23, 1.0, 0.32, 1.0, duration: d) : .easeInOut(duration: d)
     }
     /// Only on a real change (to the half point): an `@Observable` write re-renders the panel even
     /// when equal, and the pad moves with every frame of a drag between rest and full.

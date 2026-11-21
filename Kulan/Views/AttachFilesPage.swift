@@ -358,6 +358,7 @@ private struct RecentFileIcon: View {
         Group {
             if let thumb {
                 Image(uiImage: thumb).resizable().scaledToFill()
+                    .transition(.opacity)
             } else {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.blue)
@@ -371,7 +372,10 @@ private struct RecentFileIcon: View {
         .task(id: file.id) {
             guard isImage else { return }
             let u = FileRecents.url(file)
-            thumb = await Task.detached(priority: .utility) { Self.downsample(u, to: 120) }.value
+            let img = await Task.detached(priority: .utility) { Self.downsample(u, to: 120) }.value
+            // Always decoded off the main thread, so always late: the badge fades to the picture.
+            guard let img else { thumb = nil; return }
+            withAnimation(.easeOut(duration: 0.15)) { thumb = img }
         }
     }
 

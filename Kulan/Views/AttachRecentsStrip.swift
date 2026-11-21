@@ -471,6 +471,9 @@ struct AttachRecentsStrip: View {
         // indicator band as the composer does; with the keyboard up it keeps the 8pt gap above the keys.
         .padding(.horizontal, keyboard.height > 0 ? 16 : 28).padding(.top, 8)
         .systemBarBottomChrome(keyboardUp: keyboard.height > 0)
+        // The margins and the bottom gap change with the keys, on the keyboard's own clock, instead
+        // of snapping in one frame while it slides. Only the up/down flip is keyed, never each height.
+        .animation(keyboard.systemAnimation, value: keyboard.height > 0)
         // Focusing the caption grows the sheet to .large so this bar pins above the keyboard instead of
         // the medium sheet shoving the whole content up (the caption "jumping" to mid-screen).
         .onChange(of: captionFocused) { _, focused in if focused { onCaptionFocused() } }
@@ -1545,7 +1548,10 @@ private struct RecentThumb: View {
             .aspectRatio(1, contentMode: .fit)
             .overlay {
                 if let shown = image ?? RecentsCache.drawn.object(forKey: asset.localIdentifier as NSString) {
+                    // Fades in only when it arrives late over the grey (see `loadThumb`); a cached
+                    // picture is here on the first frame and has nothing to fade from.
                     Image(uiImage: shown).resizable().scaledToFill()
+                        .transition(.opacity)
                 } else {
                     // A visible grey, not 12% of the label colour: on the light sheet that read as
                     // empty white (owner, 2026-09-29).
@@ -1658,7 +1664,13 @@ private struct RecentThumb: View {
                                                        contentMode: .aspectFill,
                                                        options: RecentsCache.thumbOptions) { img, info in
                 guard let img else { return }
-                image = img
+                // Grey on screen (nothing cached, nothing yet): a 0.15 s fade over it. Anything
+                // already drawn is swapped in place, and the fast pass during a pill drag never fades.
+                if image == nil, RecentsCache.drawn.object(forKey: cacheKey) == nil {
+                    withAnimation(.easeOut(duration: 0.15)) { image = img }
+                } else {
+                    image = img
+                }
                 RecentsCache.drawn.setObject(img, forKey: cacheKey)
                 if (info?[PHImageResultIsDegradedKey] as? Bool) != true { sharp = true }
             }

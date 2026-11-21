@@ -271,17 +271,50 @@ final class QuotePreviewOverlay: UIView {
     func setText(_ text: String) {
         guard text != content.text else { return }
         content.text = text
+        let oldHeight = rowHeight
         rebuildRow()
-        setNeedsLayout()
+        // A new line (or one fewer) springs the card to its height; a keystroke on the same line
+        // stays a plain layout pass, so typing costs nothing extra.
+        guard window != nil, !dismissing, rowHeight != oldHeight else { setNeedsLayout(); return }
+        UIView.animate(withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.layoutCard()
+        }
     }
 
     /// The server's card for the quote landed (its picture, its final text).
     func setCard(_ card: QuoteCard) {
         guard card != content.card else { return }
+        let hadMedia = hasMedia
         content.card = card
-        refreshChrome()
-        rebuildRow()
-        setNeedsLayout()
+        guard window != nil, !dismissing else {
+            refreshChrome()
+            rebuildRow()
+            setNeedsLayout()
+            return
+        }
+        // While the card is open: the same moves the eye toggle makes — the post and the note
+        // cross-fade, the card springs to its new height, and the eye fades in or out (alpha, as the
+        // card itself comes in) instead of popping.
+        UIView.transition(with: scroll, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.rebuildRow()
+        }
+        UIView.transition(with: note, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.refreshChrome()
+        }
+        if hasMedia != hadMedia {
+            eyeGlass.isHidden = false   // `refreshChrome` hid it at once when the media went
+            if hasMedia { eyeGlass.alpha = 0 }
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+                self.eyeGlass.alpha = self.hasMedia ? 1 : 0
+            } completion: { _ in
+                if !self.hasMedia { self.eyeGlass.isHidden = true; self.eyeGlass.alpha = 1 }
+            }
+        }
+        UIView.animate(withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.layoutCard()
+        }
     }
 
     private var hasMedia: Bool { ["photo", "video", "album"].contains(content.card.kind) }
