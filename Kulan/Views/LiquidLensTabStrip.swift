@@ -772,13 +772,17 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     }
 }
 
-/// The bar's own glass. ⛔ NOT INTERACTIVE (2026-11-21, owner: grey shapes at the top and bottom on
-/// every tap). Interactive glass swelled and glowed under each touch, behind the lens; the reference
-/// app's bar glass is plain regular glass with a faint white tint, in a glass container. The strip
-/// still sits in the glass's content view; taps reach it, since plain glass takes no touches itself.
+/// The bar's own glass: regular glass, INTERACTIVE, with a faint white tint, in a glass container.
+/// Owner 2026-11-21 (build 1246): the bar must press like the round toolbar buttons (touch down =
+/// the capsule swells and glows, a drag keeps it lit and it follows the finger, release settles).
+/// It was turned off for a while to cure grey shapes above and below the lifted lens; those came
+/// from the lens being clipped by the track/container and from a flat resting fill, both fixed
+/// below, so the press is back. The strip sits in the glass's content view and gets every touch.
 ///
 /// The lifted lens draws in `liftedContainer`, a sibling ABOVE the glass that clips nothing, so its
-/// rim may stand 3pt past the bar's capsule without being sliced flat.
+/// rim may stand 3pt past the bar's capsule without being sliced flat. Being outside the glass, it
+/// would not scale with the press, so while a press runs it copies the strip's on-screen frame
+/// (`followGlass`): the lifted lens stays on its tab while the glass swells and settles.
 final class LensTabStripHost: UIView {
     let strip: LensTabStripView
     private let glassGroup: UIVisualEffectView
@@ -829,16 +833,88 @@ final class LensTabStripHost: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// Regular glass, never interactive, tinted white: a breath in dark mode, a little more in light.
-    /// A glass effect's tint is fixed when it is set, so a scheme change sets a new one.
+    /// Regular interactive glass (the round buttons' press), tinted white: a breath in dark mode, a
+    /// little more in light. A glass effect's tint is fixed when it is set, so a scheme change sets
+    /// a new one.
     private func applyGlassTint() {
         let dark = traitCollection.userInterfaceStyle == .dark
         guard tintedDark != dark else { return }
         tintedDark = dark
         let effect = UIGlassEffect(style: .regular)
-        effect.isInteractive = false
+        effect.isInteractive = true
         effect.tintColor = UIColor(white: 1, alpha: dark ? 0.025 : 0.1)
         glass.effect = effect
+    }
+
+    // MARK: The lifted lens follows the press
+
+    /// Runs from a touch on the bar until the glass has been back at rest for `followIdleStop`.
+    private var followLink: CADisplayLink?
+    private var followIdleSince: CFTimeInterval = 0
+    private static let followIdleStop: CFTimeInterval = 0.5
+
+    /// A touch on the bar is where the press starts: the follow starts with it. Hit testing only
+    /// watches; the result is the system's own.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        if hit != nil, event?.type == .touches { startFollow() }
+        return hit
+    }
+
+    private func startFollow() {
+        followIdleSince = 0
+        guard followLink == nil, window != nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(followGlass(_:)))
+        link.add(to: .main, forMode: .common)
+        followLink = link
+    }
+
+    private func stopFollow() {
+        followLink?.invalidate()
+        followLink = nil
+        followIdleSince = 0
+        if liftedContainer.transform != .identity {
+            UIView.performWithoutAnimation {
+                liftedContainer.transform = .identity
+                liftedContainer.frame = bounds
+            }
+        }
+    }
+
+    /// Each frame of a press: where the strip is on screen now (the presentation tree, so the press's
+    /// own scale and shift are in it) against where it sits at rest (the model tree). The lifted
+    /// container gets the same scale and shift, so the lifted lens and its rim stay on the strip.
+    /// If the press moves only the glass and not its content, both rects match and nothing moves.
+    @objc private func followGlass(_ link: CADisplayLink) {
+        var target = CGAffineTransform.identity
+        if let stripNow = strip.layer.presentation(), let hostNow = layer.presentation() {
+            let rest = strip.convert(strip.bounds, to: self)
+            let now = stripNow.convert(stripNow.bounds, to: hostNow)
+            if rest.width > 0, rest.height > 0, now.width > 0, now.height > 0 {
+                let sx = now.width / rest.width
+                let sy = now.height / rest.height
+                // A view transform works about its centre; the container's centre is the host's.
+                let c = CGPoint(x: bounds.midX, y: bounds.midY)
+                let dx = now.minX - c.x + sx * (c.x - rest.minX)
+                let dy = now.minY - c.y + sy * (c.y - rest.minY)
+                let t = CGAffineTransform(translationX: dx, y: dy).scaledBy(x: sx, y: sy)
+                // Sub-pixel noise counts as rest.
+                let still = abs(sx - 1) < 0.001 && abs(sy - 1) < 0.001 && abs(dx) < 0.1 && abs(dy) < 0.1
+                if !still { target = t }
+            }
+        }
+        if liftedContainer.transform != target {
+            UIView.performWithoutAnimation { liftedContainer.transform = target }
+        }
+        if target == .identity {
+            if followIdleSince == 0 {
+                followIdleSince = link.timestamp
+            } else if link.timestamp - followIdleSince >= Self.followIdleStop {
+                stopFollow()
+            }
+        } else {
+            followIdleSince = 0
+        }
     }
 
     /// The folder tabs only (`MediaTabBar.chatListEdge`): this bar's glass is an edge element of the
@@ -856,6 +932,8 @@ final class LensTabStripHost: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        // The display link holds the host; off the screen it stops, and the container is put back.
+        if window == nil { stopFollow() }
         applyGlassTint()
         if chatListEdge { attachEdge() }
     }
