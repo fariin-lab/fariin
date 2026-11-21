@@ -331,15 +331,15 @@ struct TagPostsSheet: View {
             if locked {
                 TagPostsLocked(tag: tag)
             } else {
-                Picker("", selection: Binding(get: { tab }, set: { v in
-                    withAnimation(.spring(duration: 0.4)) { tab = v }
-                })) {
-                    Text("All Channels").tag(0)
-                    Text("Following").tag(1)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
+                // The All Media bar itself (owner 2026-11-21: exactly that bar). The paged TabView
+                // below reports no live offset, so the pill glides to the picked tab on its own, the
+                // way the chat folder tabs drive it (`animatesProgress`). A tap's animation is the
+                // bar's own (`MediaTabBar` wraps the write), and the pages follow it.
+                MediaTabBar(titles: ["All Channels", "Following"],
+                            selection: Binding(get: { tab }, set: { tab = $0 }),
+                            progress: CGFloat(tab),
+                            animatesProgress: true)
+                    .padding(.bottom, 8)
                 TabView(selection: Binding(get: { tab }, set: { v in
                     withAnimation(.spring(duration: 0.4)) { tab = v }
                 })) {
@@ -423,7 +423,7 @@ private struct TagPostsPage: View {
                            onNearEnd: { loader.loadMore() })
             // Shown at once (no fade in), gone in 0.2 s when the first page lands.
             if loader.phase == .loading && loader.results.isEmpty {
-                TagPostsSkeleton()
+                TagPostsSkeleton(onWallpaper: WallpaperStore.shared.hasWallpaper(for: hostCid))
                     .transition(.opacity)
             }
             if loader.phase == .ready && loader.results.isEmpty {
@@ -495,34 +495,124 @@ private struct TagPostsPage: View {
     }
 }
 
-/// Grey post cards in the shape of results, while the first page comes.
+/// Post cards in the shape of results while the first page comes (owner 2026-11-21: the old solid
+/// blocks were too dark and did not read as posts). Each card is a result bubble: the same left
+/// inset, width (the share arrow's column kept free on the right) and 18 pt corners, wearing a
+/// light see-through surface, with the in-bubble channel header (`TagHeaderMetrics`), a picture on
+/// some, two lines of words, and the Reply row under a hairline. The inner shapes are a lighter tint
+/// with the app's skeleton sweep (`SkeletonFill`'s band and timing) running over them.
 private struct TagPostsSkeleton: View {
+    var onWallpaper = false
     @Environment(\.colorScheme) private var scheme
-    private static let heights: [CGFloat] = [92, 168, 70, 126, 96]
+
+    /// Media height per card; 0 = a text-only post.
+    private static let media: [CGFloat] = [180, 0, 132, 220, 0, 160]
+    /// The second, shorter line's share of the text width, per card.
+    private static let shortLine: [CGFloat] = [0.55, 0.42, 0.62, 0.48, 0.7, 0.5]
+    private static let radius: CGFloat = 18
+    /// The channel post's cap: the row margin both sides and the 44 pt gap the share arrow sits in
+    /// (`MessageRowLayout.bubble`, `b.wide`).
+    private static let rightGap: CGFloat = 44
 
     var body: some View {
         let dark = scheme == .dark
-        VStack(alignment: .leading, spacing: 18) {
-            ForEach(Self.heights.indices, id: \.self) { i in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .frame(width: 22, height: 22)
-                        Capsule().frame(width: 120, height: 10)
-                    }
-                    .foregroundStyle(Color.primary.opacity(0.10))
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Theme.received(dark))
-                        .frame(height: Self.heights[i])
-                        .padding(.trailing, 64)
+        GeometryReader { g in
+            let cardW = max(1, g.size.width - BubbleMetrics.rowMargin * 2 - Self.rightGap)
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(Self.media.indices, id: \.self) { i in
+                    card(i, width: cardW, dark: dark)
                 }
             }
-            Spacer(minLength: 0)
+            .padding(.leading, BubbleMetrics.rowMargin)
+            .padding(.top, 6)
+            .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
+            .clipped()
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func card(_ i: Int, width: CGFloat, dark: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+        let tint = dark ? Color.white.opacity(0.12) : Color.black.opacity(0.07)
+        return inner(i, width: width, ink: tint)
+            // The sweep, sized by the card and cut to the same shapes.
+            .overlay {
+                SkeletonSweep(dark: dark)
+                    .mask(alignment: .topLeading) { inner(i, width: width, ink: .white) }
+            }
+            .background {
+                if onWallpaper {
+                    shape.fill(Theme.receivedMaterial)
+                        .overlay(shape.fill(dark ? Color.black.opacity(0.18) : Color.white.opacity(0.35)))
+                } else {
+                    shape.fill(Theme.received(dark))
+                }
+            }
+            .overlay(shape.strokeBorder(Theme.bubbleRim(dark), lineWidth: BubbleMetrics.rimWidth))
+            .clipShape(shape)
+    }
+
+    /// The card's insides drawn in one ink: header, picture, two lines, hairline, Reply row.
+    private func inner(_ i: Int, width: CGFloat, ink: Color) -> some View {
+        let m = TagHeaderMetrics.self
+        let mediaH = Self.media[i]
+        let textW = max(1, width - m.side * 2)
+        return VStack(alignment: .leading, spacing: 0) {
+            // Header: the 32 pt photo, name and time, the small Open capsule on the right.
+            HStack(spacing: m.avatarGap) {
+                Circle().fill(ink).frame(width: m.avatar, height: m.avatar)
+                VStack(alignment: .leading, spacing: 6) {
+                    Capsule().fill(ink).frame(width: min(120, textW * 0.4), height: 11)
+                    Capsule().fill(ink).frame(width: min(64, textW * 0.22), height: 8)
+                }
+                Spacer(minLength: m.openGap)
+                Capsule().fill(ink).frame(width: 54, height: m.openH)
+            }
+            .padding(.horizontal, m.side)
+            .padding(.vertical, m.vPad)
+            if mediaH > 0 {
+                Rectangle().fill(ink).frame(width: width, height: mediaH)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Capsule().fill(ink).frame(width: textW * 0.92, height: 11)
+                Capsule().fill(ink).frame(width: textW * Self.shortLine[i], height: 11)
+            }
+            .padding(.horizontal, m.side)
+            .padding(.top, 12)
+            .padding(.bottom, 14)
+            Rectangle().fill(ink).frame(width: width, height: 1 / 3)
+            // The Reply row (44 pt, as `quoteBar`): icon, word, chevron.
+            HStack(spacing: 10) {
+                Circle().fill(ink).frame(width: 22, height: 22)
+                Capsule().fill(ink).frame(width: 52, height: 11)
+                Spacer(minLength: 0)
+                Capsule().fill(ink).frame(width: 8, height: 12)
+            }
+            .padding(.horizontal, m.side)
+            .frame(width: width, height: 44)
+        }
+        .frame(width: width, alignment: .topLeading)
+    }
+}
+
+/// `SkeletonFill`'s moving band alone (same 55% width, 1.7 widths of travel, 1.25 s linear), for
+/// shapes that bring their own translucent tint instead of the opaque grey.
+private struct SkeletonSweep: View {
+    let dark: Bool
+    var body: some View {
+        let highlight = dark ? Color.white.opacity(0.10) : Color.white.opacity(0.45)
+        // A timeline drives the sweep, never repeatForever (iOS 26 deadlock, build 959).
+        TimelineView(.animation) { ctx in
+            let phase = -1 + 2 * ctx.date.timeIntervalSinceReferenceDate
+                .truncatingRemainder(dividingBy: 1.25) / 1.25
+            GeometryReader { geo in
+                LinearGradient(colors: [.clear, highlight, .clear],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: geo.size.width * 0.55)
+                    .offset(x: phase * geo.size.width * 1.7)
+            }
+        }
     }
 }
 
