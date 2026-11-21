@@ -885,7 +885,7 @@ private struct PlusPreviewScene: View {
     static func still(_ id: String) -> Double {
         switch id {
         case "storyExpiry": return 2.1       // the menu open, 48 Hours ticked
-        case "appIcons": return 1.0          // the first Plus icon on the home screen
+        case "appIcons": return 1.0          // the first Plus icon ringed in the picker
         case "pictureBubbles": return 3.0    // a picture bubble on
         case "sendEffects": return 2.2       // the effect in the air
         case "chatFolders": return 1.5       // a folder picked
