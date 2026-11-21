@@ -616,7 +616,8 @@ struct ChatFolderBar: View {
                         progress: CGFloat(selectedIndex),
                         badges: folders.map { stats[$0.id]?.unread ?? 0 },
                         animatesProgress: true,
-                        menu: { i in folders.indices.contains(i) ? menuItems(folders[i]) : [] })
+                        menu: { i in folders.indices.contains(i) ? menuItems(folders[i]) : [] },
+                        chatListEdge: true)
                 .padding(.top, 4)
                 .padding(.bottom, 8)
             if let card {
