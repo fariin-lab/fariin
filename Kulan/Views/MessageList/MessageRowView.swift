@@ -1025,6 +1025,26 @@ final class MessageRowView: UIView {
         // A message deleted for everyone turns into the tombstone through the edit path (its words
         // change); the slashed circle is new there and fades in with the new words.
         let tombIconWasShown = !(tombstoneIcon?.isHidden ?? true)
+        // ⛔ A FAILED SEND STEPS ASIDE, IT DOES NOT JUMP (owner 2026-11-21, animation pass). The red
+        // (!) takes a lane off the column, so my bubble moves left by one badge; a resend that lands
+        // gives the lane back. The same message flipping its badge takes the reaction path (the
+        // bubble glides on the 0.4 s list curve) and the badge grows in, or fades out from a copy.
+        var failBadgeArriving = false
+        var failBadgeLeaving: (snap: UIView, frame: CGRect)?
+        if model?.id == m.id, !UIAccessibility.isReduceMotionEnabled,
+           case .bubble(let orow)? = model?.content, case .bubble(let nrow) = m.content,
+           orow.showsFailedBadge != nrow.showsFailedBadge,
+           case .bubble(let ob)? = plan?.body {
+            if before == nil {
+                let keys = Self.reactionKeys(m) ?? []
+                before = captureBefore(ob, oldKeys: keys, newKeys: keys)
+            }
+            failBadgeArriving = nrow.showsFailedBadge
+            if !nrow.showsFailedBadge, let fb = failBadge, !fb.isHidden,
+               let snap = fb.snapshotView(afterScreenUpdates: false) {
+                failBadgeLeaving = (snap, fb.frame)
+            }
+        }
         // ⛔ A PLAYLIST OPENING OR FOLDING MOVES LIKE A REACTION (owner 2026-11-21: the chevron made
         // the bubble snap to its new height and the posts above jump). The same message with its
         // track list opened or closed takes the same path: the bubble eases to its new size on the
@@ -1065,6 +1085,31 @@ final class MessageRowView: UIView {
                 }
                 if cardArriving { fadeIn(linkView) }
                 if before?.words != nil, !tombIconWasShown { fadeIn(tombstoneIcon) }
+            }
+            if failBadgeArriving, let fb = failBadge, !fb.isHidden {
+                let grow = CABasicAnimation(keyPath: "transform.scale")
+                grow.fromValue = 0.5
+                grow.duration = 0.25
+                grow.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                fb.layer.add(grow, forKey: "reaction.fail.scale")
+                let a = CABasicAnimation(keyPath: "opacity")
+                a.fromValue = 0
+                a.duration = 0.2
+                a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                fb.layer.add(a, forKey: "reaction.fail.opacity")
+            }
+            if let leaving = failBadgeLeaving {
+                let snap = leaving.snap
+                snap.frame = leaving.frame
+                addSubview(snap)
+                leavingSnaps.append(snap)
+                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut]) {
+                    snap.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
+                    snap.alpha = 0
+                } completion: { [weak self] _ in
+                    snap.removeFromSuperview()
+                    self?.leavingSnaps.removeAll { $0 === snap }
+                }
             }
             if let cornerFrom, case .bubble(let nb) = p.body { animateCorners(from: cornerFrom, size: nb.bubble.size) }
             // Owner audit 2026-10-06 chat #39: the direction is for this pass only. Left set, it was

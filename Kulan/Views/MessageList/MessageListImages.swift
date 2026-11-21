@@ -144,6 +144,7 @@ final class RowImageView: UIImageView {
             image = placeholder
         }
         inFlight = url
+        let askedAt = CACurrentMediaTime()
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -166,6 +167,7 @@ final class RowImageView: UIImageView {
             MediaFetch.requestPhoto(url: url, enc: enc, cid: cid, gated: self.gated)
         }
     }
+
 
     /// Chat photo bubbles set this, and so does an album's own photo tiles (`AlbumTileView.configure`):
     /// Settings › Storage and Data and the automatic size ceiling may hold the download until a

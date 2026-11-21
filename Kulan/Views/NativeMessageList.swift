@@ -7772,6 +7772,14 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             if fadeBack { bar.alpha = 0 }
             bar.isHidden = false
             barTopPin?.isActive = true
+            // Fades back in over the bar that leaves (owner 2026-11-21, animation pass: it popped).
+            // Only on a chat already on screen; the bar is live and takes taps from the first frame.
+            if didReveal, view.window != nil {
+                bar.alpha = 0
+                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+                    bar.alpha = 1
+                }
+            }
         }
         composerMargin = margin
         positionBottomBar()
