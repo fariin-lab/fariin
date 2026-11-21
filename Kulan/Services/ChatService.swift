@@ -3087,7 +3087,9 @@ enum ChatService {
 
     /// Encrypt + send a document/file. Contents are E2EE (same pipeline as photos); the file
     /// NAME is metadata stored in the clear (like image dimensions) so the bubble can label it.
-    static func sendFile(cid: String, data rawData: Data, fileName: String, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false) async throws {
+    /// `audioArt`: a song's cover as a small JPEG (`MusicFiles.artworkJPEG`), sent as the file's
+    /// sealed preview tile, the same field a PDF's first page uses (owner 2026-11-21).
+    static func sendFile(cid: String, data rawData: Data, fileName: String, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false, audioArt: Data? = nil) async throws {
         let upTok = UploadActivity.begin(cid, .file); defer { UploadActivity.end(cid, upTok) }   // "sending a file…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
@@ -3124,7 +3126,7 @@ enum ChatService {
         // on the clock for seconds (owner screenshot). Now they fly together: the wall time is
         // the slower upload, and for small files that is one round trip, not two.
         async let thumbTask: [String: Any] = {
-            guard let preview = documentPreviewJPEG(fileName: fileName, data: rawData) else { return [:] }
+            guard let preview = audioArt ?? documentPreviewJPEG(fileName: fileName, data: rawData) else { return [:] }
             let tCipher: Data?, tMeta: EncMeta?
             if let members {
                 (tCipher, tMeta) = (try? await Crypto.shared.sealBytesForGroup(preview, members: members, cid: cid)) ?? (nil, nil)

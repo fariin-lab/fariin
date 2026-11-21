@@ -140,6 +140,8 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
     /// empty for a one-to-one chat, where the name lives in the `names` map instead. Reading `title`
     /// directly would have labelled every private chat "Voice message".
     var noteTitle: String {
+        // A song says its own name (owner 2026-11-21), on the bar and on the lock screen alike.
+        if isMusic { return musicTitle.isEmpty ? "Music" : musicTitle }
         let me = AuthService.shared.uid ?? ""
         let conv = ConversationsRepository.shared.conversations.first { $0.id == cid }
         let title = conv?.displayName(me) ?? ""
@@ -332,7 +334,7 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
         let r = rate(for: cid)
         let next: Float = r == 1 ? 1.5 : (r == 1.5 ? 2 : (r == 2 ? 0.5 : 1))
         rateByCid[cid] = next
-        if playing { player?.rate = next; updateNowPlaying() }   // the lock screen clock runs at 2× too
+        if playing, !isMusic { player?.rate = next; updateNowPlaying() }   // a song always plays at 1x   // the lock screen clock runs at 2× too
         objectWillChange.send()
     }
 
@@ -360,6 +362,83 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
         if !on { updateNowPlaying() }   // finger lifted: publish where it actually landed
     }
 
+    // MARK: - Songs (owner 2026-11-21)
+    //
+    // A music file in a chat plays HERE, through the same player, session, bar and lock-screen entry
+    // as a voice note, so a song pauses a voice note and a voice note pauses a song by construction:
+    // there is one player and one `messageId`. What differs is listed where it differs: no speed,
+    // no raise-to-ear, no "played" receipt, the song's own name and cover on the lock screen, and a
+    // playlist that runs on into its own next track.
+
+    /// The thing loaded is a song, not a voice note.
+    @Published private(set) var isMusic = false
+    private var musicTitle = ""
+    private var musicArtist = ""
+    private var musicCover: UIImage?
+    /// The rest of the playlist after the song now playing.
+    private var musicNext: [MusicTrackRef] = []
+    /// The song loaded now, so its tags can be picked up when they finish reading.
+    private var currentMusic: MusicTrackRef?
+
+    /// The loaded song's length, once its player exists.
+    func duration(for id: String) -> Double? {
+        guard messageId == id, let p = player, p.duration > 0 else { return nil }
+        return p.duration
+    }
+
+    /// Play or pause one song. `next` is what follows it in its playlist (empty for a single song).
+    func toggleMusic(_ track: MusicTrackRef, next: [MusicTrackRef], cid: String, isMe: Bool) {
+        followOn = []
+        musicNext = next
+        if playing && messageId == track.id { pause(); return }
+        if messageId == track.id, player != nil { pausedByUser = false; start(); return }
+        Task { await loadMusic(track, cid: cid, isMe: isMe) }
+    }
+
+    private func loadMusic(_ t: MusicTrackRef, cid: String, isMe: Bool) async {
+        // The same hand-over `load` makes for a voice note, for the same reasons (see there).
+        if playing { pause() }
+        if failedId == t.id { failedId = "" }
+        player = nil
+        disposeTransient()
+        hasNote = false
+        resumeAfterInterruption = false
+        messageId = t.id
+        isMusic = true
+        progress = pausedProgress[t.id] ?? 0
+        self.cid = cid
+        self.isMine = isMe
+        self.createdAt = .distantPast
+        currentMusic = t
+        noteMusicLabels(t)
+        if let local = MusicFiles.cachedFile(t) {
+            MusicMetaStore.shared.ensure(t)
+            open(local, for: t.id)
+            return
+        }
+        guard !t.url.isEmpty, t.enc != nil else {
+            failedId = t.id
+            clearNowPlaying(); return
+        }
+        loadingId = t.id
+        defer { if loadingId == t.id { loadingId = "" } }
+        guard let local = await MusicFiles.fetch(t, cid: cid) else {
+            failedId = t.id
+            if messageId == t.id { clearNowPlaying() }
+            return
+        }
+        MusicMetaStore.shared.ensure(t)
+        open(local, for: t.id)
+    }
+
+    /// The words for the bar and the lock screen: the tags when they are known, else the file name.
+    private func noteMusicLabels(_ t: MusicTrackRef) {
+        let meta = MusicMetaStore.shared.meta(t.id)
+        musicTitle = meta?.title ?? t.plainTitle
+        musicArtist = meta?.artist ?? ""
+        musicCover = MusicMetaStore.shared.cover(t.id)
+    }
+
     // MARK: - Play / pause
 
     func toggle(message: Message, cid: String, isMe: Bool) {
@@ -368,6 +447,7 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
         // directly and so passes straight over this — which is the point, otherwise the run would clear
         // itself after playing exactly one more note.
         followOn = []
+        musicNext = []   // a voice note picked by hand ends a playlist's run too
         if playing && messageId == message.id { pause(); return }
         if messageId == message.id, player != nil { start(); return }
         Task { await load(message: message, cid: cid, isMe: isMe) }
@@ -391,6 +471,7 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
         hasNote = false
         resumeAfterInterruption = false
         self.messageId = message.id
+        isMusic = false
         // AND THE KNOB MOVES WITH IT. `progress` is ONE shared number, and `progress(for:)` hands it to
         // whichever bubble currently owns `messageId` — so the instant the id moves, the new bubble
         // starts drawing the position the PREVIOUS note was paused at. It then holds that wrong
@@ -541,6 +622,8 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
         // MAIN for 100-300ms, which is the whole delay he is describing. The note above already
         // said the reference flips its state first; the code just never did it.
         playing = true
+        // The tags may have finished reading after the song was opened (a fresh download).
+        if isMusic, let t = currentMusic { noteMusicLabels(t) }
         // ⛔ AND THE SESSION IS ONLY TOUCHED WHEN IT IS NOT ALREADY OURS. `pause()` deliberately
         // keeps the session (see its own note), and `open()` activates it off-main before ever
         // calling here — so on every resume, and on every first play, these two lines were
@@ -556,7 +639,7 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
             sessionActive = true
         }
         p.enableRate = true
-        p.rate = rateByCid[cid] ?? 1
+        p.rate = isMusic ? 1 : (rateByCid[cid] ?? 1)
         // Resume where it was left, including a position chosen by scrubbing before the first play.
         // Must precede `play()`: setting currentTime on a running player is an audible seek.
         if let saved = pausedProgress[messageId], saved > 0, saved < 0.98, p.currentTime == 0 {
@@ -588,7 +671,8 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
         // animated EVERY view update landing in the same instant (the waveform's recolor, the
         // icon swap), which was the second half of his first-play "jump". The bubble's own
         // `.animation(value: unheard)` animates the dot's fade by itself, locally.
-        if !isMine {
+        // A song is not a voice note: no "played" mark and nothing told to the sender.
+        if !isMine && !isMusic {
             let id = messageId, c = cid, at = createdAt
             PlayedVoice.shared.markPlayed(cid: c, messageId: id, createdAt: at)
             // And now the SENDER is told too, which is the half that never existed: the line above only
@@ -609,7 +693,8 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
         // not raising the phone to their ear, so there is nothing to catch and nothing is lost by
         // waiting: the keyboard closing is itself the moment this becomes worth arming, and the next
         // note played without a keyboard arms it normally.
-        if !Self.isEditingText { UIDevice.current.isProximityMonitoringEnabled = true }
+        // Raise-to-ear is for a private voice note; a song stays on the speaker or the headphones.
+        if !Self.isEditingText && !isMusic { UIDevice.current.isProximityMonitoringEnabled = true }
         enable(true)
         updateNowPlaying()
         timer?.invalidate()
@@ -636,6 +721,20 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
             timer?.invalidate(); timer = nil
             p.currentTime = 0
             release()
+            // A SONG ENDS INTO THE NEXT SONG OF ITS PLAYLIST, in the chat or out of it, and never
+            // into a voice note: the voice chain below and the chat's own chain are not asked.
+            if isMusic {
+                pausedByUser = false
+                if !musicNext.isEmpty {
+                    let next = musicNext.removeFirst()
+                    let c = cid, mine = isMine
+                    Task { await loadMusic(next, cid: c, isMe: mine) }
+                } else {
+                    hasNote = false
+                    clearNowPlaying()
+                }
+                return
+            }
             // THE END OF THE RUN LEAVES THE BAR STANDING, PAUSED (his rule, 2026-08-13: "it must
             // pause on the chat list so the user has to play again or tap x"). It used to close
             // itself, which is the one moment a person is most likely to want the thing again — the
@@ -732,6 +831,7 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
     func dismiss() {
         resumeAfterInterruption = false   // they ended it; a call finishing must not bring it back
         followOn = []                     // closing the bar ends the run, not just the note on it
+        musicNext = []
         pause()
         release()   // pause() holds the session now (instant resume); dismissing is the real end,
                     // and this must run BEFORE messageId clears — release identifies itself by it
@@ -862,9 +962,9 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
         }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: noteTitle,
-            MPMediaItemPropertyArtist: "Voice message",
+            MPMediaItemPropertyArtist: isMusic ? musicArtist : "Voice message",
             MPMediaItemPropertyPlaybackDuration: p.duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: p.currentTime,
             // Zero means paused. The lock screen reads the rate, not a separate flag, and a paused note
@@ -873,6 +973,14 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
             MPNowPlayingInfoPropertyPlaybackRate: playing ? Double(p.rate) : 0.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
+        if isMusic, let art = musicCover { info[MPMediaItemPropertyArtwork] = Self.artwork(art) }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// Built OUTSIDE the main actor on purpose: the system calls this handler on a queue of its own,
+    /// and a closure formed inside this class would be main-actor isolated.
+    nonisolated private static func artwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 
     /// Hand the lock screen back. Whatever was playing before us (music, a podcast) becomes the now

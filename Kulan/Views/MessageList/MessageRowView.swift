@@ -875,6 +875,7 @@ final class MessageRowView: UIView {
     }
     private var albumView: AlbumBubbleView?
     private var fileView: FileBubbleView?
+    private var musicView: MusicBubbleView?
     private var locationView: LocationBubbleView?
     private var contactView: ContactBubbleView?
     private var pollView: PollBubbleView?
@@ -1598,8 +1599,24 @@ final class MessageRowView: UIView {
               case .bubble(let row) = m.content, case .file(let f) = row.body else {
             fileView?.isHidden = true
             fileView?.prepareForReuse()
+            musicView?.isHidden = true
+            musicView?.prepareForReuse()
             return
         }
+        // A song or a playlist draws the music row instead (owner 2026-11-21).
+        if let mp = plan.music, f.music != nil {
+            fileView?.isHidden = true
+            fileView?.prepareForReuse()
+            let mv = musicView ?? {
+                let v = MusicBubbleView(); bubbleBox.insertSubview(v, aboveSubview: fill); musicView = v; return v
+            }()
+            mv.isHidden = false
+            mv.frame = CGRect(origin: .zero, size: b.bubble.size)
+            mv.configure(f, plan: mp, tint: b.textColor, cid: cid)
+            return
+        }
+        musicView?.isHidden = true
+        musicView?.prepareForReuse()
         let v = fileView ?? {
             let v = FileBubbleView(); bubbleBox.insertSubview(v, aboveSubview: fill); fileView = v; return v
         }()
@@ -2832,6 +2849,13 @@ final class MessageRowView: UIView {
         return b.bubble.contains(point)
     }
 
+    /// The file row is a song or a playlist: its own controls take the taps, and a tap anywhere else
+    /// on it opens nothing (owner 2026-11-21: the song plays in the chat, it does not open as a file).
+    var fileIsMusic: Bool {
+        guard let p = plan, case .bubble(let b) = p.body else { return false }
+        return b.filePlan?.music != nil
+    }
+
     /// The call bubble itself — NOT the row. His report, 2026-08-27: tapping the empty wallpaper
     /// beside a call bubble offered to call again; the cell's `.call` case fired for a tap
     /// anywhere in the row because nothing asked WHERE. The wallpaper is nobody's button.
@@ -3016,6 +3040,7 @@ final class MessageRowView: UIView {
         mediaView?.prepareForReuse()
         albumView?.prepareForReuse()
         fileView?.prepareForReuse()
+        musicView?.prepareForReuse()
         locationView?.prepareForReuse()
         pollView?.prepareForReuse()
         linkView?.prepareForReuse()

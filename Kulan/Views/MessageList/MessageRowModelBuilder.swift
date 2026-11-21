@@ -301,7 +301,7 @@ enum MessageRowModelBuilder {
             a.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap) }
             body = .album(a)
         } else if msg.isFile {
-            body = .file(fileBody(msg))
+            body = .file(fileBody(msg, isMe: isMe))
         } else if let live = msg.liveCard {
             // LIVE LOCATION (2026-11-13): the same map card, its line says how long it runs; the
             // live page (tap) follows where the person is now.
@@ -995,17 +995,43 @@ enum MessageRowModelBuilder {
             imageUrl: image, imageEnc: enc)
     }
 
-    private static func fileBody(_ m: Message) -> BubbleBody.FileBody {
+    private static func fileBody(_ m: Message, isMe: Bool) -> BubbleBody.FileBody {
         let size: String = {
             guard let b = m.fileSize else { return "Document" }
             if b >= 1_048_576 { return String(format: "%.1f MB", Double(b) / 1_048_576) }
             if b >= 1024 { return String(format: "%.0f KB", Double(b) / 1024) }
             return "\(b) B"
         }()
-        return BubbleBody.FileBody(
+        var body = BubbleBody.FileBody(
             name: m.fileName ?? "Document", sizeLabel: size,
             previewUrl: m.thumbUrl, previewEnc: m.thumbEnc, localPreview: m.localImageData,
             uploading: m.sendState == .sending)
+        body.music = musicBody(m, isMe: isMe)
+        return body
+    }
+
+    /// A song or a playlist (owner 2026-11-21). The first track's key is the message id, the one the
+    /// document path already caches the message's own file under, so a song the auto-download
+    /// fetched as a document plays at once (see `MusicTrackRef.id`).
+    private static func musicBody(_ m: Message, isMe: Bool) -> BubbleBody.FileBody.Music? {
+        if let songs = m.tracks, songs.count >= 2 {
+            let refs = songs.enumerated().map { i, t in
+                MusicTrackRef(id: i == 0 ? m.id : "\(m.id)-t\(i)", url: t.url, enc: t.enc,
+                              fileName: t.fileName, fileSize: t.fileSize,
+                              ownCopy: m.clientId.map { "sent-file-\($0)-t\(i)" })
+            }
+            // The name rides the message's sealed text; a seal not open yet reads as no name.
+            let name = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .init(messageId: m.id, tracks: refs, isPlaylist: true,
+                         title: (name == "…" || name == "🔒") ? "" : name,
+                         expanded: MusicPlaylistUI.isExpanded(m.id), isMe: isMe)
+        }
+        guard MusicFiles.isAudio(fileName: m.fileName) else { return nil }
+        let one = MusicTrackRef(id: m.id, url: m.fileUrl ?? "", enc: m.enc,
+                                fileName: m.fileName ?? "Audio", fileSize: m.fileSize ?? 0,
+                                ownCopy: m.clientId.map { "sent-file-\($0)" })
+        return .init(messageId: m.id, tracks: [one], isPlaylist: false, title: "",
+                     expanded: false, isMe: isMe)
     }
 
     /// The filled tick's colour: the chat's own, exactly as theirs tints the selection indicator

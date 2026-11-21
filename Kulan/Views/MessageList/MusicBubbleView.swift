@@ -1,0 +1,637 @@
+import Combine
+import UIKit
+
+// ⛔ THE MUSIC ROW — owner 2026-11-21: a song plays in the chat, and several songs sent together are
+// one playlist bubble that opens into its tracks.
+//
+// ⚠️ DELIBERATELY NOT THE VOICE NOTE'S LOOK. A voice note is a disc and a waveform; a song is a
+// cover (or a music-note circle), its title over its artist, and a thin seek line with the times —
+// the way the reference app tells the two apart. The voice bubble is untouched.
+//
+// Playback state is never in the model (the voice note's rule): this view subscribes to
+// `VoiceNotePlayer`, which plays songs too, and to `MusicMetaStore`, which brings each song's tags
+// and cover once its file is on the phone. The plan's rects never move when either changes.
+
+/// Round (a song, a track) or rounded-square (a playlist's cover) play button: the cover when there
+/// is one, dimmed under a white glyph; else a filled circle with the glyph in the opposite colour.
+/// A ring around it fills while the file downloads.
+final class MusicPlayButton: UIView {
+    let cover = RowImageView(frame: .zero)
+    private let dim = UIView()
+    private let glyph = UIImageView()
+    private let ring = CAShapeLayer()
+    var onTap: () -> Void = {}
+
+    var square = false { didSet { setNeedsLayout() } }
+    var tint: UIColor = .label { didSet { refresh() } }
+    var hasCover = false { didSet { refresh() } }
+    var symbol = "play.fill" { didSet { if symbol != oldValue { refresh() } } }
+    var glyphSize: CGFloat = 17 { didSet { refresh() } }
+    /// nil = no ring; a value = the fraction downloaded; `busy` with nil fraction = a turning arc.
+    var fraction: Double? { didSet { refreshRing() } }
+    var busy = false { didSet { if busy != oldValue { refreshRing() } } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        cover.backgroundColor = .clear
+        cover.contentMode = .scaleAspectFill
+        cover.clipsToBounds = true
+        cover.isUserInteractionEnabled = false
+        addSubview(cover)
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.32)
+        dim.isUserInteractionEnabled = false
+        addSubview(dim)
+        glyph.contentMode = .center
+        glyph.isUserInteractionEnabled = false
+        addSubview(glyph)
+        ring.fillColor = UIColor.clear.cgColor
+        ring.lineWidth = 2.5
+        ring.lineCap = .round
+        ring.isHidden = true
+        layer.addSublayer(ring)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        tap.delegate = self
+        addGestureRecognizer(tap)
+        refresh()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let r = square ? 8 : min(bounds.width, bounds.height) / 2
+        for v in [cover, dim, glyph] { v.frame = bounds }
+        cover.layer.cornerRadius = r
+        cover.layer.cornerCurve = .continuous
+        dim.layer.cornerRadius = r
+        dim.layer.cornerCurve = .continuous
+        ring.frame = bounds
+        ring.path = UIBezierPath(arcCenter: CGPoint(x: bounds.midX, y: bounds.midY),
+                                 radius: max(1, min(bounds.width, bounds.height) / 2 - 2),
+                                 startAngle: -.pi / 2, endAngle: .pi * 1.5, clockwise: true).cgPath
+        setNeedsDisplay()
+    }
+
+    private func refresh() {
+        cover.isHidden = !hasCover
+        dim.isHidden = !hasCover
+        let resolved = tint.resolvedColor(with: traitCollection)
+        let ink: UIColor = hasCover ? .white : Self.contrasting(with: resolved)
+        glyph.image = UIImage(systemName: symbol,
+                              withConfiguration: UIImage.SymbolConfiguration(pointSize: glyphSize, weight: .semibold))?
+            .withRenderingMode(.alwaysTemplate)
+        glyph.tintColor = ink
+        ring.strokeColor = ink.withAlphaComponent(0.9).cgColor
+        setNeedsDisplay()
+    }
+
+    private func refreshRing() {
+        let show = busy || fraction != nil
+        ring.isHidden = !show
+        guard show else { ring.removeAnimation(forKey: "spin"); return }
+        if let f = fraction {
+            ring.removeAnimation(forKey: "spin")
+            ring.transform = CATransform3DIdentity
+            ring.strokeEnd = max(0.04, CGFloat(f))
+        } else {
+            ring.strokeEnd = 0.25
+            if ring.animation(forKey: "spin") == nil {
+                let a = CABasicAnimation(keyPath: "transform.rotation.z")
+                a.fromValue = 0
+                a.toValue = Double.pi * 2
+                a.duration = 1
+                a.repeatCount = .infinity
+                a.isRemovedOnCompletion = false
+                ring.add(a, forKey: "spin")
+            }
+        }
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard !hasCover, let ctx = UIGraphicsGetCurrentContext() else { return }
+        let path = square
+            ? UIBezierPath(roundedRect: bounds, cornerRadius: 8)
+            : UIBezierPath(ovalIn: bounds)
+        ctx.setFillColor(tint.resolvedColor(with: traitCollection).cgColor)
+        ctx.addPath(path.cgPath)
+        ctx.fillPath()
+    }
+
+    @objc private func tapped() { onTap() }
+
+    static func contrasting(with colour: UIColor) -> UIColor {
+        var white: CGFloat = 0, alpha: CGFloat = 0
+        guard colour.getWhite(&white, alpha: &alpha) else { return .black }
+        return white > 0.6 ? .black : .white
+    }
+}
+
+extension MusicPlayButton: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
+/// The thin seek line: tap a spot or drag along it. The waveform's gestures and its scrub flags, so
+/// the chat's reply swipe and long press stand down while a finger is on it.
+final class MusicSeekBar: UIView {
+    var progress: Double = 0 { didSet { if progress != oldValue { setNeedsDisplay() } } }
+    var playedColor: UIColor = .label { didSet { setNeedsDisplay() } }
+    var restColor: UIColor = .secondaryLabel { didSet { setNeedsDisplay() } }
+    var showsKnob = false { didSet { if showsKnob != oldValue { setNeedsDisplay() } } }
+    var onSeek: (Double) -> Void = { _ in }
+    var onScrub: (Bool) -> Void = { _ in }
+    private var startPct: Double = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        contentMode = .redraw
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        tap.delegate = self
+        addGestureRecognizer(tap)
+        let pan = AxisLockedScrubRecognizer(target: self, action: #selector(handlePan))
+        pan.delegate = self
+        addGestureRecognizer(pan)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 0 else { return }
+        let h: CGFloat = 3
+        let line = CGRect(x: 0, y: bounds.midY - h / 2, width: bounds.width, height: h)
+        ctx.setFillColor(restColor.cgColor)
+        ctx.addPath(UIBezierPath(roundedRect: line, cornerRadius: h / 2).cgPath)
+        ctx.fillPath()
+        let p = CGFloat(max(0, min(1, progress)))
+        if p > 0 {
+            let done = CGRect(x: 0, y: line.minY, width: max(h, bounds.width * p), height: h)
+            ctx.setFillColor(playedColor.cgColor)
+            ctx.addPath(UIBezierPath(roundedRect: done, cornerRadius: h / 2).cgPath)
+            ctx.fillPath()
+        }
+        if showsKnob {
+            let k: CGFloat = 10
+            let x = min(max(k / 2, bounds.width * p), bounds.width - k / 2)
+            ctx.setFillColor(playedColor.cgColor)
+            ctx.fillEllipse(in: CGRect(x: x - k / 2, y: bounds.midY - k / 2, width: k, height: k))
+        }
+    }
+
+    @objc private func handleTap(_ g: UITapGestureRecognizer) {
+        let w = max(1, bounds.width)
+        onSeek(max(0, min(1, Double(g.location(in: self).x / w))))
+    }
+
+    @objc private func handlePan(_ g: AxisLockedScrubRecognizer) {
+        let w = max(1, bounds.width)
+        switch g.state {
+        case .began:
+            startPct = max(0, min(1, progress))
+            VoiceScrubState.active = true
+            onScrub(true)
+            fallthrough
+        case .changed:
+            onSeek(max(0, min(1, startPct + Double(g.translation(in: self).x / w))))
+        case .ended, .cancelled, .failed:
+            VoiceScrubState.touchOnWaveform = false
+            VoiceScrubState.active = false
+            onScrub(false)
+        default:
+            break
+        }
+    }
+}
+
+extension MusicSeekBar: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
+/// One track of an open playlist: a round cover with its play glyph and a small download badge,
+/// the title over the artist, and a thin line under the words while it is the one playing.
+final class MusicTrackRowView: UIView {
+    let button = MusicPlayButton()
+    let badge = UIImageView()
+    let title = UILabel()
+    let subtitle = UILabel()
+    let line = MusicSeekBar()
+    var onTap: () -> Void = {}
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        button.glyphSize = 13
+        button.isUserInteractionEnabled = false   // the whole row is the button
+        addSubview(button)
+        badge.contentMode = .scaleAspectFit
+        addSubview(badge)
+        title.lineBreakMode = .byTruncatingTail
+        subtitle.lineBreakMode = .byTruncatingTail
+        addSubview(title)
+        addSubview(subtitle)
+        line.isUserInteractionEnabled = false
+        addSubview(line)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        tap.delegate = self
+        addGestureRecognizer(tap)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let side: CGFloat = 40
+        button.frame = CGRect(x: 0, y: (bounds.height - side) / 2, width: side, height: side)
+        badge.frame = CGRect(x: button.frame.maxX - 14, y: button.frame.maxY - 14, width: 16, height: 16)
+        let x = side + 10
+        let w = max(1, bounds.width - x)
+        let th = ceil(MessageRowLayout.musicTitleFont.lineHeight)
+        let sh = ceil(MessageRowLayout.musicSubtitleFont.lineHeight)
+        let top = (bounds.height - th - 2 - sh) / 2
+        title.frame = CGRect(x: x, y: top, width: w, height: th)
+        subtitle.frame = CGRect(x: x, y: top + th + 2, width: w, height: sh)
+        line.frame = CGRect(x: x, y: bounds.height - 6, width: w, height: 6)
+    }
+
+    @objc private func tapped() { onTap() }
+}
+
+extension MusicTrackRowView: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
+final class MusicBubbleView: UIView {
+    private let button = MusicPlayButton()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let seek = MusicSeekBar()
+    private let timesLabel = UILabel()
+    private let chevron = UIImageView()
+    private let chevronDisc = UIView()
+    private var rows: [MusicTrackRowView] = []
+
+    private var body: BubbleBody.FileBody?
+    private var music: BubbleBody.FileBody.Music?
+    private var plan: MusicPlan?
+    private var cid = ""
+    private var tint: UIColor = .label
+    private var bag = Set<AnyCancellable>()
+    /// Download watchers, one per track url still to fetch.
+    private var watching: [String: UUID] = [:]
+    private var downloads: [String: MediaDownloadState] = [:]
+    private var cached: [Bool] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(button)
+        titleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.isUserInteractionEnabled = false
+        subtitleLabel.isUserInteractionEnabled = false
+        addSubview(titleLabel)
+        addSubview(subtitleLabel)
+        addSubview(seek)
+        timesLabel.isUserInteractionEnabled = false
+        addSubview(timesLabel)
+        chevronDisc.layer.cornerRadius = 15
+        chevronDisc.isUserInteractionEnabled = true
+        addSubview(chevronDisc)
+        chevron.contentMode = .center
+        chevron.isUserInteractionEnabled = false
+        chevronDisc.addSubview(chevron)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tappedChevron))
+        chevronDisc.addGestureRecognizer(tap)
+
+        button.onTap = { [weak self] in self?.tappedMain() }
+        seek.onSeek = { [weak self] pct in
+            guard let t = self?.music?.tracks.first else { return }
+            VoiceNotePlayer.shared.seek(pct, id: t.id)
+        }
+        seek.onScrub = { on in VoiceNotePlayer.shared.setScrubbing(on) }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ f: BubbleBody.FileBody, plan: MusicPlan, tint: UIColor, cid: String) {
+        guard let mu = f.music else { return }
+        let sameMessage = music?.messageId == mu.messageId
+        body = f
+        music = mu
+        self.plan = plan
+        self.cid = cid
+        self.tint = tint
+        if !sameMessage { stopWatching() }
+
+        button.frame = plan.button
+        button.square = mu.isPlaylist
+        button.glyphSize = mu.isPlaylist ? 18 : 17
+        button.tint = tint
+        titleLabel.frame = plan.title
+        subtitleLabel.frame = plan.subtitle
+
+        seek.isHidden = plan.bar == nil
+        timesLabel.isHidden = plan.times == nil
+        if let r = plan.bar { seek.frame = r }
+        if let r = plan.times { timesLabel.frame = r }
+        seek.playedColor = tint
+        seek.restColor = tint.withAlphaComponent(0.28)
+
+        chevronDisc.isHidden = plan.chevron == nil
+        if let r = plan.chevron {
+            chevronDisc.frame = r
+            chevron.frame = chevronDisc.bounds
+            chevronDisc.backgroundColor = tint.withAlphaComponent(0.14)
+            chevron.image = UIImage(systemName: mu.expanded ? "chevron.up" : "chevron.down",
+                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))?
+                .withRenderingMode(.alwaysTemplate)
+            chevron.tintColor = tint
+        }
+
+        // The track rows, reused across configures.
+        while rows.count < plan.rows.count {
+            let r = MusicTrackRowView()
+            addSubview(r)
+            rows.append(r)
+        }
+        for (i, r) in rows.enumerated() {
+            r.isHidden = i >= plan.rows.count
+            guard i < plan.rows.count else { continue }
+            r.frame = plan.rows[i]
+            r.button.tint = tint
+            r.line.playedColor = tint
+            r.line.restColor = tint.withAlphaComponent(0.2)
+            r.onTap = { [weak self] in self?.tappedTrack(i) }
+        }
+
+        // Covers: a playlist's square and the single song's button take the first track's own cover
+        // once its tags are read; before that, the sealed thumbnail the sender attached.
+        configureCovers(sameMessage: sameMessage)
+        for t in mu.tracks { MusicMetaStore.shared.ensure(t) }
+        refreshCached()
+        watchDownloads()
+        subscribe()
+        paint()
+    }
+
+    private func configureCovers(sameMessage: Bool) {
+        guard let f = body, let mu = music, let first = mu.tracks.first else { return }
+        if let img = MusicMetaStore.shared.cover(first.id) {
+            button.cover.reset()
+            button.cover.image = img
+            button.hasCover = true
+        } else if let local = f.localPreview {
+            button.hasCover = button.cover.showLocalBytes(local)
+        } else if let u = f.previewUrl, !u.isEmpty {
+            button.cover.configure(url: u, enc: f.previewEnc, cid: cid,
+                                   cornerRadius: mu.isPlaylist ? 8 : plan.map { $0.button.width / 2 } ?? 23)
+            button.hasCover = true
+        } else {
+            if !sameMessage { button.cover.reset() }
+            button.hasCover = false
+        }
+        for (i, r) in rows.enumerated() where i < mu.tracks.count {
+            if let img = MusicMetaStore.shared.cover(mu.tracks[i].id) {
+                r.button.cover.reset()
+                r.button.cover.image = img
+                r.button.hasCover = true
+            } else {
+                r.button.cover.reset()
+                r.button.hasCover = false
+            }
+        }
+    }
+
+    private func subscribe() {
+        bag.removeAll()
+        VoiceNotePlayer.shared.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.paintIfChanged() }
+            .store(in: &bag)
+        MusicMetaStore.shared.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.configureCovers(sameMessage: true)
+                self.refreshCached()
+                self.paint()
+            }
+            .store(in: &bag)
+    }
+
+    private func refreshCached() {
+        cached = (music?.tracks ?? []).map { MusicFiles.cachedFile($0) != nil }
+    }
+
+    private func watchDownloads() {
+        guard let mu = music else { return }
+        for (i, t) in mu.tracks.enumerated() where !t.url.isEmpty && watching[t.url] == nil {
+            guard i >= cached.count || !cached[i] else { continue }
+            let url = t.url
+            watching[url] = MediaDownloads.shared.observe(url) { [weak self] state in
+                guard let self else { return }
+                self.downloads[url] = state
+                if case .done = state { self.refreshCached(); if let m = self.music { m.tracks.forEach { MusicMetaStore.shared.ensure($0) } } }
+                self.paint()
+            }
+        }
+    }
+
+    private func stopWatching() {
+        for (url, id) in watching { MediaDownloads.shared.stopObserving(url, id) }
+        watching = [:]
+        downloads = [:]
+    }
+
+    // MARK: - Painting
+
+    private struct PaintState: Equatable {
+        var current: String
+        var playing: Bool
+        var loading: String
+        var failed: String
+        var progress: Double
+        var duration: Double?
+    }
+    private var painted: PaintState?
+
+    private func paintState() -> PaintState {
+        let p = VoiceNotePlayer.shared
+        let ids = music?.tracks.map(\.id) ?? []
+        let current = ids.contains(p.messageId) ? p.messageId : ""
+        return PaintState(current: current, playing: !current.isEmpty && p.isPlaying(current),
+                          loading: ids.first(where: { p.isLoading($0) }) ?? "",
+                          failed: ids.first(where: { p.loadFailed($0) }) ?? "",
+                          progress: current.isEmpty ? (ids.first.map { p.progress(for: $0) } ?? 0) : p.progress(for: current),
+                          duration: current.isEmpty ? nil : p.duration(for: current))
+    }
+
+    private func paintIfChanged() {
+        guard paintState() != painted else { return }
+        paint()
+    }
+
+    private var secondary: UIColor {
+        (music?.isMe ?? false) ? UIColor.white.withAlphaComponent(0.78) : .secondaryLabel
+    }
+
+    private func attr(_ s: String, _ font: UIFont, _ color: UIColor) -> NSAttributedString {
+        NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color])
+    }
+
+    private func sizeLabel(_ bytes: Int) -> String {
+        if bytes >= 1_048_576 { return String(format: "%.1f MB", Double(bytes) / 1_048_576) }
+        if bytes >= 1024 { return String(format: "%.0f KB", Double(bytes) / 1024) }
+        return bytes > 0 ? "\(bytes) B" : ""
+    }
+
+    private func paint() {
+        guard let f = body, let mu = music, let first = mu.tracks.first else { return }
+        let st = paintState()
+        painted = st
+        let store = MusicMetaStore.shared
+        let uploading = f.uploading
+
+        // The main button: a song's play button, or the playlist's cover.
+        let mainId = st.current.isEmpty ? first.id : st.current
+        let mainDownload = mu.tracks.first(where: { $0.id == mainId }).flatMap { downloads[$0.url] }
+        button.busy = uploading || st.loading == mainId
+        button.fraction = (st.loading == mainId) ? mainDownload?.fraction : nil
+        if !st.failed.isEmpty, st.failed == mainId, !button.busy {
+            button.symbol = "exclamationmark.triangle"
+        } else if st.playing {
+            button.symbol = "pause.fill"
+        } else if !st.current.isEmpty || st.progress > 0 || button.hasCover {
+            button.symbol = "play.fill"
+        } else {
+            button.symbol = mu.isPlaylist ? "music.note.list" : "music.note"
+        }
+
+        if mu.isPlaylist {
+            titleLabel.attributedText = attr(mu.title.isEmpty ? "Playlist" : mu.title,
+                                             MessageRowLayout.musicTitleFont, tint)
+            subtitleLabel.attributedText = attr("Playlist · \(mu.tracks.count) songs",
+                                                MessageRowLayout.musicSubtitleFont, secondary)
+        } else {
+            let meta = store.meta(first.id)
+            titleLabel.attributedText = attr(meta?.title ?? first.plainTitle, MessageRowLayout.musicTitleFont, tint)
+            let artist = meta?.artist ?? (meta != nil ? "Unknown artist" : sizeLabel(first.fileSize))
+            subtitleLabel.attributedText = attr(artist, MessageRowLayout.musicSubtitleFont, secondary)
+            let total = st.duration ?? meta.map(\.duration).flatMap { $0 > 0 ? $0 : nil }
+            seek.progress = st.progress
+            seek.showsKnob = !st.current.isEmpty || st.progress > 0
+            let times: String
+            if let total {
+                times = (!st.current.isEmpty || st.progress > 0)
+                    ? "\(MusicFiles.clock(total * st.progress)) / \(MusicFiles.clock(total))"
+                    : MusicFiles.clock(total)
+            } else {
+                times = ""
+            }
+            timesLabel.attributedText = attr(times, UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular), secondary)
+        }
+
+        // The open playlist's tracks.
+        for (i, r) in rows.enumerated() where !r.isHidden && i < mu.tracks.count {
+            let t = mu.tracks[i]
+            let meta = store.meta(t.id)
+            let isCurrent = st.current == t.id
+            r.title.attributedText = attr(meta?.title ?? t.plainTitle, MessageRowLayout.musicTitleFont,
+                                          isCurrent ? tint : tint.withAlphaComponent(0.95))
+            let sub: String
+            if isCurrent, let total = st.duration {
+                sub = "\(MusicFiles.clock(total * st.progress)) / \(MusicFiles.clock(total))"
+            } else {
+                sub = meta?.artist ?? (meta != nil ? "Unknown artist" : sizeLabel(t.fileSize))
+            }
+            r.subtitle.attributedText = attr(sub, MessageRowLayout.musicSubtitleFont, secondary)
+            let loading = st.loading == t.id
+            r.button.busy = uploading || loading
+            r.button.fraction = loading ? downloads[t.url]?.fraction : nil
+            if st.failed == t.id, !loading {
+                r.button.symbol = "exclamationmark.triangle"
+            } else if isCurrent && st.playing {
+                r.button.symbol = "pause.fill"
+            } else if isCurrent || r.button.hasCover {
+                r.button.symbol = "play.fill"
+            } else {
+                r.button.symbol = "music.note"
+            }
+            let here = i < cached.count && cached[i]
+            r.badge.isHidden = here || loading || uploading || t.url.isEmpty
+            r.badge.image = UIImage(systemName: "arrow.down.circle.fill")
+            r.badge.tintColor = tint
+            // The arrow is cut out of the filled circle; the opposite colour behind it shows it.
+            r.badge.backgroundColor = MusicPlayButton.contrasting(with: tint.resolvedColor(with: traitCollection))
+            r.badge.layer.cornerRadius = 8
+            r.badge.clipsToBounds = true
+            r.line.isHidden = !isCurrent
+            r.line.progress = isCurrent ? st.progress : 0
+        }
+    }
+
+    // MARK: - Taps
+
+    /// The song's button, or the playlist's cover: play or pause whatever of this message is loaded,
+    /// else start from the first track.
+    private func tappedMain() {
+        guard let f = body, let mu = music, !f.uploading else { return }
+        let p = VoiceNotePlayer.shared
+        if let i = mu.tracks.firstIndex(where: { $0.id == p.messageId }) {
+            play(i)
+        } else {
+            play(0)
+        }
+    }
+
+    private func tappedTrack(_ i: Int) {
+        guard let f = body, !f.uploading else { return }
+        play(i)
+    }
+
+    private func play(_ i: Int) {
+        guard let mu = music, mu.tracks.indices.contains(i) else { return }
+        let t = mu.tracks[i]
+        let playable = { (x: MusicTrackRef) in !x.url.isEmpty || MusicFiles.cachedFile(x) != nil }
+        guard playable(t) else { return }
+        let next = Array(mu.tracks.dropFirst(i + 1)).filter(playable)
+        VoiceNotePlayer.shared.toggleMusic(t, next: next, cid: cid, isMe: mu.isMe)
+    }
+
+    @objc private func tappedChevron() {
+        guard let mu = music else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        MusicPlaylistUI.toggle(mu.messageId)
+    }
+
+    // MARK: - Touch ownership
+
+    /// Only the controls take a finger, and each one stamps the voice controls' clock so the chat's
+    /// double-tap reaction and its keyboard dismiss leave the tap alone (`VoiceBubbleView.controlTouch`).
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        var controls: [UIView] = [button, seek, chevronDisc]
+        controls.append(contentsOf: rows.filter { !$0.isHidden }.map { $0 as UIView })
+        for v in controls where !v.isHidden {
+            let local = convert(point, to: v)
+            // The seek line is thin; its touch rect is the plan's 18pt band, already its frame.
+            if v.bounds.contains(local) {
+                if event != nil { VoiceBubbleView.controlTouch.last = Date() }
+                return v.hitTest(local, with: event) ?? v
+            }
+        }
+        return nil
+    }
+
+    func prepareForReuse() {
+        bag.removeAll()
+        stopWatching()
+        body = nil
+        music = nil
+        painted = nil
+        button.cover.reset()
+        button.hasCover = false
+        button.busy = false
+        button.fraction = nil
+        seek.progress = 0
+        for r in rows { r.button.cover.reset(); r.button.hasCover = false; r.button.busy = false; r.button.fraction = nil }
+    }
+}
