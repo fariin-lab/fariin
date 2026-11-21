@@ -331,7 +331,19 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
         }
         // A badge is a bitmap in the scheme's colours, so a scheme change redraws it too.
         var rebuilt = false
-        if titles != self.titles || badges != self.badges || badgesMuted != self.badgesMuted
+        if !darkChanged, titles == self.titles, badges != self.badges || badgesMuted != self.badgesMuted,
+           labels.count == titles.count, selectedLabels.count == titles.count {
+            // Only a count moved ("Work 3" became 4): the same labels take their new text, each
+            // changed one cross-dissolving, instead of every tab being torn down and rebuilt.
+            let oldBadges = self.badges, oldMuted = self.badgesMuted
+            self.badges = badges
+            self.badgesMuted = badgesMuted
+            refreshBadges(from: oldBadges, oldMuted)
+            laidOutHeight = -1
+            setNeedsLayout()
+            layoutIfNeeded()
+            rebuilt = true
+        } else if titles != self.titles || badges != self.badges || badgesMuted != self.badgesMuted
             || (darkChanged && badges.contains(where: { $0 > 0 })) {
             self.titles = titles
             self.badges = badges
@@ -455,6 +467,46 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
             selectedLabels.append(bright)
         }
         updateSelectedTraits()
+    }
+
+    /// The badge-only update (see `update`): each tab whose count or muted state changed gets its
+    /// new words and badge in place, with a short cross-dissolve on screen. The text is built the
+    /// same way `rebuildLabels` builds it, so a rebuild later draws exactly the same thing.
+    private func refreshBadges(from oldBadges: [Int], _ oldMuted: [Bool]) {
+        let animate = window != nil
+        for (i, title) in titles.enumerated() where i < labels.count && i < selectedLabels.count {
+            let count = i < badges.count ? badges[i] : 0
+            let muted = i < badgesMuted.count && badgesMuted[i]
+            let oldCount = i < oldBadges.count ? oldBadges[i] : 0
+            let wasMuted = i < oldMuted.count && oldMuted[i]
+            guard count != oldCount || (count > 0 && muted != wasMuted) else { continue }
+            let regular = labels[i], bright = selectedLabels[i]
+            let paintRegular = { self.paint(regular, title, count, muted: muted, font: Self.font) }
+            let paintBright = { self.paint(bright, title, count, muted: muted, font: Self.selectedFont) }
+            if animate {
+                UIView.transition(with: regular, duration: 0.2,
+                                  options: [.transitionCrossDissolve, .allowUserInteraction], animations: paintRegular)
+                UIView.transition(with: bright, duration: 0.2,
+                                  options: [.transitionCrossDissolve, .allowUserInteraction], animations: paintBright)
+            } else {
+                paintRegular()
+                paintBright()
+            }
+            regular.accessibilityLabel = title
+            regular.accessibilityValue = count > 0 ? "\(count) unread" : nil
+        }
+    }
+
+    /// One tab label's words and badge, as `rebuildLabels` sets them.
+    private func paint(_ label: UILabel, _ title: String, _ count: Int, muted: Bool, font: UIFont) {
+        if count > 0 {
+            label.attributedText = badged(title, count, muted: muted, font: font, color: .label)
+        } else {
+            label.text = title
+            label.font = font
+            label.textColor = .label
+        }
+        label.textAlignment = .center
     }
 
     // MARK: Badges

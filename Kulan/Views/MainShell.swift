@@ -1633,6 +1633,8 @@ struct ChatsView: View {
     @State private var chatSearch = ""
     /// Whether the search page is up, so a door from outside can close it first (audit N2).
     @State private var searchPresented = false
+    /// The folder tabs leave and come back with the search by fading only, with Reduce Motion on.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The Join sheet for an invite link, shown once nothing else covers the list (audit N2: a
     /// sheet asked for over another one was dropped, and the same link could never bring it back).
     @State private var inviteItem: InviteCodeItem?
@@ -2040,7 +2042,9 @@ struct ChatsView: View {
                     chatSearch = ""
                 },
                 // The search reports whether it is up (`clearCovers` closes it before a door moves).
-                onSearchingChange: { searchPresented = $0 },
+                // Animated, so the folder tabs' own transition (`folderBarLayer`) plays as the
+                // search opens and closes instead of the bar dropping out and back in one frame.
+                onSearchingChange: { on in withAnimation(.easeOut(duration: 0.25)) { searchPresented = on } },
                 // "Did you mean …?" (owner 2026-10-31): the suggestion goes into the field.
                 onSuggest: { chatSearch = $0 })
         )
@@ -2317,7 +2321,7 @@ struct ChatsView: View {
                           // Drawn under the tabs on its own glass (2026-11-21). Not in Select mode, as the
                           // list's own card (`ChatListTable` drops it there too).
                           card: selecting ? nil : listTopCard)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(reduceMotion ? AnyTransition.opacity : .move(edge: .top).combined(with: .opacity))
                 // No backing of our own (owner 2026-11-20): rows pass behind the one glass capsule
                 // under the system scroll edge, as before. The table makes the tabs' room itself
                 // (`folderBarInset`).
@@ -3212,128 +3216,7 @@ struct ChatsView: View {
                         // Empty state sits BELOW the stories row (which stays visible). "No chats yet"
                         // only when truly unfiltered; a filtered empty result says so instead.
                         .overlay(alignment: .top) {
-                            // `hasLoaded` too, or the quiet window before the skeleton arms would show
-                            // "No chats yet" to someone who has chats. An empty list is only news once
-                            // we have actually heard back.
-                            // ⚠️ `newPeople` TOO, or a username that matches nobody you chat with
-                            // draws "No results" straight over the person it just found.
-                            if visible.isEmpty, newPeople.isEmpty, repo.hasLoaded || repo.freshAccount {
-                                // A SEARCH THAT FOUND NOTHING IS NOT AN EMPTY INBOX. Without this
-                                // branch, typing a name nobody has empties the list and the welcome
-                                // state below tells someone with two hundred chats that they have
-                                // none and offers to teach them how to start one.
-                                // 2026-09-24 feature-audit: NOT EMPTY YET. Older chats are still
-                                // coming (see `olderChatsPending`). The table's loading row shows;
-                                // this asks for the next page each time one lands and it is still
-                                // empty, which is what the All list's scroll trigger cannot do
-                                // with no row on screen to reach.
-                                if olderChatsPending, !repo.loadFailed {
-                                    Color.clear
-                                        .allowsHitTesting(false)
-                                        .task(id: repo.conversations.count) { repo.loadOlder() }
-                                } else if !chatSearch.trimmingCharacters(in: .whitespaces).isEmpty {
-                                    NoSearchResults(query: chatSearch)
-                                        .allowsHitTesting(false)
-                                } else if repo.loadFailed {
-                                    // 2026-09-24 audit: the listener failed and nothing was cached.
-                                    // Without this branch someone with chats on the server was shown
-                                    // the first-run welcome below. Wording reused from the app's
-                                    // other load-failure states.
-                                    ContentUnavailableView {
-                                        Label("Couldn't load your chats. Check your connection and try again.", systemImage: "wifi.exclamationmark")
-                                    } description: {
-                                        Text("Check your connection and try again.")
-                                    } actions: {
-                                        // The fill is the app's tint, white at night, and the system
-                                        // label is white too: white on white (audit M22).
-                                        Button("Try Again") { repo.start() }.buttonStyle(.borderedProminent)
-                                            .tint(Color.fariinAction).foregroundStyle(Color.onFariinAction)
-                                    }
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                } else if chatFilter == 0 && !folderFilterOn {
-                                    // First run: an empty list must TEACH the next step, not dead-end
-                                    // (big-app pattern) — find people, share your QR, invite friends.
-                                    // The stories row used to be cleared here as well, and getting
-                                    // that clearance wrong floated this ~175pt too low whenever
-                                    // stories were switched off. There is no row on this page now.
-                                    // + the archive row when it is showing: archive every chat you
-                                    // have and the list is "empty", so this overlay would otherwise
-                                    // land on top of the one row still standing (and eat its taps).
-                                    // ⛔ CENTRED IN THE LIST AREA — owner, 2026-09-11, with the
-                                    // block and the space under it circled: "make it centre".
-                                    //
-                                    // ⚠️ THE OVERLAY IS `alignment: .top`, WHICH IS RIGHT FOR ITS
-                                    // OTHER TWO BRANCHES AND WRONG FOR THIS ONE. Both of those are
-                                    // `ContentUnavailableView`, which fills whatever space it is
-                                    // given and centres its own content — so the alignment never
-                                    // mattered to them. `emptyWelcome` is a plain `VStack` that
-                                    // hugs its content, so under a top alignment it parked 24
-                                    // points below the search field with the rest of the screen
-                                    // empty beneath it.
-                                    //
-                                    // Filling the overlay makes it centre itself the same way the
-                                    // system view does, rather than changing the overlay's
-                                    // alignment and moving the other two branches with it.
-                                    emptyWelcome
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                } else {
-                                    // Per-filter copy — the Groups filter was showing the Unread text.
-                                    Group {
-                                        if let folder = folderFilter {
-                                            // A Plus chat folder with nothing in it right now (owner
-                                            // 2026-11-20, tabs redesign): one centred line and the way
-                                            // to change the folder. The tabs above are the way back.
-                                            VStack(spacing: 20) {
-                                                Text("No chats in this folder right now.")
-                                                    .font(.subheadline)
-                                                    .foregroundStyle(Color(uiColor: .secondaryLabel))
-                                                    .multilineTextAlignment(.center)
-                                                Button("Edit Folder") { path.append(ChatFolderRoute.edit(folder)) }
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(Color.fariinAction)
-                                            }
-                                            .padding(.horizontal, 32)
-                                            .padding(.vertical, 40)
-                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                        } else if chatFilter == 2 {
-                                            // The owner's group icon (2026-10-21), as the Groups filter.
-                                            ContentUnavailableView {
-                                                Label {
-                                                    Text("No groups yet")
-                                                } icon: {
-                                                    Image("ic_gs_group_type").renderingMode(.template)
-                                                        .resizable().scaledToFit().frame(width: 52, height: 52)
-                                                }
-                                            } description: {
-                                                Text("Groups you join will appear here.")
-                                            } actions: {
-                                                // One next step (owner 2026-10-31).
-                                                Button("New Group") { showNew = true }
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(Color.fariinAction)
-                                            }
-                                        } else if chatFilter == 3 {
-                                            ContentUnavailableView {
-                                                Label("No channels yet", systemImage: "megaphone")
-                                            } description: {
-                                                Text("Channels you follow or run will appear here.")
-                                            } actions: {
-                                                Button("Find Channels") { showFindChannelsFromEmpty = true }
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(Color.fariinAction)
-                                            }
-                                        } else {
-                                            ContentUnavailableView("No unread chats", systemImage: "checkmark.circle",
-                                                                   description: Text("You're all caught up."))
-                                        }
-                                    }
-                                        .padding(.top, 24)
-                                        // No archive row under a filter (see showsArchivedRow), so
-                                        // this branch needs no clearance for it. Touchable only where
-                                        // it has a button (a folder, Groups, Channels).
-                                        .allowsHitTesting(folderFilterOn || chatFilter == 2 || chatFilter == 3)
-                                }
-                            }
+                            emptyStateLayer
                         }
                         // Get Started and the first-chat tip (owner 2026-10-18), each a property of
                         // its own so this chain stays inside the type-checker's budget.
@@ -3350,6 +3233,139 @@ struct ChatsView: View {
                         .onChange(of: showNew) { _, open in
                             if open { withAnimation(.easeOut(duration: 0.2)) { getStarted.dismissTip(me) } }
                         }
+    }
+
+    /// The list's empty states (no chats, no results, a filter or folder with nothing in it, the
+    /// load failure), over the list. They fade in and out (0.2 s) with the rows' own cross-fade
+    /// instead of appearing at full strength in one frame. Its own property so the list's modifier
+    /// chain stays inside the type-checker's budget.
+    private var emptyStateLayer: some View {
+        // `hasLoaded` too, or the quiet window before the skeleton arms would show
+        // "No chats yet" to someone who has chats. An empty list is only news once
+        // we have actually heard back.
+        // ⚠️ `newPeople` TOO, or a username that matches nobody you chat with
+        // draws "No results" straight over the person it just found.
+        let shown = visible.isEmpty && newPeople.isEmpty && (repo.hasLoaded || repo.freshAccount)
+        return Group {
+            if shown {
+                // A SEARCH THAT FOUND NOTHING IS NOT AN EMPTY INBOX. Without this
+                // branch, typing a name nobody has empties the list and the welcome
+                // state below tells someone with two hundred chats that they have
+                // none and offers to teach them how to start one.
+                // 2026-09-24 feature-audit: NOT EMPTY YET. Older chats are still
+                // coming (see `olderChatsPending`). The table's loading row shows;
+                // this asks for the next page each time one lands and it is still
+                // empty, which is what the All list's scroll trigger cannot do
+                // with no row on screen to reach.
+                if olderChatsPending, !repo.loadFailed {
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .task(id: repo.conversations.count) { repo.loadOlder() }
+                } else if !chatSearch.trimmingCharacters(in: .whitespaces).isEmpty {
+                    NoSearchResults(query: chatSearch)
+                        .allowsHitTesting(false)
+                } else if repo.loadFailed {
+                    // 2026-09-24 audit: the listener failed and nothing was cached.
+                    // Without this branch someone with chats on the server was shown
+                    // the first-run welcome below. Wording reused from the app's
+                    // other load-failure states.
+                    ContentUnavailableView {
+                        Label("Couldn't load your chats. Check your connection and try again.", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text("Check your connection and try again.")
+                    } actions: {
+                        // The fill is the app's tint, white at night, and the system
+                        // label is white too: white on white (audit M22).
+                        Button("Try Again") { repo.start() }.buttonStyle(.borderedProminent)
+                            .tint(Color.fariinAction).foregroundStyle(Color.onFariinAction)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if chatFilter == 0 && !folderFilterOn {
+                    // First run: an empty list must TEACH the next step, not dead-end
+                    // (big-app pattern) — find people, share your QR, invite friends.
+                    // The stories row used to be cleared here as well, and getting
+                    // that clearance wrong floated this ~175pt too low whenever
+                    // stories were switched off. There is no row on this page now.
+                    // + the archive row when it is showing: archive every chat you
+                    // have and the list is "empty", so this overlay would otherwise
+                    // land on top of the one row still standing (and eat its taps).
+                    // ⛔ CENTRED IN THE LIST AREA — owner, 2026-09-11, with the
+                    // block and the space under it circled: "make it centre".
+                    //
+                    // ⚠️ THE OVERLAY IS `alignment: .top`, WHICH IS RIGHT FOR ITS
+                    // OTHER TWO BRANCHES AND WRONG FOR THIS ONE. Both of those are
+                    // `ContentUnavailableView`, which fills whatever space it is
+                    // given and centres its own content — so the alignment never
+                    // mattered to them. `emptyWelcome` is a plain `VStack` that
+                    // hugs its content, so under a top alignment it parked 24
+                    // points below the search field with the rest of the screen
+                    // empty beneath it.
+                    //
+                    // Filling the overlay makes it centre itself the same way the
+                    // system view does, rather than changing the overlay's
+                    // alignment and moving the other two branches with it.
+                    emptyWelcome
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    // Per-filter copy — the Groups filter was showing the Unread text.
+                    Group {
+                        if let folder = folderFilter {
+                            // A Plus chat folder with nothing in it right now (owner
+                            // 2026-11-20, tabs redesign): one centred line and the way
+                            // to change the folder. The tabs above are the way back.
+                            VStack(spacing: 20) {
+                                Text("No chats in this folder right now.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Color(uiColor: .secondaryLabel))
+                                    .multilineTextAlignment(.center)
+                                Button("Edit Folder") { path.append(ChatFolderRoute.edit(folder)) }
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.fariinAction)
+                            }
+                            .padding(.horizontal, 32)
+                            .padding(.vertical, 40)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if chatFilter == 2 {
+                            // The owner's group icon (2026-10-21), as the Groups filter.
+                            ContentUnavailableView {
+                                Label {
+                                    Text("No groups yet")
+                                } icon: {
+                                    Image("ic_gs_group_type").renderingMode(.template)
+                                        .resizable().scaledToFit().frame(width: 52, height: 52)
+                                }
+                            } description: {
+                                Text("Groups you join will appear here.")
+                            } actions: {
+                                // One next step (owner 2026-10-31).
+                                Button("New Group") { showNew = true }
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.fariinAction)
+                            }
+                        } else if chatFilter == 3 {
+                            ContentUnavailableView {
+                                Label("No channels yet", systemImage: "megaphone")
+                            } description: {
+                                Text("Channels you follow or run will appear here.")
+                            } actions: {
+                                Button("Find Channels") { showFindChannelsFromEmpty = true }
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.fariinAction)
+                            }
+                        } else {
+                            ContentUnavailableView("No unread chats", systemImage: "checkmark.circle",
+                                                   description: Text("You're all caught up."))
+                        }
+                    }
+                        .padding(.top, 24)
+                        // No archive row under a filter (see showsArchivedRow), so
+                        // this branch needs no clearance for it. Touchable only where
+                        // it has a button (a folder, Groups, Channels).
+                        .allowsHitTesting(folderFilterOn || chatFilter == 2 || chatFilter == 3)
+                }
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: shown)
     }
 
     // MARK: Get Started (owner 2026-10-18, see GetStartedBanner.swift)
@@ -5096,6 +5112,8 @@ struct ChatRow: View, Equatable {
     // raw map changes — recording's 10s refresh changes its value string, so a live recording
     // stays labeled; a stuck flag ages out like it does inside the chat.
     @State private var activityExpired = false
+    /// A story ring arriving or leaving only fades (no grow) with Reduce Motion on.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // Time-driven repaint (audit): `muted` and `timeStr` read the clock at render, and this row is
     // Equatable on conv alone — so a lapsed 1-hour mute kept its bell-slash indefinitely and a row
@@ -5876,6 +5894,7 @@ struct ChatRow: View, Equatable {
                         // of the 12pt padding below and is not visible.
                         StoryRingView(seen: storySeen, lineWidth: 2, squircle: conv.isChannel)
                             .frame(width: Self.ringedSide * ringGrow, height: Self.ringedSide * ringGrow)
+                            .transition(reduceMotion ? AnyTransition.opacity : .opacity.combined(with: .scale(scale: 0.9)))
                     }
                 }
                 // ⛔ DISAPPEARING MESSAGES ON = A TIMER ON THE PHOTO — owner, 2026-09-29, with the
@@ -6058,9 +6077,22 @@ struct ChatRow: View, Equatable {
         // columns is taller: the avatar with 12 above and below (56 + 24 = 80), or the text with 7
         // above and 9 below. A 76pt floor was ours, and with the two columns padded the way theirs
         // are it can only fight them.
+        // A cell reused for ANOTHER chat is a different row, not a change: no animation for any of
+        // the row's keys below then (the reference app animates a row only when it is the same
+        // chat). Inside them, so it sees their transaction.
+        .transaction(value: conv.id) { $0.animation = nil }
         .animation(.easeInOut(duration: 0.22), value: unread)   // smooth bold/color/badge changes
         .animation(.easeInOut(duration: 0.22), value: muted)
         .animation(.easeInOut(duration: 0.22), value: conv.isPinned(me))   // pin icon fade
+        // The marked-unread dot and the reaction heart: their transitions above only run when
+        // something animates them, and neither changes `unread`. The cheap half of the heart's
+        // test (no decrypt), which is what flips when a reaction lands or ages out.
+        .animation(.easeInOut(duration: 0.22), value: conv.manuallyUnread(me))
+        .animation(.easeInOut(duration: 0.22),
+                   value: conv.freshReaction(me) && conv.lastReactionBy != me && conv.lastReactionToAuthor == me)
+        // A story posted or expired: the photo eases between 56 and the ringed size while the
+        // ring fades (and grows) in or out, instead of both snapping in one frame.
+        .animation(.smooth(duration: 0.3), value: storySeen.isEmpty)
         // Restarts on every raw typing-map change (see activityExpired above); no-op for quiet rows.
         .task(id: conv.typingRawKey) {
             activityExpired = false

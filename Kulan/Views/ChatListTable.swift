@@ -1499,7 +1499,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             // same pass. `heightForHeaderInSection` already reads the new state — it was assigned at
             // the top of this function, before any of this — so UIKit re-measures both sections here
             // without being told to reload either of them.
-            if headerChanged { self.syncHeaderTitles() }
+            if headerChanged { self.syncHeaderTitles(animated: rowAnimation != .none) }
             // ⛔ A CHAT THAT LEAVES THE LIST FADES WHERE IT IS — owner, 2026-09-27, a screenshot of
             // "Pinned" drawn across a chat he had just archived. `.automatic` resolves to a slide UP
             // for a section's first row in this grouped table, so the leaving row travelled into the
@@ -2432,11 +2432,13 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// rather than as a second animation that interrupts it. The header's HEIGHT still comes from
     /// `heightForHeaderInSection` — UIKit re-asks for it during the block, and the state it reads
     /// was assigned before the block opened — so the section grows and shrinks in the same pass.
-    private func syncHeaderTitles() {
+    /// `animated`: from an animated row transaction, so the words fade with the rows' flight.
+    private func syncHeaderTitles(animated: Bool = false) {
         for s in ChatListSection.allCases {
-            headerViews[s]?.title = s.title(pinnedCount: state.pinned.count,
-                                            unpinnedCount: state.unpinned.count,
-                                            peopleCount: state.people.count)
+            headerViews[s]?.setTitle(s.title(pinnedCount: state.pinned.count,
+                                             unpinnedCount: state.unpinned.count,
+                                             peopleCount: state.people.count),
+                                     animated: animated)
         }
     }
 
@@ -2762,14 +2764,47 @@ final class ChatListSectionHeader: UIView {
     /// and it is a no-op when the text has not actually changed, so it is safe to call on every
     /// pass. See `ChatListTableController.syncHeaderTitles`.
     var title: String? {
-        didSet {
-            guard title != oldValue else { return }
-            label.text = title
+        get { shownTitle }
+        set { setTitle(newValue, animated: false) }
+    }
+    private var shownTitle: String?
+    /// Bumped on every change, so only the newest fade settles the label.
+    private var titleChange = 0
+
+    /// `animated`: the heading fades in or out (0.25 s) alongside the rows' own flight, instead of
+    /// the words appearing at full strength on the first frame or vanishing before the space
+    /// closes. Only from inside an animated row transaction (`syncHeaderTitles`).
+    func setTitle(_ new: String?, animated: Bool) {
+        guard new != shownTitle else { return }
+        shownTitle = new
+        titleChange &+= 1
+        let change = titleChange
+        // A fading-out heading keeps its old words until it is gone.
+        if let new { label.text = new }
+        guard animated, window != nil else {
+            label.layer.removeAllAnimations()
+            label.text = new
+            label.alpha = 1
             // ⚠️ HIDDEN RATHER THAN REMOVED. The height is decided by the delegate, which returns
             // `leastNormalMagnitude` for a titleless section; this only stops the label drawing in
             // the sliver that remains, and keeps the view itself — and therefore its constraints —
             // alive across the change.
-            label.isHidden = title == nil
+            label.isHidden = new == nil
+            return
+        }
+        if new != nil, label.isHidden {
+            label.alpha = 0
+            label.isHidden = false
+        }
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.label.alpha = new == nil ? 0 : 1
+        } completion: { _ in
+            // Settled the way the plain path leaves it, once the newest change, a fade-out, has
+            // ended. An older fade ending later is not the last word on the label.
+            guard self.titleChange == change, self.shownTitle == nil else { return }
+            self.label.isHidden = true
+            self.label.text = nil
+            self.label.alpha = 1
         }
     }
 

@@ -73,6 +73,14 @@ final class ConnectionStatus {
 
     private(set) var state: State = .online
 
+    /// Every change of `state` goes through here: the header's "Connecting" / "Waiting for
+    /// network" title then fades in and out (0.25 s) instead of replacing "Chats" in one frame. An
+    /// unchanged value writes nothing, so the many "still online" answers repaint no header.
+    private func setState(_ new: State) {
+        guard new != state else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { state = new }
+    }
+
     /// Is there a route off this device at all. `SessionRecovery` reads it so an outage is not
     /// mistaken for a stuck stream.
     var routeUp: Bool { hasRoute }
@@ -278,7 +286,7 @@ final class ConnectionStatus {
     private func serverAnswered() {
         lastServerAnswer = Date()
         retryDelay = Self.settle   // 2026-09-24 fix-all #216
-        if hasRoute { state = .online }
+        if hasRoute { setState(.online) }
         SessionRecovery.noteServerAnswered()
     }
 
@@ -436,14 +444,14 @@ final class ConnectionStatus {
             // No route is knowable immediately and needs no settling period — there is nothing to
             // wait for and saying so at once is the honest thing.
             pending?.cancel(); pending = nil
-            state = .waitingForNetwork
+            setState(.waitingForNetwork)
             return
         }
         // The route came back. Whether the SERVER is reachable is a separate question, and the next
         // snapshot answers it; until then this is exactly the "connecting" case.
         routeUpSince = Date()   // the watchdog gives a new path its 20s before judging it
         armWatchdog()
-        if state == .waitingForNetwork { state = .connecting }
+        if state == .waitingForNetwork { setState(.connecting) }
         armSettle()
     }
 
@@ -505,7 +513,7 @@ final class ConnectionStatus {
         } catch {
             if gen == probeReadGen { probeReadStarted = nil }
             if hasRoute {
-                state = .connecting
+                setState(.connecting)
                 scheduleRetry()
                 // 2026-10-08 investigation, bug 8: a refusal or "unavailable" here used to show
                 // "Connecting" and nothing else. SessionRecovery ignores every other code.
@@ -619,6 +627,10 @@ struct ConnectionTitleLabel: View {
                 label
                     .frame(maxWidth: p.width)
                     .offset(x: p.shift)
+                    // Not drawn until the slot is measured, so the words never show at the slot's
+                    // own position and then jump sideways to the centre; they fade in once placed.
+                    // Only the opacity animates here, never the offset.
+                    .animation(.easeOut(duration: 0.2)) { $0.opacity(slot.width > 0 ? 1 : 0) }
             }
             .onGeometryChange(for: CGRect.self) { proxy in
                 let r = proxy.frame(in: .global)
