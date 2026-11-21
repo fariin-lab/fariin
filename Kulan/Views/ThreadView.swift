@@ -3584,6 +3584,18 @@ struct ThreadView: View {
         let breaks: [Bool] = items.map { Self.breaksCluster($0) }
         // Location cards (a cheap prefix test, once per row).
         let isLoc: [Bool] = items.map { $0.text.hasPrefix(Message.locationMarker) }
+        // ⛔ A FILE NEVER RUNS WITH A PICTURE (owner 2026-11-21, a channel photo with a song right
+        // under it): the file bubble already wears its own four corners (`MessageRowModelBuilder`),
+        // but the pair still sat 2pt apart and the photo kept its small run corner, so they read as
+        // one glued block. A document/song/playlist next to a photo, video, GIF or album now starts
+        // a new run: full gap, full corners on both. File after file and text after text unchanged.
+        // 1 = picture, 2 = file, 0 = anything else.
+        let mediaKind: [UInt8] = items.map { m -> UInt8 in
+            if m.isFile { return 2 }
+            if m.isImage || m.isVideo || m.isGif || m.isAlbum || m.isPendingImage
+                || m.pendingMediaKind == "video" { return 1 }
+            return 0
+        }
 
         let n = items.count
         // joins[i]: row i continues the cluster of row i-1 (same day, same sender, both bubbles,
@@ -3593,6 +3605,7 @@ struct ThreadView: View {
         if n > 1 {
             for i in 1..<n {
                 sameDay[i] = Self.cal.isDate(when[i - 1], inSameDayAs: when[i])
+                let fileMeetsPicture: Bool = (mediaKind[i - 1] | mediaKind[i]) == 3
                 // Learnt from the reference app's grouping code (2026-10-29): a channel's posts all
                 // come from the channel, so which admin wrote one never splits a run; the "unread"
                 // line splits it (a bubble's tail never runs across it); and a forwarded message
@@ -3602,6 +3615,7 @@ struct ThreadView: View {
                     && !breaks[i - 1] && !breaks[i]
                     && items[i].id != unreadId
                     && items[i - 1].forwarded == items[i].forwarded
+                    && !fileMeetsPicture
                     && when[i].timeIntervalSince(when[i - 1]) <= Self.clusterGap
             }
         }
