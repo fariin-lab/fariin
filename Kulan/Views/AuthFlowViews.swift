@@ -528,6 +528,9 @@ struct AuthMethodView: View {
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.red)
                         .multilineTextAlignment(.center).padding(.top, 12)
+                        // Fades in, and the block around it eases to its new place (see the
+                        // `.animation(value: error)` on this VStack), instead of a one-frame jump.
+                        .transition(.opacity)
                 }
 
                 Button {
@@ -590,6 +593,9 @@ struct AuthMethodView: View {
                 // "By continuing, you agree…" already covers it, once is enough.)
             }
             .padding(.horizontal, 24)
+            // A sign-in error comes and goes with a short ease: it is set from plain async blocks,
+            // and the centred block under it jumped by a line in one frame.
+            .animation(.easeOut(duration: 0.2), value: error)
         }
         // Back into a saved account: the same page-wide busy state as Signing Out (owner 2026-10-31:
         // the whole page greyed out, as disabled controls do, with a small ring on one row).

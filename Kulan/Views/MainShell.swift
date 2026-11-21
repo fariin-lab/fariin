@@ -1182,6 +1182,13 @@ struct CallsView: View {
                     // arrives, a run is deleted), and a filter or a search term, which change no
                     // history at all, simply show their answer.
                     .animation(.spring(response: 0.38, dampingFraction: 0.86), value: repo.calls.count)
+                    // Same spring for the other two kinds of row in this list: a call link made or
+                    // deleted, and a live group call starting or ending. Neither changes the call
+                    // count, so they were cut in and out and the rows under them jumped. Keyed on the
+                    // ids (not the search-filtered rows), so a filter or search still just shows its
+                    // answer, as above.
+                    .animation(.spring(response: 0.38, dampingFraction: 0.86), value: linkService.links.map(\.roomId))
+                    .animation(.spring(response: 0.38, dampingFraction: 0.86), value: liveCalls.calls.map(\.id))
                     .environment(\.defaultMinListRowHeight, 56)   // tight, compact rows
                     // Owner, 2026-10-06, screenshot: a call link row stayed grey after tapping it to join.
                     // Tapping a tagged row sets the List's selection, the call screen covers the list, and
