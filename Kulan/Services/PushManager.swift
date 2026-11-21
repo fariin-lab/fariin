@@ -415,6 +415,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
            !wcid.isEmpty, !wcid.contains("/"), !wmid.isEmpty, !wmid.contains("/") {
             let gate = await OpenGate.check(cid: wcid, mid: wmid)
             let wtitle = tapInfo["wtitle"] as? String ?? ""
+            // A public channel I do not follow (2026-11-21): its visitor page at the quoting post,
+            // the way the Activity row opens it (`ChannelPostLink.open`).
+            if gate == .visitor {
+                await MainActor.run {
+                    AppRouter.shared.pendingRepliesPost = nil
+                    AppRouter.shared.pendingReplyTarget = nil
+                }
+                _ = await ChannelPostLink.open(ChannelPostLink.Target(name: nil, cid: wcid, mid: wmid), push: false)
+                return
+            }
             await MainActor.run {
                 let r = AppRouter.shared
                 r.pendingRepliesPost = nil
@@ -429,7 +439,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
                     r.pendingOpenMid = nil
                     r.pendingChatId = wcid
                     ToastNotice.show("This message was deleted")
-                case .chatGone, .refused:
+                case .chatGone, .refused, .visitor:
                     let note = OpenGate.notice(gate)
                     if !note.isEmpty { ToastNotice.show(note) }
                 }
@@ -505,6 +515,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
 enum OpenGate {
     enum Result: Equatable {
         case open
+        /// A public channel or group I am not in and do not follow (2026-11-21): it opens as a
+        /// visitor (`ChannelPostLink.open`, the public page), not as my chat.
+        case visitor
         /// Not this account's to open (not a member of a private chat, banned, refused by the rules).
         case refused
         /// The chat is no longer there.
@@ -516,7 +529,7 @@ enum OpenGate {
     /// The message to show for a refusal, "" for none.
     static func notice(_ r: Result) -> String {
         switch r {
-        case .open, .refused: return ""
+        case .open, .visitor, .refused: return ""
         case .chatGone: return "This channel is no longer available"
         case .postGone: return "This post was deleted"
         }
@@ -533,6 +546,7 @@ enum OpenGate {
         // A channel I follow is not in the chat repository (2026-11-06: reply alerts go to followers).
         let known = await MainActor.run { ConversationsRepository.shared.conversations.contains { $0.id == cid }
             || ChannelFollows.shared.conversations.contains { $0.id == cid } }
+        var visitor = false
         if !known {
             do {
                 let snap = try await conv.getDocument()
@@ -547,7 +561,14 @@ enum OpenGate {
             } catch {
                 // 7 = permissionDenied, by wire number (see StoriesService on why not the SDK enum).
                 let ns = error as NSError
-                return ns.domain == FirestoreErrorDomain && ns.code == 7 ? .refused : .open
+                guard ns.domain == FirestoreErrorDomain && ns.code == 7 else { return .open }
+                // ⛔ THE RULES REFUSE A CONVERSATION DOCUMENT TO ANYONE NOT IN IT OR FOLLOWING IT,
+                // PUBLIC OR NOT (owner 2026-11-21: an Activity quote from public channel "vhh" said
+                // "You can't open this channel"). The server's public page answers instead: found =
+                // public, open as a visitor; not found / banned / closed = refused, as before.
+                let page = await GroupDirectory.preview(name: nil, cid: cid)
+                guard case .found = page else { return .refused }
+                visitor = true
             }
         }
         // The post: gone when its document is missing or is a tombstone. A read that fails (offline,
@@ -559,7 +580,7 @@ enum OpenGate {
                 return .postGone
             }
         }
-        return .open
+        return visitor ? .visitor : .open
     }
 }
 
