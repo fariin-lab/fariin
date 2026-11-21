@@ -23,8 +23,8 @@ struct ChatCardView: View {
 }
 
 /// The card's inside with no glass and no outer margin: picture, text, X or arrow. Drawn on its
-/// own glass by `ChatCardView`, or inside the folder tabs' panel under the tab row
-/// (`ChatFolderBar.card`, owner 2026-11-20: one panel, as the reference app does).
+/// own glass by `ChatCardView`, or on the same glass under the folder tabs (`ChatFolderBar.card`;
+/// since 2026-11-21 the tabs are the All Media bar with their own glass, so no shared panel).
 struct ChatCardContent: View {
     let card: ChatCard
     let onTap: () -> Void
