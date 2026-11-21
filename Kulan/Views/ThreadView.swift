@@ -815,7 +815,7 @@ struct ThreadView: View {
                 repo.moderationLocked = locked
                 if !locked {
                     // A chat that opened while locked never counted itself in (onAppear).
-                    if !quiet && !repoOpened { repo.open(); repoOpened = true } else { repo.start() }
+                    if !quiet && !repoOpened { repo.reclaimLive(); repo.open(); repoOpened = true } else { repo.start() }
                 }
             }
             // Followed or joined from the visitor's chat: this same screen carries on (see `becameMember`).
@@ -1066,6 +1066,8 @@ struct ThreadView: View {
             // @mention suggestions (owner 2026-11-21): a glass card 8pt above the composer, on the
             // composer's lift and side inset, so it rides the keyboard and the bar's growth.
             .overlay(alignment: .bottom) { mentionOverlay }
+            // Clear Messages' Undo bar (owner 2026-11-21): on this layer and lift, above the composer.
+            .overlay(alignment: .bottom) { clearUndoLayer }
             // owner 2026-10-27: no "recording" bubble over the list any more; the header says
             // "recording…" where it says "typing…" (presenceSubtitle).
             // In-chat search as a list ("Show as List"): over the conversation, under the bars.
@@ -1409,16 +1411,19 @@ struct ThreadView: View {
                     .allowsHitTesting(false)
                 }
             }
-            .overlay(alignment: .bottom) { clearUndoLayer }
     }
 
     /// ⛔ CLEAR MESSAGES COMES BACK TO THE CHAT WITH THE UNDO BAR (owner 2026-11-21: "working exactly
     /// like when I leave a channel"). The chat list's bar over the same `LeaveGroupUndo` state, only
-    /// for this chat's own clear, above the composer on the jump arrow's lift.
+    /// for this chat's own clear, 8 pt above the composer (or a follower's Mute bar).
+    /// ⛔ ON THE JUMP ARROW'S LAYER IN `scrollStack`, NOT THE LIST'S (owner 2026-11-21 screenshot: the
+    /// bar sat on the Broadcast field). The list's layer is full-bleed, so its bottom is the screen's
+    /// and the composer's lift landed the bar on the composer, as the screenshot bar did before.
     private var clearUndoLayer: some View {
-        LiftReader(box: composerLift) { lift, _ in
+        LiftReader(box: composerLift) { lift, animated in
             LeaveUndoBar(onlyChat: cid)
-                .padding(.bottom, lift + 4)
+                .padding(.bottom, lift + 8)
+                .animation(animated ? keyboard.systemAnimation : nil, value: lift)
         }
     }
 
@@ -2931,7 +2936,9 @@ struct ThreadView: View {
                 // Counted in once per screen (audit L16): a second onAppear without a disappear in
                 // between re-attaches instead, or the extra count would keep the listeners running
                 // after the chat is left. Same rule as the moderation onChange and `becameMember`.
-                if !quiet && !repoOpened { repo.open(); repoOpened = true } else { repo.start() }
+                // Back from a push (the info page): this screen's repository is the live one again
+                // (`reclaimLive`), so a Clear Messages hide or Undo reaches it at once.
+                if !quiet && !repoOpened { repo.reclaimLive(); repo.open(); repoOpened = true } else { repo.start() }
             }
             // PAY THE GIF KEY'S ROUND TRIP NOW, quietly, instead of on the first tap of the button.
             // Opening a chat is the moment we learn a GIF might be sent, and it is a moment with
@@ -6583,6 +6590,7 @@ struct ThreadView: View {
             // produced them, so the list holds the reader still for a cache-to-server swap.
             updateReason: repo.itemsUpdateReason,
             updateReasonVersion: repo.itemsVersion,
+            fadeInVersion: repo.fadeInItemsVersion,   // Clear Messages' Undo fades the rows back in
             // Customize screenshot (owner 2026-11-13): the list reports the rows on screen.
             onScreenshotRows: offersCustomScreenshot ? { ids in offerCustomScreenshot(ids) } : nil
         )
