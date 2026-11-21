@@ -2,19 +2,30 @@ import Foundation
 import SwiftUI
 import UIKit
 import FirebaseFunctions
+import FirebaseCore
+import FirebaseAuth
 
 /// FARIIN PLUS, WHAT THE SERVER SAYS FOR THIS ACCOUNT (contract v1, stage 1, 2026-11-19).
 ///
 /// The callable `plusState` (functions-admin, me-central1) answers `{visible: false}` and nothing
 /// else for every account that may not see Plus yet. Only while `visible` is true does anything of
 /// Plus exist in the app: the Settings row, the Plus page, the badge beside names. Nothing here
-/// logs, and nothing is kept on disk, so an account that is not allowed leaves no trace of it.
+/// logs. The one thing kept on disk is the badge snapshot (below), written only after the server
+/// said `visible` with the badge on, and removed on a "not for you" answer or sign-out, so an
+/// account that is not allowed leaves no trace of it.
 ///
 /// When it asks: at sign-in (RootView, with the account's other listeners), on return to the app,
 /// and every 10 minutes while the app is open. Signing out or switching account drops everything.
 ///
 /// Badges: `plusBadges({uids})` answers which of up to 100 people have Plus. A row asks through
 /// `showsBadge(uid)` while it draws; new uids are gathered for a moment and sent in one batch.
+///
+/// THE BADGE IS ON THE FIRST FRAME (owner 2026-11-21: names drew bare at launch, then the star
+/// popped in). The reference app keeps the Plus flag in the cached user record, so a list draws it
+/// from its very first frame. Here: the badge switch, my own Plus and every "has Plus" answer
+/// (uid -> until) are saved on disk and read back in `init`, before any row draws; this launch's
+/// answers then correct them in the background. No extra server reads: rows still ask once per
+/// launch, as before.
 @MainActor @Observable
 final class PlusStore {
     static let shared = PlusStore()
@@ -44,8 +55,11 @@ final class PlusStore {
     }
     /// Gift lengths in months the panel offers (plusConfig giftMonths), smallest first.
     private(set) var giftMonths: [Int] = []
-    /// Uids known to have Plus, from `plusBadges`.
+    /// Uids known to have Plus, from `plusBadges` (seeded from the disk snapshot at launch).
     private(set) var badges: Set<String> = []
+    /// The badge switch as saved at the last good answer, standing in only until this launch's
+    /// first answer (any answer turns it off; a "yes" then shows the badge on its own `visible`).
+    private(set) var savedBadgeOn = false
     /// The server's payments switch (plusConfig purchases) is "on" for this account: the Plus page
     /// may show the plans. Off (the default, and while 1.0 is in review): nothing is sold.
     private(set) var purchasesOn = false
@@ -81,8 +95,17 @@ final class PlusStore {
     @ObservationIgnored private var pending: [String] = []
     @ObservationIgnored private var batchTask: Task<Void, Never>?
     @ObservationIgnored private var badgesAskedAt = Date.distantPast
+    /// The badge snapshot read from disk: whose it is, my own Plus in it, and when each saved
+    /// "has Plus" answer stops counting (seconds since 1970).
+    @ObservationIgnored private var savedAccount: String?
+    @ObservationIgnored private var savedMinePlus = false
+    @ObservationIgnored private var savedMyUntil: Date?
+    @ObservationIgnored private var badgeUntil: [String: Double] = [:]
 
-    private init() {}
+    private init() {
+        // Before the first chat-list frame: the stars it should draw.
+        loadSaved(for: nil)
+    }
 
     // MARK: - Account
 
@@ -91,7 +114,14 @@ final class PlusStore {
         // No account: the same as signing out.
         guard !uid.isEmpty else { stop(); return }
         let same = self.uid == uid
-        if !same { clear() }
+        if !same {
+            // The account whose badges were read from disk at launch, nothing asked yet: keep them.
+            let seededOnly = self.uid == nil && savedAccount == uid && lastAskAt == nil
+            if !seededOnly {
+                clear()
+                loadSaved(for: uid)
+            }
+        }
         self.uid = uid
         watchApp()
         startTicker()
@@ -104,6 +134,7 @@ final class PlusStore {
     func stop() {
         uid = nil
         clear()
+        forgetSaved()
         ticker?.cancel(); ticker = nil
     }
 
@@ -129,6 +160,9 @@ final class PlusStore {
         if purchasesOn { purchasesOn = false }
         if subscription != nil { subscription = nil }
         PlusPurchases.shared.deactivate()
+        if savedBadgeOn { savedBadgeOn = false }
+        savedMinePlus = false
+        savedMyUntil = nil
         clearBadges()
     }
 
@@ -137,6 +171,7 @@ final class PlusStore {
         pending = []
         asked = []
         if !badges.isEmpty { badges = [] }
+        badgeUntil = [:]
         badgesAskedAt = .distantPast
     }
 
@@ -150,11 +185,20 @@ final class PlusStore {
     /// True when the Plus badge belongs beside `uid`'s name. Safe to call while a view draws: a uid
     /// not asked about yet is queued for the next batch, and the badge appears when the answer lands.
     func showsBadge(_ uid: String) -> Bool {
-        guard visible, !uid.isEmpty, features["badge"] != nil, features["badge"] != .off else { return false }
+        guard !uid.isEmpty else { return false }
+        let live = visible && features["badge"] != nil && features["badge"] != .off
+        // Before this launch's first answer the saved snapshot stands in, so the star is there
+        // on the first frame instead of popping in a moment later.
+        guard live || savedBadgeOn else { return false }
         // Me: my own entitlement is already in hand (owner 2026-11-20: everyone else saw my star but
         // my own screens did not, because my uid was never in the badge batch answer).
-        if uid == self.uid { return isPlus }
-        if !asked.contains(uid) { want(uid) }
+        if uid == (self.uid ?? savedAccount) {
+            if live { return isPlus }
+            guard savedMinePlus else { return false }
+            if let end = savedMyUntil { return end > Date() }
+            return true
+        }
+        if live, !asked.contains(uid) { want(uid) }
         return badges.contains(uid)
     }
 
@@ -271,12 +315,16 @@ final class PlusStore {
                 self.appliedSeq = mine
                 self.lastFetchAt = Date()
                 self.hide()
+                self.forgetSaved()
                 PlusAppIcons.enforce()
             } else if let at = self.lastFetchAt, Date().timeIntervalSince(at) < PlusStore.staleAfter {
                 // No answer (offline, a server error): keep what we have for now.
             } else {
                 // No good answer for 30 minutes (or ever): do not keep showing Plus on old news.
+                // The badges fall back to the disk snapshot (each answer there expires on its own
+                // `until`), the way names keep their stars offline.
                 self.hide()
+                self.loadSaved(for: uid)
             }
         }
     }
@@ -285,6 +333,7 @@ final class PlusStore {
         guard (reply["visible"] as? Bool) == true else {
             // Not allowed (or no longer): Plus does not exist on this phone.
             hide()
+            forgetSaved()
             return
         }
         let plus = (reply["isPlus"] as? Bool) ?? false
@@ -330,6 +379,9 @@ final class PlusStore {
         if pinnedChatsFree != pinsFree { pinnedChatsFree = pinsFree }
         if pinnedChatsPlus != pinsPlus { pinnedChatsPlus = pinsPlus }
         if !visible { visible = true }
+        // A live answer: the saved snapshot has done its job (the badges seeded from it stay in
+        // `badges` until each row's own answer replaces them).
+        if savedBadgeOn { savedBadgeOn = false }
 
         // Badge answers age: after 30 minutes the next draw asks again (the badges on screen stay
         // until the new answer replaces them). Badge switched off: drop them now.
@@ -341,6 +393,7 @@ final class PlusStore {
             asked = []
             badgesAskedAt = Date()
         }
+        saveSnapshot()
     }
 
     /// `isPlus` from the server's answer and the clock: false once `until` has passed. While Plus
@@ -404,13 +457,85 @@ final class PlusStore {
                     return
                 }
                 let yes = Set(list)
+                // A newer server may say when each one's Plus ends (ms); otherwise a saved yes
+                // counts for `savedLife`, and every launch asks again anyway.
+                let ends = (reply?["until"] as? [String: Any]) ?? [:]
+                let now = Date().timeIntervalSince1970
                 var next = self.badges
                 for u in chunk {
-                    if yes.contains(u) { next.insert(u) } else { next.remove(u) }
+                    if yes.contains(u) {
+                        next.insert(u)
+                        var end = now + PlusStore.savedLife
+                        if let ms = (ends[u] as? NSNumber)?.doubleValue, ms > 0 { end = min(end, ms / 1000) }
+                        self.badgeUntil[u] = end
+                    } else {
+                        next.remove(u)
+                        self.badgeUntil[u] = nil
+                    }
                 }
                 if next != self.badges { self.badges = next }
+                self.saveSnapshot()
             }
         }
+    }
+
+    // MARK: - Badge snapshot (disk)
+
+    private static let savedKey = "plus.badgeSnapshot.v1"
+    /// How long a saved "has Plus" answer counts without a newer one.
+    private static let savedLife: TimeInterval = 7 * 86_400
+    /// At most this many people kept (the ones whose answer counts longest).
+    private static let savedMax = 3000
+
+    /// Writes this account's badge state as the last good answer left it. Badge off (or Plus not
+    /// visible): nothing stays on disk.
+    private func saveSnapshot() {
+        guard let account = uid else { return }
+        let on = visible && features["badge"] != nil && features["badge"] != .off
+        guard on else { forgetSaved(); return }
+        let now = Date().timeIntervalSince1970
+        var others: [String: Double] = [:]
+        for u in badges {
+            if let end = badgeUntil[u], end > now { others[u] = end }
+        }
+        if others.count > PlusStore.savedMax {
+            let keep = others.sorted { $0.value > $1.value }.prefix(PlusStore.savedMax)
+            others = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        }
+        var d: [String: Any] = ["a": account, "m": serverPlus, "o": others]
+        if let until { d["mu"] = until.timeIntervalSince1970 }
+        UserDefaults.standard.set(d, forKey: PlusStore.savedKey)
+        savedAccount = account
+    }
+
+    /// Reads the snapshot back into `badges` and the stand-in switch. `account` nil (launch, before
+    /// `start`): the signed-in Firebase user must be the snapshot's owner.
+    private func loadSaved(for account: String?) {
+        guard let d = UserDefaults.standard.dictionary(forKey: PlusStore.savedKey),
+              let owner = d["a"] as? String, !owner.isEmpty else { return }
+        if let account {
+            guard account == owner else { return }
+        } else if FirebaseApp.app() != nil {
+            guard Auth.auth().currentUser?.uid == owner else { return }
+        }
+        let now = Date().timeIntervalSince1970
+        var seeds: [String: Double] = [:]
+        for (u, value) in (d["o"] as? [String: Any]) ?? [:] {
+            if let end = (value as? NSNumber)?.doubleValue, end > now { seeds[u] = end }
+        }
+        savedAccount = owner
+        savedMinePlus = (d["m"] as? Bool) ?? false
+        savedMyUntil = (d["mu"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+        badgeUntil = seeds
+        let seeded = Set(seeds.keys)
+        if badges != seeded { badges = seeded }
+        if !savedBadgeOn { savedBadgeOn = true }
+    }
+
+    /// A "not for you" answer, the badge switched off, or sign-out: the snapshot goes.
+    private func forgetSaved() {
+        UserDefaults.standard.removeObject(forKey: PlusStore.savedKey)
+        savedAccount = nil
     }
 }
 
