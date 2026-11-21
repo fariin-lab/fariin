@@ -74,8 +74,9 @@ struct LeaveGroupAlert: View {
                     .transition(.scale(scale: 1.08).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.9), value: shown)
-        .onAppear { shown = true }
+        // Opened on the same spring as before; closed by `close()` on its own curve, which says when
+        // it has finished.
+        .onAppear { withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { shown = true } }
     }
 
     private var card: some View {
@@ -136,9 +137,11 @@ struct LeaveGroupAlert: View {
         .buttonStyle(.plain)
     }
 
+    /// The card and the dim fade to the end before the window goes (it was pulled at a fixed 0.2 s,
+    /// while the 0.3 spring was still running, so the last frames were cut off). Once only.
     private func close() {
-        shown = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { onClose() }
+        guard shown else { return }
+        withAnimation(.easeOut(duration: 0.2)) { shown = false } completion: { onClose() }
     }
 }
 
@@ -200,8 +203,9 @@ struct GlassConfirmAlert: View {
                     .transition(.scale(scale: 1.08).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.9), value: shown)
-        .onAppear { shown = true }
+        // Opened on the same spring as before; closed by `close()` on its own curve, which says when
+        // it has finished.
+        .onAppear { withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { shown = true } }
     }
 
     private var card: some View {
@@ -246,9 +250,11 @@ struct GlassConfirmAlert: View {
         .buttonStyle(.plain)
     }
 
+    /// The card and the dim fade to the end before the window goes (it was pulled at a fixed 0.2 s,
+    /// while the 0.3 spring was still running, so the last frames were cut off). Once only.
     private func close() {
-        shown = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { onClose() }
+        guard shown else { return }
+        withAnimation(.easeOut(duration: 0.2)) { shown = false } completion: { onClose() }
     }
 }
 

@@ -91,6 +91,7 @@ struct EmojiMorePicker: View {
     var maxPicks = 12
     var onPick: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
     @State private var customTab = false
     /// Adding .tgs files from this phone (owner 2026-11-06): the Files sheet, how many are up so far
@@ -110,7 +111,8 @@ struct EmojiMorePicker: View {
         NavigationStack {
             ScrollView {
                 if showsCustom {
-                    Picker("Emoji set", selection: $customTab) {
+                    // Normal <-> Custom cross-fades the grid (0.2 s) instead of swapping it in one frame.
+                    Picker("Emoji set", selection: $customTab.animation(.easeInOut(duration: 0.2))) {
                         Text("Normal").tag(false)
                         Text("Custom").tag(true)
                     }
@@ -243,7 +245,8 @@ struct EmojiMorePicker: View {
             list.append(e)
         }
         Haptics.impact(.light)
-        multi.wrappedValue = list
+        // The ring and tick grow in / shrink out on this (see `pickMark`).
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy(duration: 0.25)) { multi.wrappedValue = list }
     }
 
     /// The ring and tick on an emoji that is in the list (many-at-once mode only).
@@ -259,6 +262,7 @@ struct EmojiMorePicker: View {
             }
             .frame(width: 46, height: 46)
             .allowsHitTesting(false)
+            .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.scale(scale: 0.6).combined(with: .opacity))
         }
     }
 }
