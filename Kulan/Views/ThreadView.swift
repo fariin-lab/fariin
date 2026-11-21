@@ -9608,11 +9608,19 @@ struct ThreadView: View {
     }
 
     /// The quote bar tapped (2026-11-21, design P1/P2): the post as it will be sent, in a card that
-    /// grows out of the bar over the chat and over the keyboard (`QuotePreviewOverlay`, in its own
-    /// never-key window above the keys). Not a sheet, so the keyboard stays up underneath and is
-    /// still there when the card closes. The eye there sets `QuoteDraft.mediaOnly`.
+    /// grows out of the bar over the chat (`QuotePreviewOverlay`, in its own never-key window). The
+    /// eye there sets `QuoteDraft.mediaOnly`.
+    ///
+    /// ⛔ THE KEYS GO DOWN FOR IT (TF 1251 device): on iOS 26 nothing of ours draws over the keys, so
+    /// with them up the card sat under them. They slide down as the card grows and, when the person
+    /// closes it, come back as it shrinks into the bar, so typing goes on where it was.
     private func openQuotePreview(from source: UIView) {
         guard let q = quoting, editingMessage == nil, let window = source.window else { return }
+        let keysWereUp = inputFocused
+        if keysWereUp {
+            inputFocused = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         let channel = conversation?.isChannel == true
         let name = channel ? (conversation?.title ?? "Channel") : (ProfileStore.shared.me?.name ?? "You")
         let token = q.token
@@ -9620,6 +9628,7 @@ struct ThreadView: View {
                                                   authorId: me, authorName: name, hostCid: cid)
         content.verifiedFor = Self.quotedChannelVerified
         let v = QuotePreviewOverlay.present(in: window, from: source, content: content)
+        if keysWereUp { v.onRestoreKeyboard = { inputFocused = true } }
         v.onToggle = { hidden in
             guard quoting?.token == token else { return }
             quoting?.mediaOnly = hidden
@@ -13215,7 +13224,7 @@ struct ThreadView: View {
             }
         }
         a.send = { if editingMessage != nil { saveEdit() } else { send() } }
-        // The quote bar opens its preview (2026-11-21); the keyboard stays as it is.
+        // The quote bar opens its preview (2026-11-21); the keys go down for it and come back after.
         a.tapBanner = { style, source in
             if style == .quote { openQuotePreview(from: source) }
         }
