@@ -86,7 +86,7 @@ final class ComposerBannerView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func tapped() {
-        guard banner?.style == .quote else { return }
+        guard banner?.style == .quote, banner?.opensPreview == true else { return }
         onTap()
     }
 
@@ -171,8 +171,9 @@ final class ComposerBannerView: UIView, UIGestureRecognizerDelegate {
         }
         foot.text = b.footnote
         foot.isHidden = b.footnote == nil
-        chevron.isHidden = b.style != .quote
-        accessibilityTraits = b.style == .quote ? .button : []
+        let opens = b.style == .quote && b.opensPreview
+        chevron.isHidden = !opens
+        accessibilityTraits = opens ? .button : []
         let loading = b.thumb == .loading
         title.alpha = loading ? 0 : 1
         if loading || skeletonsMade { skeletonBars.forEach { $0.isHidden = !loading } }

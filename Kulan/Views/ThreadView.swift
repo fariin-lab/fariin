@@ -13044,7 +13044,8 @@ struct ThreadView: View {
                                           detail: .text(q.hidesText ? "Quote text hidden" : q.card.body),
                                           thumb: q.picture.map { .image($0) } ?? (q.card.image.isEmpty ? nil : .cached(url: q.card.image)),
                                           footnote: nil,
-                                          titleVerified: MessageRowModelBuilder.sealOf(q.card, verifiedFor: Self.quotedChannelVerified)))
+                                          titleVerified: MessageRowModelBuilder.sealOf(q.card, verifiedFor: Self.quotedChannelVerified),
+                                          opensPreview: ["photo", "video", "album"].contains(q.card.kind)))
         }
         // Messages from the Forward sheet, waiting for Send (owner 2026-11-15).
         if let f = stagedForward, f.cid == cid, editingMessage == nil {

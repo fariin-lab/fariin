@@ -242,6 +242,9 @@ struct ChatComposerBanner: Equatable {
     var footnote: String?
     /// The quote bar's channel is verified: the blue seal after the title (2026-11-21).
     var titleVerified: Bool = false
+    /// The quote bar opens its preview card only when the post has a picture to keep with the text
+    /// hidden (owner 2026-11-21: a text-only post has nothing to preview or hide, so no tap, no chevron).
+    var opensPreview: Bool = true
 }
 
 /// What the bar can ask of the chat. Plain closures, rebuilt by ThreadView on every render and
