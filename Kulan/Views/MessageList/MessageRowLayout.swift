@@ -921,7 +921,7 @@ enum MessageRowLayout {
         case .file(let f) where f.music != nil:
             return music(f, f.music!, row: b, originX: originX, columnX: columnX, columnW: columnW,
                          maxBubble: maxBubble, textColor: textColor, metaColor: metaColor,
-                         topSpacing: topSpacing, y: y,
+                         accent: accent, topSpacing: topSpacing, y: y,
                          senderNameAttr: senderNameAttr, senderNameSize: senderNameSize,
                          forwardedSize: forwardedSize, forwardedIconW: forwardedIconW)
         case .file(let f):
@@ -2397,11 +2397,12 @@ enum MessageRowLayout {
     private static func music(_ f: BubbleBody.FileBody, _ mu: BubbleBody.FileBody.Music, row b: BubbleRow,
                               originX: CGFloat, columnX: CGFloat, columnW: CGFloat,
                               maxBubble: CGFloat, textColor: UIColor, metaColor: UIColor,
-                              topSpacing: CGFloat, y startY: CGFloat,
+                              accent: UIColor, topSpacing: CGFloat, y startY: CGFloat,
                               senderNameAttr: NSAttributedString?, senderNameSize: CGSize,
                               forwardedSize: CGSize, forwardedIconW: CGFloat) -> BubbleResult {
         let y = startY
         let hPad: CGFloat = 12, vPad: CGFloat = 10, gap: CGFloat = 10
+        let captioned = mu.caption != nil
         let maxContent = max(1, maxBubble - hPad * 2)
         let metaAttr = BubbleText.meta(b.meta, isMe: b.isMe, color: metaColor)
         let metaSize = BubbleText.lineSize(metaAttr)
@@ -2430,7 +2431,7 @@ enum MessageRowLayout {
         let subH = ceil(musicSubtitleFont.lineHeight)
         let stackH = titleH + 2 + subH
         let plan: MusicPlan
-        let metaRect: CGRect
+        var metaRect: CGRect = .zero
         if !mu.isPlaylist {
             let side: CGFloat = 46
             let button = CGRect(x: hPad, y: innerY, width: side, height: side)
@@ -2442,11 +2443,15 @@ enum MessageRowLayout {
             innerY += side + 2
             let bar = CGRect(x: textX, y: innerY, width: textW, height: 18)
             innerY += 18
-            let times = CGRect(x: textX, y: innerY, width: max(1, textW - metaSize.width - 6),
+            // With a caption the footer moves under the words, so the times take the whole row.
+            let times = CGRect(x: textX, y: innerY,
+                               width: max(1, captioned ? textW : textW - metaSize.width - 6),
                                height: metaSize.height)
-            metaRect = CGRect(x: hPad + contentW - metaSize.width, y: innerY,
-                              width: metaSize.width, height: metaSize.height)
-            innerY += metaSize.height + vPad
+            if !captioned {
+                metaRect = CGRect(x: hPad + contentW - metaSize.width, y: innerY,
+                                  width: metaSize.width, height: metaSize.height)
+            }
+            innerY += metaSize.height + (captioned ? 0 : vPad)
             plan = MusicPlan(button: button, title: title, subtitle: sub, bar: bar, times: times,
                              chevron: nil, rows: [])
         } else {
@@ -2469,11 +2474,42 @@ enum MessageRowLayout {
                 }
             }
             innerY += 4
-            metaRect = CGRect(x: hPad + contentW - metaSize.width, y: innerY,
-                              width: metaSize.width, height: metaSize.height)
-            innerY += metaSize.height + vPad
+            if !captioned {
+                metaRect = CGRect(x: hPad + contentW - metaSize.width, y: innerY,
+                                  width: metaSize.width, height: metaSize.height)
+                innerY += metaSize.height + vPad
+            }
             plan = MusicPlan(button: cover, title: title, subtitle: sub, bar: nil, times: nil,
                              chevron: chevron, rows: rows)
+        }
+
+        // The caption (owner 2026-11-21, the send sheet): the words under the music row at the
+        // content's width, the footer on their last line when it fits, else on a row of its own,
+        // the text bubble's rule. Drawn by the row's body label, so links and #tags answer a tap.
+        var captionRect: CGRect = .zero
+        var captionAttr = NSAttributedString()
+        var captionLinks: [BubbleText.LinkRun] = []
+        var metaOwnLine = true
+        if let cap = mu.caption {
+            let built = BubbleText.build(cap, meta: b.meta, isMe: b.isMe, textColor: textColor,
+                                         accent: accent, textAvail: contentW)
+            let size = BubbleText.size(built.body, width: contentW)
+            let top = innerY + 6
+            captionRect = CGRect(x: hPad, y: top, width: contentW, height: size.height)
+            captionAttr = built.body
+            captionLinks = built.links
+            innerY = top + size.height
+            if built.metaOnOwnLine {
+                innerY += 4   // the gap `decorations` gives back for a file's own footer row
+                metaRect = CGRect(x: hPad + contentW - metaSize.width, y: innerY,
+                                  width: metaSize.width, height: metaSize.height)
+                innerY += metaSize.height + vPad
+            } else {
+                metaOwnLine = false
+                metaRect = CGRect(x: hPad + contentW - metaSize.width, y: innerY - metaSize.height - 1,
+                                  width: metaSize.width, height: metaSize.height)
+                innerY += vPad
+            }
         }
 
         let filePlan = FilePlan(slot: .zero, slotIsPreview: false, name: .zero,
@@ -2484,9 +2520,9 @@ enum MessageRowLayout {
                                 y: y, width: bubbleW, height: innerY)
         var out = BubblePlan(
             bubble: bubbleRect, radii: b.radii, isCapsule: false, fill: b.fill, rim: b.rim,
-            text: .zero, meta: metaRect, metaOnOwnLine: true,
+            text: captionRect, meta: metaRect, metaOnOwnLine: metaOwnLine,
             quote: quoteRect, quoteInner: quoteInner,
-            bodyAttr: NSAttributedString(), links: [], textColor: textColor, metaColor: metaColor,
+            bodyAttr: captionAttr, links: captionLinks, textColor: textColor, metaColor: metaColor,
             tombstoneIcon: nil, mediaPlan: nil, albumPlan: nil, filePlan: filePlan, locationPlan: nil, contactPlan: nil, pollPlan: nil, linkPlan: nil, storyReplyPlan: nil, voicePlan: nil, pillPlan: nil,
             avatar: nil, senderName: nil, senderNameAttr: nil, verifiedMark: nil,
             forwarded: nil, forwardedIcon: nil, reactions: [], reactionAttrs: [], reactionMine: [],

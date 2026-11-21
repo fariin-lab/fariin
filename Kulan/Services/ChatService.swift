@@ -3094,7 +3094,12 @@ enum ChatService {
     /// NAME is metadata stored in the clear (like image dimensions) so the bubble can label it.
     /// `audioArt`: a song's cover as a small JPEG (`MusicFiles.artworkJPEG`), sent as the file's
     /// sealed preview tile, the same field a PDF's first page uses (owner 2026-11-21).
-    static func sendFile(cid: String, data rawData: Data, fileName: String, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false, audioArt: Data? = nil) async throws {
+    /// `caption`, `songTitle`, `songArtist`: a song sent from the send sheet (owner 2026-11-21). The
+    /// caption is the message text, sealed like a photo's. A renamed title or artist rides a one-item
+    /// `album` of `kind: "audio"`, sealed the same way, so no new top-level key reaches the rules
+    /// (every reader of photo albums drops an item with no `imageUrl`; a playlist needs two items).
+    static func sendFile(cid: String, data rawData: Data, fileName: String, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false, audioArt: Data? = nil,
+                         caption: String = "", songTitle: String? = nil, songArtist: String? = nil) async throws {
         let upTok = UploadActivity.begin(cid, .file); defer { UploadActivity.end(cid, upTok) }   // "sending a file…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
@@ -3119,6 +3124,21 @@ enum ChatService {
             }
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             try await convRef.setData(["users": [uid, other]], merge: true)   // no `updatedAt` until the message lands (audit H4)
+        }
+        // The send sheet's words, sealed exactly like a text message (see the doc comment above).
+        func sealWords(_ s: String) async throws -> String {
+            if let members { return try await Crypto.shared.sealForGroup(s, members: members, cid: cid) }
+            return try await Crypto.shared.encryptForConversation(cid, s)
+        }
+        let words = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        var sealedCaption = ""
+        if !words.isEmpty { sealedCaption = try await sealWords(words) }
+        var renamed: [String: Any] = [:]
+        if let t = songTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            renamed["title"] = try await sealWords(t)
+        }
+        if let a = songArtist?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
+            renamed["artist"] = try await sealWords(a)
         }
         let msgRef = convRef.collection("messages").document()
         // reference-style document preview (owner's reference): a PDF's first page — or an image
@@ -3157,9 +3177,13 @@ enum ChatService {
         let batch = db.batch()
         var msg: [String: Any] = [
             "type": "file", "fileName": plainName, "fileSize": rawData.count,
-            "enc": meta.asDict, "text": "", "authorId": uid, "createdAt": FieldValue.serverTimestamp(),
+            "enc": meta.asDict, "text": sealedCaption, "authorId": uid, "createdAt": FieldValue.serverTimestamp(),
             "clientTs": clientTs, "uploading": true,
         ]
+        if !renamed.isEmpty {
+            renamed["kind"] = "audio"
+            msg["album"] = [renamed]
+        }
         if let sealedName { msg["fileNameEnc"] = sealedName }
         for (k, v) in thumbFields { msg[k] = v }
         if let clientId { msg["clientId"] = clientId }
@@ -3191,6 +3215,9 @@ enum ChatService {
     struct PlaylistSong {
         let data: Data
         let name: String
+        /// Typed in the send sheet's Edit (owner 2026-11-21); nil = the song's own tags.
+        var title: String? = nil
+        var artist: String? = nil
     }
 
     /// ⛔ SEVERAL SONGS PICKED TOGETHER ARE ONE MESSAGE — owner 2026-11-21: a playlist, not N files.
@@ -3206,9 +3233,12 @@ enum ChatService {
     ///     `album`, finishing an upload may write `fileUrl` + `album` + `uploading`, and Delete for
     ///     Everyone removes `album` with the rest. The server's file sweep deletes by the message's
     ///     path prefix, which every song's path starts with.
-    ///   • `text` is the playlist's name (the album tag the songs share, else empty), sealed the
-    ///     way a caption is. Nothing else about the songs is written in the clear beyond what a
-    ///     document already shows.
+    ///   • `text` is the CAPTION typed in the send sheet (owner 2026-11-21), sealed the way a
+    ///     photo's is. The playlist's NAME rides the first item as `listName`, sealed the same way,
+    ///     and is always written ("" = no name): its presence is how a reader knows `text` is a
+    ///     caption. Playlists sent before the sheet have no `listName` and their `text` is the name.
+    ///     An item may carry the typed `title` / `artist`, sealed the same way. Nothing else about
+    ///     the songs is written in the clear beyond what a document already shows.
     ///
     /// SEALED EXACTLY LIKE `sendFile`: each song with its own key (the group's seal in a group or
     /// channel), each name sealed in a 1:1 under the same `sealsFileNames` switch. The message is
@@ -3216,6 +3246,7 @@ enum ChatService {
     /// Returns the message id.
     @discardableResult
     static func sendPlaylist(cid: String, songs: [PlaylistSong], title: String, cover: Data?,
+                             caption: String = "",
                              clientId: String? = nil, group: [String]? = nil) async throws -> String {
         guard songs.count >= 2 else {
             throw NSError(domain: "Playlist", code: 1,
@@ -3249,10 +3280,27 @@ enum ChatService {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             try await convRef.setData(["users": [uid, other]], merge: true)   // no `updatedAt` until the message lands (audit H4)
         }
-        var sealedTitle = ""
-        if !title.isEmpty {
-            if let members { sealedTitle = try await Crypto.shared.sealForGroup(title, members: members, cid: cid) }
-            else { sealedTitle = try await Crypto.shared.encryptForConversation(cid, title) }
+        func sealWords(_ s: String) async throws -> String {
+            if let members { return try await Crypto.shared.sealForGroup(s, members: members, cid: cid) }
+            return try await Crypto.shared.encryptForConversation(cid, s)
+        }
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var sealedListName = ""
+        if !name.isEmpty { sealedListName = try await sealWords(name) }
+        let words = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        var sealedCaption = ""
+        if !words.isEmpty { sealedCaption = try await sealWords(words) }
+        // Each song's typed title and artist, in the songs' order.
+        var renamed: [[String: String]] = []
+        for song in songs {
+            var r: [String: String] = [:]
+            if let t = song.title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+                r["title"] = try await sealWords(t)
+            }
+            if let a = song.artist?.trimmingCharacters(in: .whitespacesAndNewlines), !a.isEmpty {
+                r["artist"] = try await sealWords(a)
+            }
+            renamed.append(r)
         }
 
         let msgRef = convRef.collection("messages").document()
@@ -3262,12 +3310,16 @@ enum ChatService {
             i == 0 ? "chat/\(cid)/\(mid).file.enc" : "chat/\(cid)/\(mid).t\(i).file.enc"
         }
         let songsSealed = sealed
+        let songsRenamed = renamed
+        let listNameSealed = sealedListName
         func item(_ i: Int, url: String?) -> [String: Any] {
             let s = songsSealed[i]
             var d: [String: Any] = ["kind": "audio", "enc": s.meta.asDict,
                                     "fileName": s.plainName, "fileSize": s.size]
             if let n = s.sealedName { d["fileNameEnc"] = n }
             if let url { d["fileUrl"] = url }
+            for (k, v) in songsRenamed[i] { d[k] = v }
+            if i == 0 { d["listName"] = listNameSealed }
             return d
         }
 
@@ -3290,7 +3342,7 @@ enum ChatService {
         let batch = db.batch()
         var msg: [String: Any] = [
             "type": "file", "fileName": first.plainName, "fileSize": first.size,
-            "enc": first.meta.asDict, "text": sealedTitle, "authorId": uid,
+            "enc": first.meta.asDict, "text": sealedCaption, "authorId": uid,
             "createdAt": FieldValue.serverTimestamp(), "clientTs": clientTs, "uploading": true,
             "album": songsSealed.indices.map { item($0, url: nil) },
         ]

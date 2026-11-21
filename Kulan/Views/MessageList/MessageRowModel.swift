@@ -296,6 +296,9 @@ enum BubbleBody: Equatable {
             var title: String
             var expanded: Bool
             var isMe: Bool
+            /// The words sent with the song or the playlist (owner 2026-11-21, the send sheet), drawn
+            /// under the music row like a photo's caption. nil = none.
+            var caption: TextBody? = nil
         }
     }
 

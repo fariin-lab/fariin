@@ -393,9 +393,9 @@ final class MusicBubbleView: UIView {
             clipWhileMoving()
         }
 
-        // Covers: the single song's button takes its own cover once its tags are read, before that the
-        // sealed thumbnail the sender attached. A playlist's square is the playlist's cover (that
-        // thumbnail, which the sender chose); each track its own picture, else that cover.
+        // Covers: the main button is the sealed thumbnail the sender attached (the cover chosen in
+        // the send sheet), else the first song's own picture once its tags are read. Each playlist
+        // track its own picture, else that cover.
         configureCovers(sameMessage: sameMessage)
         for t in mu.tracks { MusicMetaStore.shared.ensure(t) }
         refreshCached()
@@ -408,9 +408,9 @@ final class MusicBubbleView: UIView {
         guard let mu = music, let first = mu.tracks.first else { return }
         let store = MusicMetaStore.shared
         let mainRadius: CGFloat = mu.isPlaylist ? 8 : plan.map { $0.button.width / 2 } ?? 23
-        if !mu.isPlaylist, let img = store.cover(first.id) {
-            showOwn(img, on: button)
-        } else if showListCover(on: button.cover, radius: mainRadius) {
+        // A single song's preview picture is the cover the sender chose in the send sheet (owner
+        // 2026-11-21), else its own picture, so it wins over the tags read after the download.
+        if showListCover(on: button.cover, radius: mainRadius) {
             button.hasCover = true
         } else if let img = store.cover(first.id) {
             // A playlist sent without a cover (none chosen, no picture in the first song).
@@ -546,16 +546,33 @@ final class MusicBubbleView: UIView {
         // The main button: a song's play button, or the playlist's cover.
         let mainId = st.current.isEmpty ? first.id : st.current
         let mainDownload = mu.tracks.first(where: { $0.id == mainId }).flatMap { downloads[$0.url] }
-        button.busy = uploading || st.loading == mainId
-        button.fraction = (st.loading == mainId) ? mainDownload?.fraction : nil
-        if !st.failed.isEmpty, st.failed == mainId, !button.busy {
-            button.symbol = "exclamationmark.triangle"
-        } else if st.playing {
-            button.symbol = "pause.fill"
-        } else if !st.current.isEmpty || st.progress > 0 || button.hasCover {
-            button.symbol = "play.fill"
+        // ⛔ AN OPEN PLAYLIST SHOWS A TRACK'S STATE ON THAT TRACK'S ROW ONLY (owner 2026-11-21,
+        // screenshot: tapping a row's download ringed the cover at the top too, two buttons saying
+        // the same thing). Open, the cover keeps its picture with a plain glyph: the "now playing"
+        // bars while a song of it plays, else play. Folded, the cover stands for the playlist and
+        // carries the ring and the pause of the song it is playing, as before.
+        if mu.isPlaylist && mu.expanded {
+            button.busy = uploading
+            button.fraction = nil
+            if st.playing {
+                button.symbol = "waveform"
+            } else if button.hasCover || !st.current.isEmpty || st.progress > 0 {
+                button.symbol = "play.fill"
+            } else {
+                button.symbol = "music.note.list"
+            }
         } else {
-            button.symbol = mu.isPlaylist ? "music.note.list" : "music.note"
+            button.busy = uploading || st.loading == mainId
+            button.fraction = (st.loading == mainId) ? mainDownload?.fraction : nil
+            if !st.failed.isEmpty, st.failed == mainId, !button.busy {
+                button.symbol = "exclamationmark.triangle"
+            } else if st.playing {
+                button.symbol = "pause.fill"
+            } else if !st.current.isEmpty || st.progress > 0 || button.hasCover {
+                button.symbol = "play.fill"
+            } else {
+                button.symbol = mu.isPlaylist ? "music.note.list" : "music.note"
+            }
         }
 
         if mu.isPlaylist {
@@ -565,8 +582,8 @@ final class MusicBubbleView: UIView {
                                                 MessageRowLayout.musicSubtitleFont, secondary)
         } else {
             let meta = store.meta(first.id)
-            titleLabel.attributedText = attr(meta?.title ?? first.plainTitle, MessageRowLayout.musicTitleFont, tint)
-            let artist = meta?.artist ?? (meta != nil ? "Unknown artist" : sizeLabel(first.fileSize))
+            titleLabel.attributedText = attr(first.title ?? meta?.title ?? first.plainTitle, MessageRowLayout.musicTitleFont, tint)
+            let artist = first.artist ?? meta?.artist ?? (meta != nil ? "Unknown artist" : sizeLabel(first.fileSize))
             subtitleLabel.attributedText = attr(artist, MessageRowLayout.musicSubtitleFont, secondary)
             let total = st.duration ?? meta.map(\.duration).flatMap { $0 > 0 ? $0 : nil }
             seek.progress = st.progress
@@ -587,13 +604,13 @@ final class MusicBubbleView: UIView {
             let t = mu.tracks[i]
             let meta = store.meta(t.id)
             let isCurrent = st.current == t.id
-            r.title.attributedText = attr(meta?.title ?? t.plainTitle, MessageRowLayout.musicTitleFont,
+            r.title.attributedText = attr(t.title ?? meta?.title ?? t.plainTitle, MessageRowLayout.musicTitleFont,
                                           isCurrent ? tint : tint.withAlphaComponent(0.95))
             let sub: String
             if isCurrent, let total = st.duration {
                 sub = "\(MusicFiles.clock(total * st.progress)) / \(MusicFiles.clock(total))"
             } else {
-                sub = meta?.artist ?? (meta != nil ? "Unknown artist" : sizeLabel(t.fileSize))
+                sub = t.artist ?? meta?.artist ?? (meta != nil ? "Unknown artist" : sizeLabel(t.fileSize))
             }
             r.subtitle.attributedText = attr(sub, MessageRowLayout.musicSubtitleFont, secondary)
             let loading = st.loading == t.id

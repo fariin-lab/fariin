@@ -464,11 +464,12 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
         open(local, for: t.id)
     }
 
-    /// The words for the bar and the lock screen: the tags when they are known, else the file name.
+    /// The words for the bar and the lock screen: the sender's renamed title (the send sheet), else
+    /// the tags when they are known, else the file name.
     private func noteMusicLabels(_ t: MusicTrackRef) {
         let meta = MusicMetaStore.shared.meta(t.id)
-        musicTitle = meta?.title ?? t.plainTitle
-        musicArtist = meta?.artist ?? ""
+        musicTitle = t.title ?? meta?.title ?? t.plainTitle
+        musicArtist = t.artist ?? meta?.artist ?? ""
         musicCover = MusicMetaStore.shared.cover(t.id)
     }
 
