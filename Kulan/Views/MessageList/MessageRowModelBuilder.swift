@@ -229,6 +229,12 @@ enum MessageRowModelBuilder {
             wallpaperBlur: ctx.wallpaperBlur)
     }
 
+    /// A document or song bubble: never part of a run's shared corners.
+    private static func isFileBody(_ body: BubbleBody) -> Bool {
+        if case .file = body { return true }
+        return false
+    }
+
     // ── The bubble ──
 
     private static func bubble(_ msg: Message, ctx: MessageRowContext,
@@ -515,7 +521,11 @@ enum MessageRowModelBuilder {
             fill: fill,
             // A picture-styled bubble stands alone (owner 2026-11-07): no run corners, its own shape
             // while the picture decodes: the picture's own corner radius, so it never flashes square.
-            radii: picture.map { BubbleRadii.uniform($0.cornerRadius) } ?? .cluster(isMe: isMe, first: first, last: last),
+            // ⛔ A FILE STANDS ALONE TOO (owner 2026-11-21): a document or song sent after a photo
+            // took the photo's run corners (one small corner where they meet), so the two looked
+            // glued together. A file bubble always wears its own four round corners.
+            radii: picture.map { BubbleRadii.uniform($0.cornerRadius) }
+                ?? (isFileBody(body) ? .uniform(BubbleMetrics.bigCorner) : .cluster(isMe: isMe, first: first, last: last)),
             // ⛔ CLAMPED TO NOW. A pending message carries THIS phone's clock while everything it is
             // compared against carries the server's, and the repository maintains a whole clock-offset
             // median because the two disagree. Ordering already corrects for it; display did not.
