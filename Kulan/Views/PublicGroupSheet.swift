@@ -71,6 +71,8 @@ struct PublicGroupSheet: View {
             if let readable = GroupDirectory.cachedPeek(p.cid) {
                 _guest = State(initialValue: PublicGroupGuest(p, readable: readable))
                 if readable { Self.prefetchMedia(p.cid) }
+                // A kept no is not final either: `load` asks again and a yes opens the posts in place.
+                if !readable { _provisionalGuest = State(initialValue: true) }
             } else {
                 // Loading audit 2026-11-17: the preview is known but not yet whether its messages can
                 // be read. Its chat with Join at the foot is drawn now, from the cached preview, in
@@ -319,7 +321,10 @@ struct PublicGroupSheet: View {
             let me = AuthService.shared.uid ?? ""
             if p.isMember, ConversationsRepository.shared.conversations
                 .contains(where: { $0.id == p.cid && $0.users.contains(me) }) { openChat(p); return }
-            if let known = GroupDirectory.cachedPeek(p.cid) { guest = PublicGroupGuest(p, readable: known) }
+            if let known = GroupDirectory.cachedPeek(p.cid) {
+                guest = PublicGroupGuest(p, readable: known)
+                if !known { provisionalGuest = true }
+            }
             preview = p
         }
         // Both questions at once when the group is known by id (a search row); by @name the
@@ -335,9 +340,9 @@ struct PublicGroupSheet: View {
         case .found(let p):
             if p.isMember { openChat(p); return }
             // owner 2026-10-21: the real chat when the rules let me read it from outside.
-            let early = await earlyPeek
-            let readable: Bool
-            if let early { readable = early } else { readable = await GroupDirectory.canPeek(cid: p.cid) }
+            var peekAnswer = await earlyPeek
+            if peekAnswer == nil { peekAnswer = await GroupDirectory.peekAnswer(cid: p.cid) }
+            let readable = peekAnswer ?? false
             guard !Task.isCancelled else { return }
             // ⛔ THE CHAT, ALWAYS (owner 2026-10-23, the reference app read by five agents): a public
             // group's link pushes its chat with Join at the foot, readable or not. The info page is
@@ -357,6 +362,7 @@ struct PublicGroupSheet: View {
             }
             provisionalGuest = false
             preview = p
+            if peekAnswer == nil { await askAgainWhileLocked(p.cid) }
         case .refused(let why):
             // Known from the cache, the server now says no (banned, closed): the page or the guest
             // chat's Join bar goes grey with its words, as the invite link's page does (audit
@@ -367,16 +373,49 @@ struct PublicGroupSheet: View {
             if preview == nil { failedText = why }
             // Known from the cache but the server could not be reached (offline): the guest chat with
             // Join at the foot rather than an empty page (review 2026-10-23).
-            else if guest == nil, let p = preview {
-                armFocus()
-                guest = PublicGroupGuest(p, readable: GroupDirectory.cachedPeek(p.cid) ?? false)
+            // The posts may still be readable with the header's call down (a cold callable at launch
+            // runs past its 8 s), so the peek's own answer counts here too (owner 2026-11-21, VE3).
+            else if let p = preview {
+                let peekAnswer = await earlyPeek
+                guard !Task.isCancelled else { return }
+                let readable = peekAnswer ?? GroupDirectory.cachedPeek(p.cid) ?? false
+                if guest == nil || (provisionalGuest && readable && guest?.joined != true) {
+                    await afterPush()
+                    guard !Task.isCancelled else { return }
+                    if guest == nil || (provisionalGuest && readable && guest?.joined != true) {
+                        armFocus()
+                        guest = PublicGroupGuest(p, readable: readable)
+                        if readable { Self.prefetchMedia(p.cid) }
+                    }
+                }
+                provisionalGuest = false
+                if peekAnswer == nil { await askAgainWhileLocked(p.cid) }
             }
         }
     }
 
+    /// ⛔ A LOCKED PAGE IS NOT FINAL UNTIL THE SERVER SAID NO (owner 2026-11-21: VE3 from Explore
+    /// showed its posts, then after the app was closed and opened again it said "Follow this channel
+    /// to see its posts." for good). A peek that got no answer (offline, a cold launch) used to lock
+    /// the page until it was opened again. While it is on screen it asks again, a few times, and a
+    /// yes opens the posts in place.
+    private func askAgainWhileLocked(_ cid: String) async {
+        for wait in [2.0, 4.0, 8.0, 16.0] {
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled, let g = guest, !g.readable, !g.joined, g.refusal == nil else { return }
+            guard let yes = await GroupDirectory.peekAnswer(cid: cid) else { continue }
+            guard !Task.isCancelled, yes, let now = guest, !now.readable, !now.joined, now.refusal == nil else { return }
+            armFocus()
+            guest = PublicGroupGuest(preview ?? now.preview, readable: true)
+            Self.prefetchMedia(cid)
+            return
+        }
+    }
+
+    /// nil: no id known yet, or no answer from the server (see `GroupDirectory.peekAnswer`).
     private static func peek(_ cid: String?) async -> Bool? {
         guard let cid else { return nil }
-        return await GroupDirectory.canPeek(cid: cid)
+        return await GroupDirectory.peekAnswer(cid: cid)
     }
 
     /// Until the push that brought this page in has finished, nothing here changes `path`.
@@ -396,6 +435,10 @@ struct PublicGroupSheet: View {
     }
 
     private func openChatNow(_ p: PublicGroupPreview) {
+        // A channel being left (its Undo bar running) is never handed over to its chat: this page
+        // reloads when its info page closes for the leave, and the member's answer that comes back
+        // would swap the chat in over Explore after the page had closed (owner 2026-11-21).
+        guard !LeaveGroupUndo.shared.hiddenIds.contains(p.cid) else { return }
         AppRouter.shared.pendingPublicGroup = nil
         if let openInStack { openInStack(ChatTarget(id: p.cid, name: p.title, photo: p.photoUrl)); return }
         // Pushed on the Chats path, the router swaps THIS page for the chat and keeps the pages under
@@ -742,6 +785,8 @@ struct PublicGroupInfoView: View {
     @State private var undoShown = false
     @State private var shareText: String?
     @State private var undoTimer: Task<Void, Never>?
+    /// The Leave circle's "Leave Channel?" alert (`leaveNow`).
+    @State private var confirmLeave = false
 
     init(guest: PublicGroupGuest) {
         self.guest = guest
@@ -783,6 +828,10 @@ struct PublicGroupInfoView: View {
             }
         }
         .onDisappear {
+            // Not while it is being left (`leaveNow`, or the channel page's Leave in the ZStack): the
+            // chat behind is closing, and turning it into the follower's now would swap in a new
+            // chat (a locked channel's) under the close.
+            guard !LeaveGroupUndo.shared.hiddenIds.contains(p.cid) else { return }
             if following || ChannelFollows.shared.follows(p.cid) { guest.joined = true }
         }
     }
@@ -973,12 +1022,20 @@ struct PublicGroupInfoView: View {
         // ⛔ ONE ORDER, BEFORE AND AFTER (owner 2026-11-01: "only Follow should change"): Follow or
         // Leave, Share, Search, Mute. Mute wakes up once following.
         HStack(spacing: 0) {
-            Button { undoFollow() } label: { circle("ic_channel_leave", "Leave") }
+            // ⛔ LEAVE IS THE CHANNEL PAGE'S LEAVE (owner 2026-11-21: "one behaviour everywhere").
+            // It took the follow back on the spot with no Undo bar and left him on this page, now
+            // showing Follow. Now the channel page's own: its alert, then `leaveNow`.
+            Button { confirmLeave = true } label: { circle("ic_channel_leave", "Leave") }
             circle("ic_share_up", "Share")
             circle("magnifyingglass", "Search").opacity(0.45)   // as the channel page draws it before posts load
             circle("ic_bell_off", "Mute")
         }
         .tint(.primary)
+        // `GroupInfoView`'s alert, word for word.
+        .alert("Leave Channel?", isPresented: $confirmLeave) {
+            Button("Leave Channel", role: .destructive) { leaveNow() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Are you sure you want to leave “\(p.title)”? You'll stop getting its posts.") }
     }
 
     private var visitorActionsRow: some View {
@@ -1071,6 +1128,16 @@ struct PublicGroupInfoView: View {
                 followError = error.localizedDescription
             }
         }
+    }
+
+    /// The Leave circle (`followerActionsRow`): the channel page's leave (`GroupInfoView.unfollowNow`).
+    /// Gone at the tap: `start` hides the channel, the chat under this page closes this page and then
+    /// itself (ThreadView watches the hidden set), the 5 s Undo bar shows where it was opened from
+    /// (Explore, the chat list), and the server unfollows once the bar's time is up.
+    private func leaveNow() {
+        undoTimer?.cancel()
+        withAnimation(.smooth(duration: 0.3)) { undoShown = false }
+        LeaveGroupUndo.shared.start(cid: p.cid, title: p.title, kind: .unfollow)
     }
 
     private func undoFollow() {
