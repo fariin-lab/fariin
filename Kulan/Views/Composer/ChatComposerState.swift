@@ -240,6 +240,8 @@ struct ChatComposerBanner: Equatable {
     var thumb: Thumb?
     /// The link card's third line, the host.
     var footnote: String?
+    /// The quote bar's channel is verified: the blue seal after the title (2026-11-21).
+    var titleVerified: Bool = false
 }
 
 /// What the bar can ask of the chat. Plain closures, rebuilt by ThreadView on every render and

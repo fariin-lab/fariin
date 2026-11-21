@@ -301,11 +301,11 @@ enum MessageRowModelBuilder {
             var m = mediaBody(msg, ctx: ctx)
             // A photo or video that quotes a channel post carries the card (owner 2026-11-07).
             // Sent with the quote's text hidden (2026-11-21): the card, without the post's words.
-            if m.kind == .photo || m.kind == .video { m.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed, hideText: msg.quoteMediaOnly == true) } }
+            if m.kind == .photo || m.kind == .video { m.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed, hideText: msg.quoteMediaOnly == true, verifiedFor: ctx.channelVerifiedFor) } }
             body = .media(m)
         } else if msg.isAlbum {
             var a = albumBody(msg, ctx: ctx)
-            a.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed, hideText: msg.quoteMediaOnly == true) }
+            a.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed, hideText: msg.quoteMediaOnly == true, verifiedFor: ctx.channelVerifiedFor) }
             body = .album(a)
         } else if msg.isFile {
             body = .file(fileBody(msg, isMe: isMe))
@@ -379,7 +379,7 @@ enum MessageRowModelBuilder {
                 // A post sent as its link (owner 2026-11-13, "B"): the same quote data, the link card.
                 linkPreview: msg.quoteId.map { qid -> BubbleBody.LinkPreview in
                     var card = quoteBody(qid, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed,
-                                         hideText: msg.quoteMediaOnly == true)
+                                         hideText: msg.quoteMediaOnly == true, verifiedFor: ctx.channelVerifiedFor)
                     card.postLink = Self.hasPostLink(text)
                     return card
                 } ?? callLinkPreview(text) ?? msg.linkPreview.map(linkPreviewBody),
@@ -974,7 +974,7 @@ enum MessageRowModelBuilder {
         guard let c = shownQuote(qid, snap: msg.quoteSnap, fixed: ctx.quoteFixed), c.state == .ok,
               ["photo", "video", "album"].contains(c.kind), !c.image.isEmpty else { return nil }
         let chip = BubbleBody.QuoteChip(name: c.heading, photoUrl: c.photoUrl.isEmpty ? nil : c.photoUrl,
-                                        verified: !c.cid.isEmpty && ctx.channelVerifiedFor(c.cid))
+                                        verified: sealOf(c, verifiedFor: ctx.channelVerifiedFor))
         let text = msg.safeText
         let caption: BubbleBody.TextBody? = text.isEmpty ? nil : BubbleBody.TextBody(
             text: text, searchTerm: rowTerm(ctx.searchTerm, in: text),
@@ -1033,11 +1033,21 @@ enum MessageRowModelBuilder {
         return .media(m)
     }
 
+    /// The blue seal after a quoted channel's name (2026-11-21, owner: verified VE3's quote had none):
+    /// what the server said of the channel, else what this phone knows of it (my chats, the channels
+    /// I follow). Only on a card that names the channel (shown or Post deleted).
+    static func sealOf(_ c: QuoteCard, verifiedFor: (String) -> Bool) -> Bool {
+        guard c.state == .ok || c.state == .deleted else { return false }
+        if let v = c.verified { return v }
+        return !c.cid.isEmpty && verifiedFor(c.cid)
+    }
+
     /// `hideText`: the sender hid the quote's text (`quote.mediaOnly`) and its media is not drawn as
     /// the bubble's own (attached media, or no picture on hand): the card keeps the channel's face and
     /// the post's picture, and says "Photo", "Video", "Album" or "Post" in place of the post's words.
     private static func quoteBody(_ qid: String, cid: String, mid: String, snap: QuoteCard? = nil,
-                                  fixed: QuoteCard? = nil, hideText: Bool = false) -> BubbleBody.LinkPreview {
+                                  fixed: QuoteCard? = nil, hideText: Bool = false,
+                                  verifiedFor: (String) -> Bool = { _ in false }) -> BubbleBody.LinkPreview {
         // Where this card sits, so a reader of THIS chat sees a quote of a private channel's post
         // (owner 2026-11-08). The server checks the quote really was sent in this message.
         // A post link's bubble before its quote exists (`sendPostLink`): loading bars, no lookup.
@@ -1048,6 +1058,7 @@ enum MessageRowModelBuilder {
                                           desc: QuoteSkeleton.desc, host: "Quoted post", imageUrl: nil, imageEnc: nil)
         }
         if hideText, c.state == .ok { c.text = "" }   // no words, no poll: the kind's own word
+        let seal = sealOf(c, verifiedFor: verifiedFor)
         let image = c.state == .ok && !c.image.isEmpty ? c.image : nil
         // An album post's pictures (owner 2026-11-08: two photos quoted showed one). Only with a
         // first picture, and only 2 to 4 of them; anything else is the single-picture card.
@@ -1059,6 +1070,7 @@ enum MessageRowModelBuilder {
             return BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://\(qid)", title: c.heading,
                                           desc: poll.question, host: "", imageUrl: nil, imageEnc: nil,
                                           avatarUrl: c.photoUrl.isEmpty ? nil : c.photoUrl,
+                                          titleVerified: seal,
                                           quotedPoll: BubbleBody.QuotedPoll(
                                             cid: c.cid, mid: c.mid, question: poll.question,
                                             options: poll.options, multiple: poll.multiple, endsAt: poll.endsAt))
@@ -1075,8 +1087,8 @@ enum MessageRowModelBuilder {
         } : nil
         return BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://\(qid)", title: c.heading,
                                       desc: c.body, host: "", imageUrl: images.first ?? image, imageEnc: nil,
-                                      avatarUrl: c.photoUrl.isEmpty ? nil : c.photoUrl, imageUrls: images,
-                                      quotedVideo: video, videoDuration: length)
+                                      avatarUrl: c.photoUrl.isEmpty ? nil : c.photoUrl, titleVerified: seal,
+                                      imageUrls: images, quotedVideo: video, videoDuration: length)
     }
 
     /// owner 2026-10-18: a group link's card. What the sender's phone got from the server travels in

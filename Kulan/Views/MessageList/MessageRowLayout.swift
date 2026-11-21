@@ -2776,9 +2776,9 @@ enum MessageRowLayout {
             var cy = cardPad
             let head: CGFloat = 18
             let avatar = CGRect(x: x, y: cy, width: head, height: head)
-            let titleAttr = NSAttributedString(string: p.title, attributes: [
-                .font: UIFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: textColor])
             let tW = max(1, colW - head - 6)
+            let titleAttr = quoteTitleAttr(p.title, verified: p.titleVerified,
+                                           font: UIFont.systemFont(ofSize: 15, weight: .semibold), color: textColor, width: tW)
             let tH = lineSizeOf(titleAttr, cap: tW).height
             let titleRect = CGRect(x: x + head + 6, y: cy + (head - tH) / 2, width: tW, height: tH)
             cy += max(head, tH) + 3
@@ -2831,8 +2831,8 @@ enum MessageRowLayout {
                                  width: tagSize.width, height: tagSize.height)
             let titleW = max(1, inner - (head + 8) - tagSize.width - 8)
             // The text colour, no blue (owner 2026-11-06: "don't use blue").
-            let titleAttr = NSAttributedString(string: p.title, attributes: [
-                .font: UIFont.systemFont(ofSize: 16, weight: .semibold), .foregroundColor: textColor])
+            let titleAttr = quoteTitleAttr(p.title, verified: p.titleVerified,
+                                           font: UIFont.systemFont(ofSize: 16, weight: .semibold), color: textColor, width: titleW)
             let tH = lineSizeOf(titleAttr, cap: titleW).height
             let titleRect = CGRect(x: pad + head + 8, y: y + (head - tH) / 2, width: titleW, height: tH)
             y += head + 8
@@ -3085,6 +3085,32 @@ enum MessageRowLayout {
         }
     }
 
+    /// A quoted channel's name on its card, and the blue seal right after it when the channel is
+    /// verified (2026-11-21, owner: verified VE3's quote showed no seal). A long name is cut here,
+    /// with "…", so the seal (and `suffix`) always stay on the line instead of being truncated away.
+    static func quoteTitleAttr(_ title: String, verified: Bool, font: UIFont, color: UIColor,
+                               width: CGFloat, suffix: String = "") -> NSAttributedString {
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        guard verified else { return NSAttributedString(string: title + suffix, attributes: attrs) }
+        let side = round(font.pointSize * 0.94)
+        func w(_ t: String) -> CGFloat { ceil((t as NSString).size(withAttributes: attrs).width) }
+        let tail = suffix.isEmpty ? 0 : w(suffix)
+        let room = max(1, width - 4 - side - tail)
+        var name = title
+        if w(name) > room {
+            var chars = Array(title)
+            while !chars.isEmpty, w(String(chars) + "…") > room { chars.removeLast() }
+            name = String(chars) + "…"
+        }
+        let s = NSMutableAttributedString(string: name + "\u{00A0}", attributes: attrs)
+        let mark = NSTextAttachment(image: VerifiedMark.badge(size: side * VerifiedMark.scale, blue: VerifiedMark.blue,
+                                                              weight: VerifiedMark.weight))
+        mark.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
+        s.append(NSAttributedString(attachment: mark))
+        if !suffix.isEmpty { s.append(NSAttributedString(string: suffix, attributes: attrs)) }
+        return s
+    }
+
     /// ⛔ A QUOTED POLL POST, "Mini poll (live)" (owner 2026-11-14, his pick 3 of the canvas): the
     /// quote card's header with a "Poll" tag, the question at 15 bold, up to three 28pt option bars,
     /// "+N more" past three, and the live "N votes · tap to vote" line.
@@ -3109,8 +3135,8 @@ enum MessageRowLayout {
         let tagRect = CGRect(x: pad + inner - tagSize.width, y: y + (head - tagSize.height) / 2,
                              width: tagSize.width, height: tagSize.height)
         let titleW = max(1, inner - (head + 8) - tagSize.width - 8)
-        let titleAttr = NSAttributedString(string: p.title, attributes: [
-            .font: UIFont.systemFont(ofSize: 16, weight: .semibold), .foregroundColor: textColor])
+        let titleAttr = quoteTitleAttr(p.title, verified: p.titleVerified,
+                                       font: UIFont.systemFont(ofSize: 16, weight: .semibold), color: textColor, width: titleW)
         let tH = lineSizeOf(titleAttr, cap: titleW).height
         let titleRect = CGRect(x: pad + head + 8, y: y + (head - tH) / 2, width: titleW, height: tH)
         y += head + 8
@@ -3182,8 +3208,9 @@ enum MessageRowLayout {
         let x = cardPad + side + 10
         let colW = max(1, width - x - cardPad)
         var cy = cardPad
-        let titleAttr = NSAttributedString(string: "\(p.title) · Poll", attributes: [
-            .font: UIFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: textColor])
+        let titleAttr = quoteTitleAttr(p.title, verified: p.titleVerified,
+                                       font: UIFont.systemFont(ofSize: 15, weight: .semibold), color: textColor,
+                                       width: colW, suffix: " · Poll")
         let tH = lineSizeOf(titleAttr, cap: colW).height
         let titleRect = CGRect(x: x, y: cy, width: colW, height: tH)
         cy += tH + 2

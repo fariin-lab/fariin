@@ -9200,6 +9200,8 @@ struct ThreadView: View {
         card.mid = m.id
         card.title = conversation?.title ?? "Channel"
         card.photoUrl = conversation?.avatarUrl ?? ""
+        // The channel's seal on the bar and my bubble until the server's card says (2026-11-21).
+        card.verified = conversation?.groupVerified == true
         card.text = m.text
         card.kind = !m.album.isEmpty ? "album" : (m.type == "video" ? "video" : (m.type == "image" ? "photo" : "text"))
         // The post's own picture, the one the server will point at, for the bar until it answers.
@@ -9268,7 +9270,9 @@ struct ThreadView: View {
 
     /// A quoted post's channel is verified, as far as this phone knows (a channel in my list).
     nonisolated private static func quotedChannelVerified(_ id: String) -> Bool {
-        ConversationsRepository.shared.conversations.first { $0.id == id }?.groupVerified == true
+        // My chats, then the channels I follow (2026-11-21: a followed channel's quote had no seal).
+        if let c = ConversationsRepository.shared.conversations.first(where: { $0.id == id }) { return c.groupVerified }
+        return ChannelFollows.shared.conversations.first { $0.id == id }?.groupVerified == true
     }
 
     /// The server's quote landing under a draft that is still open: its id, its card and the picture
@@ -12638,7 +12642,8 @@ struct ThreadView: View {
                                           title: q.hidesText ? "\(what) from \(q.card.heading)" : "Quote from \(q.card.heading)",
                                           detail: .text(q.hidesText ? "Quote text hidden" : q.card.body),
                                           thumb: q.picture.map { .image($0) } ?? (q.card.image.isEmpty ? nil : .cached(url: q.card.image)),
-                                          footnote: nil))
+                                          footnote: nil,
+                                          titleVerified: MessageRowModelBuilder.sealOf(q.card, verifiedFor: Self.quotedChannelVerified)))
         }
         // Messages from the Forward sheet, waiting for Send (owner 2026-11-15).
         if let f = stagedForward, f.cid == cid, editingMessage == nil {

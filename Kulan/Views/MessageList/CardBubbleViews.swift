@@ -1589,30 +1589,56 @@ enum PollCardColors {
 /// a poll). Sized by `set`; the caller places it.
 final class PollFaceStack: UIView {
     private var views: [RowAvatarView] = []
+    /// A channel face's ring (`squircle`), one per face, kept in the faces' own stacking order.
+    private var rings: [CAShapeLayer] = []
     override init(frame: CGRect) { super.init(frame: frame); isUserInteractionEnabled = false }
     required init?(coder: NSCoder) { fatalError() }
 
+    /// `squircle`: the faces are CHANNELS (2026-11-21, owner: the quotes row drew channels round),
+    /// in the channel's squircle (`AvatarShape`) with the ring drawn behind each one; people stay round.
     func set(_ faces: [(String, String?)], side: CGFloat, step: CGFloat? = nil,
-             border: CGFloat = 1.5, ringColor: UIColor? = nil) {
+             border: CGFloat = 1.5, ringColor: UIColor? = nil, squircle: Bool = false) {
         while views.count < faces.count {
             let v = RowAvatarView()
             v.clipsToBounds = true
             addSubview(v)
             views.append(v)
+            let r = CAShapeLayer()
+            r.isHidden = true
+            layer.insertSublayer(r, at: 0)
+            rings.append(r)
         }
         let step = step ?? side * 0.68
         // Card look: the ring is the card's own colour, so overlapping faces read as cut out of it.
         let ring = (ringColor ?? .systemBackground).resolvedColor(with: traitCollection).cgColor
         for (i, v) in views.enumerated() {
-            guard i < faces.count else { v.isHidden = true; continue }
+            guard i < faces.count else { v.isHidden = true; rings[i].isHidden = true; continue }
             v.isHidden = false
-            v.layer.borderWidth = border
-            v.layer.borderColor = ring
             v.frame = CGRect(x: CGFloat(i) * step, y: 0, width: side, height: side)
-            v.layer.cornerRadius = side / 2
+            v.squircle = squircle
+            if squircle {
+                // The mask would cut a layer border away: the ring is a squircle a border wider,
+                // behind the face (`rings`, ordered with the faces below).
+                v.layer.borderWidth = 0
+                v.placeholderSymbol = "megaphone.fill"
+                let grow = border / SquircleShape.scale
+                rings[i].path = AvatarShape.cgPath(in: v.frame.insetBy(dx: -grow, dy: -grow))
+                rings[i].fillColor = ring
+                rings[i].isHidden = false
+            } else {
+                v.layer.borderWidth = border
+                v.layer.borderColor = ring
+                v.layer.cornerRadius = side / 2
+                v.placeholderSymbol = nil
+                rings[i].isHidden = true
+            }
             v.configure(name: faces[i].0, photoUrl: faces[i].1)
             // The first face on top, as a stack reads.
             bringSubviewToFront(views[faces.count - 1 - i])
+        }
+        // Each channel ring right under its own face, so a face on top cuts into the one beneath.
+        if squircle {
+            for i in 0..<min(faces.count, views.count) { layer.insertSublayer(rings[i], below: views[i].layer) }
         }
         isHidden = faces.isEmpty
         frame.size = faces.isEmpty ? .zero

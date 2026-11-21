@@ -1298,8 +1298,9 @@ final class QuoteChipView: UIView {
         chip = c
         name.text = c.name
         seal.isHidden = !c.verified
-        // The channel's photo, round. An R2 or https picture, never sealed.
-        photo.configure(url: c.photoUrl, enc: nil, cid: cid, cornerRadius: M.photo / 2)
+        // The channel's photo in the channel's squircle (2026-11-21, owner: channels are never round;
+        // `AvatarShape`), a mask set in `place`. An R2 or https picture, never sealed.
+        photo.configure(url: c.photoUrl, enc: nil, cid: cid, cornerRadius: 0)
         accessibilityLabel = c.name
     }
 
@@ -1312,6 +1313,9 @@ final class QuoteChipView: UIView {
         let w = min(natural, maxW)
         frame = CGRect(x: box.minX + M.inset, y: box.maxY - M.inset - M.height, width: w, height: M.height)
         photo.frame = CGRect(x: 4, y: (M.height - M.photo) / 2, width: M.photo, height: M.photo)
+        let squircle = CAShapeLayer()
+        squircle.path = AvatarShape.cgPath(in: CGRect(origin: .zero, size: photo.frame.size))
+        photo.layer.mask = squircle
         let nameX = photo.frame.maxX + 6
         let shownNameW = max(0, min(nameW, w - nameX - sealW - 10))
         name.frame = CGRect(x: nameX, y: 0, width: shownNameW, height: M.height)
