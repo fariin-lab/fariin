@@ -300,11 +300,12 @@ enum MessageRowModelBuilder {
                     || msg.pendingMediaKind == "video" {
             var m = mediaBody(msg, ctx: ctx)
             // A photo or video that quotes a channel post carries the card (owner 2026-11-07).
-            if m.kind == .photo || m.kind == .video { m.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed) } }
+            // Sent with the quote's text hidden (2026-11-21): the card, without the post's words.
+            if m.kind == .photo || m.kind == .video { m.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed, hideText: msg.quoteMediaOnly == true) } }
             body = .media(m)
         } else if msg.isAlbum {
             var a = albumBody(msg, ctx: ctx)
-            a.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed) }
+            a.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed, hideText: msg.quoteMediaOnly == true) }
             body = .album(a)
         } else if msg.isFile {
             body = .file(fileBody(msg, isMe: isMe))
@@ -350,7 +351,8 @@ enum MessageRowModelBuilder {
         // A QUOTE SENT WITH ITS TEXT HIDDEN (2026-11-21, `quote.mediaOnly`): my words, and the
         // quoted post's picture, video poster or album as this bubble's own media, the channel named
         // on a chip. A post that is not there for this reader (deleted, private) or has no picture
-        // draws the normal quote card below instead.
+        // draws the quote card below instead, and for a hidden-text quote that card never carries
+        // the post's words (`quoteBody(hideText:)`, 2026-11-21 audit).
         } else if msg.quoteMediaOnly == true, let qid = msg.quoteId,
                   let quoted = mediaOnlyBody(msg, qid: qid, ctx: ctx) {
             body = quoted
@@ -376,7 +378,8 @@ enum MessageRowModelBuilder {
                 // A quoted channel post takes the card's place (owner 2026-11-06, `quoteBody`).
                 // A post sent as its link (owner 2026-11-13, "B"): the same quote data, the link card.
                 linkPreview: msg.quoteId.map { qid -> BubbleBody.LinkPreview in
-                    var card = quoteBody(qid, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed)
+                    var card = quoteBody(qid, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed,
+                                         hideText: msg.quoteMediaOnly == true)
                     card.postLink = Self.hasPostLink(text)
                     return card
                 } ?? callLinkPreview(text) ?? msg.linkPreview.map(linkPreviewBody),
@@ -1030,17 +1033,21 @@ enum MessageRowModelBuilder {
         return .media(m)
     }
 
+    /// `hideText`: the sender hid the quote's text (`quote.mediaOnly`) and its media is not drawn as
+    /// the bubble's own (attached media, or no picture on hand): the card keeps the channel's face and
+    /// the post's picture, and says "Photo", "Video", "Album" or "Post" in place of the post's words.
     private static func quoteBody(_ qid: String, cid: String, mid: String, snap: QuoteCard? = nil,
-                                  fixed: QuoteCard? = nil) -> BubbleBody.LinkPreview {
+                                  fixed: QuoteCard? = nil, hideText: Bool = false) -> BubbleBody.LinkPreview {
         // Where this card sits, so a reader of THIS chat sees a quote of a private channel's post
         // (owner 2026-11-08). The server checks the quote really was sent in this message.
         // A post link's bubble before its quote exists (`sendPostLink`): loading bars, no lookup.
         if !qid.isEmpty, fixed == nil { QuoteStore.shared.noteHost(qid, cid: cid, mid: mid) }
-        guard let c = shownQuote(qid, snap: snap, fixed: fixed) else {
+        guard var c = shownQuote(qid, snap: snap, fixed: fixed) else {
             // Drawn as skeleton bars, never as these words (owner 2026-11-10, `QuoteSkeleton`).
             return BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://\(qid)", title: QuoteSkeleton.title,
                                           desc: QuoteSkeleton.desc, host: "Quoted post", imageUrl: nil, imageEnc: nil)
         }
+        if hideText, c.state == .ok { c.text = "" }   // no words, no poll: the kind's own word
         let image = c.state == .ok && !c.image.isEmpty ? c.image : nil
         // An album post's pictures (owner 2026-11-08: two photos quoted showed one). Only with a
         // first picture, and only 2 to 4 of them; anything else is the single-picture card.

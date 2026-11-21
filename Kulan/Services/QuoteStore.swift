@@ -357,10 +357,24 @@ struct QuoteCard: Equatable, Codable {
     /// `mediaOnly` (2026-11-21): the sender hid the quoted text, so readers draw the post's media
     /// as the message's own with the channel's name on a chip. It travels in every chat, sealed or
     /// not: it says nothing about the post. Older apps ignore it and draw the normal card.
-    static func wire(_ qid: String, withCopy: Bool, mediaOnly: Bool = false) -> [String: Any] {
-        var w: [String: Any] = withCopy ? (shared.cards[qid]?.wire ?? [:]) : [:]
+    /// An explicit `mediaOnly` wins; nil (a queued resend, a send that did not say) takes the choice
+    /// this phone stored for the id (`setMediaOnly`), which every send writes.
+    /// ⛔ A SEALED CHAT STILL GETS THE MEDIA (2026-11-21 audit): the reader's server answer leaves out
+    /// a post's R2 picture, so with `{ qid }` alone the reader had no media to draw and fell back to
+    /// the full card, showing the text the sender hid. A hidden-text quote therefore carries the
+    /// card's media part (kind, picture(s), length, the channel's name and photo) in every chat. It is
+    /// a public post's channel media, as the post itself; the post's TEXT never goes in a sealed chat.
+    static func wire(_ qid: String, withCopy: Bool, mediaOnly: Bool? = nil) -> [String: Any] {
+        let hidden = mediaOnly ?? shared.isMediaOnly(qid)
+        var w: [String: Any] = [:]
+        if withCopy {
+            w = shared.cards[qid]?.wire ?? [:]
+        } else if hidden, var c = shared.cards[qid], c.kind != "text" {
+            c.text = ""
+            w = c.wire
+        }
         w["qid"] = qid
-        if mediaOnly || shared.isMediaOnly(qid) { w["mediaOnly"] = true }
+        if hidden { w["mediaOnly"] = true }
         return w
     }
 

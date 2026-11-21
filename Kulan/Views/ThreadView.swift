@@ -8927,15 +8927,30 @@ struct ThreadView: View {
     /// The open quote leaves with the photo, album or video being sent (owner 2026-11-07), as it does
     /// with typed words: the bar closes and the media carries the quote's id. nil when there is none,
     /// or when the server could not make it (a toast says so and the media goes without it).
+    /// The quoted text hidden (the preview's eye) goes along too (2026-11-21 audit: it was dropped,
+    /// and the media went out with the full card): the choice is stored by the quote's id, so every
+    /// media send path writes `quote.mediaOnly` (`QuoteStore.wire`), and readers draw the quote's
+    /// card under the attached media without the post's words (`MessageRowModelBuilder.quoteBody`).
+    /// The caller marks its pending bubble with `quoteHiddenFlag`.
     @MainActor private func takeQuoteForMedia() async -> String? {
         guard let q = quoting, editingMessage == nil, !DemoMode.isDemoConversation(cid) else { return nil }
         withAnimation(.easeInOut(duration: 0.2)) { quoting = nil }
-        if !q.qid.isEmpty { return q.qid }
+        if !q.qid.isEmpty {
+            QuoteStore.shared.setMediaOnly(q.qid, q.hidesText)
+            return q.qid
+        }
         guard !q.token.isEmpty, let made = try? await QuoteStore.shared.made(q.token) else {
             showJumpToast("Couldn't quote this post. Try again.")
             return nil
         }
+        QuoteStore.shared.setMediaOnly(made.qid, q.hidesText)
         return made.qid
+    }
+
+    /// A bubble's `quoteMediaOnly` for a quote this phone is sending: the choice stored by its id.
+    @MainActor private func quoteHiddenFlag(_ qid: String?) -> Bool? {
+        guard let qid, QuoteStore.shared.isMediaOnly(qid) else { return nil }
+        return true
     }
 
     /// `effect`: picked by holding Send (Fariin Plus sendEffects, owner 2026-11-19). It rides a text
@@ -9382,10 +9397,10 @@ struct ThreadView: View {
         bubble.quoteId = q.qid
         // The quoted text hidden (2026-11-21): known by the quote's id from here, so the send (and a
         // resend after a relaunch) writes `quote.mediaOnly` (`QuoteStore.wire`).
-        if q.hidesText {
-            QuoteStore.shared.setMediaOnly(q.qid, true)
-            bubble.quoteMediaOnly = true
-        }
+        // The choice is written every time, on or off (2026-11-21 audit): a draft put back after a
+        // failed send and then shown with its text must not go out hidden on the stored flag.
+        QuoteStore.shared.setMediaOnly(q.qid, q.hidesText)
+        bubble.quoteMediaOnly = q.hidesText ? true : nil
         let style = BubbleStyles.snapshotForSending(cid: cid)   // taken once, the send carries the same
         bubble.bubbleStyle = style.id
         bubble.bubbleDecor = style.decor
@@ -9641,6 +9656,7 @@ struct ThreadView: View {
                             authorId: me, clientId: clientId, sendState: .sending)
             p.localMediaURL = path; p.text = m.text
             p.quoteId = m.quoteId   // a quoted channel post rides the retry too, as for photos
+            p.quoteMediaOnly = m.quoteMediaOnly   // and its hidden text (2026-11-21)
             repo.addPending(p)
             handedOff = mediaRetry
             Task {
@@ -9683,6 +9699,7 @@ struct ThreadView: View {
             var again = Message(localAlbum: m.localAlbum, caption: m.text,
                                 authorId: me, clientId: clientId, sendState: .sending)
             again.quoteId = m.quoteId   // never written, so its quote is still unspent
+            again.quoteMediaOnly = m.quoteMediaOnly
             repo.addPending(again)
             let album = m.localAlbum, text = m.text, quote = m.quoteId
             handedOff = mediaRetry
@@ -9715,6 +9732,7 @@ struct ThreadView: View {
                             authorId: me, clientId: clientId, sendState: .sending)
             p.text = m.text; p.viewOnce = m.viewOnce; p.replyTo = m.replyTo   // retry keeps the quote too
             p.quoteId = m.quoteId   // and a quoted channel post (never written, so still unspent)
+            p.quoteMediaOnly = m.quoteMediaOnly
             repo.addPending(p)
             handedOff = mediaRetry
             Task {
@@ -9739,6 +9757,7 @@ struct ThreadView: View {
             again.bubbleStyle = kept.id
             again.bubbleDecor = kept.decor
             again.quoteId = m.quoteId
+            again.quoteMediaOnly = m.quoteMediaOnly   // the quote's text stays hidden on the retry (2026-11-21)
             repo.addPending(again)
             if let lp = m.linkPreview { repo.showLocalCard(clientId: clientId, card: lp) }   // 2026-10-23
             Task { await deliver(text: m.text, reply: m.replyTo, clientId: clientId, style: kept, quote: m.quoteId) }
@@ -9786,6 +9805,7 @@ struct ThreadView: View {
             var pending = Message(localAlbum: previews, caption: caption, authorId: me,
                                   clientId: clientId, sendState: .sending)
             pending.quoteId = quote
+            pending.quoteMediaOnly = quoteHiddenFlag(quote)
             repo.addPending(pending)
         }
         await runRegisteredSend(clientId) {
@@ -9938,7 +9958,12 @@ struct ThreadView: View {
             }
         }
 
-        if let quote { await MainActor.run { repo.setPendingQuote(clientId: clientId, qid: quote) } }
+        if let quote {
+            await MainActor.run {
+                repo.setPendingQuote(clientId: clientId, qid: quote)
+                repo.setPendingQuoteHidden(clientId: clientId, quoteHiddenFlag(quote))
+            }
+        }
 
         // Build the send items: images as-is, videos transcoded (HD toggle) to the delivery codec. If
         // ANY item fails to prepare, fail the WHOLE group (don't silently drop an item — the album
@@ -10198,6 +10223,7 @@ struct ThreadView: View {
             pending.text = caption   // caption rides inside the image bubble
             pending.replyTo = reply
             pending.quoteId = quote
+            pending.quoteMediaOnly = quoteHiddenFlag(quote)
             repo.addPending(pending)
             withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
         }
@@ -10392,6 +10418,7 @@ struct ThreadView: View {
                     redrawn.boldSpans = entry.bold
                     redrawn.linkSpans = entry.links
                     redrawn.quoteId = entry.quote   // the quote card it was sent with (audit Q10)
+                    redrawn.quoteMediaOnly = quoteHiddenFlag(entry.quote)   // and its hidden text (2026-11-21)
                     repo.addPending(redrawn)
                     if let card { repo.showLocalCard(clientId: entry.clientId, card: card) }   // 2026-10-23
                 }
@@ -11159,6 +11186,7 @@ struct ThreadView: View {
                                   authorId: me, clientId: clientId, sendState: .sending)
             pending.text = caption
             pending.quoteId = quote
+            pending.quoteMediaOnly = quoteHiddenFlag(quote)
             repo.addPending(pending)
         }
 

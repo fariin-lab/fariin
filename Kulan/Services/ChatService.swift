@@ -1675,8 +1675,8 @@ enum ChatService {
     /// (`groupIsPlain`, the same answer that decides whether the text is sealed). A 1:1 and a group
     /// still sealed get `{ qid }` alone, so no quoted words sit unsealed in an encrypted chat.
     /// `mediaOnly`: the quote's text was hidden (2026-11-21, `QuoteStore.wire`); a quote this phone
-    /// sent that way is also known by its id.
-    static func quoteWire(_ qid: String, cid: String, mediaOnly: Bool = false) async -> [String: Any] {
+    /// sent that way is also known by its id (nil takes that stored choice).
+    static func quoteWire(_ qid: String, cid: String, mediaOnly: Bool? = nil) async -> [String: Any] {
         let plain = await groupIsPlain(cid)
         return await QuoteStore.wire(qid, withCopy: plain, mediaOnly: mediaOnly)
     }
@@ -3565,6 +3565,13 @@ enum ChatService {
         m.text = liveText
         let forwarded = isForward(m, from: sourceCid, to: targetCid)
         let quoteKept = m.quoteId.flatMap { QuoteStore.isQid($0) ? $0 : nil }
+        // A quote sent with its text hidden stays hidden when forwarded (2026-11-21 audit): the
+        // message's own flag is written as this phone's choice for the id, so every send path below
+        // (and a queued resend after a relaunch) carries it, whoever forwards.
+        if let q = quoteKept {
+            let hidden = m.quoteMediaOnly == true
+            await MainActor.run { QuoteStore.shared.setMediaOnly(q, hidden) }
+        }
         // The instant way first (owner 2026-11-13): the file already on the server, copied there and
         // its key re-wrapped. Anything it cannot do goes on to the old way below, unchanged.
         if !m.isSticker, !m.isGif,

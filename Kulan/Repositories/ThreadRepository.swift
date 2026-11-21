@@ -1000,6 +1000,14 @@ final class ThreadRepository {
         refreshItems()
     }
 
+    /// That pending copy's quote sent with its text hidden (2026-11-21, `quote.mediaOnly`).
+    func setPendingQuoteHidden(clientId: String, _ hidden: Bool?) {
+        guard let i = pending.firstIndex(where: { $0.clientId == clientId }),
+              pending[i].quoteMediaOnly != hidden else { return }
+        pending[i].quoteMediaOnly = hidden
+        refreshItems()
+    }
+
     /// 2026-10-23 (owner, build 1014): THE CARD FOLLOWS THE TEXT. A text with a link is written at
     /// once and its card is attached by a second write a moment later. Between the two, my own
     /// bubble shows the card from the local draft: on the pending copy, and as an overlay on the
