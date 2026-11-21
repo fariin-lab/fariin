@@ -4076,13 +4076,20 @@ enum MessageRowLayout {
                 w *= f; h *= f
             }
         }
+        // A quoted post's card under the picture (2026-11-21): the bubble takes the full width, as a
+        // text post with a quote does, so the card's words are not cut short beside a narrow
+        // portrait. Only the width grows; the picture fills it (aspect fill), as with a caption.
+        if m.quoteCard != nil { w = max(w, boxMax) }
         return CGSize(width: w.rounded(), height: h.rounded())
     }
 
     /// A channel post's photo or video (owner 2026-10-29): the full width, its own shape, a tall
-    /// one capped at 1.25 × the width and a wide one at 2.5 : 1. Gifs and stickers keep their size.
+    /// one capped at 1.25 × the width and a wide one at 2.5 : 1. Stickers and bare gifs keep their
+    /// size; a gif with words under it (`gifCarriesWords`) takes this box too (2026-11-21).
     static func wideMediaBox(_ m: BubbleBody.MediaBody, width: CGFloat) -> CGSize {
-        guard m.kind == .photo || m.kind == .video else { return mediaBox(m, maxBubbleWidth: width) }
+        guard m.kind == .photo || m.kind == .video || (m.kind == .gif && gifCarriesWords(m)) else {
+            return mediaBox(m, maxBubbleWidth: width)
+        }
         let aspect: CGFloat = {
             guard let w = m.pixelWidth, let h = m.pixelHeight, w > 0, h > 0 else { return 1 }
             return min(max(CGFloat(w / h), 0.8), 2.5)
@@ -4109,17 +4116,22 @@ enum MessageRowLayout {
         }
     }
 
-    /// A GIF's box: `displayBox`, plus the photo's caption floor when it carries a caption
-    /// (2026-11-21, "Add Caption"). A narrow GIF would otherwise squeeze its caption to a word a line;
-    /// the box widens up to the GIF's own 240 and the picture fills it (aspect fill), as a photo's does.
+    /// A GIF's box: `displayBox` (its own size, at most 240 across) when it is bare.
+    ///
+    /// ⛔ A GIF WITH WORDS UNDER IT TAKES THE FULL WIDTH (owner screenshot, 2026-11-21): a channel
+    /// GIF with a quote card kept the GIF's own ~240, about two thirds of the post column, so the
+    /// card's text cut off where a photo or text post with the same quote used the whole column.
+    /// With a caption or a quote card it now takes `wideMediaBox` at the photo's width (the post
+    /// column in a channel, which calls `wideMediaBox` itself; here the photo's `min(max, 350)`), and
+    /// the picture fills it (`RowGifView` is aspect fill).
     static func gifBox(_ m: BubbleBody.MediaBody, maxBubbleWidth: CGFloat) -> CGSize {
-        var box = displayBox(width: m.pixelWidth, height: m.pixelHeight)
-        if let text = m.caption?.text, !text.isEmpty {
-            let floor = min(maxBubbleWidth, 240,
-                            (text as NSString).size(withAttributes: [.font: BubbleMetrics.bodyFont]).width + 24)
-            box.width = max(box.width, floor)
-        }
-        return box
+        if gifCarriesWords(m) { return wideMediaBox(m, width: min(maxBubbleWidth, 350)) }
+        return displayBox(width: m.pixelWidth, height: m.pixelHeight)
+    }
+
+    /// A caption or a quoted post's card under the GIF.
+    static func gifCarriesWords(_ m: BubbleBody.MediaBody) -> Bool {
+        m.quoteCard != nil || !(m.caption?.text.isEmpty ?? true)
     }
 
     /// 2026-10-17 chat stickers: the art aspect-fit inside 160 × 160, never upscaled past it.
