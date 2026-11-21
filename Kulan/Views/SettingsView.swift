@@ -2643,14 +2643,19 @@ struct EditProfileView: View {
 
                 if let error {
                     Section { Text(error).foregroundStyle(.red).font(.footnote) }
+                        .transition(.opacity)
                 }
             }
+            // A failed Save's message fades in and the rows above settle, instead of jumping.
+            .animation(.smooth(duration: 0.2), value: error)
             // THE GAP ABOVE THE KEYS. Raising the bottom of the scrollable area is the only lever
             // that works here: the scroller lands the bio card's bottom edge on that boundary, so
             // with no inset the card sits flush against the keyboard. Zero when the bio is not being
             // edited, so nothing else on the form gains a mystery margin.
             .safeAreaInset(edge: .bottom) {
                 Color.clear.frame(height: bioFocused ? Self.bioKeyboardGap : 0)
+                    // Grows with the keyboard rather than a frame ahead of it.
+                    .animation(.easeOut(duration: 0.25), value: bioFocused)
             }
             }
             // X and Save moved OUT to the screen (see `body`). They belong to the whole screen, not
