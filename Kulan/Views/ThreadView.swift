@@ -1623,7 +1623,6 @@ struct ThreadView: View {
                                 // Owner 2026-10-23: Liquid Glass, tinted with that same blue, like
                                 // the arrow it sits on (was a flat blue capsule).
                                 .liquidGlass(Capsule(), tint: Theme.defaultBubble(dark))
-                                .contentTransition(.numericText(value: Double(newWhileAway)))
                                 .offset(y: -9)
                                 .transition(reduceMotion ? AnyTransition.opacity
                                             : AnyTransition.scale.combined(with: .opacity))

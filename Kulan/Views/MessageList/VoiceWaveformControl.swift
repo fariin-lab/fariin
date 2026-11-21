@@ -26,7 +26,7 @@ final class VoiceWaveformView: UIView {
     var playedColor: UIColor = .label { didSet { setNeedsDisplay() } }
     var unplayedColor: UIColor = .secondaryLabel { didSet { setNeedsDisplay() } }
     /// The width the bar COUNT is taken from, when it is not the view's own. The voice bubble gives
-    /// its wave two widths (the speed pill takes space while a note runs) and sets this to the wider
+    /// its wave two widths (the speed pill takes space while a note runs) and sets this to the narrower
     /// one, so the same bars are drawn at both widths and slide closer together instead of being
     /// re-bucketed into a different-looking waveform at the moment of the tap. 0 = use the rect.
     var bucketWidth: CGFloat = 0 { didSet { if bucketWidth != oldValue { setNeedsDisplay() } } }
@@ -67,7 +67,9 @@ final class VoiceWaveformView: UIView {
         // fence pressed into a plank. Downsampled at DRAW time so a slot is never under 4pt, taking
         // each bucket's LOUDEST bar so peaks survive the merge, which also re-shapes every note ever
         // sent with no migration.
-        let maxBars = max(8, Int((bucketWidth > 0 ? bucketWidth : rect.width) / 4))
+        // Never more bars than the rect they are drawn in holds at 4 pt each.
+        let countWidth = bucketWidth > 0 ? min(bucketWidth, rect.width) : rect.width
+        let maxBars = max(8, Int(countWidth / 4))
         let step = max(1, Int((Double(bars.count) / Double(maxBars)).rounded(.up)))
         var drawn: [Int] = []
         var b = 0

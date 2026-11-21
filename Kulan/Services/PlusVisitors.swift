@@ -163,6 +163,9 @@ final class PlusVisitors {
             return Face(id: u, name: n, photoUrl: p?.photoUrl)
         }
         // Network-late: the eye cross-fades to the faces and the glass capsule widens smoothly.
-        if faces != out { withAnimation(.smooth(duration: 0.25)) { faces = out } }
+        // With Reduce Motion the faces just land, no widening glide.
+        if faces != out {
+            withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .smooth(duration: 0.25)) { faces = out }
+        }
     }
 }

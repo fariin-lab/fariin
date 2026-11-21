@@ -3895,7 +3895,9 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             holdReaderAfterLand(ids: ids, wasAtNewest: wasAtNewest, anchor: landedAnchor,
                                 adjustment: adjustment, reason: updateReason)
         }
-        if let removalMotion { runRemovalMotion(removalMotion, ids: ids) }
+        // When the reader sat at the newest, `settleAfterNewestRemoved` glides the offset itself;
+        // sliding the neighbours as well would move them up and then back, so only the ghosts fade.
+        if let removalMotion { runRemovalMotion(removalMotion, ids: ids, shiftNeighbours: !newestWentAway) }
 
         // Re-flow the just-inserted bubble at its FINAL cell width. UIHostingConfiguration lays a freshly
         // inserted cell's SwiftUI out at the pre-final width and does NOT re-flow it until a later update
@@ -4717,7 +4719,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         return RemovalMotion(offsetY: collectionView.contentOffset.y, minY: minY, ghosts: ghosts)
     }
 
-    private func runRemovalMotion(_ m: RemovalMotion, ids: [String]) {
+    private func runRemovalMotion(_ m: RemovalMotion, ids: [String], shiftNeighbours: Bool = true) {
         // Only once UIKit holds THIS snapshot: before that the cells are still the old ones.
         guard dataSource.snapshot().itemIdentifiers == ids else { return }
         collectionView.layoutIfNeeded()
@@ -4725,7 +4727,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         let reduce = UIAccessibility.isReduceMotionEnabled
         // The rows that moved, from where they were drawn to where they are now. A row that was off
         // screen before takes the shift of its nearest neighbour that was not.
-        if !reduce {
+        if !reduce, shiftNeighbours {
             let cells = collectionView.visibleCells.sorted { $0.frame.minY < $1.frame.minY }
             var shifts: [CGFloat?] = cells.map { (cell: UICollectionViewCell) -> CGFloat? in
                 guard let ip = collectionView.indexPath(for: cell),

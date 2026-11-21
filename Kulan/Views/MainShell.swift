@@ -639,6 +639,8 @@ struct CallsView: View {
     @State private var linkDeleteFailed = false
     @State private var liveCalls = LiveGroupCalls.shared
     @State private var showLiveCall = false
+    /// False until the live-call listeners have had their first answer since the tab appeared.
+    @State private var liveSynced = false
 
     /// Join a live group call from the Calls tab: the same start the chat's Join bar makes.
     private func joinLive(_ live: LiveGroupCalls.Live) {
@@ -1188,7 +1190,10 @@ struct CallsView: View {
                     // ids (not the search-filtered rows), so a filter or search still just shows its
                     // answer, as above.
                     .animation(.spring(response: 0.38, dampingFraction: 0.86), value: linkService.links.map(\.roomId))
-                    .animation(.spring(response: 0.38, dampingFraction: 0.86), value: liveCalls.calls.map(\.id))
+                    // Only once the tab's first answer is in: `stopAll` empties the list when the
+                    // tab goes away, so the live rows that come back on the next visit just show.
+                    .animation(liveSynced ? .spring(response: 0.38, dampingFraction: 0.86) : nil,
+                               value: liveCalls.calls.map(\.id))
                     .environment(\.defaultMinListRowHeight, 56)   // tight, compact rows
                     // Owner, 2026-10-06, screenshot: a call link row stayed grey after tapping it to join.
                     // Tapping a tagged row sets the List's selection, the call screen covers the list, and
@@ -1215,7 +1220,13 @@ struct CallsView: View {
             .navigationTitle("Calls")
             // Live group calls (2026-10-20): follow my groups while the tab is up.
             .onAppear { liveCalls.sync(groups: ConversationsRepository.shared.conversations) }
-            .onDisappear { liveCalls.stopAll() }   // only while the Calls tab is up (audit)
+            .onDisappear { liveCalls.stopAll(); liveSynced = false }   // only while the Calls tab is up (audit)
+            // The listeners' first snapshots (cache, usually well inside this) land unanimated.
+            .task {
+                liveSynced = false
+                try? await Task.sleep(for: .milliseconds(600))
+                if !Task.isCancelled { liveSynced = true }
+            }
             // S8 (perf audit 2026-11-11): keyed on the repository's `groupIds`, which changes only
             // when my groups do. Keying on `conversations` itself redrew this tab, rows and all,
             // on every typing flag and read receipt in any chat, on whatever tab was showing.

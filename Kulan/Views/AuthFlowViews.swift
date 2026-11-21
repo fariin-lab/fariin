@@ -412,6 +412,7 @@ struct AuthMethodView: View {
     private let pushed: Bool
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var busy = false
     /// The saved account being signed back into: its own row shows the spinner (see `savedAccountRow`).
     @State private var resumingUid: String?
@@ -594,8 +595,8 @@ struct AuthMethodView: View {
             }
             .padding(.horizontal, 24)
             // A sign-in error comes and goes with a short ease: it is set from plain async blocks,
-            // and the centred block under it jumped by a line in one frame.
-            .animation(.easeOut(duration: 0.2), value: error)
+            // and the centred block under it jumped by a line in one frame. Reduce Motion: no glide.
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: error)
         }
         // Back into a saved account: the same page-wide busy state as Signing Out (owner 2026-10-31:
         // the whole page greyed out, as disabled controls do, with a small ring on one row).

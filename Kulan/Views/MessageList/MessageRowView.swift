@@ -997,6 +997,7 @@ final class MessageRowView: UIView {
         if model?.id == m.id, !UIAccessibility.isReduceMotionEnabled,
            case .bubble(let orow)? = model?.content, case .bubble(let nrow) = m.content,
            case .bubble(let ob)? = plan?.body,
+           !Self.pictureBecameTombstone(orow.body, nrow.body),
            let ow = Self.editableWords(orow.body), let nw = Self.editableWords(nrow.body), ow != nw {
             if before == nil {
                 let keys = Self.reactionKeys(m) ?? []
@@ -2214,6 +2215,16 @@ final class MessageRowView: UIView {
         case .media(let mb): return (mb.caption?.text ?? "") + "|\(mb.caption?.bold ?? [])"
         case .album(let ab): return (ab.caption?.text ?? "") + "|\(ab.caption?.bold ?? [])"
         default: return nil
+        }
+    }
+
+    /// A photo or album deleted for everyone: it lands as the tombstone at once. Easing it would
+    /// leave a big empty bubble shrinking down to the one-line notice.
+    private static func pictureBecameTombstone(_ old: BubbleBody, _ new: BubbleBody) -> Bool {
+        guard case .tombstone = new else { return false }
+        switch old {
+        case .media, .album: return true
+        default: return false
         }
     }
 

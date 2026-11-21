@@ -100,9 +100,10 @@ final class VoiceBubbleView: UIView {
         // The wave's frame is `paint`'s, not this method's: it depends on whether the speed pill is
         // on screen, which is playback state and changes without a reconfigure.
         wave.bars = v.bars
-        // The bar count comes from the WIDE rect at both widths, so the pill's arrival slides the
-        // same bars closer instead of re-bucketing them into a different shape (see `applyRunning`).
-        wave.bucketWidth = plan.wave.width
+        // The bar count comes from the NARROW rect (pill on screen) at both widths, so the pill's
+        // arrival slides the same bars closer instead of re-bucketing them into a different shape
+        // (see `applyRunning`), and the narrow wave still keeps its 4 pt per bar.
+        wave.bucketWidth = min(plan.wave.width, plan.waveWithSpeed.width)
         wave.playedColor = tint
         wave.unplayedColor = tint.withAlphaComponent(0.35)
         // ⚠️ THE TRANSFORM COMES OFF BEFORE THE FRAME GOES ON. `flashSpeedPill` scales this label, and

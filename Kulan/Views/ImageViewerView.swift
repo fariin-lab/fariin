@@ -582,9 +582,11 @@ struct ImageViewerView: View {
         } else {
             // Not in memory yet: the same preview the bubble just showed (inline thumb, then
             // blurhash), fitted where the photo will land, with the spinner over it. `load` fades
-            // the photo in over it. A one-time photo has no preview, so it keeps the bare spinner.
+            // the photo in over it. A one-time photo, or a chat with No Screenshots on, keeps the
+            // bare spinner: the preview would sit outside the capture shield.
             ZStack {
-                if let preview = m.previewImage {
+                if !m.viewOnce, !ChatRestrictions.isOn(.noScreenshots, cid: cid),
+                   let preview = m.previewImage {
                     Image(uiImage: preview)
                         .resizable()
                         .scaledToFit()
