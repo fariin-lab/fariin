@@ -67,6 +67,39 @@ struct VisitorFacesStack: View {
     }
 }
 
+/// What the Settings visitors button shows (owner 2026-11-20): his closed eye with lashes; with
+/// visitors, the latest faces instead (the glass capsule widens to fit them), and the small blue
+/// number for new ones. Shared with the Fariin Plus preview of the button.
+struct SettingsVisitorsButtonLabel: View {
+    let faces: [PlusVisitors.Face]
+    let newCount: Int
+
+    var body: some View {
+        let n = newCount
+        Group {
+            if faces.isEmpty {
+                Image("ic_eye_closed_lashes").renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 24, height: 24)
+            } else {
+                VisitorFacesStack(faces: faces)
+            }
+        }
+            .overlay(alignment: .topTrailing) {
+                if n > 0 {
+                    Text(n > 99 ? "99+" : "\(n)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background(Capsule().fill(PlusBadgeStyle.color))
+                        .fixedSize()
+                        .offset(x: 10, y: -8)
+                }
+            }
+    }
+}
+
 /// The Fariin Plus row: the Settings row's measures. Owner 2026-11-19: named "Subscription", the
 /// shooting star drawn in the text colour like the other row icons (white in dark mode).
 struct SettingsPlusRowLabel: View {
@@ -387,29 +420,7 @@ struct SettingsView: View {
         return Button {
             if wide { widePage = .visitors } else { narrowRestore = .visitors }
         } label: {
-            // Owner 2026-11-20: his closed eye with lashes; with visitors, the latest faces instead
-            // (the glass capsule widens to fit them).
-            Group {
-                if faces.isEmpty {
-                    Image("ic_eye_closed_lashes").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 24, height: 24)
-                } else {
-                    VisitorFacesStack(faces: faces)
-                }
-            }
-                .overlay(alignment: .topTrailing) {
-                    if n > 0 {
-                        Text(n > 99 ? "99+" : "\(n)")
-                            .font(.system(size: 11, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4)
-                            .frame(minWidth: 16, minHeight: 16)
-                            .background(Capsule().fill(PlusBadgeStyle.color))
-                            .fixedSize()
-                            .offset(x: 10, y: -8)
-                    }
-                }
+            SettingsVisitorsButtonLabel(faces: faces, newCount: n)
         }
         .tint(.primary)
         .accessibilityLabel(n > 0 ? "Profile visitors, \(n) new" : "Profile visitors")

@@ -13,6 +13,9 @@ struct PlusGiftView: View {
     let uid: String
     let name: String
     let photoUrl: String?
+    /// The Fariin Plus feature preview: the lengths offered, the one picked and whether the sent
+    /// page shows, all from the caller. Nothing can be tapped and nothing is sent. Nil everywhere else.
+    var preview: PlusGiftPreview? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var months: Int?
@@ -23,13 +26,19 @@ struct PlusGiftView: View {
     private var store: PlusStore { PlusStore.shared }
     /// Gifts "locked": allowed to see Plus but without it. The server says PLUS_REQUIRED; the page
     /// says so up front instead of letting the button fail.
-    private var locked: Bool { store.state("gifts") == .locked }
+    private var locked: Bool { preview == nil && store.state("gifts") == .locked }
     private var shownName: String { name.isEmpty ? "this person" : name }
+    private var offered: [Int] { preview?.months ?? store.giftMonths }
+    private var picked: Int? { preview.map { $0.pick } ?? months }
+    private var sentShown: Int? {
+        if let preview { return preview.sent ? preview.pick : nil }
+        return sent
+    }
 
     var body: some View {
         NavigationStack {
             Group {
-                if let sent { doneContent(sent) } else { pickContent }
+                if let sent = sentShown { doneContent(sent) } else { pickContent }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
@@ -51,15 +60,16 @@ struct PlusGiftView: View {
                 Text(errorText ?? "")
             }
         }
+        .allowsHitTesting(preview == nil)
         .onAppear {
             // The middle length when there are three or more (the approved look picks 3 of 1/3/12).
-            if months == nil, !store.giftMonths.isEmpty {
+            if preview == nil, months == nil, !store.giftMonths.isEmpty {
                 let list = store.giftMonths
                 months = list.count >= 3 ? list[1] : list[0]
             }
         }
         // Gifts gone while the page is open (Plus hidden, gifts switched off): close it.
-        .onChange(of: store.giftsShown) { _, shown in if !shown && sent == nil { dismiss() } }
+        .onChange(of: store.giftsShown) { _, shown in if preview == nil && !shown && sent == nil { dismiss() } }
     }
 
     // MARK: - Choosing
@@ -73,7 +83,7 @@ struct PlusGiftView: View {
             .padding(.top, 8)
 
             HStack(spacing: 8) {
-                ForEach(store.giftMonths, id: \.self) { m in monthCard(m) }
+                ForEach(offered, id: \.self) { m in monthCard(m) }
             }
 
             Text("\(shownName) gets a message from Fariin, and Plus turns on right away.")
@@ -105,13 +115,13 @@ struct PlusGiftView: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .disabled(sending || months == nil || locked)
-            .opacity(months == nil || locked ? 0.5 : 1)
+            .disabled(sending || picked == nil || locked)
+            .opacity(picked == nil || locked ? 0.5 : 1)
         }
     }
 
     private func monthCard(_ m: Int) -> some View {
-        let on = months == m
+        let on = picked == m
         return Button { months = m } label: {
             VStack(spacing: 2) {
                 Text("\(m)").font(.title2.weight(.bold)).foregroundStyle(.primary)
@@ -161,7 +171,7 @@ struct PlusGiftView: View {
     // MARK: - Sending
 
     private func send() async {
-        guard let m = months, !sending, !locked else { return }
+        guard preview == nil, let m = months, !sending, !locked else { return }
         sending = true
         defer { sending = false }
         do {
@@ -174,4 +184,11 @@ struct PlusGiftView: View {
             errorText = "Couldn't send the gift. Check your connection and try again."
         }
     }
+}
+
+/// What the gift page shows inside the Fariin Plus feature preview (`PlusGiftView.preview`).
+struct PlusGiftPreview: Equatable {
+    var months: [Int]
+    var pick: Int
+    var sent: Bool
 }

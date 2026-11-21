@@ -82,7 +82,8 @@ final class AvatarVideoIndex {
 
     /// The video that should play for `uid` now, or nil (none, or turned off).
     func playable(_ uid: String) -> AvatarVideo? {
-        guard !uid.isEmpty, !uid.contains("/") else { return nil }
+        // The Plus feature previews' sample people have no clip and are never asked about.
+        guard !uid.isEmpty, !uid.contains("/"), !PlusPreviewPeople.isSample(uid) else { return nil }
         if !known.contains(uid) { want(uid) }
         guard let v = videos[uid], v.on else { return nil }
         return v

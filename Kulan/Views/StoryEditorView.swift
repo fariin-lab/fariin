@@ -2844,19 +2844,10 @@ struct StoryEditorView: View {
                 Text("Choose how long the story will be visible.")
             }
         } label: {
-            ZStack {
-                Circle()
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1.3, dash: [2, 1.7]))
-                Text("\(Int(storyHours))")
-                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-            }
-            .foregroundStyle(.white)
-            // The reference app's size, measured off its screen: a 20 pt ring, an 8.5 pt figure.
-            .frame(width: 20, height: 20)
-            .shadow(color: .black.opacity(0.35), radius: 1.5)
-            .frame(width: 32, height: 40)
-            .contentShape(Rectangle())
+            StoryLifetimeRing(hours: Int(storyHours))
+                .shadow(color: .black.opacity(0.35), radius: 1.5)
+                .frame(width: 32, height: 40)
+                .contentShape(Rectangle())
         }
         // 6 at the top in both directions (it opens upward, which flipped the order).
         .menuOrder(.fixed)
@@ -2887,18 +2878,10 @@ struct StoryEditorView: View {
                 Text("Choose how long the story will be visible.")
             }
         } label: {
-            ZStack {
-                Circle()
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1.3, dash: [2, 1.7]))
-                Text("\(Limits.storyExpiryHours)")
-                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-            }
-            .frame(width: 20, height: 20)
+            StoryLifetimeRing(hours: Limits.storyExpiryHours)
             .overlay(alignment: .bottomTrailing) {
                 PlusCornerMark(size: 11).offset(x: 4, y: 4)
             }
-            .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.35), radius: 1.5)
             .frame(width: 32, height: 40)
             .contentShape(Rectangle())
@@ -6704,5 +6687,24 @@ extension StoryEditorView {
             .padding(.horizontal, 16)
             .frame(height: 42)
             .liquidGlass(Capsule(), tint: .black.opacity(0.28))
+    }
+}
+
+/// The story-length ring at the caption bar's end (owner 2026-10-31, the reference app's picture): a
+/// small dashed ring with the hours inside. The reference app's size, measured off its screen: a
+/// 20 pt ring, an 8.5 pt figure. Shared by the editor's menus and the Fariin Plus preview.
+struct StoryLifetimeRing: View {
+    let hours: Int
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .strokeBorder(style: StrokeStyle(lineWidth: 1.3, dash: [2, 1.7]))
+            Text("\(hours)")
+                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                .monospacedDigit()
+        }
+        .foregroundStyle(.white)
+        .frame(width: 20, height: 20)
     }
 }

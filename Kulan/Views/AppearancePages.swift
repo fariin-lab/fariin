@@ -937,7 +937,9 @@ struct AppIconPage: View {
     /// the same bubble composited onto a flat colour. The old tri-arrow icons (Blue/Ivory/Chrome) were
     /// the PREVIOUS logo and were removed at the user's request — an app whose icon picker offers two
     /// different logos does not look like it knows what it is.
-    private let icons: [(name: String?, label: String)] = [
+    private var icons: [(name: String?, label: String)] { Self.freeIcons }
+    /// The free icons, in the picker's order (the Fariin Plus preview of the picker reads it too).
+    static let freeIcons: [(name: String?, label: String)] = [
         // Black is the default (owner 2026-10-15); blue is an option like the rest.
         // 2026-11-20 owner's set: Black (primary) and his five free picks. Blue, Graphite, Indigo,
         // Emerald, Crimson and Sand are hidden from the picker, not deleted: their files and Info.plist
@@ -1000,29 +1002,8 @@ struct AppIconPage: View {
         LazyVGrid(columns: cols, spacing: 18) {
             ForEach(items, id: \.label) { icon in
                 Button { tap(icon.name) } label: {
-                    VStack(spacing: 6) {
-                        iconImage(icon.name)
-                            .frame(width: 64, height: 64)
-                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                    .strokeBorder(current == icon.name ? Color.fariinAction : Color.primary.opacity(0.1),
-                                                  lineWidth: current == icon.name ? 2.5 : 1)
-                            )
-                            .overlay(alignment: .topTrailing) {
-                                if icon.starred {
-                                    PlusBadgeImage(size: 14)
-                                        .padding(4)
-                                        .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
-                                        .offset(x: 7, y: -7)
-                                }
-                            }
-                            // Locked: no lock badge (owner 2026-11-20); the corner star above
-                            // already marks a Plus icon, and a tap opens the locked-feature sheet.
-                        Text(icon.label).font(.caption)
-                            .foregroundStyle(current == icon.name ? Color.fariinAction : .secondary)
-                    }
-                    .contentShape(Rectangle())
+                    AppIconTile(name: icon.name, label: icon.label, starred: icon.starred,
+                                selected: current == icon.name)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(icon.starred ? "\(icon.label), Fariin Plus" : icon.label)
@@ -1032,16 +1013,6 @@ struct AppIconPage: View {
         .frame(maxWidth: .infinity)
         .background(Color(.secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-    }
-
-    @ViewBuilder private func iconImage(_ name: String?) -> some View {
-        if let name, let ui = UIImage(named: name) {
-            Image(uiImage: ui).resizable().scaledToFill()
-        } else if let ui = UIImage(named: "icon-1024") ?? Bundle.main.icon {
-            Image(uiImage: ui).resizable().scaledToFill()
-        } else {
-            RoundedRectangle(cornerRadius: 15).fill(Color.black)
-        }
     }
 
     private func choose(_ name: String?) {
@@ -1060,6 +1031,52 @@ struct AppIconPage: View {
                     current = name
                 }
             }
+        }
+    }
+}
+
+/// One tile of the App Icon picker: the icon, ringed when it is the current one, the Plus star on a
+/// Plus icon's corner, and its name. Shared with the Fariin Plus preview of the picker.
+struct AppIconTile: View {
+    /// The alternate icon's name; nil is the primary icon.
+    let name: String?
+    let label: String
+    var starred = false
+    var selected = false
+
+    var body: some View {
+        VStack(spacing: 6) {
+            iconImage
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(selected ? Color.fariinAction : Color.primary.opacity(0.1),
+                                      lineWidth: selected ? 2.5 : 1)
+                )
+                .overlay(alignment: .topTrailing) {
+                    if starred {
+                        PlusBadgeImage(size: 14)
+                            .padding(4)
+                            .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
+                            .offset(x: 7, y: -7)
+                    }
+                }
+                // Locked: no lock badge (owner 2026-11-20); the corner star above
+                // already marks a Plus icon, and a tap opens the locked-feature sheet.
+            Text(label).font(.caption)
+                .foregroundStyle(selected ? Color.fariinAction : .secondary)
+        }
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var iconImage: some View {
+        if let name, let ui = UIImage(named: name) {
+            Image(uiImage: ui).resizable().scaledToFill()
+        } else if let ui = UIImage(named: "icon-1024") ?? Bundle.main.icon {
+            Image(uiImage: ui).resizable().scaledToFill()
+        } else {
+            RoundedRectangle(cornerRadius: 15).fill(Color.black)
         }
     }
 }

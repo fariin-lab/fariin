@@ -186,6 +186,9 @@ final class PlusStore {
     /// not asked about yet is queued for the next batch, and the badge appears when the answer lands.
     func showsBadge(_ uid: String) -> Bool {
         guard !uid.isEmpty else { return false }
+        // The Plus feature previews' sample people (`PlusPreviewPeople`): answered here, never
+        // asked of the server.
+        if PlusPreviewPeople.isSample(uid) { return PlusPreviewPeople.plusUids.contains(uid) }
         let live = visible && features["badge"] != nil && features["badge"] != .off
         // Before this launch's first answer the saved snapshot stands in, so the star is there
         // on the first frame instead of popping in a moment later.

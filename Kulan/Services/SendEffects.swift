@@ -134,6 +134,16 @@ enum SendEffects {
         guard !UIAccessibility.isReduceMotionEnabled else { return }
         EffectPlayer.start(effect)
     }
+
+    /// The Fariin Plus feature preview: the same effect, drawn inside `view` (its size, its light or
+    /// dark) instead of over the whole screen. Returns what stops it early (the preview went away).
+    /// Reduce Motion: nothing is shown, as for a real message.
+    @discardableResult
+    static func play(_ effect: SendEffect, in view: UIView) -> () -> Void {
+        guard !UIAccessibility.isReduceMotionEnabled else { return {} }
+        let player = EffectPlayer.start(effect, in: view)
+        return { [weak player] in player?.stop() }
+    }
 }
 
 // MARK: - The effect's window
@@ -375,8 +385,21 @@ private final class EffectPlayer: NSObject {
         p.begin()
     }
 
+    /// The Plus preview's player: drawn into `host`, sized to it, with no window of its own. Not in
+    /// `running`, so a preview never takes the place of a real message's effect; its display link
+    /// keeps it alive until it ends.
+    static func start(_ effect: SendEffect, in host: UIView) -> EffectPlayer {
+        let p = EffectPlayer(effect: effect, window: nil, root: host)
+        p.begin()
+        return p
+    }
+
+    /// Ends it now (the preview left the screen).
+    func stop() { finish() }
+
     private let effect: SendEffect
-    private let window: UIWindow
+    /// Nil for the Plus preview, which draws into a view of the page instead.
+    private let window: UIWindow?
     private let root: UIView
     private var parts: [Particle] = []
     private var link: CADisplayLink?
@@ -386,7 +409,7 @@ private final class EffectPlayer: NSObject {
     private var dark = false
     private var resignObserver: NSObjectProtocol?
 
-    private init(effect: SendEffect, window: UIWindow, root: UIView) {
+    private init(effect: SendEffect, window: UIWindow?, root: UIView) {
         self.effect = effect
         self.window = window
         self.root = root
@@ -394,11 +417,23 @@ private final class EffectPlayer: NSObject {
     }
 
     private func begin() {
-        let size = window.bounds.size
-        let scale = max(window.traitCollection.displayScale, window.windowScene?.screen.scale ?? 2, 1)
-        dark = window.overrideUserInterfaceStyle == .unspecified
-            ? window.traitCollection.userInterfaceStyle == .dark
-            : window.overrideUserInterfaceStyle == .dark
+        if let window {
+            let size = window.bounds.size
+            let scale = max(window.traitCollection.displayScale, window.windowScene?.screen.scale ?? 2, 1)
+            dark = window.overrideUserInterfaceStyle == .unspecified
+                ? window.traitCollection.userInterfaceStyle == .dark
+                : window.overrideUserInterfaceStyle == .dark
+            makeParts(size, scale)
+        } else {
+            // The preview's own view: its size and its light or dark.
+            let scale = max(root.traitCollection.displayScale, root.window?.windowScene?.screen.scale ?? 2, 1)
+            dark = root.traitCollection.userInterfaceStyle == .dark
+            makeParts(root.bounds.size, scale)
+        }
+        startClock()
+    }
+
+    private func makeParts(_ size: CGSize, _ scale: CGFloat) {
         switch effect {
         case .hearts: makeHearts(size, scale)
         case .confetti: makeConfetti(size, scale)
@@ -414,6 +449,9 @@ private final class EffectPlayer: NSObject {
             root.layer.addSublayer(p.layer)
         }
         CATransaction.commit()
+    }
+
+    private func startClock() {
         // Leaving the app ends it at once: it never sits over the app switcher's picture.
         resignObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -465,8 +503,8 @@ private final class EffectPlayer: NSObject {
         resignObserver = nil
         for p in parts { p.layer.removeFromSuperlayer() }
         parts = []
-        window.isHidden = true
-        window.rootViewController = nil
+        window?.isHidden = true
+        window?.rootViewController = nil
         Self.running.removeAll { $0 === self }
     }
 
