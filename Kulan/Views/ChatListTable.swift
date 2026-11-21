@@ -832,6 +832,10 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// through `ChatListSelfSizingTable.adjustedContentInsetDidChange`, as for any inset change.
     func setFolderBarInset(_ h: CGFloat) {
         guard abs(additionalSafeAreaInsets.top - h) > 0.5 else { return }
+        // The tabs came or went: the page may write its own content scroll view again while SwiftUI
+        // puts the bar in or takes it out. Checked again once that pass is done (`keepBarOnTable`).
+        barReasserts = 0
+        DispatchQueue.main.async { [weak self] in self?.keepBarOnTable() }
         // On screen, the list moves with the tab bar's slide (Show/Hide Folder Tabs) instead of
         // jumping; before it is on screen, set at once.
         guard view.window != nil else { additionalSafeAreaInsets.top = h; return }
@@ -1129,6 +1133,39 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             page = up
         }
         if page.contentScrollView(for: .top) !== tableView { registerAsContentScrollView() }
+        ownsTopBar = true
+        barReasserts = 0
+    }
+
+    /// True while this list is the page on top and the bar should be watching its table: from
+    /// `viewIsAppearing` until something is pushed over it (`viewWillDisappear`).
+    private var ownsTopBar = false
+    /// Re-registrations since the last appearance or folder-bar change; capped so a page that keeps
+    /// writing its own answer can never turn this into a layout loop.
+    private var barReasserts = 0
+
+    /// ⛔ THE BAR KEEPS WATCHING THIS TABLE WHILE THE FOLDER TABS COME AND GO (owner 2026-11-21,
+    /// screenshot: with the folder tabs on, rows ran sharp under the title row AND the tabs, no soft
+    /// edge at all; without folders it was fine). The tabs became the All Media bar that day, a
+    /// UIKit strip with a scroll view of its own, inside the page's top bar. SwiftUI's hosting page
+    /// writes its own content scroll view during its update passes (see `NativeMessageList`), and
+    /// once it had let go of ours the bar was tied to nothing that scrolls, so it drew no edge.
+    /// Re-tied here when the answer is not this table, only while the list is on top, a few times
+    /// per change at most.
+    private func keepBarOnTable() {
+        guard ownsTopBar, isViewLoaded, tableView.window != nil, barReasserts < 6 else { return }
+        var page: UIViewController = self
+        while let up = page.parent, !(up is UINavigationController), !(up is UITabBarController) {
+            page = up
+        }
+        guard page.contentScrollView(for: .top) !== tableView else { return }
+        barReasserts += 1
+        registerAsContentScrollView()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        keepBarOnTable()
     }
 
     /// ⛔ LET GO OF THE BAR WHEN A CHAT SLIDES OVER — owner, 2026-10-03: from the Archive the chat's
@@ -1144,6 +1181,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         guard !isMovingFromParent, !isBeingDismissed else { return }
+        ownsTopBar = false
         releaseContentScrollView()
         // ⛔ NO SOFT BOTTOM EDGE WHILE A CHAT SLIDES OVER (owner 2026-10-30, two recordings frame by
         // frame: tapping any chat drew a black soft band under the tab bar for a few frames before
@@ -2817,14 +2855,18 @@ final class ChatListEdgeElementProbeView: UIView {
     private func attachToList() {
         guard window != nil else { return }
         if let current = interaction.scrollView, current.window != nil { return }
-        var up = superview
+        if let table = Self.chatList(above: self) { interaction.scrollView = table }
+    }
+
+    /// The chat list table of the page `view` is on: the nearest ancestor that holds one. Also used
+    /// by the folder tabs' glass (`LensTabStripHost.chatListEdge`).
+    static func chatList(above view: UIView) -> ChatListSelfSizingTable? {
+        var up = view.superview
         while let v = up {
-            if let table = Self.firstList(in: v, depth: 0) {
-                interaction.scrollView = table
-                return
-            }
+            if let table = firstList(in: v, depth: 0) { return table }
             up = v.superview
         }
+        return nil
     }
 
     private static func firstList(in v: UIView, depth: Int) -> ChatListSelfSizingTable? {
