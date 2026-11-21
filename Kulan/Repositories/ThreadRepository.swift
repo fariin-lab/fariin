@@ -2584,7 +2584,10 @@ final class ThreadRepository {
         // gets its newest rows: channel info's media seed, the Storage page and the chat-list peek
         // read that cache, and showed deleted or stale posts while it froze (audit C9).
         if chMode == .synced, let box = chBox { box.scheduleSave() }
-        ThreadMessageCache.shared.store(cid, messages)   // keep the warm cache fresh for the next open (instant render)
+        // Not while a Clear Messages waits for its Undo: the cache keeps the rows the clear only hides.
+        if !Self.clearUndoWaiting.contains(cid) {
+            ThreadMessageCache.shared.store(cid, messages)   // keep the warm cache fresh for the next open (instant render)
+        }
         fileToLocalDB(messages)
         refreshItems(reason: reason)
         // The message set just changed, so the next expiry may have too. Cheap: one timer.
@@ -2654,8 +2657,32 @@ final class ThreadRepository {
     // stays after the clear has run, so a listener answer that still holds the old messages before
     // the server's delete lands never draws them again. Main thread, as `live` is.
     private static var pendingClearCuts: [String: Double] = [:]
+    /// Chats whose clear is still inside its Undo window (not yet sent). While here, the warm cache
+    /// is not overwritten with the emptied list, so nothing loaded is lost if the chat is reopened.
+    private static var clearUndoWaiting: Set<String> = []
+
+    /// ⛔ UNDO BRINGS THE MESSAGES BACK AT ONCE (owner 2026-11-21: "they take a long time to come
+    /// back"). Opening the info page pushes over the chat, so the chat's `close()` took this
+    /// repository out of `live` while it stayed the one on screen; coming back re-opened it without
+    /// putting it back, so the clear's hide and its Undo found no repository and the rows waited
+    /// for the next listener answer. The screen's own repository claims the slot again when it opens
+    /// (an empty slot, or one holding a repository no screen has opened, such as one a re-run
+    /// `ThreadView.init` built and dropped; never another screen's), and redraws at once if a clear
+    /// is hiding rows.
+    func reclaimLive() {
+        guard !warmOnly else { return }
+        if let cur = Self.live[cid]?.value, cur === self || cur.holders > 0 { return }
+        Self.live[cid] = WeakRef(value: self)
+        if Self.pendingClearCuts[cid] != nil { rebuild(reason: .redecrypt) }
+    }
+
+    /// The `itemsVersion` whose rows the list fades in (Undo of a clear, ~0.2 s). -1 = none.
+    private(set) var fadeInItemsVersion = -1
+    /// `loadOlder` stopped paging only because a Clear Messages hid everything (`holdsClearCut`).
+    @ObservationIgnored private var olderClosedByClear = false
 
     /// Hide everything in `cid` up to now (or `ms`, a saved cut) and give back the cut, in server ms.
+    /// Nothing is dropped: the rows stay in `byId` and are only filtered out in `rebuild`.
     @MainActor @discardableResult
     static func hideForClear(_ cid: String, upToMillis ms: Double? = nil) -> Double {
         var cut = ms ?? ServerClock.now.timeIntervalSince1970 * 1000
@@ -2666,15 +2693,23 @@ final class ThreadRepository {
             cut = max(cut, newest)
         }
         pendingClearCuts[cid] = max(pendingClearCuts[cid] ?? 0, cut)
+        clearUndoWaiting.insert(cid)
         live[cid]?.value?.rebuild()
         return cut
     }
 
-    /// Undo (or a clear the server refused): the hidden messages come straight back.
+    /// Undo (or a clear the server refused): the hidden messages come straight back, rebuilt now
+    /// from the rows already held (no network), on the reason that holds the reader at the newest
+    /// message, and the list fades them in.
     @MainActor
     static func showAfterClearUndo(_ cid: String) {
-        guard pendingClearCuts.removeValue(forKey: cid) != nil else { return }
-        live[cid]?.value?.rebuild()
+        clearUndoWaiting.remove(cid)
+        guard pendingClearCuts.removeValue(forKey: cid) != nil, let r = live[cid]?.value else { return }
+        // Older history pages in again (a real start of the history closes it on the next page).
+        if r.olderClosedByClear { r.olderClosedByClear = false; r.canLoadOlder = true }
+        let before = r.itemsVersion
+        r.rebuild(reason: .redecrypt)
+        if r.itemsVersion != before { r.fadeInItemsVersion = r.itemsVersion }
     }
 
     /// Hidden by a Clear Messages that is waiting for its Undo or has run (`pendingClearCuts`). Every
@@ -2737,7 +2772,11 @@ final class ThreadRepository {
         if chMode == .synced { chLoadOlder(completion); return }
         guard canLoadOlder else { completion(); return }
         // Everything older than what is held was cleared for me: paging it in shows nothing.
-        if holdsClearCut, !loadingOlder { canLoadOlder = false; completion(); return }
+        if holdsClearCut, !loadingOlder {
+            // Closed while a Clear Messages hides the rows: its Undo opens paging again.
+            if Self.pendingClearCuts[cid] != nil { olderClosedByClear = true }
+            canLoadOlder = false; completion(); return
+        }
         // Owner audit 2026-10-06 chat #1: BUSY IS NOT DONE. A call while a page is already in flight
         // used to run its completion at once, as if a page had landed. `ensureLoaded` counted that as
         // a page and spent its whole budget in microseconds, so a quote, search or pin jump tapped
@@ -2994,6 +3033,8 @@ final class ThreadRepository {
     /// scrolling up would stay), and this phone's cached and decrypted copies go too.
     @MainActor
     static func clearedOnServer(_ cid: String) {
+        // A Clear Messages has run: past its Undo, the cache may follow the emptied list again.
+        clearUndoWaiting.remove(cid)
         // ⛔ The phone's own database too (owner 2026-11-12, phase 1).
         if let me = Auth.auth().currentUser?.uid { LocalMessageDB.shared.removeChat(cid: cid, uid: me) }
         if let r = live[cid]?.value { r.clearAllLocally() }

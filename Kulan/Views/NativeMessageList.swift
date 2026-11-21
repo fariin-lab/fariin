@@ -246,6 +246,9 @@ struct NativeMessageList: UIViewControllerRepresentable {
     /// `itemsVersion`, so one reason is spent on the one update it came with. Declared last, as above.
     var updateReason: MessageListUpdateReason = .live
     var updateReasonVersion: Int = -1
+    /// The repo's `itemsVersion` whose rows fade in (~0.2 s): the Undo of a Clear Messages (owner
+    /// 2026-11-21), so the rows come back softly instead of popping in. -1 = none. Declared last, as above.
+    var fadeInVersion: Int = -1
     /// Customize screenshot (owner 2026-11-13): the rows that were really on screen when the phone
     /// took a screenshot, top to bottom. nil = this list does not offer it (peek, channels).
     /// Declared last, as above.
@@ -388,6 +391,7 @@ struct NativeMessageList: UIViewControllerRepresentable {
             ? nil : scrollTarget
         if let t = scrollTarget { coord.consumedScrollTarget = t }
         vc.noteUpdateReason(updateReason, version: updateReasonVersion)   // before the apply it describes
+        vc.noteFadeIn(version: fadeInVersion, itemsVersion: updateReasonVersion)
         vc.apply(rowIds: rowIds, scrollTarget: freshTarget)
         // Belt-and-braces from the 325 field failure: push geometry-neutral model changes (read ticks)
         // STRAIGHT onto the visible uikit cells â€” even if the reconfigure chain misses, ticks repaint.
@@ -755,6 +759,28 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         lastUpdateReasonVersion = version
         if reason != .live { pendingUpdateReason = reason }
     }
+    /// A Clear Messages' Undo (owner 2026-11-21): the rows that come back fade in. Armed only when
+    /// the update it names is the one arriving now, spent by the next land that changes the rows.
+    private var lastFadeInVersion = -1
+    private var fadeInNextLand = false
+    func noteFadeIn(version: Int, itemsVersion: Int) {
+        guard version >= 0, version != lastFadeInVersion else { return }
+        lastFadeInVersion = version
+        if version == itemsVersion { fadeInNextLand = true }
+    }
+    /// A cross-fade from what the list showed to what it shows next, on the list's own layer: only
+    /// what changed (the rows) visibly fades; the background is the same on both sides.
+    private func fadeInIfArmed() {
+        guard fadeInNextLand else { return }
+        fadeInNextLand = false
+        // A fade, not a move, so it stays under Reduce Motion too.
+        let t = CATransition()
+        t.type = .fade
+        t.duration = 0.2
+        t.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        collectionView.layer.add(t, forKey: "clearUndoFadeIn")
+    }
+
     /// The reason the apply landing now carries, spent by that apply.
     private func takeUpdateReason() -> MessageListUpdateReason {
         defer { pendingUpdateReason = nil }
@@ -3508,6 +3534,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             // owner 2026-10-21: a content-only update lands here and spends its reason. The paths
             // below already hold the reader (top row, or the bottom for a reader at the newest).
             _ = takeUpdateReason()
+            fadeInNextLand = false   // no rows came back, so nothing to fade (and no later land may)
             // A jump with no data change (target already in the loaded window), behind the gate.
             // owner audit 2026-10-06 chat #91: before the first land `perform` refuses every move
             // and the binding is one-shot, so a jump here was lost. It waits for the land instead.
@@ -3702,6 +3729,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         }
         currentIds = ids
         layout.generation += 1   // ids/heights changed â†’ next prepare() rebuilds frames
+        fadeInIfArmed()   // Clear Messages' Undo: the rows coming back fade in, in this same transaction
 
         if !didFirstLand {
             // owner audit 2026-10-06 chat #91: this branch never used the jump, and it had already
