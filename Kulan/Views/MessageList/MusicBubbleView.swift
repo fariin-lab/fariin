@@ -54,9 +54,18 @@ final class MusicPlayButton: UIView {
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
         tap.delegate = self
         addGestureRecognizer(tap)
+        // The disc is filled with `tint` resolved for the CURRENT appearance in draw(_:), so the glyph's
+        // ink must be resolved for the same one. Resolved too early (before the view has its real traits)
+        // the disc came out white in dark mode with a white glyph on it: an empty white circle.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: MusicPlayButton, _: UITraitCollection) in v.refresh() }
         refresh()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { refresh() }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -70,7 +79,7 @@ final class MusicPlayButton: UIView {
         ring.path = UIBezierPath(arcCenter: CGPoint(x: bounds.midX, y: bounds.midY),
                                  radius: max(1, min(bounds.width, bounds.height) / 2 - 2),
                                  startAngle: -.pi / 2, endAngle: .pi * 1.5, clockwise: true).cgPath
-        setNeedsDisplay()
+        refresh()
     }
 
     private func refresh() {
