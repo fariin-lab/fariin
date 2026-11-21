@@ -83,6 +83,10 @@ private final class TabLabel: UILabel {
 
 /// The strip itself. Fills its bounds; the track glass around it is drawn by SwiftUI.
 final class LensTabStripView: UIView, UIScrollViewDelegate {
+    static func restingColor(_ isDark: Bool) -> UIColor {
+        isDark ? UIColor(white: 0, alpha: 0.42) : UIColor(white: 0, alpha: 0.075)
+    }
+
     /// Same numbers as `MediaTabBar`'s public bar, which are the owner's measurements.
     static let pillInset: CGFloat = 4
     static let segmentHPad: CGFloat = 18
@@ -227,7 +231,9 @@ final class LensTabStripView: UIView, UIScrollViewDelegate {
         }
         if self.isDark != isDark {
             self.isDark = isDark
-            restingFill.backgroundColor = UIColor(white: isDark ? 1 : 0, alpha: isDark ? 0.1 : 0.075)
+            // Owner 2026-11-21: the resting pill DARKENS the glass under it in dark mode (a black chip),
+            // the way the reference app's resting lens dims its backdrop; light mode stays a soft grey.
+            restingFill.backgroundColor = Self.restingColor(isDark)
         }
         self.progress = progress
         if selection != self.selection {
