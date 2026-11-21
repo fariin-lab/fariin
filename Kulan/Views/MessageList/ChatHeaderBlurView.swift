@@ -29,6 +29,12 @@ final class ChatHeaderBlurView: UIView {
     static let tailBelowBarNoPin: CGFloat = 16
     static let minHeight: CGFloat = 100
     static let maxEdgeSize: CGFloat = 80
+    /// How far up from the bottom the fade starts. The chat keeps `maxEdgeSize`; the chat list's own
+    /// header band (`ChatListTableController.headerBand`) fades over a shorter edge so the band stays
+    /// solid behind the folder tabs.
+    var edgeSize: CGFloat = ChatHeaderBlurView.maxEdgeSize {
+        didSet { if edgeSize != oldValue { setNeedsLayout() } }
+    }
     /// Alpha by background kind: photo, single colour (and the plain page), gradient.
     static let photoAlpha: CGFloat = 0.7
     static let colorAlpha: CGFloat = 0.85
@@ -176,7 +182,7 @@ final class ChatHeaderBlurView: UIView {
         content.frame = bounds
         // Solid above, the 90 stops over the bottom `edge` points: the stretched top row of their
         // resizable gradient image, expressed as gradient locations.
-        let edge = min(Self.maxEdgeSize, bounds.height)
+        let edge = min(edgeSize, bounds.height)
         let start = bounds.height > 0 ? max(0, (bounds.height - edge) / bounds.height) : 0
         // Inside an animated resize (a pin or unpin, see `layoutHeaderBlur`) the mask eases from
         // where it is drawn on the same clock as the views; any other layout lands it at once.
