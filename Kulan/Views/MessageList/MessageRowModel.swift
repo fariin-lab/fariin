@@ -413,7 +413,7 @@ enum BubbleBody: Equatable {
         var bold: [NSRange] = []
         /// Words the author linked (Format > Link, owner 2026-11-16).
         var links: [TextLink] = []
-        /// Draw #hashtags and $cashtags in the link colour (channel posts, owner 2026-11-20).
+        /// Draw #hashtags and $cashtags in the link colour (every chat, owner 2026-11-21).
         /// Each tag is a run to `TagPosts.url`; a tap opens Tag Search unless the feature is off.
         var tags: Bool = false
     }

@@ -363,7 +363,7 @@ enum MessageRowModelBuilder {
                 } ?? callLinkPreview(text) ?? msg.linkPreview.map(linkPreviewBody),
                 bold: text == msg.text ? msg.boldRanges : [],
                 links: text == msg.text ? msg.textLinks : [],
-                tags: ctx.isChannel))
+                tags: true))
         }
 
         // MY fill is the chat colour if one is set, else the default blue — a colour is a colour and
@@ -621,7 +621,7 @@ enum MessageRowModelBuilder {
         let caption = m.text.isEmpty ? nil : BubbleBody.TextBody(
             text: m.text, searchTerm: rowTerm(ctx.searchTerm, in: m.text),
             mentionTokens: m.mentions.map { "@\(ctx.nameFor($0))" }, bold: m.boldRanges, links: m.textLinks,
-            tags: ctx.isChannel)
+            tags: true)
         let duration: String? = {
             guard kind == .video, let d = MediaDuration.clean(m.duration), d > 0 else { return nil }
             let s = Int(d)
@@ -750,7 +750,7 @@ enum MessageRowModelBuilder {
         let caption = m.text.isEmpty ? nil : BubbleBody.TextBody(
             text: m.text, searchTerm: rowTerm(ctx.searchTerm, in: m.text),
             mentionTokens: m.mentions.map { "@\(ctx.nameFor($0))" }, bold: m.boldRanges, links: m.textLinks,
-            tags: ctx.isChannel)
+            tags: true)
         return BubbleBody.AlbumBody(
             tiles: tiles, extra: n - shown, caption: caption,
             // ⚠️ `|| m.uploading` — the RECEIVER's half, and it was missing while the single-photo

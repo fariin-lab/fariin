@@ -92,7 +92,9 @@ enum BubbleText {
             }
         }
 
-        // #hashtags and $cashtags in a channel post (owner 2026-11-20): the link colour, no line.
+        // #hashtags and $cashtags in every chat (channel posts 2026-11-20, all chats 2026-11-21): the
+        // link colour, no line on theirs. On my bubble (or a bubble style) the colour is the text's
+        // own, so a line marks the tag, the way linked words are marked there.
         // First, so the search highlight, links, @names and Format > Link below all paint over a tag.
         // Each tag is a run to `TagPosts.url` (Tag Search, Fariin Plus), added LAST and only where no
         // other run sits: an address with "#part" in it or a linked word keeps its own tap. Whether
@@ -102,6 +104,9 @@ enum BubbleText {
             let tagColor: UIColor = styledLink ?? (isMe ? .white : .systemBlue)
             for r in tagRanges(in: full) where r.location + r.length <= ns.length {
                 out.addAttribute(.foregroundColor, value: tagColor, range: r)
+                if isMe || styledLink != nil {
+                    out.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: r)
+                }
                 if let url = TagPosts.url(for: ns.substring(with: r)) {
                     tagRuns.append(LinkRun(range: r, url: url))
                 }
