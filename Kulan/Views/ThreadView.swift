@@ -71,6 +71,12 @@ enum ChatUIMode {
     static var removed: [String: Conversation] = [:]
 }
 
+/// Which open copy of a chat answers "Change Wallpaper": the one that came on screen last, per cid.
+/// Memory only; a stale entry just names a screen that is gone, and the next open claims it again.
+@MainActor enum WallpaperSheetDoor {
+    static var front: [String: UUID] = [:]
+}
+
 struct ThreadView: View {
     let cid: String
     let title: String
@@ -360,6 +366,8 @@ struct ThreadView: View {
     }
     @State private var showEncryptionInfo = false   // empty-chat notice → the safety-number screen
     @State private var showWallpaper = false      // "Change Wallpaper" from the profile menu opens the picker here
+    /// This screen's own name for `WallpaperSheetDoor` (see the `.openChatWallpaper` handler).
+    @State private var wallpaperDoorId = UUID()
     // Hold-to-record voice gesture state (standard hold-to-record).
     @State private var recordLocked = false        // recording continues after finger lifts
     // Listening back to a paused note before sending it. Not one-way: the review bar's red mic
@@ -2668,9 +2676,19 @@ struct ThreadView: View {
         // posts this notification, so the picker opens here (over the live chat, previewing behind).
         // owner 2026-10-18: in a group the picker sets the GROUP's wallpaper for everyone, and only
         // someone who may change group info gets to open it (GroupInfoView hides the menu row too).
+        //
+        // ⛔ ONE SCREEN OPENS IT, ONCE (owner 2026-11-21: in a channel, Apply Wallpaper closed the
+        // sheet and it came straight back). Every live ThreadView of this cid heard the notice: a
+        // second copy of the same chat (another tab's stack, one left under the current one) raised
+        // its own flag while this sheet was up, could not present then, and presented the moment
+        // this one closed, because Apply bumps `WallpaperStore.version` and redraws it. Only the
+        // copy that came on screen last answers now (it claims the door on appear), a preview never
+        // does, and a request while the sheet is already up is dropped.
         .sheet(isPresented: $showWallpaper) { wallpaperSheet }
+        .onAppear { if !quiet { WallpaperSheetDoor.front[cid] = wallpaperDoorId } }
         .onReceive(NotificationCenter.default.publisher(for: .openChatWallpaper)) { note in
-            guard (note.object as? String) == cid else { return }
+            guard (note.object as? String) == cid, !quiet, !showWallpaper,
+                  WallpaperSheetDoor.front[cid] == wallpaperDoorId else { return }
             if isGroup, let conv = conversation,
                !(conv.adminCan(me, .changeInfo) || conv.membersCanEditInfo) { return }
             showWallpaper = true
