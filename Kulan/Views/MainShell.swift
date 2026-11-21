@@ -1357,19 +1357,43 @@ private extension View {
             .listRowBackground(Color.clear)
     }
 
-    /// The chat list's folder tabs over the list. iOS 26: `safeAreaBar`, so the tab panel is part
-    /// of the system's top scroll edge and the soft edge effect covers it as well as the navigation
-    /// bar (owner 2026-11-20: rows stayed crisp under the tabs, with a hard edge above them). The
-    /// UIKit table also gets the panel registered as an edge element (`ChatListEdgeElementProbe`).
-    /// Older iOS: the plain inset, as before. Either way the table makes the tabs' room itself
-    /// (`setFolderBarInset`), so rows still start below the tabs at rest.
+    /// The chat list's folder tabs over the list. iOS 26: the page's top bar (`safeAreaBar`) is a
+    /// CLEAR band the tabs' height, so the system's soft top edge reaches down under the tabs as well
+    /// as the navigation bar (owner 2026-11-20: rows stayed crisp under the tabs, with a hard edge
+    /// above them). The tabs themselves float over the band as an overlay. The UIKit table also gets
+    /// the band registered as an edge element (`ChatListEdgeElementProbe`). Older iOS: the plain
+    /// inset, as before. Either way the table makes the tabs' room itself (`setFolderBarInset`), so
+    /// rows still start below the tabs at rest.
+    ///
+    /// ⛔ THE TABS ARE NOT INSIDE THE BAR (owner 2026-11-21, device screenshots, reported three
+    /// times: with the folder tabs on, rows ran fully sharp under the title row AND the tabs, no soft
+    /// edge anywhere; without folders it was fine). It broke when the tabs became the All Media bar
+    /// (1a45a2f9c): a UIKit strip with its own scroll view, drawn wholly inside UIKit glass. Inside
+    /// the page's top bar, that took the whole soft edge away, the navigation bar's part with it.
+    /// Before, the bar held SwiftUI tabs and the edge was right. Re-tying the table to the bar and
+    /// registering the glass as an edge element (a94afbc1f) did not bring it back on the phone; the
+    /// tag sheet found the same and fixed it the same way, a clear `safeAreaBar` the header's
+    /// height with the header floating over it (`TagResultsList`). Keep the strip out of the bar.
     @ViewBuilder
-    func folderTabsEdgeBar<C: View>(@ViewBuilder _ bar: () -> C) -> some View {
+    func folderTabsEdgeBar<C: View>(bandHeight: CGFloat, @ViewBuilder _ bar: () -> C) -> some View {
         let content = bar()
         if #available(iOS 26.0, *) {
             self.safeAreaBar(edge: .top) {
-                content.background { ChatListEdgeElementProbe().allowsHitTesting(false) }
+                // Nothing at all without the tabs, as the empty layer was before: the no-folders
+                // list keeps exactly the bar it always had.
+                if bandHeight > 0 {
+                    Color.clear
+                        .frame(height: bandHeight)
+                        .background { ChatListEdgeElementProbe().allowsHitTesting(false) }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
+            // Over the band, at the top of the page's safe area (under the navigation bar), where
+            // the bar used to draw them. The overlay is laid out against this view, not the band's
+            // inset content, so it starts at the same place. Its own height, as the bar measured
+            // it (an overlay is offered the whole page; the bar offered no height).
+            .overlay(alignment: .top) { content.fixedSize(horizontal: false, vertical: true) }
         } else {
             self.safeAreaInset(edge: .top, spacing: 0) { content }
         }
@@ -1611,6 +1635,12 @@ struct ChatsView: View {
     private var folderBarInset: CGFloat {
         guard chatFolders.active else { return 0 }
         return folderBarMeasured > 0 ? folderBarMeasured : ChatFolderBar.slotHeight
+    }
+    /// The clear top bar under the folder tabs (`folderTabsEdgeBar`): the tabs' height while they
+    /// show, nothing while they are hidden (no folders, or searching), as the bar held before.
+    private var folderBandHeight: CGFloat {
+        guard chatFolders.active, !searchPresented else { return 0 }
+        return folderBarInset
     }
     /// The tab row's real height, measured (Dynamic Type moves it). Only the bar's own content
     /// sets it; the table's inset never feeds back into the bar's size.
@@ -3687,8 +3717,9 @@ struct ChatsView: View {
             // Plus chat folder chips (owner 2026-11-19): an empty layer for everyone without folders.
             // A scroll-edge BAR on iOS 26 (owner 2026-11-20): the system's soft top edge reaches
             // down under the tabs, so rows fade as they pass the bar AND the tabs, not crisp up to
-            // a hard edge above them. See `folderTabsEdgeBar`.
-            .folderTabsEdgeBar { folderBarLayer }
+            // a hard edge above them. The bar is a clear band; the tabs float over it, never inside
+            // it (2026-11-21). See `folderTabsEdgeBar`.
+            .folderTabsEdgeBar(bandHeight: folderBandHeight) { folderBarLayer }
             .navigationTitle("Chats")
             .navigationBarTitleDisplayMode(.inline)   // one row: avatar · Chats · camera · compose
             // ⛔ THE BAR SAYS WHICH APPEARANCE IT IS IN — owner, 2026-09-28, light mode: Edit, the
