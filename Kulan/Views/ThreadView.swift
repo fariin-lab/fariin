@@ -1068,6 +1068,9 @@ struct ThreadView: View {
                         }
                     }
             }
+            // The overlays' lift is the UIKit composer's only while it is the bar; a SwiftUI bar in
+            // its place already raised their safe area (see `ComposerLiftBox.setComposerUp`).
+            .onChange(of: composerIsBar, initial: true) { _, up in composerLift.setComposerUp(up) }
             // ⛔ THE RECORDING PAUSE / CONTINUE BUTTON IS THE LIST'S NOW — its third home, and the
             // one where touches provably land (owner, builds 681 and 682: dead as a SwiftUI overlay
             // here, dead again as the bar's own subview above the bar's bounds). See
@@ -1653,22 +1656,17 @@ struct ThreadView: View {
         return !preview && guest == nil && !selecting && !searchActive
     }
 
+    /// Is the UIKit composer the bottom bar on screen now? Everything else in `bottomBarContent` is a
+    /// SwiftUI bar (Follow / Mute, Join, blocked, selection, search), over which the floating overlays
+    /// need no lift of their own (`ComposerLiftBox.setComposerUp`).
+    private var composerIsBar: Bool {
+        canShowComposer && !preview && guest == nil && !channelFollowerBarShown
+    }
+
     private var sendingClosed: Bool {
         notAMember || groupModBlocked || cannotSendAnnouncement || iAmMuted || repo.iBlocked
             || requestStance == .incoming || (requestStance == .awaitingReply && !keyAccepted)
             || (cannotMessageThem && !keyAccepted) || otherAccountDeleted
-    }
-
-    /// A stand-in bar's `composerLift`: from the SAFE-AREA LINE to its top, which is what the composer
-    /// reports and what the arrow and the pills add their gap to (owner 2026-10-29, "the arrow
-    /// position is wrong" over "You're following this channel": measured from the screen's bottom it
-    /// counted the home-indicator band too, and the arrow floated that much higher).
-    static func barLift(top: CGFloat) -> CGFloat? {
-        let h = AppWindow.bounds.height
-        guard top > 0, top < h else { return nil }
-        let safe = (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows).first { $0.isKeyWindow })?.safeAreaInsets.bottom ?? 0
-        return max(0, h - safe - top)
     }
 
     @ViewBuilder private var bottomBarContent: some View {
@@ -1678,12 +1676,9 @@ struct ThreadView: View {
                 EmptyView()
             } else if let guest {
                 // owner 2026-10-21: a public group seen from outside, Join where the composer goes.
+                // No lift of its own: this bar is in the safe-area bar, so the overlays already
+                // stand on its top (`ComposerLiftBox.setComposerUp`, owner 2026-10-23 / 2026-11-21).
                 PublicJoinBar(guest: guest).transition(.opacity)
-                    // No composer reports a lift here, so the floating arrow sat where a composer
-                    // would be, far above the Join bar (owner 2026-10-23). The bar's own top is it.
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top in
-                        if let lift = Self.barLift(top: top) { composerLift.set(lift) }
-                    }
             } else if selecting {
                 selectionActionBar.transition(.move(edge: .bottom).combined(with: .opacity))
             } else if searchActive {
@@ -1694,15 +1689,9 @@ struct ThreadView: View {
                 // into Mute / Unmute). Replaces the empty bottom of 2026-10-29; the same bar as Follow,
                 // so the tap morphs one into the other.
                 ChannelFollowerBar(conv: conv).transition(.opacity)
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top in
-                        if let lift = Self.barLift(top: top) { composerLift.set(lift) }
-                    }
             } else if let conv = conversation, conv.isChannel, !conv.users.contains(me), !groupModHidesChat {
                 // Not following: Follow where the composer goes (`ChannelFollowerBar`).
                 ChannelFollowerBar(conv: conv).transition(.opacity)
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top in
-                        if let lift = Self.barLift(top: top) { composerLift.set(lift) }
-                    }
             } else if conversation == nil, ChannelFollows.shared.follows(cid) {
                 // A channel I follow whose doc has not loaded yet (owner 2026-10-29: a follower
                 // got the composer in that gap, typed, and the post was refused). Nothing until it
@@ -6479,12 +6468,12 @@ struct ThreadView: View {
             // How far the composer stands above the keyboard and its side inset, measured where it
             // is placed. The floating overlays sit on those instead of on the bottom safe area,
             // which no longer contains the bar. See `onComposerGeometry` in the controller.
-            // ⛔ NOT WHILE A CHANNEL'S FOLLOWER BAR STANDS THERE (owner 2026-10-29: the down arrow sat
-            // far above "You're following this channel"). The hidden composer still reports its own
-            // height and overwrote the bar's (`ChannelFollowerBar` reports its top itself), as the
-            // guest's Join bar already does.
+            // ⛔ ONLY WHILE THE COMPOSER IS THE BAR (owner 2026-10-29, again 2026-11-21: the down arrow
+            // sat far above the follower's bar). The box keeps a hidden composer's report aside and
+            // holds the lift at 0 under any SwiftUI bar (`ComposerLiftBox.setComposerUp`), so the
+            // order the reports land in no longer matters.
             onComposerGeometry: { lift, side in
-                if guest == nil && !channelFollowerBarShown { composerLift.set(lift) }
+                composerLift.set(lift)
                 if composerSide != side { composerSide = side }
             },
             onJumpButtonVisibility: { showJumpButton = $0 },
@@ -16756,7 +16745,32 @@ final class ComposerLiftBox: ObservableObject {
     /// those moves are followed 1:1 instead of each starting the keyboard's curve again.
     private(set) var animated = true
     private var lastAt: CFTimeInterval = 0
+
+    /// ⛔ NO COMPOSER, NO LIFT (owner 2026-11-21: the down arrow sat ~60pt above a follower's Mute
+    /// bar). Every other bar (Follow / Mute, Join, blocked, selection, search) is SwiftUI's
+    /// `floatingBottomBar`, which grows the safe area the overlays are laid out in, so they already
+    /// stand on that bar's top and need only their own gap. Only the composer is UIKit's and has to
+    /// be lifted over by hand. The stand-in bars used to measure their own height and write it here,
+    /// which counted the bar twice (2026-10-23 / 10-29 fixes), and a chat that opened without a
+    /// composer kept the starting 48 because no composer ever reported 0.
+    private var composerValue: CGFloat = 48
+    private var composerUp = true
+
+    /// The composer's own report (the list controller's `onComposerGeometry`). Kept while the
+    /// composer is down, for the moment it comes back.
     func set(_ v: CGFloat) {
+        composerValue = v
+        if composerUp { publish(v) }
+    }
+
+    /// Is the UIKit composer the bar showing now (`ThreadView.composerIsBar`)?
+    func setComposerUp(_ up: Bool) {
+        guard up != composerUp else { return }
+        composerUp = up
+        publish(up ? composerValue : 0)
+    }
+
+    private func publish(_ v: CGFloat) {
         guard abs(v - lift) > 0.01 else { return }
         let now = CACurrentMediaTime()
         animated = now - lastAt > 0.1
