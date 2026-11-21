@@ -2406,7 +2406,38 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         // The header band: one comparison, a fade only when the list crosses its top.
         let scrolled = table.contentOffset.y + table.adjustedContentInset.top > 0.5
         setHeaderBandShown(scrolled && !searchCoversList, animated: true)
+        trackPlayerFold(table)
         ListAvatarVideos.shared.noteScroll(table)   // video pictures: nothing new while moving fast
+    }
+
+    /// ⛔ THE PLAYER FOLDS ON SCROLL, NOT THE TAB BAR — owner 2026-11-21. Down folds the player bar
+    /// into its round button (`PlayerMiniButton`), up or the top opens it (`PlayerBarGate`).
+    /// Direction counts only under a finger or its flick, past 12 pt one way, so a programmatic
+    /// move or a jitter does nothing; the rubber band at the end is ignored. Cheap per frame: the
+    /// gate acts only when the answer changes.
+    private var playerFoldLastY: CGFloat = 0
+    private var playerFoldTravel: CGFloat = 0
+    private func trackPlayerFold(_ table: UITableView) {
+        let y = table.contentOffset.y
+        let top = -table.adjustedContentInset.top
+        defer { playerFoldLastY = y }
+        if y <= top + 1 {
+            playerFoldTravel = 0
+            PlayerBarGate.shared.listScrolled(collapse: false)
+            return
+        }
+        guard table.isTracking || table.isDecelerating else { return }
+        let end = max(top, table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height)
+        guard y < end else { return }
+        let dy = y - playerFoldLastY
+        guard dy != 0 else { return }
+        if (dy > 0) != (playerFoldTravel > 0) { playerFoldTravel = 0 }
+        playerFoldTravel += dy
+        if playerFoldTravel > 12 {
+            PlayerBarGate.shared.listScrolled(collapse: true)
+        } else if playerFoldTravel < -12 {
+            PlayerBarGate.shared.listScrolled(collapse: false)
+        }
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {

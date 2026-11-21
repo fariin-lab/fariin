@@ -490,6 +490,7 @@ struct MainShell: View {
             .badge(missedBadge)   // 0 hides it
             Tab(value: 2) {
                 ChatsView(onSignOut: onSignOut).tint(.primary)
+                    .modifier(PlayerMiniButtonSlot())   // the folded player's round button (2026-11-21)
             } label: {
                 chatsTabLabel
             }
@@ -502,9 +503,9 @@ struct MainShell: View {
             }
         }
         // ⛔ THE PLAYER IN THE TAB BAR — owner's M1/M2 design, 2026-11-21. iOS 26.2+ only; older
-        // systems keep the floating bar on each tab's root (`voiceNoteBarSlot`). Only the chat list
-        // (tab 2) shrinks the bar when scrolled down.
-        .modifier(PlayerTabAccessory(minimizeOnScroll: tab == 2))
+        // systems keep the floating bar on each tab's root (`voiceNoteBarSlot`). The tab bar never
+        // shrinks; only on the chat list (tab 2) does scrolling down fold the player into a button.
+        .modifier(PlayerTabAccessory(foldOnScroll: tab == 2))
     }
 
     private var legacyTabView: some View {

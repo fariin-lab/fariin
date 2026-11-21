@@ -9,13 +9,14 @@ import Observation
 // the speed for a voice note, pause/play, and Next only when something is queued. No ✕ any more:
 // swiping the bar down stops it. A tap does what the old bar's tap did: back to the message.
 //
-// M2, scrolling DOWN the chat list: the tab bar shrinks to one round button (the tab you are on) and
-// the player moves into the same row beside it, cover, title and pause. No search button there (his
-// word: "don't show search"). Scrolling up a little restores M1.
+// ⛔ M2 REPLACED — owner 2026-11-21, with a screenshot: "keep the bottom bar visible, make only the
+// music bar shrink to a button when I scroll Chats". The tab bar never shrinks now. Scrolling the
+// chat list DOWN folds the player into one round glass button above the tab bar's trailing end
+// (`PlayerMiniButton`: the cover faintly behind, play/pause); scrolling UP, or reaching the top,
+// brings the full bar back. The system accessory cannot become a circle, so while folded it is
+// switched off and our own button stands in (`PlayerBarGate.collapsed`, fed by `ChatListTable`).
 //
-// Both are the system's own: `tabViewBottomAccessory(isEnabled:)` draws the glass and moves it between
-// the two places, `tabBarMinimizeBehavior(.onScrollDown)` shrinks the bar, and this view only reads
-// which of the two places it is in (`tabViewBottomAccessoryPlacement`).
+// `tabViewBottomAccessory(isEnabled:)` is the system's and draws the bar's glass.
 //
 // ⚠️ iOS 26.2 AND NEWER ONLY, built with Xcode 26.2 or newer. The form that can be switched off
 // (`isEnabled:`) came after 26.0, and on 26.1 it is reported to lag and to leave an empty glass gap
@@ -37,6 +38,9 @@ final class PlayerBarGate {
     static let shared = PlayerBarGate()
 
     private(set) var visible = false
+    /// The Chats list was scrolled down: the bar is folded into the round button (`PlayerMiniButton`).
+    /// Only ever true while `visible`; the list sets it (`ChatListTableController.trackPlayerFold`).
+    private(set) var collapsed = false
 
     @ObservationIgnored private var roots: Set<UUID> = []
     @ObservationIgnored private var watch: AnyCancellable?
@@ -59,7 +63,27 @@ final class PlayerBarGate {
     func refresh() {
         let v = !roots.isEmpty && VoiceNotePlayer.shared.barVisible
         guard v != visible else { return }
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { visible = v }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            visible = v
+            // Gone and back means the full bar again, not the button.
+            if !v { collapsed = false }
+        }
+    }
+
+    /// The Chats list's scroll direction: down folds the bar into the round button, up (or the top)
+    /// opens it. Called on every scroll frame; acts only when the answer changes.
+    func listScrolled(collapse: Bool) {
+        guard VoiceNoteBar.usesTabAccessory else { return }
+        let c = collapse && visible
+        guard c != collapsed else { return }
+        withAnimation(Self.foldAnimation) { collapsed = c }
+    }
+
+    /// About 0.3 s of spring; a short fade with Reduce Motion.
+    static var foldAnimation: Animation {
+        UIAccessibility.isReduceMotionEnabled
+            ? .easeOut(duration: 0.2)
+            : .spring(response: 0.3, dampingFraction: 0.86)
     }
 
     /// `barVisible` also reads which chat is open, and a paused note publishes nothing when you walk
@@ -100,21 +124,29 @@ struct PlayerBarRootMarker: ViewModifier {
 }
 
 /// Puts the player into the tab bar, on the tab view itself (`MainShell.modernTabView`).
-/// `minimizeOnScroll` is true on the Chats tab: only the chat list shrinks the bar (M2).
+/// `foldOnScroll` is true on the Chats tab: only the chat list folds the bar into the round button.
 @available(iOS 26.0, *)
 struct PlayerTabAccessory: ViewModifier {
-    var minimizeOnScroll: Bool
+    var foldOnScroll: Bool
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     #if compiler(>=6.2.3)
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 26.2, *) {
-            let on = PlayerBarGate.shared.visible
+            let gate = PlayerBarGate.shared
+            let on = gate.visible
+            let folded = on && foldOnScroll && gate.collapsed && sizeClass == .compact
             content
-                // Shrinks only while the player is up, so a list with nothing playing behaves
-                // exactly as it did.
-                .tabBarMinimizeBehavior(minimizeOnScroll && on ? .onScrollDown : .never)
-                .tabViewBottomAccessory(isEnabled: on) { PlayerAccessory() }
+                // ⛔ THE TAB BAR NEVER SHRINKS (owner 2026-11-21). With nothing playing it never did
+                // (`.never` was already the answer then); with the player up only the player folds.
+                .tabBarMinimizeBehavior(.never)
+                // Folded: the bar steps aside and `PlayerMiniButtonSlot` shows the round button.
+                .tabViewBottomAccessory(isEnabled: on && !folded) { PlayerAccessory() }
+                // Leaving Chats opens the bar again, so every tab (and the way back) starts full.
+                .onChange(of: foldOnScroll) { _, chats in
+                    if !chats { gate.listScrolled(collapse: false) }
+                }
         } else {
             content
         }
@@ -122,6 +154,88 @@ struct PlayerTabAccessory: ViewModifier {
     #else
     func body(content: Content) -> some View { content }
     #endif
+}
+
+/// The round button the bar folds into on the Chats tab (owner 2026-11-21). Laid over the Chats tab's
+/// content, so its bottom safe area ends at the tab bar's top: the button sits just above the bar's
+/// trailing end with a small gap, at the bar's own side inset.
+@available(iOS 26.0, *)
+struct PlayerMiniButtonSlot: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    #if compiler(>=6.2.3)
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .bottomTrailing) {
+            if #available(iOS 26.2, *) {
+                miniButton
+            }
+        }
+    }
+
+    @available(iOS 26.2, *)
+    private var miniButton: some View {
+        let gate = PlayerBarGate.shared
+        return ZStack(alignment: .bottomTrailing) {
+            if gate.visible && gate.collapsed && sizeClass == .compact {
+                PlayerMiniButton()
+                    .padding(.trailing, PlayerMiniButton.sideInset)
+                    .padding(.bottom, PlayerMiniButton.gap)
+                    // Shrinks toward the trailing end; only fades with Reduce Motion.
+                    .transition(reduceMotion
+                                ? AnyTransition.opacity
+                                : AnyTransition.scale(scale: 0.4, anchor: .bottomTrailing).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        // Never ride up on the keyboard (search); the tab bar does not either.
+        .ignoresSafeArea(.keyboard)
+    }
+    #else
+    func body(content: Content) -> some View { content }
+    #endif
+}
+
+/// The folded player: a round liquid-glass button, the song's cover faint behind a play/pause glyph.
+/// A tap plays or pauses, as the bar's own button does; scrolling up brings the bar back.
+@available(iOS 26.0, *)
+struct PlayerMiniButton: View {
+    @ObservedObject private var engine = VoiceNotePlayer.shared
+
+    static let size: CGFloat = 56
+    /// The tab bar's (and the accessory's) side inset on iPhone.
+    static let sideInset: CGFloat = 20
+    /// The gap between the button and the tab bar's top.
+    static let gap: CGFloat = 8
+
+    var body: some View {
+        Button {
+            engine.playing ? engine.pause() : engine.resume()
+        } label: {
+            ZStack {
+                if engine.isMusic, let art = engine.musicCover {
+                    Image(uiImage: art)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: Self.size, height: Self.size)
+                        .clipShape(Circle())
+                        .opacity(0.3)
+                        .id(ObjectIdentifier(art))
+                        .transition(.opacity)
+                }
+                Image(systemName: engine.playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(.primary)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .frame(width: Self.size, height: Self.size)
+            .animation(.easeOut(duration: 0.2), value: engine.musicCover)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .accessibilityLabel(engine.playing ? "Pause" : "Play")
+    }
 }
 
 /// What sits inside the accessory's glass. The glass itself is the system's, so nothing here draws one.
