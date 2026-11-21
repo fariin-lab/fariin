@@ -9762,6 +9762,23 @@ struct ThreadView: View {
                                                      quote: m.quoteId) }
                 catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
             }
+        } else if m.isGif, let url = m.imageUrl, !url.isEmpty {
+            // A GIF again as a GIF, with its caption, reply and quote (2026-11-21). It fell through to
+            // the text branch below, so a captioned or quoting GIF came back as words alone.
+            var p = Message(localGifUrl: url, width: m.width ?? 200, height: m.height ?? 200,
+                            authorId: me, clientId: clientId, sendState: .sending, text: m.text)
+            p.replyTo = m.replyTo
+            p.quoteId = m.quoteId
+            p.quoteMediaOnly = m.quoteMediaOnly
+            repo.addPending(p)
+            handedOff = mediaRetry
+            Task {
+                defer { if mediaRetry { SendQueue.endSending(clientId) } }
+                do { try await ChatService.sendGif(cid: cid, url: url, width: m.width ?? 200, height: m.height ?? 200,
+                                                   replyTo: m.replyTo, clientId: clientId, group: isGroup ? groupMembers : nil,
+                                                   caption: m.text, quote: m.quoteId) }
+                catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+            }
         } else if !m.text.isEmpty || m.quoteId != nil {
             // A quote with no words is still something to resend; the quote goes with it.
             // 2026-09-24 fix-all #220: the retried bubble keeps its link card; `deliver` takes the
@@ -12958,16 +12975,22 @@ struct ThreadView: View {
             ReplyRef(id: $0.id, authorId: $0.authorId,
                      text: replyQuoteText($0))
         }
-        var pending = Message(localGifUrl: gif.url, width: gif.width, height: gif.height,
-                              authorId: me, clientId: clientId, sendState: .sending, text: caption)
-        pending.replyTo = reply
-        repo.addPending(pending)
-        withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
-        Task {
+        Task { @MainActor in
+            // A quoted channel post leaves with the GIF as it does with a photo (2026-11-21): the
+            // bar closes, the GIF carries the quote's id and its hidden-text choice. It used to go
+            // as a plain GIF and leave the quote sitting in the composer.
+            let quote = await takeQuoteForMedia()
+            var pending = Message(localGifUrl: gif.url, width: gif.width, height: gif.height,
+                                  authorId: me, clientId: clientId, sendState: .sending, text: caption)
+            pending.replyTo = reply
+            pending.quoteId = quote
+            pending.quoteMediaOnly = quoteHiddenFlag(quote)
+            repo.addPending(pending)
+            withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
             // Surface failures — the old try? made a failed send look like a dead tap.
             do { try await ChatService.sendGif(cid: cid, url: gif.url, width: gif.width, height: gif.height, replyTo: reply, clientId: clientId, group: isGroup ? groupMembers : nil,
-                                               caption: caption) }
-            catch { await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't send the GIF. Check your connection and try again." } }
+                                               caption: caption, quote: quote) }
+            catch { repo.markFailed(clientId: clientId); sendError = "Couldn't send the GIF. Check your connection and try again." }
         }
     }
 

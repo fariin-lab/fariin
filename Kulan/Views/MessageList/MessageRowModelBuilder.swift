@@ -301,7 +301,8 @@ enum MessageRowModelBuilder {
             var m = mediaBody(msg, ctx: ctx)
             // A photo or video that quotes a channel post carries the card (owner 2026-11-07).
             // Sent with the quote's text hidden (2026-11-21): the card, without the post's words.
-            if m.kind == .photo || m.kind == .video { m.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed, hideText: msg.quoteMediaOnly == true) } }
+            // A GIF carries it the same way (2026-11-21, a GIF sent while quoting).
+            if m.kind == .photo || m.kind == .video || m.kind == .gif { m.quoteCard = msg.quoteId.map { quoteBody($0, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed, hideText: msg.quoteMediaOnly == true) } }
             body = .media(m)
         } else if msg.isAlbum {
             var a = albumBody(msg, ctx: ctx)
