@@ -289,6 +289,7 @@ struct StoryEditorView: View {
                         flySourceKey: flySourceKey, arrival: arrival)
     }
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var caption = ""
     /// The story's lifetime in hours (owner 2026-10-31): the panel's `storyExpiryHours` for everyone,
@@ -695,6 +696,9 @@ struct StoryEditorView: View {
     /// phone with no on-screen keys still lowers them rather than leaving them lit under the dim.
     @State private var textToolBarsDown = false
     @State private var draggingID: UUID?
+    /// The sticker or caption just let go over the bin, shrinking into it before it is removed.
+    /// See `dropInBin`.
+    @State private var binningID: UUID?
     @State private var trashHot = false
     @State private var guideV = false
     @State private var guideH = false
@@ -2021,7 +2025,7 @@ struct StoryEditorView: View {
                     onTapChip: { if s.id == postCardStickerID { togglePostCard() } else { cycleChipColour(s.id) } },
                     tapsAsCard: s.id == postCardStickerID,
                     onDragChange: { live in
-                        draggingID = s.id
+                        beginOverlayDrag(s.id)
                         Self.lastOverlayDrag = Date()
                         // ⛔ THE HINT GOES THE MOMENT ANYTHING IS DRAGGED (owner 2026-08-22, with the
                         // words stranded in mid-air beside a badge he had moved). It is drawn from
@@ -2039,8 +2043,8 @@ struct StoryEditorView: View {
                         // Dragged onto the bin, same as a caption. It is the only way to remove one:
                         // a sticker has no selected state and no ✕, which is the reference behaviour
                         // and is why the bin appears the moment anything is being dragged.
-                        if isOverTrash(live) { stickers.removeAll { $0.id == s.id } }
-                        draggingID = nil; trashHot = false; guideV = false; guideH = false
+                        if isOverTrash(live) { dropInBin(s.id) }
+                        endOverlayDrag()
                     },
                     onSnap: { v, h in
                         if v && !guideV { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
@@ -2051,10 +2055,9 @@ struct StoryEditorView: View {
                     // `onDragEnd` above still owns the DROP — whether this landed on the bin is a
                     // question only a real drag release can answer — and this owns nothing but the
                     // tidy-up, so the two cannot disagree about what happened.
-                    onRelease: {
-                        draggingID = nil; trashHot = false; guideV = false; guideH = false
-                    }
+                    onRelease: { endOverlayDrag() }
                 )
+                .modifier(BinShrink(active: binningID == s.id, anchor: binAnchor, reduceMotion: reduceMotion))
             }
             // Still under the text either way — a caption is the thing you want readable when the
             // two land on each other, and `flatten` bakes the same order.
@@ -2093,14 +2096,14 @@ struct StoryEditorView: View {
                     interactive: !isDrawing && editingID == nil,
                     onTap: { selectedID = o.id; editingID = o.id },
                     onDragChange: { live in
-                        draggingID = o.id
+                        beginOverlayDrag(o.id)
                         Self.lastOverlayDrag = Date()
                         let hot = isOverTrash(live)
                         if hot != trashHot { trashHot = hot; if hot { UIImpactFeedbackGenerator(style: .medium).impactOccurred() } }
                     },
                     onDragEnd: { live in
-                        if isOverTrash(live) { overlays.removeAll { $0.id == o.id }; selectedID = nil }
-                        draggingID = nil; trashHot = false; guideV = false; guideH = false
+                        if isOverTrash(live) { selectedID = nil; dropInBin(o.id) }
+                        endOverlayDrag()
                     },
                     onSnap: { v, h in
                         if v && !guideV { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
@@ -2111,11 +2114,10 @@ struct StoryEditorView: View {
                     // `onDragEnd` above still owns the DROP — whether this landed on the bin is a
                     // question only a real drag release can answer — and this owns nothing but the
                     // tidy-up, so the two cannot disagree about what happened.
-                    onRelease: {
-                        draggingID = nil; trashHot = false; guideV = false; guideH = false
-                    }
+                    onRelease: { endOverlayDrag() }
                 )
                 .opacity(editingID == o.id ? 0 : 1)   // hide the one being edited (it lives in the editor)
+                .modifier(BinShrink(active: binningID == o.id, anchor: binAnchor, reduceMotion: reduceMotion))
             }
             // ABOVE THE INK WHEN THE INK WAS NOT THE LAST THING TOUCHED. See `drawingOnTop`.
             .zIndex(drawingOnTop ? 2 : 4)
@@ -2254,6 +2256,10 @@ struct StoryEditorView: View {
             // story while sitting UNDER it in the preview. One of the two was wrong about the other
             // whatever anybody chose; they are driven by the same flag now.
             }
+            // The pen bars fade in and out (the pen button / `closePen`), but the ink swaps between the
+            // live canvas and its static picture in one frame: crossfading two copies of the same
+            // strokes would dim them halfway through.
+            .animation(nil, value: isDrawing)
             .zIndex(drawingOnTop ? 5 : 0)
 
             // ⛔ THE WAY OUT OF THE KEYBOARD, ABOVE EVERYTHING THE CANVAS CAN CARRY.
@@ -2304,9 +2310,12 @@ struct StoryEditorView: View {
             // Drag chrome is the top of the stack by definition — it exists only while something is
             // moving and its whole job is to be seen while that happens. The bin outranks the guides
             // because a guide crossing the bin should pass behind it, not through the glyph.
+            //
+            // The bin and the guides fade in and out with the drag (`beginOverlayDrag`), the bin
+            // growing from 0.8 at its own spot, the way the reference editor brings its bin up.
             if draggingID != nil {
-                if guideV { Rectangle().fill(.yellow.opacity(0.9)).frame(width: 1).frame(maxHeight: .infinity).position(x: card.width / 2, y: card.height / 2).zIndex(7) }
-                if guideH { Rectangle().fill(.yellow.opacity(0.9)).frame(height: 1).frame(maxWidth: .infinity).position(x: card.width / 2, y: card.height / 2).zIndex(7) }
+                if guideV { Rectangle().fill(.yellow.opacity(0.9)).frame(width: 1).frame(maxHeight: .infinity).position(x: card.width / 2, y: card.height / 2).transition(.opacity).zIndex(7) }
+                if guideH { Rectangle().fill(.yellow.opacity(0.9)).frame(height: 1).frame(maxWidth: .infinity).position(x: card.width / 2, y: card.height / 2).transition(.opacity).zIndex(7) }
                 Image(systemName: "trash.fill")
                     .font(.system(size: 20, weight: .semibold)).foregroundStyle(.white)
                     .frame(width: trashDiameter, height: trashDiameter)
@@ -2314,6 +2323,9 @@ struct StoryEditorView: View {
                     .scaleEffect(trashHot ? 1.25 : 1)
                     .animation(.spring(response: 0.25, dampingFraction: 0.6), value: trashHot)
                     .position(trashCenter)
+                    // After `.position`, so this frame is the whole card: the anchor is the bin's own
+                    // centre in it, which keeps the grow on the bin instead of the card's middle.
+                    .transition(reduceMotion ? .opacity : AnyTransition.opacity.combined(with: .scale(scale: 0.8, anchor: binAnchor)))
                     .zIndex(8)
             }
         }
@@ -2798,7 +2810,12 @@ struct StoryEditorView: View {
                         // The pen's ✕ undoes back to here, so the snapshot is taken on the way IN
                         // and nowhere else — see `cancelDrawing`.
                         if isDrawing { closePen(discarding: false) }   // shutting it here KEEPS, like ✓
-                        else { drawingAtPenOpen = drawing; isDrawing = true }
+                        else {
+                            drawingAtPenOpen = drawing
+                            // The tools and caption hand the bottom to the pen bar with a fade, the
+                            // same way the crop and trim tools beside it already do.
+                            withAnimation(.easeInOut(duration: 0.25)) { isDrawing = true }
+                        }
                     }
                     .newBadgeCorner("storyEditor.draw")
                     // NO EXTRA TOOL beyond these. It used to carry a second "add another
@@ -3771,7 +3788,7 @@ struct StoryEditorView: View {
     private func closePen(discarding: Bool) {
         if discarding, let snapshot = drawingAtPenOpen { drawing = snapshot }
         drawingAtPenOpen = nil
-        isDrawing = false
+        withAnimation(.easeInOut(duration: 0.25)) { isDrawing = false }
     }
 
     // Plain icon button inside the dark tool capsule (no per-button background — the capsule is the bg).
@@ -3884,6 +3901,52 @@ struct StoryEditorView: View {
     /// A little larger than the glyph so a thumb that covers it still counts, and no larger.
     private func isOverTrash(_ p: CGPoint) -> Bool {
         hypot(p.x - trashCenter.x, p.y - trashCenter.y) < trashDiameter / 2 + 12
+    }
+    /// The bin's centre as a unit point of the card, for a scale that has to happen ON the bin.
+    private var binAnchor: UnitPoint {
+        UnitPoint(x: trashCenter.x / max(canvasSize.width, 1), y: trashCenter.y / max(canvasSize.height, 1))
+    }
+
+    /// A finger has started moving a sticker or a caption. The chrome steps aside and the bin comes
+    /// up over 0.2s, the reference editor's own fade for this moment. Animated only on the way IN:
+    /// this is called on every drag tick, and after the first one the value does not change.
+    ///
+    /// ⚠️ ONLY `draggingID` IS WRITTEN IN THE ANIMATION. The drag's own offset lives in the overlay's
+    /// `@GestureState` and is written by the gesture outside this closure, so the thing under the
+    /// finger never lags behind it.
+    private func beginOverlayDrag(_ id: UUID) {
+        if draggingID == nil {
+            withAnimation(.easeInOut(duration: 0.2)) { draggingID = id }
+        } else if draggingID != id {
+            draggingID = id
+        }
+    }
+
+    /// The hand is off. Chrome back, bin and guides out, over the same 0.2s.
+    private func endOverlayDrag() {
+        guard draggingID != nil else {
+            trashHot = false; guideV = false; guideH = false
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            draggingID = nil; trashHot = false; guideV = false; guideH = false
+        }
+    }
+
+    /// Let go over the bin: the sticker or caption shrinks into it and fades, THEN leaves the array.
+    /// The removal waits for the animation's own end, not a timer, so nothing is added to it.
+    ///
+    /// ⚠️ NOT A `.transition` ON THE `ForEach`. Switching items rewrites `stickers` / `overlays`
+    /// inside a spring (`restoreCurrent`), and a removal transition there would send every sticker of
+    /// the old item into the bin.
+    private func dropInBin(_ id: UUID) {
+        withAnimation(.easeIn(duration: 0.18)) {
+            binningID = id
+        } completion: {
+            stickers.removeAll { $0.id == id }
+            overlays.removeAll { $0.id == id }
+            if binningID == id { binningID = nil }
+        }
     }
     private func addTextOverlay() {
         captionFocused = false
@@ -5248,6 +5311,20 @@ func storyStickerImage(_ s: StickerOverlay) -> some View {
         .interpolation(.high)   // a chip's letters survive the resize into the posted frame
         .aspectRatio(contentMode: .fit)
         .frame(width: s.drawnSize.width, height: s.drawnSize.height)
+}
+
+/// Shrinks a sticker or caption into the bin while `active` (see `StoryEditorView.dropInBin`). The
+/// overlays place themselves with `.position`, so this frame is the whole card and `anchor` is the
+/// bin's point in it. Reduce Motion keeps the fade and drops the shrink.
+private struct BinShrink: ViewModifier {
+    let active: Bool
+    let anchor: UnitPoint
+    let reduceMotion: Bool
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(active && !reduceMotion ? 0.1 : 1, anchor: anchor)
+            .opacity(active ? 0 : 1)
+    }
 }
 
 /// The moving, pinching, turning half. Deliberately the same gestures, the same snap and the same
