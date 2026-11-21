@@ -239,6 +239,9 @@ struct ThreadView: View {
     /// process-wide set with no observation of its own; without this the album kept its OLD height
     /// in the layout cache while the mosaic re-solved to a new one.
     @State private var hiddenTick = 0
+    /// Bumped when a playlist bubble opens or folds (owner 2026-11-21, `MusicPlaylistUI`): a height
+    /// change on one row, read by the row builder, so it has to move the signatures like `hiddenTick`.
+    @State private var playlistTick = 0
     /// Bumped when a group or channel invite card's live answer lands (`LiveGroupCard`), so the card
     /// shows today's name, photo and count, or "This link is no longer valid" (2026-11-06).
     @State private var groupCardTick = 0
@@ -2322,7 +2325,8 @@ struct ThreadView: View {
                 .modifier(EdgeSwipeBack { attachReopen = true; attachFiles = false })
                 .presentationDragIndicator(.visible)
         }
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
+        // Several at once (owner 2026-11-21): songs picked together go out as one playlist.
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             handlePickedFile(result)
         }
         // Full SHEET page (user spec): rounded top + grabber + a real close button. The old
@@ -3016,6 +3020,7 @@ struct ThreadView: View {
         // A hide from anywhere (the image viewer, the gallery, the row itself) reaches the signature
         // through this tick. See `hiddenTick`.
         .onReceive(NotificationCenter.default.publisher(for: .hiddenMessagesChanged)) { _ in hiddenTick += 1 }
+        .onReceive(NotificationCenter.default.publisher(for: .musicPlaylistToggled)) { _ in playlistTick += 1 }
         // Scrubbing the review knob right-to-left runs along the HOME INDICATOR's strip, and iOS
         // read it as the app-switch swipe (his report: "the app thinks I am swiping to leave").
         // While the locked bar owns the bottom edge, the system gesture goes soft: the first swipe
@@ -4384,7 +4389,7 @@ struct ThreadView: View {
         // never redrew. In the key AND in the live row's value (the rule below).
         let liveKey = liveDocs.isEmpty && !repo.items.contains(where: { $0.liveCard != nil }) ? "-"
             : "\(liveDocs.map { "\($0.key)\($0.value.ended)\($0.value.until.timeIntervalSince1970)" }.sorted().joined(separator: ",")):\(Int(liveNow.timeIntervalSince1970 / 60))"
-        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(hiddenTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10
+        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10
         if sigCache.key != key {
             var out: [String: String] = [:]
             out.reserveCapacity(repo.items.count)
@@ -4476,8 +4481,13 @@ struct ThreadView: View {
                 // replies the whole bar (MessageRowModelBuilder.postBar): a height change the row
                 // models already key on, so the rows' values must move with it too (2026-11-10).
                 let quotesTok = conversation?.quotesOff == true ? "Q0" : "Q1"
-                let hiddenTiles = m.album.isEmpty ? "-"
+                var hiddenTiles = m.album.isEmpty ? "-"
                     : (0..<m.album.count).filter { HiddenMessages.isHidden("\(m.id)-\($0)") }.map(String.init).joined(separator: ",")
+                // A playlist open or folded is a different height (see `playlistTick`), and its songs
+                // arriving (an upload finishing) change what the row can play.
+                if let songs = m.tracks {
+                    hiddenTiles += ":P\(MusicPlaylistUI.isExpanded(m.id))\(songs.filter { !$0.url.isEmpty }.count)"
+                }
                 // ⛔ WHAT THE FOOTER AND THE MEDIA FRAME ARE MADE FROM — owner 2026-10-21, the same
                 // key-vs-value rule a seventh time. A row is re-measured only when this string moves,
                 // and three height inputs were not in it:
@@ -4669,7 +4679,7 @@ struct ThreadView: View {
         add("\(isGroup)"); add("\(groupMembers.count)")
         // storiesVersion / didLoad (a story reply's card), hiddenTick (album tiles hidden for me),
         // viewedOnceTick (the view-once pill), expiryTick (the countdown).
-        add("\(storiesRepo.storiesVersion)"); add("\(storiesRepo.didLoad)"); add("\(hiddenTick)")
+        add("\(storiesRepo.storiesVersion)"); add("\(storiesRepo.didLoad)"); add("\(hiddenTick)"); add("\(playlistTick)")
         add("\(viewedOnceTick)")
         add("\(conversation?.repliesOff == true)|\(conversation?.quotesOff == true)")   // the channel's replies switch moves every post's bar (2026-11-06)
         add("\(conversation?.bubbleStylesOff == true)")   // the group's Bubble styles switch (2026-11-07)
@@ -8492,8 +8502,86 @@ struct ThreadView: View {
     }
 
     private func handlePickedFile(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
-        Task { await sendDocument(url) }
+        guard case .success(let urls) = result, !urls.isEmpty else { return }
+        Task {
+            // ⛔ SEVERAL SONGS ARE ONE PLAYLIST — owner 2026-11-21. Two or more audio files picked
+            // together go out as playlist messages (up to `MusicFiles.maxTracks` songs each); anything
+            // else picked with them, and a lone song, goes out as its own file, as before, in order.
+            let songs = urls.filter { MusicFiles.isAudio(url: $0) }
+            guard songs.count >= 2 else {
+                for url in urls { await sendDocument(url) }
+                return
+            }
+            var start = 0
+            while start < songs.count {
+                let end = min(songs.count, start + MusicFiles.maxTracks)
+                let chunk = Array(songs[start..<end])
+                if chunk.count >= 2 { await sendPlaylist(chunk) } else { await sendDocument(chunk[0]) }
+                start = end
+            }
+            for url in urls where !MusicFiles.isAudio(url: url) { await sendDocument(url) }
+        }
+    }
+
+    /// One playlist message out of 2...`MusicFiles.maxTracks` picked songs (owner 2026-11-21). The
+    /// same size cap, pending bubble and failure handling as `sendDocument`; the songs' tags name the
+    /// playlist (the album they share) and give it its cover (the first song's).
+    private func sendPlaylist(_ urls: [URL]) async {
+        if DemoMode.isDemoConversation(cid) { return }
+        if editingMessage != nil { await MainActor.run { _ = mediaHeldBackWhileEditing() }; return }
+        var picked: [ChatService.PlaylistSong] = []
+        var refused = 0
+        for url in urls {
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+               size > Limits.fileUploadBytes { refused += 1; continue }
+            guard let data = try? Data(contentsOf: url), data.count <= Limits.fileUploadBytes else {
+                refused += 1; continue
+            }
+            picked.append(ChatService.PlaylistSong(data: data, name: url.lastPathComponent))
+        }
+        if refused > 0 {
+            let n = refused
+            await MainActor.run {
+                sendError = n == 1 ? "A song is too large to send (max \(Limits.fileUploadBytes / (1024*1024)) MB)."
+                                   : "\(n) songs are too large to send (max \(Limits.fileUploadBytes / (1024*1024)) MB)."
+            }
+        }
+        guard picked.count >= 2 else {
+            // One song left over: it goes as a plain song, through the ordinary path.
+            if let only = picked.first, let url = urls.first(where: { $0.lastPathComponent == only.name }) {
+                await sendDocument(url)
+            }
+            return
+        }
+        var metas: [MusicMeta] = []
+        for song in picked { metas.append(await MusicFiles.readMeta(data: song.data, fileName: song.name)) }
+        let listName = MusicFiles.sharedAlbum(metas) ?? ""
+        let cover = MusicFiles.artworkJPEG(metas.first?.artwork)
+        let clientId = UUID().uuidString
+        // My own copies: my songs play without downloading my own upload (`MusicTrackRef.ownCopy`),
+        // and a failed send can go again from them (`resend`).
+        let tmp = FileManager.default.temporaryDirectory
+        for (i, song) in picked.enumerated() {
+            try? song.data.write(to: tmp.appendingPathComponent("sent-file-\(clientId)-t\(i)"))
+            FileRecents.note(name: song.name, data: song.data, chat: title)
+        }
+        let songs = picked
+        await MainActor.run {
+            var pending = Message(localFileName: songs[0].name, fileSize: songs[0].data.count, authorId: me,
+                                  clientId: clientId, sendState: .sending)
+            pending.tracks = songs.map { Message.Track(url: "", enc: nil, fileName: $0.name, fileSize: $0.data.count) }
+            pending.text = listName
+            pending.localImageData = cover
+            repo.addPending(pending)
+        }
+        do {
+            try await ChatService.sendPlaylist(cid: cid, songs: songs, title: listName, cover: cover,
+                                               clientId: clientId, group: isGroup ? groupMembers : nil)
+        } catch {
+            await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't send the playlist. Try again." }
+        }
     }
     /// Add files > Photos (owner 2026-11-08): each picked photo goes out as its OWN file message, in
     /// the order it was ticked, through the same path as Upload files, so size limits, the pending
@@ -8542,6 +8630,13 @@ struct ThreadView: View {
         // retry path had nothing to re-send for files).
         let retryURL = FileManager.default.temporaryDirectory.appendingPathComponent("pending-file-\(clientId)")
         try? data.write(to: retryURL)
+        // A song carries its cover as the file's preview tile (owner 2026-11-21), so the music row and
+        // an older build's document row both show the album art before the song is downloaded.
+        var audioArt: Data?
+        if MusicFiles.isAudio(fileName: name) {
+            audioArt = MusicFiles.artworkJPEG(await MusicFiles.readMeta(data: data, fileName: name).artwork)
+        }
+        let art = audioArt
         await MainActor.run {
             var pending = Message(localFileName: name, fileSize: data.count, authorId: me,
                                   clientId: clientId, sendState: .sending)
@@ -8550,11 +8645,11 @@ struct ThreadView: View {
             // a PDF's first page / an image file's pixels), so the pending bubble can show the exact
             // tile the echo will carry. Without it the bubble was a 26pt spinner while sending and a
             // 44x58 page tile once it landed, so it visibly resized mid-send (owner report).
-            pending.localImageData = ChatService.documentPreviewJPEG(fileName: name, data: data)
+            pending.localImageData = art ?? ChatService.documentPreviewJPEG(fileName: name, data: data)
             repo.addPending(pending)
         }
         do {
-            try await ChatService.sendFile(cid: cid, data: data, fileName: name, clientId: clientId, group: isGroup ? groupMembers : nil)
+            try await ChatService.sendFile(cid: cid, data: data, fileName: name, clientId: clientId, group: isGroup ? groupMembers : nil, audioArt: art)
             // Kept, not deleted (owner 2026-10-15, "opening a file takes time"): the sender already
             // has these bytes, so `openFile` opens them from here instead of downloading and
             // decrypting its own upload. Temporary storage; the system clears it when it needs room.
@@ -9415,7 +9510,37 @@ struct ThreadView: View {
         repo.forgetOrder(rowId: clientId)   // chat #76: a resend sorts by its new send, not the old one
         repo.removePending(clientId: clientId)
 
-        if m.isVideo {
+        if m.isPlaylist {
+            // owner 2026-11-21: again as ONE playlist, from the songs' copies kept at send. Never down
+            // the branches below: its cover sits in `localImageData` (the photo branch) and its name
+            // in `text` (the text branch).
+            let tmp = FileManager.default.temporaryDirectory
+            let tracks = m.tracks ?? []
+            var songs: [ChatService.PlaylistSong] = []
+            for (i, t) in tracks.enumerated() {
+                if let d = try? Data(contentsOf: tmp.appendingPathComponent("sent-file-\(clientId)-t\(i)")) {
+                    songs.append(ChatService.PlaylistSong(data: d, name: t.fileName))
+                }
+            }
+            guard songs.count == tracks.count, songs.count >= 2 else {
+                repo.addPending(m)
+                repo.markFailed(clientId: clientId)
+                sendError = "This playlist can't be re-sent. Please pick the songs again."
+                return
+            }
+            var again = m
+            again.sendState = .sending
+            repo.addPending(again)
+            handedOff = mediaRetry
+            let name = m.text, cover = m.localImageData
+            Task {
+                defer { if mediaRetry { SendQueue.endSending(clientId) } }
+                do {
+                    try await ChatService.sendPlaylist(cid: cid, songs: songs, title: name, cover: cover,
+                                                       clientId: clientId, group: isGroup ? groupMembers : nil)
+                } catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+            }
+        } else if m.isVideo {
             // Video retry needs the transcoded bytes we persisted to tmp. If that file is gone (OS
             // purged tmp / relaunch), DO NOT fall through to the image branch — localImageData holds
             // only the POSTER thumbnail, so that path would silently send a still photo instead of the

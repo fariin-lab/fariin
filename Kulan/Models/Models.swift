@@ -457,6 +457,13 @@ struct Message: Identifiable, Equatable, Codable {
     /// metadata, and inventing those to hold a shape would put meaningless crypto fields in the
     /// database and make `isAlbum` true for a message with nothing behind it.
     var albumSizes: [[Double]] = []
+    /// ⛔ A PLAYLIST — owner 2026-11-21: several songs picked together go out as ONE file message.
+    /// On the wire they ride the `album` array as `kind: "audio"` items that carry `fileUrl`, never
+    /// `imageUrl`, so every reader of photo albums (this app's older builds included) drops them, and
+    /// the message stays an ordinary `type: "file"` whose own file is the first song. Kept apart
+    /// from `album` in memory for the same reason: everything that walks `album` means pictures.
+    /// nil (not empty) when there is no playlist, so a chat cached before this field decodes as is.
+    var tracks: [Track]? = nil
     var localAlbum: [Data] = []       // optimistic album previews shown before upload
     var localAlbumIsVideo: [Bool] = [] // per optimistic item: is it a video? (→ play badge before upload)
     var createdAt: Date
@@ -723,7 +730,7 @@ struct Message: Identifiable, Equatable, Codable {
         m.fileName = nil; m.fileSize = nil
         m.duration = nil; m.waveform = []
         m.width = nil; m.height = nil; m.blurhash = nil; m.thumb = nil
-        m.album = []; m.localAlbum = []; m.localAlbumIsVideo = []
+        m.album = []; m.localAlbum = []; m.localAlbumIsVideo = []; m.tracks = nil
         m.linkPreview = nil
         m.stickerPack = nil; m.stickerId = nil; m.stickerEmoji = nil; m.stickerAnimated = nil
         m.replyTo = nil
@@ -926,6 +933,17 @@ struct Message: Identifiable, Equatable, Codable {
         self.localAlbumIsVideo = localAlbumIsVideo
     }
 
+    /// One song of a playlist message (see `tracks`). `url` is empty while it is still uploading.
+    struct Track: Equatable, Codable {
+        var url: String
+        var enc: EncMeta?
+        var fileName: String
+        var fileSize: Int
+    }
+
+    /// A playlist: two songs or more, in a file message.
+    var isPlaylist: Bool { type == "file" && (tracks?.count ?? 0) >= 2 }
+
     // One item inside an album message — a photo OR a video (mixed media grouping, as standard messengers do).
     // For a video, `imageUrl`/`enc` are its POSTER thumbnail; `videoUrl`/`videoEnc`/`duration` are the clip.
     struct AlbumItem: Equatable, Codable {
@@ -972,6 +990,7 @@ struct Message: Identifiable, Equatable, Codable {
         case id, authorId, text, type
         case imageUrl, audioUrl, videoUrl, thumbUrl, thumbEnc
         case fileUrl, fileName, fileSize, duration, waveform, enc
+        case tracks   // 2026-11-21 playlists (optional, older caches decode)
         case clientId, replyTo, storyMention, reactions, mentions, viewOnce, album
         case createdAt, width, blurhash, thumb, height
         case callerUid, callOutcome, callVideo, callDuration, callJoinedUids, callRungUids
@@ -1154,6 +1173,24 @@ struct Message: Identifiable, Equatable, Codable {
                              duration: MediaDuration.clean((d["duration"] as? NSNumber)?.doubleValue) ?? 0,
                              origin: itemClaim?.key, originSize: itemClaim?.size)
         } ?? []
+        // A playlist's songs (see `tracks`): the `kind: "audio"` items, which the photo reader above
+        // has already passed over because they carry no `imageUrl`. Names are sealed per song in a
+        // 1:1 exactly like a document's own (`fileNameEnc`), with the plain stand-in kept.
+        if type == "file", let items = data["album"] as? [[String: Any]] {
+            let songs: [Track] = items.compactMap { d in
+                guard d["kind"] as? String == "audio" else { return nil }
+                var name = d["fileName"] as? String ?? "Audio"
+                if let sealed = d["fileNameEnc"] as? String, !sealed.isEmpty {
+                    let clear = crypto.decrypt(sealed, cid: cid, authorId: data["authorId"] as? String ?? "")
+                    if !clear.isEmpty, clear != "…", clear != "🔒" { name = clear }
+                }
+                return Track(url: d["fileUrl"] as? String ?? "",
+                             enc: (d["enc"] as? [String: Any]).flatMap(EncMeta.init(map:)),
+                             fileName: name,
+                             fileSize: (d["fileSize"] as? NSNumber)?.intValue ?? 0)
+            }
+            if songs.count >= 2 { tracks = songs }
+        }
         // ⛔ A ONE-ITEM ALBUM IS THE PHOTO OR VIDEO IT HOLDS — owner, 2026-08-28 and again
         // 2026-09-26: send two, cancel one, and the survivor drew beside a BLANK tile, because the
         // mosaic is built for two and up and a lone tile leaves its partner empty. The sender used

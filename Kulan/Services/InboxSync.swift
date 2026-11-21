@@ -307,6 +307,13 @@ enum DeliveryCursor {
         if let a = m.audioUrl, !a.isEmpty {
             return AudioCache.url(for: m.id) == nil && (m.clientId.map { AudioCache.url(for: $0) == nil } ?? true)
         }
+        // A playlist's other songs (owner 2026-11-21) hold the mark like its first one does: each is a
+        // file of its own under "<id>-t<index>" (`MusicTrackRef.id`).
+        if let songs = m.tracks, songs.count >= 2 {
+            for (i, t) in songs.enumerated().dropFirst() where !t.url.isEmpty {
+                if DocumentPrefetch.cached(id: "\(m.id)-t\(i)", fileName: t.fileName) == nil { return true }
+            }
+        }
         if let f = m.fileUrl, !f.isEmpty { return DocumentPrefetch.cached(id: m.id, fileName: m.fileName) == nil }
         if m.type != "gif", let u = m.imageUrl, !u.isEmpty { return !DiskImageCache.shared.isCached(u) }
         return false
@@ -343,6 +350,16 @@ enum DeliveryCursor {
                                           finish: MediaFetch.dataFinisher(enc: m.enc, cid: cid) {
                                               DocumentPrefetch.write($0, to: dest); return true
                                           })
+            // And a playlist's other songs, under the same rules, each to its own place.
+            for (i, t) in (m.tracks ?? []).enumerated().dropFirst() where !t.url.isEmpty && t.enc != nil {
+                guard Int64(t.fileSize) <= MediaAutoDownloader.maxAutoBytes,
+                      DocumentPrefetch.cached(id: "\(m.id)-t\(i)", fileName: t.fileName) == nil else { continue }
+                let to = DocumentPrefetch.localURL(id: "\(m.id)-t\(i)", fileName: t.fileName)
+                MediaDownloads.shared.request(t.url, priority: .auto,
+                                              finish: MediaFetch.dataFinisher(enc: t.enc, cid: cid) {
+                                                  DocumentPrefetch.write($0, to: to); return true
+                                              })
+            }
         } else if m.type != "gif", let u = m.imageUrl, !u.isEmpty {
             MediaFetch.requestPhoto(url: u, enc: m.enc, cid: cid, gated: true)
         }

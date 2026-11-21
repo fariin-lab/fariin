@@ -197,7 +197,7 @@ struct AttachFilesPage: View {
         .contentMargins(.top, 76, for: .scrollContent)
         .background(Color(.secondarySystemBackground))
         .overlay(alignment: .top) { header }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in   // several songs = one playlist (2026-11-21)
             onImported(result)
         }
         // THE APP'S OWN PICKER, the one the story composer uses (never Apple's), photos only, tick

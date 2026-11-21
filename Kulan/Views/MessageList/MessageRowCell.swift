@@ -443,7 +443,9 @@ final class MessageRowCell: UICollectionViewCell {
             if let words = mb.caption?.text, !words.isEmpty { return "\(noun), \(words)" }
             return noun
         case .album(let a): return "\(a.tiles.count) photos"
-        case .file(let f): return "File, \(f.name), \(f.sizeLabel)"
+        case .file(let f):
+            if let mu = f.music { return mu.isPlaylist ? "Playlist, \(mu.tracks.count) songs" : "Song, \(f.name)" }
+            return "File, \(f.name), \(f.sizeLabel)"
         case .location: return "Location"
         case .contact(let c): return "Contact, \(c.name)"
         case .poll(let p): return "Poll, \(p.question)"
@@ -759,6 +761,8 @@ final class MessageRowCell: UICollectionViewCell {
                 return
             }
             if rowView.hitsFile(p) {
+                // A song plays from its own controls; the rest of its bubble opens nothing.
+                if rowView.fileIsMusic { return }
                 delegate?.rowCellDidTapFile(self)
                 return
             }

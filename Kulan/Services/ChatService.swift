@@ -3087,7 +3087,9 @@ enum ChatService {
 
     /// Encrypt + send a document/file. Contents are E2EE (same pipeline as photos); the file
     /// NAME is metadata stored in the clear (like image dimensions) so the bubble can label it.
-    static func sendFile(cid: String, data rawData: Data, fileName: String, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false) async throws {
+    /// `audioArt`: a song's cover as a small JPEG (`MusicFiles.artworkJPEG`), sent as the file's
+    /// sealed preview tile, the same field a PDF's first page uses (owner 2026-11-21).
+    static func sendFile(cid: String, data rawData: Data, fileName: String, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false, audioArt: Data? = nil) async throws {
         let upTok = UploadActivity.begin(cid, .file); defer { UploadActivity.end(cid, upTok) }   // "sending a file…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
@@ -3124,7 +3126,7 @@ enum ChatService {
         // on the clock for seconds (owner screenshot). Now they fly together: the wall time is
         // the slower upload, and for small files that is one round trip, not two.
         async let thumbTask: [String: Any] = {
-            guard let preview = documentPreviewJPEG(fileName: fileName, data: rawData) else { return [:] }
+            guard let preview = audioArt ?? documentPreviewJPEG(fileName: fileName, data: rawData) else { return [:] }
             let tCipher: Data?, tMeta: EncMeta?
             if let members {
                 (tCipher, tMeta) = (try? await Crypto.shared.sealBytesForGroup(preview, members: members, cid: cid)) ?? (nil, nil)
@@ -3163,7 +3165,7 @@ enum ChatService {
         }
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
-            "lastMessage": (forwarded ? Conversation.forwardMark : "") + "📄 File", "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
+            "lastMessage": (forwarded ? Conversation.forwardMark : "") + (MusicFiles.isAudio(fileName: fileName) ? "🎵 Song" : "📄 File"), "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
             for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
@@ -3178,6 +3180,143 @@ enum ChatService {
         do { url = try await uploadedURL }
         catch { url = try await retryUpload(cipher, to: "chat/\(cid)/\(msgRef.documentID).file.enc", after: error) }
         try await attachMedia(["fileUrl": url], to: msgRef)
+    }
+
+    /// One song of a playlist send: its bytes and the name it was picked under.
+    struct PlaylistSong {
+        let data: Data
+        let name: String
+    }
+
+    /// ⛔ SEVERAL SONGS PICKED TOGETHER ARE ONE MESSAGE — owner 2026-11-21: a playlist, not N files.
+    ///
+    /// THE SHAPE IS A FILE MESSAGE WITH ITS SONGS IN `album`, and every part of that is on purpose:
+    ///   • `type: "file"`, and the message's own `fileUrl` / `enc` / `fileName` / `fileSize` are the
+    ///     FIRST song. An older build, ours or the other app's, shows exactly that: the first song
+    ///     as an ordinary document it can open (with the cover as its preview tile).
+    ///   • `album` holds every song (the first one again) as `{kind: "audio", fileUrl, enc,
+    ///     fileName, fileNameEnc?, fileSize}`. NO `imageUrl`, so every photo-album reader drops the
+    ///     items, older builds included, and nothing tries to draw a song as a picture.
+    ///   • The database rules already take this, unchanged: the create rule does not look inside
+    ///     `album`, finishing an upload may write `fileUrl` + `album` + `uploading`, and Delete for
+    ///     Everyone removes `album` with the rest. The server's file sweep deletes by the message's
+    ///     path prefix, which every song's path starts with.
+    ///   • `text` is the playlist's name (the album tag the songs share, else empty), sealed the
+    ///     way a caption is. Nothing else about the songs is written in the clear beyond what a
+    ///     document already shows.
+    ///
+    /// SEALED EXACTLY LIKE `sendFile`: each song with its own key (the group's seal in a group or
+    /// channel), each name sealed in a 1:1 under the same `sealsFileNames` switch. The message is
+    /// written first, the songs upload one after another, and one update attaches them all.
+    /// Returns the message id.
+    @discardableResult
+    static func sendPlaylist(cid: String, songs: [PlaylistSong], title: String, cover: Data?,
+                             clientId: String? = nil, group: [String]? = nil) async throws -> String {
+        guard songs.count >= 2 else {
+            throw NSError(domain: "Playlist", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "A playlist needs two songs or more."])
+        }
+        let upTok = UploadActivity.begin(cid, .file); defer { UploadActivity.end(cid, upTok) }
+        let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
+        var members = await freshGroupMembers(cid, group)
+        if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
+        let convRef = db.collection("conversations").document(cid)
+
+        struct Sealed { let cipher: Data; let meta: EncMeta; let plainName: String; let sealedName: String?; let size: Int }
+        var sealed: [Sealed] = []
+        for song in songs {
+            let cipher: Data, meta: EncMeta
+            var plainName = song.name
+            var sealedName: String?
+            if let members {
+                (cipher, meta) = try await Crypto.shared.sealBytesForGroup(song.data, members: members, cid: cid)
+            } else {
+                (cipher, meta) = try await Crypto.shared.encryptBytes(cid, song.data)
+                if Self.sealsFileNames {
+                    sealedName = try await Crypto.shared.encryptForConversation(cid, song.name)
+                    plainName = Self.fileNameStandIn(song.name)
+                }
+            }
+            sealed.append(Sealed(cipher: cipher, meta: meta, plainName: plainName,
+                                 sealedName: sealedName, size: song.data.count))
+        }
+        if members == nil {
+            let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
+            try await convRef.setData(["users": [uid, other]], merge: true)   // no `updatedAt` until the message lands (audit H4)
+        }
+        var sealedTitle = ""
+        if !title.isEmpty {
+            if let members { sealedTitle = try await Crypto.shared.sealForGroup(title, members: members, cid: cid) }
+            else { sealedTitle = try await Crypto.shared.encryptForConversation(cid, title) }
+        }
+
+        let msgRef = convRef.collection("messages").document()
+        let mid = msgRef.documentID
+        // The first song's path is the one a single document uses, so it is the message's own file.
+        func path(_ i: Int) -> String {
+            i == 0 ? "chat/\(cid)/\(mid).file.enc" : "chat/\(cid)/\(mid).t\(i).file.enc"
+        }
+        let songsSealed = sealed
+        func item(_ i: Int, url: String?) -> [String: Any] {
+            let s = songsSealed[i]
+            var d: [String: Any] = ["kind": "audio", "enc": s.meta.asDict,
+                                    "fileName": s.plainName, "fileSize": s.size]
+            if let n = s.sealedName { d["fileNameEnc"] = n }
+            if let url { d["fileUrl"] = url }
+            return d
+        }
+
+        // The cover rides as the sealed preview tile, as a single song's does. Best-effort.
+        var thumbFields: [String: Any] = [:]
+        if let cover {
+            let tCipher: Data?, tMeta: EncMeta?
+            if let members {
+                (tCipher, tMeta) = (try? await Crypto.shared.sealBytesForGroup(cover, members: members, cid: cid)) ?? (nil, nil)
+            } else {
+                (tCipher, tMeta) = (try? await Crypto.shared.encryptBytes(cid, cover)) ?? (nil, nil)
+            }
+            if let tCipher, let tMeta,
+               let tUrl = try? await uploadEncrypted(tCipher, to: "chat/\(cid)/\(mid).filethumb.enc") {
+                thumbFields = ["thumbUrl": tUrl, "thumbEnc": tMeta.asDict]
+            }
+        }
+
+        let first = songsSealed[0]
+        let batch = db.batch()
+        var msg: [String: Any] = [
+            "type": "file", "fileName": first.plainName, "fileSize": first.size,
+            "enc": first.meta.asDict, "text": sealedTitle, "authorId": uid,
+            "createdAt": FieldValue.serverTimestamp(), "clientTs": clientTs, "uploading": true,
+            "album": songsSealed.indices.map { item($0, url: nil) },
+        ]
+        if let n = first.sealedName { msg["fileNameEnc"] = n }
+        for (k, v) in thumbFields { msg[k] = v }
+        if let clientId { msg["clientId"] = clientId }
+        batch.setData(msg, forDocument: msgRef)
+        var convUpdate: [String: Any] = [
+            "lastMessage": "🎵 \(songsSealed.count) songs", "lastSender": uid,
+            "updatedAt": FieldValue.serverTimestamp(),
+        ]
+        if let members {
+            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+        } else {
+            let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
+            convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
+        }
+        batch.updateData(convUpdate, forDocument: convRef)
+        try await batch.commit()
+
+        // One after another, so a ten-song pick does not hold ten uploads open at once.
+        var urls: [String] = []
+        for (i, s) in songsSealed.enumerated() {
+            let url: String
+            do { url = try await uploadEncrypted(s.cipher, to: path(i)) }
+            catch { url = try await retryUpload(s.cipher, to: path(i), after: error) }
+            urls.append(url)
+        }
+        try await attachMedia(["fileUrl": urls[0],
+                               "album": songsSealed.indices.map { item($0, url: urls[$0]) }], to: msgRef)
+        return mid
     }
 
     /// First-page render for a PDF, the pixels for an image file — nil for anything else

@@ -132,6 +132,22 @@ struct FilePlan {
     var size: CGRect
     var sizeAttr: NSAttributedString
     var spinner: CGRect?
+    /// A song or a playlist (owner 2026-11-21): the music row's rects. The four above are zero then.
+    var music: MusicPlan? = nil
+}
+
+/// A song: the round play button, the title over the artist, a thin seek bar, the times. A playlist:
+/// the cover, the title over "Playlist · N songs", the open/fold button, and when open one row per
+/// track. ⚠️ THE WIDTH IS FIXED, like the voice note's: tags and covers are read after the row is
+/// drawn (the file has to be on the phone first) and must never resize the bubble when they land.
+struct MusicPlan {
+    var button: CGRect                  // bubble coordinates; a playlist's cover
+    var title: CGRect
+    var subtitle: CGRect
+    var bar: CGRect?                    // a song: the seek bar's touch rect, the line at its middle
+    var times: CGRect?                  // a song: "0:42 / 3:15"
+    var chevron: CGRect?                // a playlist: open / fold
+    var rows: [CGRect]                  // an open playlist: one per track
 }
 
 /// A shared place. The map sits where a photo's picture sits — flush to the top and the sides —
@@ -938,6 +954,12 @@ enum MessageRowLayout {
             return album(a, row: b, originX: originX, columnX: columnX, columnW: columnW,
                          maxBubble: maxBubble, textColor: textColor, metaColor: metaColor,
                          accent: accent, topSpacing: topSpacing, y: y,
+                         senderNameAttr: senderNameAttr, senderNameSize: senderNameSize,
+                         forwardedSize: forwardedSize, forwardedIconW: forwardedIconW)
+        case .file(let f) where f.music != nil:
+            return music(f, f.music!, row: b, originX: originX, columnX: columnX, columnW: columnW,
+                         maxBubble: maxBubble, textColor: textColor, metaColor: metaColor,
+                         topSpacing: topSpacing, y: y,
                          senderNameAttr: senderNameAttr, senderNameSize: senderNameSize,
                          forwardedSize: forwardedSize, forwardedIconW: forwardedIconW)
         case .file(let f):
@@ -2444,6 +2466,120 @@ enum MessageRowLayout {
             quote: quoteRect, quoteInner: quoteInner,
             bodyAttr: NSAttributedString(), links: [], textColor: textColor, metaColor: metaColor,
             tombstoneIcon: nil, mediaPlan: nil, albumPlan: nil, filePlan: plan, locationPlan: nil, contactPlan: nil, pollPlan: nil, linkPlan: nil, storyReplyPlan: nil, voicePlan: nil, pillPlan: nil,
+            avatar: nil, senderName: nil, senderNameAttr: nil, verifiedMark: nil,
+            forwarded: nil, forwardedIcon: nil, reactions: [], reactionAttrs: [], reactionMine: [],
+            failBadge: nil)
+        let bottom = decorations(b, plan: &out, bubbleRect: bubbleRect, columnX: columnX,
+                                 columnW: columnW, originX: originX, topSpacing: topSpacing,
+                                 senderNameAttr: senderNameAttr, senderNameSize: senderNameSize,
+                                 forwardedSize: forwardedSize, forwardedIconW: forwardedIconW,
+                                 y: bubbleRect.maxY)
+        return BubbleResult(plan: out, totalHeight: bottom)
+    }
+
+    // ── A song or a playlist ──
+    //
+    // Owner 2026-11-21. Everything below is worked out from `maxBubble` and the counts the model
+    // carries, nothing from the tags, so the row is the same size before and after the song's file
+    // arrives and before, during and after playback (the voice note's rule, see below).
+
+    static let musicTitleFont = UIFont.systemFont(ofSize: 15, weight: .semibold)
+    static let musicSubtitleFont = UIFont.systemFont(ofSize: 13)
+
+    private static func music(_ f: BubbleBody.FileBody, _ mu: BubbleBody.FileBody.Music, row b: BubbleRow,
+                              originX: CGFloat, columnX: CGFloat, columnW: CGFloat,
+                              maxBubble: CGFloat, textColor: UIColor, metaColor: UIColor,
+                              topSpacing: CGFloat, y startY: CGFloat,
+                              senderNameAttr: NSAttributedString?, senderNameSize: CGSize,
+                              forwardedSize: CGSize, forwardedIconW: CGFloat) -> BubbleResult {
+        let y = startY
+        let hPad: CGFloat = 12, vPad: CGFloat = 10, gap: CGFloat = 10
+        let maxContent = max(1, maxBubble - hPad * 2)
+        let metaAttr = BubbleText.meta(b.meta, isMe: b.isMe, color: metaColor)
+        let metaSize = BubbleText.lineSize(metaAttr)
+
+        var quoteOuter: CGSize = .zero
+        var quoteInner: QuoteInnerPlan?
+        if let q = b.quote {
+            let (size, inner) = quoteSize(q, textColor: textColor, maxWidth: maxContent)
+            quoteOuter = size
+            quoteInner = inner
+        }
+        let natural: CGFloat = mu.isPlaylist ? 252 : 240
+        let contentW = min(maxContent, max(natural, quoteOuter.width, metaSize.width,
+                                           nameHeaderWidth(b, senderNameSize: senderNameSize,
+                                                           forwardedSize: forwardedSize)))
+
+        var innerY = contentTop(b, senderNameSize: senderNameSize, forwardedSize: forwardedSize,
+                                otherwise: vPad)
+        var quoteRect: CGRect?
+        if quoteOuter.height > 0 {
+            quoteRect = CGRect(x: hPad, y: innerY, width: contentW, height: quoteOuter.height)
+            innerY += quoteOuter.height + 6
+        }
+
+        let titleH = ceil(musicTitleFont.lineHeight)
+        let subH = ceil(musicSubtitleFont.lineHeight)
+        let stackH = titleH + 2 + subH
+        let plan: MusicPlan
+        let metaRect: CGRect
+        if !mu.isPlaylist {
+            let side: CGFloat = 46
+            let button = CGRect(x: hPad, y: innerY, width: side, height: side)
+            let textX = hPad + side + gap
+            let textW = max(1, contentW - side - gap)
+            let top = innerY + (side - stackH) / 2
+            let title = CGRect(x: textX, y: top, width: textW, height: titleH)
+            let sub = CGRect(x: textX, y: top + titleH + 2, width: textW, height: subH)
+            innerY += side + 2
+            let bar = CGRect(x: textX, y: innerY, width: textW, height: 18)
+            innerY += 18
+            let times = CGRect(x: textX, y: innerY, width: max(1, textW - metaSize.width - 6),
+                               height: metaSize.height)
+            metaRect = CGRect(x: hPad + contentW - metaSize.width, y: innerY,
+                              width: metaSize.width, height: metaSize.height)
+            innerY += metaSize.height + vPad
+            plan = MusicPlan(button: button, title: title, subtitle: sub, bar: bar, times: times,
+                             chevron: nil, rows: [])
+        } else {
+            let side: CGFloat = 52, chev: CGFloat = 30
+            let cover = CGRect(x: hPad, y: innerY, width: side, height: side)
+            let chevron = CGRect(x: hPad + contentW - chev, y: innerY + (side - chev) / 2,
+                                 width: chev, height: chev)
+            let textX = hPad + side + gap
+            let textW = max(1, contentW - side - gap - chev - 6)
+            let top = innerY + (side - stackH) / 2
+            let title = CGRect(x: textX, y: top, width: textW, height: titleH)
+            let sub = CGRect(x: textX, y: top + titleH + 2, width: textW, height: subH)
+            innerY += side
+            var rows: [CGRect] = []
+            if mu.expanded {
+                innerY += 8
+                for _ in mu.tracks {
+                    rows.append(CGRect(x: hPad, y: innerY, width: contentW, height: 52))
+                    innerY += 52
+                }
+            }
+            innerY += 4
+            metaRect = CGRect(x: hPad + contentW - metaSize.width, y: innerY,
+                              width: metaSize.width, height: metaSize.height)
+            innerY += metaSize.height + vPad
+            plan = MusicPlan(button: cover, title: title, subtitle: sub, bar: nil, times: nil,
+                             chevron: chevron, rows: rows)
+        }
+
+        let filePlan = FilePlan(slot: .zero, slotIsPreview: false, name: .zero,
+                                nameAttr: NSAttributedString(), size: .zero,
+                                sizeAttr: NSAttributedString(), spinner: nil, music: plan)
+        let bubbleW = contentW + hPad * 2
+        let bubbleRect = CGRect(x: b.isMe ? (columnX + columnW - bubbleW) : columnX,
+                                y: y, width: bubbleW, height: innerY)
+        var out = BubblePlan(
+            bubble: bubbleRect, radii: b.radii, isCapsule: false, fill: b.fill, rim: b.rim,
+            text: .zero, meta: metaRect, metaOnOwnLine: true,
+            quote: quoteRect, quoteInner: quoteInner,
+            bodyAttr: NSAttributedString(), links: [], textColor: textColor, metaColor: metaColor,
+            tombstoneIcon: nil, mediaPlan: nil, albumPlan: nil, filePlan: filePlan, locationPlan: nil, contactPlan: nil, pollPlan: nil, linkPlan: nil, storyReplyPlan: nil, voicePlan: nil, pillPlan: nil,
             avatar: nil, senderName: nil, senderNameAttr: nil, verifiedMark: nil,
             forwarded: nil, forwardedIcon: nil, reactions: [], reactionAttrs: [], reactionMine: [],
             failBadge: nil)

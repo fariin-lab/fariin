@@ -280,6 +280,21 @@ enum BubbleBody: Equatable {
         var previewEnc: EncMeta?
         var localPreview: Data?
         var uploading: Bool
+        /// Set when the file is a song or a playlist (owner 2026-11-21): the row is then the music
+        /// row, not the document row. nil for every other file, which draws exactly as before.
+        var music: Music? = nil
+
+        /// ⚠️ NO PLAYBACK STATE, the voice note's rule: the row subscribes to the player itself.
+        /// `expanded` IS here because it changes the bubble's height.
+        struct Music: Equatable {
+            var messageId: String
+            var tracks: [MusicTrackRef]
+            var isPlaylist: Bool
+            /// The playlist's name from the album tag, sealed by the sender; empty means "Playlist".
+            var title: String
+            var expanded: Bool
+            var isMe: Bool
+        }
     }
 
     /// Phase 2. Everything the media box needs, resolved — no message, no app state.
