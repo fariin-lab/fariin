@@ -478,6 +478,8 @@ struct ChatListTable: UIViewControllerRepresentable {
         vc.setChatOpen(chatOpen)
         // Not in Select mode or while searching (owner 2026-11-13).
         vc.setTopCard(selecting || context.environment.isSearching ? nil : topCard, dark: dark)
+        // A folder switch: the new folder goes to its own scroll place, after its rows and its card.
+        vc.settleListSwitch()
         // ⛔ THE `.update` CASE MOVED INSIDE `apply`, AND THE CALL THAT USED TO BE HERE IS GONE.
         //
         // ⚠️ THIS LINE WAS THE LAST PIECE OF HIS PIN REPORT. It ran after EVERY apply, including
@@ -847,11 +849,26 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         // puts the bar in or takes it out. Checked again once that pass is done (`keepBarOnTable`).
         barReasserts = 0
         DispatchQueue.main.async { [weak self] in self?.keepBarOnTable() }
+        // The tabs' room is part of the top inset, so the open-field top moves by the same amount.
+        let delta = h - additionalSafeAreaInsets.top
+        if let rest = restingTopInset { restingTopInset = rest + delta }
+        // ⛔ A FOLDER JUST PUT BACK AT ITS OWN PLACE KEEPS IT (owner 2026-11-21, `scrollMemory`).
+        // The tabs' panel holds the card on All Chats only, so it changes height one pass after a
+        // switch; a scrolled list keeps its distance from the top by moving with the panel. A list
+        // at its top is kept there by `ChatListSelfSizingTable.adjustedContentInsetDidChange`.
+        let follow = CACurrentMediaTime() - listSettledAt < 0.6
+            && tableView.contentOffset.y + tableView.adjustedContentInset.top > 0.5
+            && !tableView.isTracking && !tableView.isDecelerating
         // On screen, the list moves with the tab bar's slide (Show/Hide Folder Tabs) instead of
         // jumping; before it is on screen, set at once.
-        guard view.window != nil else { additionalSafeAreaInsets.top = h; return }
+        guard view.window != nil else {
+            additionalSafeAreaInsets.top = h
+            if follow { tableView.contentOffset.y -= delta }
+            return
+        }
         UIView.animate(withDuration: 0.32, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
             self.additionalSafeAreaInsets.top = h
+            if follow { self.tableView.contentOffset.y -= delta }
             self.view.layoutIfNeeded()
         }
     }
@@ -859,12 +876,70 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// The last `ChatListTable.listKey`, nil before the first update.
     private var lastListKey: String?
 
+    // ⛔ EVERY FOLDER KEEPS ITS OWN PLACE IN THE LIST — owner 2026-11-21: "I scroll down All Chats,
+    // switch to another tab, and the new tab shows the All Chats scroll position." One table shows
+    // every folder; a switch used to re-diff the new folder's rows INTO the old list as if it were
+    // an edit, and nothing touched `contentOffset`, so the new folder opened wherever All Chats had
+    // been left (clamped to its length). Now a switch is a new list: the outgoing folder's place is
+    // written down by its key, the new rows are loaded plainly (`reloadData`, no cross-folder row
+    // animation), and the incoming folder goes back to its own place, or its top if it was never
+    // scrolled, all under the cross-fade's snapshot. Session only; a folder at its top keeps nothing.
+    /// Distance below the resting top (see `restingTopInset`) per list key, for folders NOT on screen.
+    private var scrollMemory: [String: CGFloat] = [:]
+    /// A switch is waiting for `apply` to load the new folder's rows.
+    private var listSwitchOwed = false
+    /// When `settleListSwitch` last put a folder at its place (`CACurrentMediaTime`).
+    private var listSettledAt: CFTimeInterval = 0
+    /// The new rows are in; `settleListSwitch` still has to put the folder at its own place.
+    private var listOffsetOwed = false
+    /// The table's top inset with the search field open, as last seen with the list at its top. A
+    /// scrolled list has folded the field away, so its current inset is smaller; "the top" of a
+    /// folder is the open one. Nil until seen, and forgotten when the folder tabs come or go.
+    private var restingTopInset: CGFloat?
+    /// More than this between the open and the current inset is not the search field folding: the
+    /// remembered value is stale and the current inset is used.
+    private static let searchDrawerMax: CGFloat = 90
+
+    /// The resting top as an inset: the open-field inset when it is believable, else the current one.
+    private func restingTop() -> CGFloat {
+        let top = tableView.adjustedContentInset.top
+        guard let rest = restingTopInset, rest > top, rest - top <= Self.searchDrawerMax else { return top }
+        return rest
+    }
+
+    /// Writes down the open-field inset while the list rests at its top. Cheap; called per scroll.
+    private func noteRestingTop() {
+        guard tableView.window != nil, !searchCoversList, !searchHold, !isInTransition,
+              tableView.alpha >= 1 else { return }
+        let top = tableView.adjustedContentInset.top
+        guard abs(tableView.contentOffset.y + top) < 1 else { return }
+        restingTopInset = max(restingTopInset ?? top, top)
+    }
+
     /// A new folder or filter: lays a snapshot of the old rows over the table and fades it out while
     /// the new rows go in without row animation. True when the caller should apply unanimated.
-    /// Not under a finger (the apply is deferred then anyway) and not before the table is on screen.
+    /// Not before the table is on screen. A flick still running is stopped first, so the place
+    /// written down for the old folder is where it really is and the new rows are not deferred.
     func noteListKey(_ key: String) -> Bool {
         defer { lastListKey = key }
         guard let last = lastListKey, last != key else { return false }
+        // A finger on the list: let go of it (the pan is cancelled), then stop any throw.
+        if tableView.isDragging {
+            tableView.panGestureRecognizer.isEnabled = false
+            tableView.panGestureRecognizer.isEnabled = true
+        }
+        if tableView.isDecelerating || tableView.isDragging {
+            tableView.setContentOffset(tableView.contentOffset, animated: false)
+            ListAvatarVideos.shared.noteScrollEnded()
+        }
+        // Only while the table still shows `last`: two switches before the rows caught up would
+        // otherwise file the first folder's place under the second one.
+        if !listSwitchOwed, !listOffsetOwed {
+            let below = tableView.contentOffset.y + restingTop()
+            if below > 0.5 { scrollMemory[last] = below } else { scrollMemory.removeValue(forKey: last) }
+        }
+        listSwitchOwed = true
+        listOffsetOwed = false
         guard tableView.window != nil, !tableView.isDragging, !tableView.isDecelerating,
               let shot = tableView.snapshotView(afterScreenUpdates: false) else { return true }
         shot.frame = tableView.frame
@@ -874,6 +949,40 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
                        animations: { shot.alpha = 0 },
                        completion: { _ in shot.removeFromSuperview() })
         return true
+    }
+
+    /// The second half of a switch, once `apply` has loaded the new rows and the card has been
+    /// set for them (`updateUIViewController` calls it last; a deferred apply's replay calls it
+    /// too). The folder goes to its own place, clamped to its length, or its top; unanimated, the
+    /// snapshot over the table is the motion.
+    func settleListSwitch() {
+        guard listOffsetOwed, !listSwitchOwed, let key = lastListKey else { return }
+        listOffsetOwed = false
+        let saved = scrollMemory.removeValue(forKey: key) ?? 0
+        tableView.layoutIfNeeded()   // `contentSize` for the new rows
+        let top = tableView.adjustedContentInset.top
+        let rest = restingTop()
+        let maxY = max(-top, tableView.contentSize.height + tableView.adjustedContentInset.bottom
+                                - tableView.bounds.height)
+        let y = saved > 0.5 ? max(-rest, min(-rest + saved, maxY)) : -rest
+        tableView.setContentOffset(CGPoint(x: tableView.contentOffset.x, y: y), animated: false)
+        listSettledAt = CACurrentMediaTime()
+        topCardHeader.pin(tableView)
+        updateHeaderBand()
+        // The open-field top is reached by asking for it: the bar opens the field as the offset
+        // comes into its range, the same as a pull. Should it not, the list would rest below a
+        // gap; once the cross-fade is over, a list left beyond its top is put at its top.
+        guard abs(rest - top) > 0.5 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.lastListKey == key, !self.listSwitchOwed, !self.listOffsetOwed,
+                  !self.tableView.isTracking, !self.tableView.isDecelerating else { return }
+            let now = self.tableView.adjustedContentInset.top
+            if self.tableView.contentOffset.y + now < -0.5 {
+                self.restingTopInset = nil
+                self.tableView.setContentOffset(CGPoint(x: self.tableView.contentOffset.x, y: -now),
+                                                animated: false)
+            }
+        }
     }
 
     /// M3: the bar's slot from the player's current answer. Cheap (a few comparisons), and a no-op
@@ -1239,6 +1348,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// band follows the header's new bottom. Inside the tabs' slide this runs in the same animation.
     func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) {
         updateHeaderBand()
+        noteRestingTop()
     }
 
     /// ⛔ LET GO OF THE BAR WHEN A CHAT SLIDES OVER — owner, 2026-10-03: from the Archive the chat's
@@ -1465,7 +1575,11 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         // after pin, or any re-sort) landing inside a transaction's flight opened its own
         // `beginUpdates` and repainted cells that were still moving. It waits for the landing the
         // same way it waits for a finger; the transaction's completion block replays it.
-        if tableView.isDragging || tableView.isDecelerating || isInTransition || isAnimatingRows {
+        // A folder switch does not wait for a row flight: it replaces every row anyway, and the
+        // cross-fade is already running over it (`noteListKey`). The block is closed by then, so
+        // `reloadData` only ends the old rows' animation.
+        if tableView.isDragging || tableView.isDecelerating || isInTransition
+            || (isAnimatingRows && !listSwitchOwed) {
             deferredState = (new, animated)
             // `state` has already advanced to `new` above, and the replay needs the diff against
             // what is actually ON SCREEN — so it is rewound here and the replay does the comparing.
@@ -1490,6 +1604,23 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         configured = configured.filter { live.contains($0.key) }
         let livePeople = Set(new.people)
         configuredPeople = configuredPeople.filter { livePeople.contains($0.key) }
+
+        // ⛔ A FOLDER SWITCH IS A NEW LIST, NOT AN EDIT (owner 2026-11-21, see `scrollMemory`). The
+        // rows are loaded plainly under the cross-fade's snapshot; a diff between two folders would
+        // move and keep rows that only happen to be in both, at the old folder's scroll place.
+        // `settleListSwitch` then puts the folder at its own place. A state held back for a scroll
+        // or a flight is older than this one and is dropped, so it can never replay the old folder.
+        if listSwitchOwed {
+            listSwitchOwed = false
+            listOffsetOwed = true
+            deferredState = nil
+            if tableView.isEditing, !(host?.parent.selecting ?? false) {
+                tableView.setEditing(false, animated: false)   // a swipe platter left open
+            }
+            tableView.reloadData()
+            syncHeaderTitles()
+            return
+        }
 
         let changes = ChatListRowChanges.between(old, new)
         // A heading appears or disappears when the pinned section fills or empties. It is not a row
@@ -2359,6 +2490,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         deferredState = nil
         if afterFlight {
             apply(state: pending, animated: wantsAnimation)
+            settleListSwitch()   // a folder switch that waited for the flight
             if let selected = host?.parent.selection { syncTicks(selected: selected) }
             return
         }
@@ -2372,6 +2504,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         // delegates where `isDecelerating` is false by definition. So the comment said "never" and
         // the code said "always", and he watched the list reshuffle after every flick.
         apply(state: pending, animated: false)
+        settleListSwitch()   // a folder switch that waited for the scroll or the transition
         // 2026-09-24 audit: `updateUIViewController` put the ticks back after the diff it ran, but
         // that diff was the deferred one, so a re-sort replayed here left a ticked chat unticked
         // while the toolbar still counted it. `syncTicks` defers itself if rows are moving.
@@ -2407,6 +2540,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         let scrolled = table.contentOffset.y + table.adjustedContentInset.top > 0.5
         setHeaderBandShown(scrolled && !searchCoversList, animated: true)
         trackPlayerFold(table)
+        noteRestingTop()   // the open-field top, for a folder switch (`restingTopInset`)
         ListAvatarVideos.shared.noteScroll(table)   // video pictures: nothing new while moving fast
     }
 
