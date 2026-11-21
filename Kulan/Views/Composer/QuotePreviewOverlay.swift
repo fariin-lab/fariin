@@ -215,7 +215,6 @@ final class QuotePreviewOverlay: UIView {
         scroll.addSubview(row)
         card.contentView.addSubview(scroll)
 
-        eyeButton.tintColor = .label
         eyeButton.addTarget(self, action: #selector(eyeTapped), for: .touchUpInside)
         eyeGlass.contentView.addSubview(eyeButton)
         card.contentView.addSubview(eyeGlass)
@@ -351,10 +350,18 @@ final class QuotePreviewOverlay: UIView {
             note.text = "Your followers will see the full post from \(name)"
         }
         eyeGlass.isHidden = !hasMedia
-        let symbols = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-        // The eye says what a tap does: slashed while the text shows (tap hides it), open while hidden.
-        eyeButton.setImage(UIImage(systemName: content.mediaOnly ? "eye" : "eye.slash", withConfiguration: symbols), for: .normal)
-        eyeButton.accessibilityLabel = content.mediaOnly ? "Show quote text" : "Hide quote text"
+        // The owner's own icon (2026-11-21), the same in both states; the state is the button's
+        // look: plain glass with a label-coloured icon while the text shows, filled with the action
+        // colour (white icon) while it is hidden.
+        let hidden = content.mediaOnly
+        let glass = UIGlassEffect(style: .regular)
+        glass.isInteractive = true
+        if hidden { glass.tintColor = .fariinAction }
+        eyeGlass.effect = glass
+        eyeButton.setImage(UIImage(named: "ic_quote_hide")?.withRenderingMode(.alwaysTemplate), for: .normal)
+        eyeButton.tintColor = hidden ? .onFariinAction : .label
+        eyeButton.accessibilityLabel = hidden ? "Show quote text" : "Hide quote text"
+        eyeButton.accessibilityTraits = hidden ? [.button, .selected] : .button
     }
 
     /// The post as it will be sent, through the chat's own builder and layout.
