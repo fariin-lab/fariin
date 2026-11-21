@@ -9269,8 +9269,9 @@ struct ThreadView: View {
     }
 
     /// The quote bar tapped (2026-11-21, design P1/P2): the post as it will be sent, in a card that
-    /// grows out of the bar over the chat (`QuotePreviewOverlay`). Not a sheet, so the keyboard is
-    /// left as it is. The eye there sets `QuoteDraft.mediaOnly`.
+    /// grows out of the bar over the chat and over the keyboard (`QuotePreviewOverlay`, in its own
+    /// never-key window above the keys). Not a sheet, so the keyboard stays up underneath and is
+    /// still there when the card closes. The eye there sets `QuoteDraft.mediaOnly`.
     private func openQuotePreview(from source: UIView) {
         guard let q = quoting, editingMessage == nil, let window = source.window else { return }
         let channel = conversation?.isChannel == true

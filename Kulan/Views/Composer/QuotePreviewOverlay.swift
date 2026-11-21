@@ -3,8 +3,13 @@ import UIKit
 /// ⛔ THE QUOTE PREVIEW (2026-11-21, approved design boards P1/P2). Tapping the quote bar above the
 /// field opens the post exactly as it will be sent, drawn by the chat's own row (`MessageRowCell`,
 /// as Tag Search draws posts), in a glass card that grows out of the bar, the way a context-menu
-/// preview does. Not a sheet: it is a view in the chat's own window, so nothing takes first
-/// responder and the keyboard, when it is up, stays up; the card sits in the space above it.
+/// preview does. Not a sheet: it lives in a window of its own, one level above the keyboard's and
+/// never key (as `CMOverlay` does for the long-press menu), so the card and its dim go OVER the
+/// keys while the field keeps first responder; when the card closes the keyboard is still there.
+///
+/// ⛔ IT USED TO BE A VIEW IN THE CHAT'S WINDOW, laid out in the strip above the keyboard (owner
+/// 2026-11-21 screenshot: the card squeezed above the keys). The keyboard's window always draws over
+/// the app's, so only a window above it can cover it.
 ///
 /// The eye (only for a post with a photo, video or album) hides the quoted text: the post's media
 /// then goes as my own media with the channel's name on a chip (`quote.mediaOnly`). The ✕, Done
@@ -38,8 +43,12 @@ final class QuotePreviewOverlay: UIView {
         static let padBottom: CGFloat = 16
         static let topRow: CGFloat = 40
         static let gap: CGFloat = 14
-        static let gutter: CGFloat = 46
         static let eye: CGFloat = 38
+        /// Between the post's right edge and the eye.
+        static let eyeGap: CGFloat = 10
+        /// The right gap `MessageRowLayout` leaves beside a channel (`wide`) post, inside the row's
+        /// own margins (`columnW - 44`). The eye column takes its place here.
+        static let wideLane: CGFloat = 44
         static let done: CGFloat = 50
         static let doneInset: CGFloat = 24
         static let edge: CGFloat = 12
@@ -64,10 +73,13 @@ final class QuotePreviewOverlay: UIView {
     private let eyeGlass = QuotePreviewOverlay.glassCircle()
     private let eyeButton = UIButton(type: .system)
     private let done = UIButton(type: .system)
-    /// Follows the keyboard's top (`keyboardLayoutGuide`); the card is laid out above it.
-    private let keyboardSpacer = UIView()
+    /// The window we made, above the keyboard's. Held (a deliberate cycle: its root view holds us)
+    /// until teardown in `removeFromSuperview`; nil when we fell back to the app's window.
+    private var hostWindow: UIWindow?
     private var rowHeight: CGFloat = 0
     private var rowWidth: CGFloat = 0
+    /// The card's inner width (the scroll's), the bubble plus the eye column.
+    private var previewWidth: CGFloat = 0
     private var dismissing = false
 
     private static func glassCircle() -> UIVisualEffectView {
@@ -80,19 +92,66 @@ final class QuotePreviewOverlay: UIView {
 
     // MARK: - Present / dismiss
 
-    /// Grows the card out of `source` (the quote bar) in `window`. Any card already up goes first.
+    /// Grows the card out of `source` (the quote bar), over `window` (the chat's) and over the
+    /// keyboard, in a window of its own. Any card already up goes first.
     @discardableResult
     static func present(in window: UIWindow, from source: UIView, content: Content) -> QuotePreviewOverlay {
         current?.dismiss(animated: false)
         let v = QuotePreviewOverlay(content: content, source: source)
-        v.frame = window.bounds
+        let host: UIView
+        if let own = makeWindowAboveKeyboard(over: window) {
+            v.hostWindow = own
+            host = own.rootViewController?.view ?? own
+        } else {
+            host = window   // no scene to put a window in: the old way, under the keys
+        }
+        v.frame = host.bounds
         v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        window.addSubview(v)
+        host.addSubview(v)
         current = v
         v.setNeedsLayout()
         v.layoutIfNeeded()
         v.animateIn()
+        UIAccessibility.post(notification: .screenChanged, argument: v.closeButton)
         return v
+    }
+
+    /// A window one level above the highest one on screen (the keyboard's while the keys are up),
+    /// laid over the chat's window edge to edge. The level is measured, as `CMOverlay` and the send
+    /// effects do, never a written-down keyboard level.
+    ///
+    /// ⛔ NEVER KEY (`CMNonKeyWindow`, `isHidden = false`, not `makeKeyAndVisible`): a key window
+    /// would take first responder from the field and the keyboard would go down under the card.
+    private static func makeWindowAboveKeyboard(over app: UIWindow) -> UIWindow? {
+        guard let scene = app.windowScene else { return nil }
+        var top = max(app.windowLevel.rawValue, UIWindow.Level.alert.rawValue)
+        for s in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for w in s.windows where !w.isHidden { top = max(top, w.windowLevel.rawValue) }
+        }
+        let own = CMNonKeyWindow(windowScene: scene)
+        own.frame = app.frame
+        own.backgroundColor = .clear
+        own.isOpaque = false
+        // The Appearance setting lives on the app's window, not the system: the new window copies
+        // it so the card and the post are drawn in the chat's own Light/Dark.
+        own.overrideUserInterfaceStyle = app.traitCollection.userInterfaceStyle
+        own.rootViewController = CMOverlayHost()
+        own.windowLevel = UIWindow.Level(rawValue: top + 1)
+        own.isHidden = false
+        own.rootViewController?.view.frame = own.bounds
+        own.layoutIfNeeded()   // safe area known before the card is placed and sprung
+        return own
+    }
+
+    /// ⛔ THE WINDOW GOES WHEN THE VIEW GOES. A window left behind at this level would sit
+    /// invisibly over the keyboard and swallow every touch meant for the keys.
+    override func removeFromSuperview() {
+        super.removeFromSuperview()
+        guard let own = hostWindow else { return }
+        hostWindow = nil          // break the cycle first: its root view held us, we held it
+        own.isHidden = true
+        own.rootViewController = nil
+        own.windowScene = nil
     }
 
     private init(content: Content, source: UIView) {
@@ -108,17 +167,6 @@ final class QuotePreviewOverlay: UIView {
         addSubview(dim)
         let tap = UITapGestureRecognizer(target: self, action: #selector(closeTapped))
         dim.addGestureRecognizer(tap)
-
-        keyboardSpacer.translatesAutoresizingMaskIntoConstraints = false
-        keyboardSpacer.isUserInteractionEnabled = false
-        keyboardSpacer.isHidden = true
-        addSubview(keyboardSpacer)
-        NSLayoutConstraint.activate([
-            keyboardSpacer.topAnchor.constraint(equalTo: topAnchor),
-            keyboardSpacer.leadingAnchor.constraint(equalTo: leadingAnchor),
-            keyboardSpacer.widthAnchor.constraint(equalToConstant: 1),
-            keyboardSpacer.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
-        ])
 
         addSubview(card)
 
@@ -207,7 +255,12 @@ final class QuotePreviewOverlay: UIView {
     private func sourceTransform() -> CGAffineTransform {
         let to = card.center
         var from = CGPoint(x: bounds.midX, y: bounds.maxY - 80)
-        if let s = source, s.window != nil { from = s.convert(CGPoint(x: s.bounds.midX, y: s.bounds.midY), to: self) }
+        // The bar is in the chat's window and we may be in our own. The two windows lie edge to
+        // edge, so the bar's point in its window's coordinates is the same point in ours.
+        if let s = source, s.window != nil {
+            let inWindow = s.convert(CGPoint(x: s.bounds.midX, y: s.bounds.midY), to: nil)
+            from = convert(inWindow, from: nil)
+        }
         let scale: CGFloat = 0.2
         return CGAffineTransform(translationX: from.x - to.x, y: from.y - to.y).scaledBy(x: scale, y: scale)
     }
@@ -278,6 +331,10 @@ final class QuotePreviewOverlay: UIView {
             for: msg, at: 0, ctx: ctx, isFirstInCluster: true, isLastInCluster: true,
             dateHeader: nil, topSpacing: 0) else { return }
         if case .bubble(var b) = model.content {
+            // Laid out as a channel post (`wide`): the full column less its right lane, which the
+            // eye takes here (`layoutCard`). Nothing to swipe or share in a preview.
+            b.wide = true
+            b.canSwipeToReply = false
             if var s = b.sender {
                 s.nameOnly = true
                 s.showsAvatar = false
@@ -296,10 +353,12 @@ final class QuotePreviewOverlay: UIView {
         }
         let plan = MessageRowLayout.plan(model, width: rowWidth)
         rowHeight = plan.height
-        row.frame = CGRect(x: 0, y: 0, width: rowWidth, height: plan.height)
+        // The row's own leading margin hangs off the scroll's left edge, so the bubble starts at the
+        // card's inner padding; its trailing margin and lane run under the eye (empty there).
+        row.frame = CGRect(x: -BubbleMetrics.rowMargin, y: 0, width: rowWidth, height: plan.height)
         row.configure(model, plan: plan, cid: content.hostCid)
         row.setOnScreen(true)
-        scroll.contentSize = CGSize(width: rowWidth, height: plan.height)
+        scroll.contentSize = CGSize(width: previewWidth, height: plan.height)
     }
 
     // MARK: - Layout
@@ -313,23 +372,28 @@ final class QuotePreviewOverlay: UIView {
 
     private func layoutCard() {
         let cardW = max(1, bounds.width - M.side * 2)
-        let previewW = cardW - M.pad * 2
-        let wantRowW = max(1, previewW - M.gutter)
+        let previewW = max(1, cardW - M.pad * 2)
+        // The bubble runs from the inner padding to the eye column (eye + its gap). A channel post's
+        // cap is the row's column less `wideLane`, so the row is made just wide enough for that cap
+        // to land on the bubble's width (`rebuildRow` hangs its margins off both edges).
+        let bubbleW = max(1, previewW - M.eye - M.eyeGap)
+        let wantRowW = bubbleW + BubbleMetrics.rowMargin * 2 + M.wideLane
+        previewWidth = previewW
         if wantRowW != rowWidth {
             rowWidth = wantRowW
             rebuildRow()
         }
-        // Above the keyboard when it is up, above the home bar when not.
-        let keyboardTop = keyboardSpacer.frame.maxY > 0 ? keyboardSpacer.frame.maxY : bounds.height - safeAreaInsets.bottom
-        let bottom = min(keyboardTop, bounds.height - safeAreaInsets.bottom) - M.edge
+        // The whole screen, keyboard or not: the card is over the keys, centred between the safe
+        // area's edges (owner 2026-11-21, it was squeezed into the strip above the keyboard).
         let top = safeAreaInsets.top + M.edge
+        let bottom = bounds.height - safeAreaInsets.bottom - M.edge
         let room = max(80, bottom - top - M.chrome)
         let previewH = min(rowHeight, room)
         let cardH = M.chrome + previewH
 
         // Bounds and centre, never the frame: the card may be mid-spring (a transform).
         card.bounds = CGRect(x: 0, y: 0, width: cardW, height: cardH)
-        card.center = CGPoint(x: bounds.midX, y: max(top, bottom - cardH) + cardH / 2)
+        card.center = CGPoint(x: bounds.midX, y: top + max(0, (bottom - top - cardH) / 2) + cardH / 2)
 
         var y = M.pad
         closeGlass.frame = CGRect(x: M.pad, y: y, width: M.topRow, height: M.topRow)
