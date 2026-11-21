@@ -3,9 +3,11 @@ import UIKit
 /// ⛔ THE QUOTE PREVIEW (2026-11-21, approved design boards P1/P2). Tapping the quote bar above the
 /// field opens the post exactly as it will be sent, drawn by the chat's own row (`MessageRowCell`,
 /// as Tag Search draws posts), in a glass card that grows out of the bar, the way a context-menu
-/// preview does. Not a sheet: it lives in a window of its own, one level above the keyboard's and
-/// never key (as `CMOverlay` does for the long-press menu), so the card and its dim go OVER the
-/// keys while the field keeps first responder; when the card closes the keyboard is still there.
+/// preview does. Not a sheet: with the keys up it lives inside the system window that draws them,
+/// otherwise in a never-key window of its own above the keyboard's level (`KeyboardCover`), so the
+/// card and its dim go OVER the keys while the field keeps first responder; when the card closes
+/// the keyboard is still there. (2026-11-21: a window one above the measured top lost to the keys
+/// on iOS 26, whose keyboard window is not in the lists that measure read.)
 ///
 /// ⛔ IT USED TO BE A VIEW IN THE CHAT'S WINDOW, laid out in the strip above the keyboard (owner
 /// 2026-11-21 screenshot: the card squeezed above the keys). The keyboard's window always draws over
@@ -76,6 +78,11 @@ final class QuotePreviewOverlay: UIView {
     /// The window we made, above the keyboard's. Held (a deliberate cycle: its root view holds us)
     /// until teardown in `removeFromSuperview`; nil when we fell back to the app's window.
     private var hostWindow: UIWindow?
+    /// True while we sit inside the system window that draws the keys (keys up, that window
+    /// reachable); we then listen for the keys going down.
+    private var inKeysWindow = false
+    /// The chat window's safe area, kept because the keys' window may report none of its own.
+    private var appInsets: UIEdgeInsets = .zero
     private var rowHeight: CGFloat = 0
     private var rowWidth: CGFloat = 0
     /// The card's inner width (the scroll's), the bubble plus the eye column.
@@ -98,16 +105,30 @@ final class QuotePreviewOverlay: UIView {
     static func present(in window: UIWindow, from source: UIView, content: Content) -> QuotePreviewOverlay {
         current?.dismiss(animated: false)
         let v = QuotePreviewOverlay(content: content, source: source)
-        let host: UIView
-        if let own = makeWindowAboveKeyboard(over: window) {
-            v.hostWindow = own
-            host = own.rootViewController?.view ?? own
+        v.appInsets = window.safeAreaInsets
+        if let keys = KeyboardCover.keysWindow(besides: window) {
+            // Keys up: INTO the window that draws them (`KeyboardCover`), laid over the chat's
+            // window. That window wears the keyboard's look, so ours is copied onto the view.
+            v.inKeysWindow = true
+            v.overrideUserInterfaceStyle = window.traitCollection.userInterfaceStyle
+            v.tintColor = window.tintColor
+            v.frame = KeyboardCover.convert(window.bounds, of: window, to: keys)
+            keys.addSubview(v)
+            // The keys going down would take their window, and the card with it, off screen.
+            NotificationCenter.default.addObserver(v, selector: #selector(QuotePreviewOverlay.keysWillHide(_:)),
+                                                   name: UIResponder.keyboardWillHideNotification, object: nil)
         } else {
-            host = window   // no scene to put a window in: the old way, under the keys
+            let host: UIView
+            if let own = makeWindowAboveKeyboard(over: window) {
+                v.hostWindow = own
+                host = own.rootViewController?.view ?? own
+            } else {
+                host = window   // no scene to put a window in: the old way, under the keys
+            }
+            v.frame = host.bounds
+            v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            host.addSubview(v)
         }
-        v.frame = host.bounds
-        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        host.addSubview(v)
         current = v
         v.setNeedsLayout()
         v.layoutIfNeeded()
@@ -124,10 +145,7 @@ final class QuotePreviewOverlay: UIView {
     /// would take first responder from the field and the keyboard would go down under the card.
     private static func makeWindowAboveKeyboard(over app: UIWindow) -> UIWindow? {
         guard let scene = app.windowScene else { return nil }
-        var top = max(app.windowLevel.rawValue, UIWindow.Level.alert.rawValue)
-        for s in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
-            for w in s.windows where !w.isHidden { top = max(top, w.windowLevel.rawValue) }
-        }
+        let level = KeyboardCover.levelAboveKeyboard(over: app)   // measured, floored at the keys' level
         let own = CMNonKeyWindow(windowScene: scene)
         own.frame = app.frame
         own.backgroundColor = .clear
@@ -136,7 +154,7 @@ final class QuotePreviewOverlay: UIView {
         // it so the card and the post are drawn in the chat's own Light/Dark.
         own.overrideUserInterfaceStyle = app.traitCollection.userInterfaceStyle
         own.rootViewController = CMOverlayHost()
-        own.windowLevel = UIWindow.Level(rawValue: top + 1)
+        own.windowLevel = level
         own.isHidden = false
         own.rootViewController?.view.frame = own.bounds
         own.layoutIfNeeded()   // safe area known before the card is placed and sprung
@@ -147,6 +165,10 @@ final class QuotePreviewOverlay: UIView {
     /// invisibly over the keyboard and swallow every touch meant for the keys.
     override func removeFromSuperview() {
         super.removeFromSuperview()
+        if inKeysWindow {
+            inKeysWindow = false
+            NotificationCenter.default.removeObserver(self, name: UIResponder.keyboardWillHideNotification, object: nil)
+        }
         guard let own = hostWindow else { return }
         hostWindow = nil          // break the cycle first: its root view held us, we held it
         own.isHidden = true
@@ -193,7 +215,6 @@ final class QuotePreviewOverlay: UIView {
         scroll.addSubview(row)
         card.contentView.addSubview(scroll)
 
-        eyeButton.tintColor = .label
         eyeButton.addTarget(self, action: #selector(eyeTapped), for: .touchUpInside)
         eyeGlass.contentView.addSubview(eyeButton)
         card.contentView.addSubview(eyeGlass)
@@ -255,11 +276,12 @@ final class QuotePreviewOverlay: UIView {
     private func sourceTransform() -> CGAffineTransform {
         let to = card.center
         var from = CGPoint(x: bounds.midX, y: bounds.maxY - 80)
-        // The bar is in the chat's window and we may be in our own. The two windows lie edge to
-        // edge, so the bar's point in its window's coordinates is the same point in ours.
-        if let s = source, s.window != nil {
-            let inWindow = s.convert(CGPoint(x: s.bounds.midX, y: s.bounds.midY), to: nil)
-            from = convert(inWindow, from: nil)
+        // The bar is in the chat's window and we are in our own or in the keys' window, which may
+        // not lie edge to edge with the chat's: the bar's centre goes through the screen.
+        if let s = source, s.window != nil, window != nil {
+            let mid = CGRect(x: s.bounds.midX, y: s.bounds.midY, width: 0, height: 0)
+            let r = KeyboardCover.convert(mid, of: s, to: self)
+            from = CGPoint(x: r.midX, y: r.midY)
         }
         let scale: CGFloat = 0.2
         return CGAffineTransform(translationX: from.x - to.x, y: from.y - to.y).scaledBy(x: scale, y: scale)
@@ -328,10 +350,18 @@ final class QuotePreviewOverlay: UIView {
             note.text = "Your followers will see the full post from \(name)"
         }
         eyeGlass.isHidden = !hasMedia
-        let symbols = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
-        // The eye says what a tap does: slashed while the text shows (tap hides it), open while hidden.
-        eyeButton.setImage(UIImage(systemName: content.mediaOnly ? "eye" : "eye.slash", withConfiguration: symbols), for: .normal)
-        eyeButton.accessibilityLabel = content.mediaOnly ? "Show quote text" : "Hide quote text"
+        // The owner's own icon (2026-11-21), the same in both states; the state is the button's
+        // look: plain glass with a label-coloured icon while the text shows, filled with the action
+        // colour (white icon) while it is hidden.
+        let hidden = content.mediaOnly
+        let glass = UIGlassEffect(style: .regular)
+        glass.isInteractive = true
+        if hidden { glass.tintColor = .fariinAction }
+        eyeGlass.effect = glass
+        eyeButton.setImage(UIImage(named: "ic_quote_hide")?.withRenderingMode(.alwaysTemplate), for: .normal)
+        eyeButton.tintColor = hidden ? .onFariinAction : .label
+        eyeButton.accessibilityLabel = hidden ? "Show quote text" : "Hide quote text"
+        eyeButton.accessibilityTraits = hidden ? [.button, .selected] : .button
     }
 
     /// The post as it will be sent, through the chat's own builder and layout.
@@ -416,17 +446,21 @@ final class QuotePreviewOverlay: UIView {
             rowWidth = wantRowW
             rebuildRow()
         }
-        // The whole screen, keyboard or not: the card is over the keys, centred between the safe
-        // area's edges (owner 2026-11-21, it was squeezed into the strip above the keyboard).
-        let top = safeAreaInsets.top + M.edge
-        let bottom = bounds.height - safeAreaInsets.bottom - M.edge
+        // The whole screen, keyboard or not: the card is over the keys (owner 2026-11-21, it was
+        // squeezed into the strip above the keyboard), and it rests at the BOTTOM, `M.edge` above the
+        // safe area, right over the bar it grew from (owner 2026-11-21: centred, it left an empty band
+        // under it with the composer showing through). Too tall for the room: the post scrolls inside.
+        let topInset = max(safeAreaInsets.top, appInsets.top)
+        let bottomInset = max(safeAreaInsets.bottom, appInsets.bottom)
+        let top = topInset + M.edge
+        let bottom = bounds.height - bottomInset - M.edge
         let room = max(80, bottom - top - M.chrome)
         let previewH = min(rowHeight, room)
         let cardH = M.chrome + previewH
 
         // Bounds and centre, never the frame: the card may be mid-spring (a transform).
         card.bounds = CGRect(x: 0, y: 0, width: cardW, height: cardH)
-        card.center = CGPoint(x: bounds.midX, y: top + max(0, (bottom - top - cardH) / 2) + cardH / 2)
+        card.center = CGPoint(x: bounds.midX, y: bottom - cardH / 2)
 
         var y = M.pad
         closeGlass.frame = CGRect(x: M.pad, y: y, width: M.topRow, height: M.topRow)
@@ -452,6 +486,10 @@ final class QuotePreviewOverlay: UIView {
     // MARK: - Actions
 
     @objc private func closeTapped() { dismiss(animated: true) }
+
+    /// The keys are going down while we live in their window: that window leaves with them, so the
+    /// card closes now instead of vanishing with it and leaving the preview half open.
+    @objc private func keysWillHide(_ note: Notification) { dismiss(animated: false) }
 
     @objc private func eyeTapped() {
         guard hasMedia else { return }

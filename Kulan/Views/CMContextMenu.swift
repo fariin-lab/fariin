@@ -178,6 +178,83 @@ final class CMOverlayHost: UIViewController {
     }
 }
 
+/// ⛔ WHAT DRAWS OVER THE KEYBOARD (owner 2026-11-21, device screenshot: the quote card's lower half
+/// under the keys). "One level above the highest window in `connectedScenes`" was not enough on
+/// iOS 26: the keys are drawn by a system host window that the public window lists can leave out,
+/// so the measured top was the alert level and the keys still drew over ours. Two answers, best
+/// first:
+///  1. `keysWindow`: when the window drawing the keys IS reachable, an overlay goes INTO it as a
+///     subview (what large apps do for menus over the keys). It is then above the keys whatever
+///     scene or level the system gives that window.
+///  2. `levelAboveKeyboard`: otherwise a never-key window of our own, one above the measured top
+///     and never below the keyboard host's long-standing level (`keyboardLevelFloor`).
+@MainActor
+enum KeyboardCover {
+    /// The level UIKit has given the keyboard's host window for years. Only a floor: a higher level
+    /// measured on screen always wins.
+    static let keyboardLevelFloor: CGFloat = 10_000_000
+
+    static func allWindows() -> [UIWindow] {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+    }
+
+    /// The level for an overlay window that must draw over the keys.
+    static func levelAboveKeyboard(over host: UIWindow) -> UIWindow.Level {
+        var top = max(host.windowLevel.rawValue, UIWindow.Level.alert.rawValue, keyboardLevelFloor)
+        for w in allWindows() where !w.isHidden { top = max(top, w.windowLevel.rawValue) }
+        return UIWindow.Level(rawValue: top + 1)
+    }
+
+    /// The top system keyboard window while the keys (or an input panel) are on screen: the highest
+    /// visible one, the remote keyboard's on a tie. Something keyboard-shaped in ANY of them is the
+    /// "keys are up" signal, since the keys may be drawn by a layer that is not shaped like them.
+    /// Nil while the keys are down, with a hardware keyboard (only the short bar shows), or when
+    /// the system keeps those windows out of the lists.
+    static func keysWindow(besides app: UIWindow) -> UIWindow? {
+        let hosts = allWindows().filter {
+            $0 !== app && !$0.isHidden && $0.alpha > 0.01 && isSystemKeyboardHost($0)
+        }
+        guard hosts.contains(where: { drawsKeys($0) }) else { return nil }
+        func rank(_ w: UIWindow) -> (CGFloat, Int) {
+            (w.windowLevel.rawValue, NSStringFromClass(type(of: w)).contains("RemoteKeyboard") ? 1 : 0)
+        }
+        return hosts.max { rank($0) < rank($1) }
+    }
+
+    /// `rect` of `view`, in `target`'s coordinates, through the screen (the two may be different
+    /// windows, even different scenes).
+    static func convert(_ rect: CGRect, of view: UIView, to target: UIView) -> CGRect {
+        guard let space = (view.window?.windowScene ?? target.window?.windowScene)?.screen.coordinateSpace else {
+            return target.bounds
+        }
+        return target.convert(view.convert(rect, to: space), from: space)
+    }
+
+    /// UIKit's own keyboard windows (remote keyboard, text effects), never one of ours.
+    private static func isSystemKeyboardHost(_ w: UIWindow) -> Bool {
+        let name = NSStringFromClass(type(of: w))
+        guard name.hasPrefix("UI") || name.hasPrefix("_UI") else { return false }
+        return name.contains("Keyboard") || name.contains("TextEffects")
+    }
+
+    /// Something keyboard-shaped is on screen in `w`: wide, at least 120 pt tall, resting on the
+    /// window's bottom edge and not pushed below it. A few levels deep is where the input host sits.
+    private static func drawsKeys(_ w: UIWindow) -> Bool {
+        let b = w.bounds
+        guard b.height > 0, b.width > 0 else { return false }
+        func walk(_ v: UIView, _ depth: Int) -> Bool {
+            for s in v.subviews where !s.isHidden && s.alpha > 0.01 {
+                let f = s.convert(s.bounds, to: w)
+                if f.height >= 120, f.width >= b.width * 0.5, f.minY > b.height * 0.25,
+                   f.minY < b.height - 60, f.maxY >= b.height - 2 { return true }
+                if depth < 4, walk(s, depth + 1) { return true }
+            }
+            return false
+        }
+        return walk(w, 0)
+    }
+}
+
 /// One presentation = one overlay instance, added directly to a window (the reference app adds their
 /// controller's view the same way). Owns blur, dismiss catcher, preview snapshot, bar and card.
 final class CMOverlay: UIView {
@@ -661,17 +738,15 @@ final class CMOverlay: UIView {
     /// A window one level above the highest one currently on screen — which, while the keys are up,
     /// is the keyboard's.
     ///
-    /// ⚠️ THE LEVEL IS MEASURED, NOT WRITTEN DOWN. The keyboard's own level is an implementation
-    /// detail of UIKit that has moved between releases, and this app has already spent one whole
-    /// build on an iOS 26/27 difference in keyboard plumbing. Reading what is actually on screen and
-    /// going one above it needs no such constant and cannot go stale. The floor keeps us above the
-    /// alert level even in the odd case where the scene reports nothing useful.
+    /// ⚠️ THE LEVEL IS MEASURED FIRST. The keyboard's own level is an implementation detail of UIKit
+    /// that has moved between releases, so whatever is actually on screen wins. But the keys' window
+    /// is not always in the lists we can read (iOS 26), so the measured top is floored at the
+    /// keyboard host's long-standing level (`KeyboardCover.keyboardLevelFloor`), never only alert.
     private static func makeWindowAboveKeyboard(over host: UIWindow) -> UIWindow? {
         guard let scene = host.windowScene else { return nil }
-        var top = max(host.windowLevel.rawValue, UIWindow.Level.alert.rawValue)
-        for s in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
-            for w in s.windows where !w.isHidden { top = max(top, w.windowLevel.rawValue) }
-        }
+        // 2026-11-21: measured AND floored at the keyboard host's level (`KeyboardCover`): on iOS 26
+        // the keys' window can be missing from the lists, and the measured top was then only alert.
+        let level = KeyboardCover.levelAboveKeyboard(over: host)
         // Never key: a key window of its own would take first responder from the composer, the
         // keyboard would go while `inputFocused` stayed true, and SwiftUI would bring it back on close.
         let own = CMNonKeyWindow(windowScene: scene)
@@ -679,7 +754,7 @@ final class CMOverlay: UIView {
         own.backgroundColor = .clear
         own.isOpaque = false
         own.rootViewController = CMOverlayHost()
-        own.windowLevel = UIWindow.Level(rawValue: top + 1)
+        own.windowLevel = level
         own.isHidden = false   // ⛔ NOT `makeKeyAndVisible` — see `presentsAboveKeyboard`
         return own
     }
