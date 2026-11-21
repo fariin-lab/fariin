@@ -561,6 +561,11 @@ struct ChatFolderStats: Equatable {
     /// Chats in the folder now, and how many of them are muted.
     var total = 0
     var muted = 0
+
+    /// The tab's badge (owner 2026-11-21, the reference app's folder tabs): the unmuted unread
+    /// chats in blue; when every unread chat is muted, their count in grey; 0 = no badge.
+    var badge: Int { unread > 0 ? unread : readable }
+    var badgeMuted: Bool { unread == 0 && readable > 0 }
 }
 
 /// What the chips' long-press menu does (gap G1). The chat list owns the chats and the stack, so
@@ -614,7 +619,8 @@ struct ChatFolderBar: View {
             MediaTabBar(titles: folders.map(\.name),
                         selection: Binding(get: { selectedIndex }, set: { pick($0) }),
                         progress: CGFloat(selectedIndex),
-                        badges: folders.map { stats[$0.id]?.unread ?? 0 },
+                        badges: folders.map { stats[$0.id]?.badge ?? 0 },
+                        badgesMuted: folders.map { stats[$0.id]?.badgeMuted ?? false },
                         animatesProgress: true,
                         menu: { i in folders.indices.contains(i) ? menuItems(folders[i]) : [] },
                         chatListEdge: true)
@@ -684,8 +690,10 @@ struct ChatFolderBar: View {
 
 /// The chips' numbers and menu facts, made once per change of the chat list or the folders (the
 /// chat list's body runs on every typing dot). A plain class in `@State`, like `ChatListVisibleMemo`.
-/// Badge rule (gap G11, decided): the chip counts unread CHATS, never muted ones, the same rule as
-/// the Chats tab badge, whatever the folder's Include Muted switch says.
+/// Badge rule (gap G11, decided; grey part owner 2026-11-21): the chip counts unread CHATS, muted
+/// ones not counted while any unmuted chat is unread (blue badge), the same rule as the Chats tab
+/// badge, whatever the folder's Include Muted switch says. Only muted chats unread: their count in a
+/// grey badge (`ChatFolderStats.badge` / `badgeMuted`).
 final class ChatFolderCountMemo {
     private var key: (Int, [ChatFolder], String, Conversation?)?
     private var value: [String: ChatFolderStats] = [:]

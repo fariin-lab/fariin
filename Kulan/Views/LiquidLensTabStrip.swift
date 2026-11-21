@@ -189,8 +189,9 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     private let fallbackMask = UIView()
 
     private var titles: [String] = []
-    /// A count per tab, drawn after its title as an accent badge; empty or 0 = none.
+    /// A count per tab, drawn after its title as a badge; empty or 0 = none. `badgesMuted` = grey.
     private var badges: [Int] = []
+    private var badgesMuted: [Bool] = []
     private var labels: [TabLabel] = []
     private var selectedLabels: [UILabel] = []
     /// Each segment's frame in the scroll view's content.
@@ -319,8 +320,8 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
 
     // MARK: Input from SwiftUI
 
-    func update(titles: [String], badges: [Int] = [], selection: Int, progress: CGFloat, isDark: Bool,
-                animatesProgress: Bool = false) {
+    func update(titles: [String], badges: [Int] = [], badgesMuted: [Bool] = [], selection: Int,
+                progress: CGFloat, isDark: Bool, animatesProgress: Bool = false) {
         let darkChanged = self.isDark != isDark
         if darkChanged {
             self.isDark = isDark
@@ -330,9 +331,11 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
         }
         // A badge is a bitmap in the scheme's colours, so a scheme change redraws it too.
         var rebuilt = false
-        if titles != self.titles || badges != self.badges || (darkChanged && badges.contains(where: { $0 > 0 })) {
+        if titles != self.titles || badges != self.badges || badgesMuted != self.badgesMuted
+            || (darkChanged && badges.contains(where: { $0 > 0 })) {
             self.titles = titles
             self.badges = badges
+            self.badgesMuted = badgesMuted
             rebuildLabels()
             laidOutHeight = -1
             setNeedsLayout()
@@ -420,6 +423,7 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
         selectedLabels = []
         for (i, title) in titles.enumerated() {
             let count = i < badges.count ? badges[i] : 0
+            let muted = i < badgesMuted.count && badgesMuted[i]
             let regular = TabLabel()
             regular.text = title
             regular.font = Self.font
@@ -427,7 +431,7 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
             // same `.label` as the selected copy: the lens, not the colour, marks the pick.
             regular.textColor = .label
             if count > 0 {
-                regular.attributedText = badged(title, count, font: Self.font, color: .label)
+                regular.attributedText = badged(title, count, muted: muted, font: Self.font, color: .label)
                 regular.accessibilityLabel = title
                 regular.accessibilityValue = "\(count) unread"
             }
@@ -442,7 +446,9 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
             bright.text = title
             bright.font = Self.selectedFont
             bright.textColor = .label
-            if count > 0 { bright.attributedText = badged(title, count, font: Self.selectedFont, color: .label) }
+            if count > 0 {
+                bright.attributedText = badged(title, count, muted: muted, font: Self.selectedFont, color: .label)
+            }
             bright.textAlignment = .center
             bright.isAccessibilityElement = false
             selectedLayer.addSubview(bright)
@@ -453,28 +459,30 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
 
     // MARK: Badges
 
-    private static let badgeFont = UIFont.systemFont(ofSize: 12, weight: .medium)
+    private static let badgeFont = UIFont.systemFont(ofSize: 13, weight: .bold)
     private static var badgeCache: [String: UIImage] = [:]
 
-    /// The accent count badge as a bitmap: a capsule in the action colour, the number in the colour
-    /// that sits on it. Height = ceil(line × 1.25), width at least the height, side padding half the
-    /// height rounded up to an even number (the folder tabs' old badge). `MediaTabBar`'s public bar
-    /// draws the same bitmap, so both bars show one badge.
-    static func badgeImage(_ n: Int, dark: Bool) -> UIImage {
+    /// The folder tab's count badge as a bitmap (owner 2026-11-21: "give badge like the reference
+    /// app"): a capsule in the system blue, white bold 13pt digits; grey (`muted`) when only muted
+    /// chats are unread there. 20 high (ceil(13pt line × 1.25)), at least as wide as high, 6pt each
+    /// side of the digits, "99+" past 99. White text on both fills in light and dark: the fill, not
+    /// the scheme, carries it. `MediaTabBar`'s public bar draws the same bitmap, so both bars show
+    /// one badge.
+    static func badgeImage(_ n: Int, muted: Bool = false, dark: Bool) -> UIImage {
         let text = n > 99 ? "99+" : "\(n)"
-        let key = "\(text)|\(dark)"
+        let key = "\(text)|\(muted)|\(dark)"
         if let hit = badgeCache[key] { return hit }
         let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: badgeFont,
-            .foregroundColor: UIColor.onFariinAction.resolvedColor(with: traits),
+            .foregroundColor: UIColor.white,
         ]
         let textSize = (text as NSString).size(withAttributes: attrs)
-        let h = ceil(badgeFont.lineHeight * 1.25)
-        let side = ceil(h * 0.5 / 2) * 2 / 2
-        let w = max(h, ceil(textSize.width) + side * 2)
+        let h = max(20, ceil(badgeFont.lineHeight * 1.25))
+        let w = max(h, ceil(textSize.width) + 12)
+        let fill = (muted ? UIColor.systemGray : UIColor.systemBlue).resolvedColor(with: traits)
         let image = UIGraphicsImageRenderer(size: CGSize(width: w, height: h)).image { _ in
-            UIColor.fariinAction.resolvedColor(with: traits).setFill()
+            fill.setFill()
             UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerRadius: h / 2).fill()
             (text as NSString).draw(at: CGPoint(x: (w - textSize.width) / 2, y: (h - textSize.height) / 2),
                                     withAttributes: attrs)
@@ -484,10 +492,11 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     }
 
     /// A title with its badge after it, 5pt apart, centred on the words' cap height.
-    private func badged(_ title: String, _ count: Int, font: UIFont, color: UIColor) -> NSAttributedString {
+    private func badged(_ title: String, _ count: Int, muted: Bool, font: UIFont,
+                        color: UIColor) -> NSAttributedString {
         let s = NSMutableAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
         if s.length > 0 { s.addAttribute(.kern, value: 5, range: NSRange(location: s.length - 1, length: 1)) }
-        let image = Self.badgeImage(count, dark: isDark ?? false)
+        let image = Self.badgeImage(count, muted: muted, dark: isDark ?? false)
         let attachment = NSTextAttachment(image: image)
         attachment.bounds = CGRect(x: 0, y: (font.capHeight - image.size.height) / 2,
                                    width: image.size.width, height: image.size.height)
@@ -980,6 +989,7 @@ struct LiquidLensTabStrip: UIViewRepresentable {
     let onSelect: (Int) -> Void
     /// The folder tabs' extras (see `MediaTabBar`); the defaults are All Media's bar unchanged.
     var badges: [Int] = []
+    var badgesMuted: [Bool] = []
     var animatesProgress = false
     var menu: ((Int) -> UIMenu?)? = nil
     /// The folder tabs: the bar's glass is an edge element of the chat list (`LensTabStripHost`).
@@ -996,8 +1006,8 @@ struct LiquidLensTabStrip: UIViewRepresentable {
         uiView.edgeLink = edgeLink
         uiView.strip.onSelect = onSelect
         uiView.strip.menuProvider = menu
-        uiView.strip.update(titles: titles, badges: badges, selection: selection, progress: progress,
-                            isDark: isDark, animatesProgress: animatesProgress)
+        uiView.strip.update(titles: titles, badges: badges, badgesMuted: badgesMuted, selection: selection,
+                            progress: progress, isDark: isDark, animatesProgress: animatesProgress)
     }
 
     static func dismantleUIView(_ uiView: LensTabStripHost, coordinator: ()) {

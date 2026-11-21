@@ -40,10 +40,12 @@ struct MediaTabBar: View {
     /// ⛔ THE CHAT FOLDER TABS ARE THIS BAR TOO (owner 2026-11-21: "the EXACT same Liquid Glass
     /// implementation and behavior as the All Media bar"). Their extras, all off by default, so All
     /// Media is drawn exactly as before:
-    ///   • `badges`: a count per tab, an accent badge after its title (0 = none);
+    ///   • `badges`: a count per tab, a blue badge after its title (0 = none); `badgesMuted` turns a
+    ///     tab's badge grey (only muted chats unread there);
     ///   • `animatesProgress`: no pager feeds this bar, so the pill glides to a new `progress` itself;
     ///   • `menu`: a tab's long-press menu.
     var badges: [Int] = []
+    var badgesMuted: [Bool] = []
     var animatesProgress = false
     var menu: ((Int) -> [TabMenuItem])? = nil
     ///   • `chatListEdge`: the folder tabs over the chat list; the bar's glass is an edge element of
@@ -116,6 +118,7 @@ struct MediaTabBar: View {
                                withAnimation(.snappy(duration: 0.3)) { selection = i }
                            },
                            badges: badges,
+                           badgesMuted: badgesMuted,
                            animatesProgress: animatesProgress,
                            menu: uiMenu,
                            chatListEdge: chatListEdge,
@@ -139,7 +142,8 @@ struct MediaTabBar: View {
     @ViewBuilder private func badge(_ index: Int) -> some View {
         let n = badgeCount(index)
         if n > 0 {
-            Image(uiImage: LensTabStripView.badgeImage(n, dark: colorScheme == .dark))
+            Image(uiImage: LensTabStripView.badgeImage(n, muted: index < badgesMuted.count && badgesMuted[index],
+                                                       dark: colorScheme == .dark))
                 .accessibilityHidden(true)
         }
     }
