@@ -106,6 +106,9 @@ struct ThreadView: View {
     @State private var inputRevision = 0
     /// The "@token" at the caret (groups), the only fact about the text the body draws from.
     @State private var mentionToken: String?
+    /// The members' @usernames under their names in the mention picker (`loadMentionHandles`).
+    @State private var mentionHandles: [String: String] = [:]
+    @State private var mentionHandlesAsked = false
     /// Hold Post > Schedule Post in a channel (2026-10-28).
     @State private var showSchedulePost = false
     /// Hold Send > Send with Effect while sendEffects is locked: the Fariin Plus page (2026-11-19).
@@ -1011,6 +1014,9 @@ struct ThreadView: View {
             // On the same layer and lift as the jump arrow, so it sits above the composer and rides
             // the keyboard with it (it was on the list's layer and came down over the bar).
             .overlay(alignment: .bottom) { screenshotOfferOverlay }
+            // @mention suggestions (owner 2026-11-21): a glass card 8pt above the composer, on the
+            // composer's lift and side inset, so it rides the keyboard and the bar's growth.
+            .overlay(alignment: .bottom) { mentionOverlay }
             // owner 2026-10-27: no "recording" bubble over the list any more; the header says
             // "recording…" where it says "typing…" (presenceSubtitle).
             // In-chat search as a list ("Show as List"): over the conversation, under the bars.
@@ -12247,19 +12253,10 @@ struct ThreadView: View {
 
     private var composer: some View {
         VStack(spacing: 0) {
-            // ⛔ ABOVE THE COMPOSER, NOT ON IT. This slot's own content is a zero-height spacer now
-            // that the bar is UIKit's, so anything left in it lands exactly where the bar is drawn
-            // and the picker covered the pill. `composerLift` is the bar's height plus its pad
-            // and its gap, reported by the controller that places it; less the pad, it is the
-            // distance from this slot's bottom (the keyboard's top, or the safe-area line) to the
-            // bar's top edge, so the picker sits on that edge rather than a guessed distance above.
-            if !mentionCandidates.isEmpty {
-                LiftReader(box: composerLift) { lift, _ in
-                    mentionPicker
-                        .padding(.horizontal, composerSide)
-                        .padding(.bottom, max(0, lift - 8))
-                }
-            }
+            // ⛔ THE @MENTION PICKER IS NOT IN THIS SLOT ANY MORE (owner screenshot 2026-11-21: it
+            // sat on the top of the text field). Here it stood at `lift - 8`, which is 8pt INTO the
+            // bar, and it grew the bottom safe area besides. It is a floating overlay now, on the
+            // same lift as the jump arrow and the screenshot bar (`mentionOverlay`).
             // ⛔ THE BAR IS UIKIT — owner, 2026-08-25: "The Composer input text is currently
             // implemented in SwiftUI. Please completely convert it to UIKit." Everything drawn — the
             // "+", the pill and its field, the reply / edit / link cards, GIF, mic, send, the hold
@@ -12270,8 +12267,8 @@ struct ThreadView: View {
             // pinned to the keyboard, so it and the list ride ONE animation. See that controller's
             // `bottomBarContainer` and the reference's own `ConversationViewController+BottomBar`.
             //
-            // A zero-height spacer keeps this slot's SHAPE: the mention popup above it still needs
-            // something to sit on, and the surrounding notice wrappers still measure a bar here.
+            // A zero-height spacer keeps this slot's SHAPE: the surrounding notice wrappers still
+            // measure a bar here.
             // The real bar's height reaches the list directly from the controller.
             Color.clear.frame(height: 0)
                 // The review strip's waveform is sampled from the paused FILE (the reference app's
@@ -12596,23 +12593,78 @@ struct ThreadView: View {
     }
 
     // @-mention autocomplete shown above the input while typing "@" in a group.
-    private var mentionPicker: some View {
-        VStack(spacing: 0) {
-            ForEach(mentionCandidates.prefix(5), id: \.uid) { c in
-                Button { insertMention(c.uid, c.name) } label: {
-                    HStack(spacing: 10) {
-                        AvatarView(name: c.name, photoUrl: conversation?.photos[c.uid], size: 30)
-                        Text(c.name).foregroundStyle(.primary).lineLimit(1)
-                        VerifiedMark(uid: c.uid, size: 12)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .contentShape(Rectangle())
+    /// ⛔ A FLOATING OVERLAY, 8pt ABOVE THE BAR (owner 2026-11-21). `composerLift` is the distance
+    /// from this layer's bottom (the keyboard's top, or the safe-area line) to the bar's top edge,
+    /// the same number the jump arrow and the screenshot bar add their gap to, so a taller bar
+    /// (several lines, a reply or link card) and the keyboard move the card with it.
+    private var mentionOverlay: some View {
+        // Only over the real composer: in its old slot it vanished with the bar (selection,
+        // search, a follower or guest bar), so it must here too.
+        let barUp = canShowComposer && !preview && guest == nil && !channelFollowerBarShown
+        let rows = barUp ? mentionCandidates : []
+        return ZStack(alignment: .bottom) {
+            if !rows.isEmpty {
+                LiftReader(box: composerLift) { lift, animated in
+                    mentionPicker(rows)
+                        .padding(.horizontal, composerSide)
+                        .padding(.bottom, lift + 8)
+                        .animation(animated ? keyboard.systemAnimation : nil, value: lift)
                 }
-                .buttonStyle(.plain)
+                .transition(.opacity.combined(with: .offset(y: 10)))
             }
         }
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .animation(.easeOut(duration: 0.18), value: rows.isEmpty)
+    }
+
+    /// One row 52pt; four show, more scroll. Rounded system glass, like the app's other menus.
+    private static let mentionRowHeight: CGFloat = 52
+    private func mentionPicker(_ rows: [(uid: String, name: String)]) -> some View {
+        let shown = Array(rows.prefix(50))
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        return ScrollView(.vertical) {
+            LazyVStack(spacing: 0) {
+                ForEach(shown, id: \.uid) { c in
+                    Button { insertMention(c.uid, c.name) } label: {
+                        HStack(spacing: 12) {
+                            AvatarView(name: c.name, photoUrl: conversation?.photos[c.uid], size: 36)
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 4) {
+                                    Text(c.name).font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.primary).lineLimit(1)
+                                    VerifiedMark(uid: c.uid, size: 13)
+                                }
+                                if let h = mentionHandles[c.uid], !h.isEmpty {
+                                    Text("@\(h)").font(.system(size: 14))
+                                        .foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(height: Self.mentionRowHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.hidden)
+        .frame(height: CGFloat(min(shown.count, 4)) * Self.mentionRowHeight)
+        .clipShape(shape)
+        .liquidGlass(shape)
+        .task { loadMentionHandles() }
+    }
+
+    /// The members' @usernames for the picker's second line, read once per chat when it first shows.
+    private func loadMentionHandles() {
+        guard !mentionHandlesAsked else { return }
+        mentionHandlesAsked = true
+        let uids = groupMembers.filter { $0 != me }
+        Task {
+            let h = await ProfileStore.shared.handles(for: uids)
+            if !h.isEmpty { mentionHandles = h }
+        }
     }
 
     /// One send for both GIF routes (the composer's panel and the attach sheet's tile).
