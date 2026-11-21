@@ -1225,9 +1225,23 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     /// lands. `MessageRowModelBuilder.albumBody` leaves cancelled tiles out; this re-measures and
     /// redraws the rows on screen when the set changes, which no repository emission would do.
     private var cancelledTilesWatch: AnyCancellable?
+    /// A playlist the reader just opened (owner 2026-11-21). When its height lands and the opened
+    /// bubble's bottom is under the composer, the list glides it into view (`revealOpenedPlaylist`).
+    /// Set straight from the post, before ThreadView's re-render brings the new height here.
+    private var playlistOpenWatch: AnyCancellable?
+    private var revealRow: (id: String, at: CFTimeInterval)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        playlistOpenWatch = NotificationCenter.default.publisher(for: .musicPlaylistToggled)
+            .sink { [weak self] note in
+                guard let self, let id = note.object as? String else { return }
+                if MusicPlaylistUI.isExpanded(id) {
+                    self.revealRow = (id: id, at: CACurrentMediaTime())
+                } else {
+                    self.revealRow = nil
+                }
+            }
         cancelledTilesWatch = MediaSend.shared.$cancelledItems
             .dropFirst()
             .receive(on: RunLoop.main)
@@ -3333,7 +3347,30 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         if !listIsMoving {
             collectionView.layoutIfNeeded()
             moveNeighboursWithReactionGrowth(target)
+            if heightChanged { revealOpenedPlaylist(in: target, bottomKept: pinBottom) }
         }
+    }
+
+    /// ⛔ AN OPENED PLAYLIST STAYS IN SIGHT (owner 2026-11-21). A reader at the newest message keeps
+    /// the bottom still already (`pinBottom`), so the bubble grows up into view. Anywhere else the
+    /// row grows down from its top, and its tracks can land under the composer: the list then glides
+    /// up by the overflow, never so far that the bubble's own top (title and chevron) leaves the
+    /// screen. Runs after the neighbours' slide is added, so both move together.
+    private func revealOpenedPlaylist(in ids: [String], bottomKept: Bool) {
+        guard let r = revealRow else { return }
+        guard CACurrentMediaTime() - r.at < 1.5 else { revealRow = nil; return }
+        guard ids.contains(r.id) else { return }
+        revealRow = nil
+        guard !bottomKept, let ip = dataSource.indexPath(for: r.id),
+              let frame = layout.layoutAttributesForItem(at: ip)?.frame else { return }
+        let y = collectionView.contentOffset.y
+        let visibleTop = y + collectionView.adjustedContentInset.top
+        let visibleBottom = y + collectionView.bounds.height - collectionView.adjustedContentInset.bottom
+        let overflow = frame.maxY - visibleBottom
+        guard overflow > 0.5 else { return }
+        let shift = min(overflow, max(0, frame.minY - visibleTop))
+        guard shift > 0.5 else { return }
+        scrollToOffset(y + shift, animated: true)
     }
 
     /// ⛔ THE CONVERSATION MOVES WITH A BUBBLE THAT A REACTION RESIZED — owner, 2026-09-27, "copy

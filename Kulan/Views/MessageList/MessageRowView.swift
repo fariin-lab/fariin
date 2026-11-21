@@ -1004,6 +1004,19 @@ final class MessageRowView: UIView {
             }
             before?.words = captureWords()
         }
+        // ⛔ A PLAYLIST OPENING OR FOLDING MOVES LIKE A REACTION (owner 2026-11-21: the chevron made
+        // the bubble snap to its new height and the posts above jump). The same message with its
+        // track list opened or closed takes the same path: the bubble eases to its new size on the
+        // list's 0.4 s curve, the rows it pushed slide with it (`takeReactionGrowth`), and the music
+        // view fades its track rows in or out (`MusicBubbleView.configure`). Never a recycled cell.
+        if before == nil, model?.id == m.id, !UIAccessibility.isReduceMotionEnabled,
+           case .bubble(let orow)? = model?.content, case .bubble(let nrow) = m.content,
+           case .file(let of) = orow.body, case .file(let nf) = nrow.body,
+           let om = of.music, let nm = nf.music, om.expanded != nm.expanded,
+           case .bubble(let ob)? = plan?.body {
+            let keys = Self.reactionKeys(m) ?? []
+            before = captureBefore(ob, oldKeys: keys, newKeys: keys)
+        }
         // ⛔ THE CORNER EASES WHEN THE RUN CHANGES (owner 2026-10-26: "the corner comes like a pop").
         // A new message below mine turns this bubble's big bottom corner into the run's small one;
         // the same message at the same size with only its corners changed morphs over a quarter
