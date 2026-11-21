@@ -2295,6 +2295,7 @@ final class MessageRowView: UIView {
         var mineBefore: Set<String>                 // the pills that were already mine
         var chipLooks: [String: (text: NSAttributedString?, color: UIColor?)] = [:]   // surviving pills, as drawn
         var words: WordsBefore? = nil               // set when the words changed (an edit)
+        var shareShown = false                      // a channel post's share button was on screen
     }
 
     /// The words and footer as drawn before an edit, with pictures of them to fade out.
@@ -2392,7 +2393,8 @@ final class MessageRowView: UIView {
                               frames: frames, chipFrames: chipFrames, leaving: leaving,
                               arriving: Set(newKeys).subtracting(oldKeys),
                               mineBefore: Set((Self.reactionChips(model) ?? []).filter(\.mine).map(\.emoji)),
-                              chipLooks: looks)
+                              chipLooks: looks,
+                              shareShown: shareButton.map { !$0.isHidden && $0.frame != .zero } ?? false)
     }
 
     private func animateReactionChange(from old: ReactionBefore, to nb: BubblePlan) {
@@ -2466,6 +2468,15 @@ final class MessageRowView: UIView {
                 continue
             }
             if abs(dy) > 0.5 { add(v.layer, "transform.translation.y", dy) }
+        }
+        // ⛔ THE SHARE BUTTON RIDES THE BUBBLE'S BOTTOM CORNER (owner 2026-11-21, a playlist opening:
+        // the button beside the post sat at the final bottom while the bubble was still small). It
+        // is a row subview off the bubble's bottom-right, so it moves with that corner on the box's
+        // curve. Only one that was already showing; a new one fades in where it lands.
+        if old.shareShown, let sb = shareButton, !sb.isHidden {
+            let rightDX = oldRect.maxX - nb.bubble.maxX
+            if abs(bottomDY) > 0.5 { add(sb.layer, "transform.translation.y", bottomDY) }
+            if abs(rightDX) > 0.5 { add(sb.layer, "transform.translation.x", rightDX) }
         }
         // Everything else in the bubble (text, time, ticks, media) glides from where it was.
         // An edit's words and changed footer are not resized (a label's bounds easing stretches
