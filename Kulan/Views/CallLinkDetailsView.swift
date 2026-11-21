@@ -97,10 +97,14 @@ struct CallLinkDetailsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             guard current.admin, approval == nil else { return }
-            approval = await CallLinkService.shared.approval(for: link)
-            approvalSaved = approval
-            isVideo = await CallLinkService.shared.isVideo(link)
-            videoSaved = isVideo
+            // The page is drawn as video with approval on until the link's doc answers. The real
+            // values ease in (switch slides, icon and rows crossfade) instead of snapping.
+            let readApproval = await CallLinkService.shared.approval(for: link)
+            withAnimation(.easeInOut(duration: 0.2)) { approval = readApproval }
+            approvalSaved = readApproval
+            let readVideo = await CallLinkService.shared.isVideo(link)
+            withAnimation(.easeInOut(duration: 0.2)) { isVideo = readVideo }
+            videoSaved = readVideo
         }
         .alert("Delete this call link?", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) { delete() }

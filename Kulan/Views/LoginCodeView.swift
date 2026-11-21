@@ -235,11 +235,13 @@ struct LoginCodeView: View {
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.red)
                         .multilineTextAlignment(.center)
+                        .transition(.opacity)   // fades in and out, with the animation below
                 }
                 Spacer()
             }
             .padding(.horizontal, 24)
             .animation(.easeInOut(duration: 0.25), value: step)
+            .animation(.easeOut(duration: 0.2), value: error)
         }
         .navigationBarTitleDisplayMode(.inline)
         // Signed in already on the password step: Back would land on the login form while signed in.

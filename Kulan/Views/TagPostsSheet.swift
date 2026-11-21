@@ -421,9 +421,12 @@ struct TagPostsHeader: View {
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                         .contentTransition(.numericText(value: Double(n)))
-                        .animation(.spring(duration: 0.4), value: n)
+                        .transition(.opacity)
                 }
             }
+            // On the VStack, not the line: the line's arrival fades in and the title eases up to
+            // make room, and later changes still roll the digits as before.
+            .animation(.spring(duration: 0.4), value: count)
             .padding(.horizontal, 64)
             HStack {
                 CloseXButton(diameter: 44, action: onClose)

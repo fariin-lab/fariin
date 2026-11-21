@@ -1460,6 +1460,7 @@ struct OnboardingView: View {
                         Text(error).font(.footnote).foregroundStyle(.red)
                             .multilineTextAlignment(.center)
                             .padding(.top, 14)
+                            .transition(.opacity)   // fades in and out, see `.animation(value: error)` below
                     }
 
                     Spacer(minLength: 28)
@@ -1500,6 +1501,8 @@ struct OnboardingView: View {
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 24)
+                // A failed save's red line eases in instead of popping under the form.
+                .animation(.easeOut(duration: 0.2), value: error)
             }
             .scrollDismissesKeyboard(.interactively)
         }
