@@ -395,6 +395,7 @@ final class RowAvatarView: UIView {
             inFlight = nil
             imageView.image = nil
             imageView.isHidden = true
+            showsPhoto(false)
             return
         }
         guard photoUrl != currentUrl || imageView.image == nil else { return }
@@ -413,10 +414,13 @@ final class RowAvatarView: UIView {
         if let warm = ProfilePhotoLoader.shared.cachedAvatar(photoUrl) {
             imageView.image = warm
             imageView.isHidden = false
+            imageView.alpha = 1
+            showsPhoto(true)
             return
         }
         imageView.image = nil
         imageView.isHidden = true
+        showsPhoto(false)
         inFlight = photoUrl
         Task { @MainActor [weak self] in
             let found = await ProfilePhotoLoader.shared.avatar(photoUrl)
@@ -428,8 +432,20 @@ final class RowAvatarView: UIView {
             self.imageView.image = found
             self.imageView.isHidden = false
             self.imageView.alpha = 0
-            UIView.animate(withDuration: 0.25) { self.imageView.alpha = 1 }   // the same no-blink fade
+            UIView.animate(withDuration: 0.25) {   // the same no-blink fade, the placeholder fading out
+                self.imageView.alpha = 1
+                self.showsPhoto(true)
+            }
         }
+    }
+
+    /// ⛔ THE PHOTO OR THE PLACEHOLDER, NEVER BOTH (owner 2026-11-21 screenshot: the quoted News
+    /// channel's logo in the quote card had GREY CORNERS). A logo with see-through corners let the
+    /// grey fill (and the glyph) show inside the squircle, around its own rounder shape. The SwiftUI
+    /// `AvatarView` draws one or the other; this view now does the same.
+    private func showsPhoto(_ on: Bool) {
+        backgroundColor = on ? .clear : AvatarPalette.placeholderFillUI
+        glyph.alpha = on ? 0 : 1
     }
 
     /// A channel's photo is a squircle (owner 2026-10-29, `AvatarShape`), a mask, not a radius.

@@ -3,15 +3,17 @@ import UIKit
 /// ⛔ THE QUOTE PREVIEW (2026-11-21, approved design boards P1/P2). Tapping the quote bar above the
 /// field opens the post exactly as it will be sent, drawn by the chat's own row (`MessageRowCell`,
 /// as Tag Search draws posts), in a glass card that grows out of the bar, the way a context-menu
-/// preview does. Not a sheet: with the keys up it lives inside the system window that draws them,
-/// otherwise in a never-key window of its own above the keyboard's level (`KeyboardCover`), so the
-/// card and its dim go OVER the keys while the field keeps first responder; when the card closes
-/// the keyboard is still there. (2026-11-21: a window one above the measured top lost to the keys
-/// on iOS 26, whose keyboard window is not in the lists that measure read.)
+/// preview does. Not a sheet: a never-key window of its own over the chat's (`KeyboardCover`), the
+/// card resting at the bottom.
+///
+/// ⛔ THE KEYS GO DOWN WHILE IT IS OPEN (TF 1251 device). On iOS 26 nothing of ours draws over the
+/// keys: a view inside the system window that draws them and a window at 10_000_001 both came out
+/// under them. So the chat puts the keys down as the card grows out of the bar, and a close by the
+/// person (Done, ✕, the dim) brings them back (`onRestoreKeyboard`) while the card shrinks into the
+/// bar where the bar has settled above the risen keys.
 ///
 /// ⛔ IT USED TO BE A VIEW IN THE CHAT'S WINDOW, laid out in the strip above the keyboard (owner
-/// 2026-11-21 screenshot: the card squeezed above the keys). The keyboard's window always draws over
-/// the app's, so only a window above it can cover it.
+/// 2026-11-21 screenshot: the card squeezed above the keys).
 ///
 /// The eye (only for a post with a photo, video or album) hides the quoted text: the post's media
 /// then goes as my own media with the channel's name on a chip (`quote.mediaOnly`). The ✕, Done
@@ -34,6 +36,9 @@ final class QuotePreviewOverlay: UIView {
 
     var onToggle: (Bool) -> Void = { _ in }
     var onClosed: () -> Void = {}
+    /// Set by the chat when the keys were up as the card opened (it put them down for it): a close
+    /// by the person calls it first, to bring them back, and the card waits for the bar to settle.
+    var onRestoreKeyboard: (() -> Void)?
 
     private var content: Content
     private weak var source: UIView?
@@ -78,16 +83,16 @@ final class QuotePreviewOverlay: UIView {
     /// The window we made, above the keyboard's. Held (a deliberate cycle: its root view holds us)
     /// until teardown in `removeFromSuperview`; nil when we fell back to the app's window.
     private var hostWindow: UIWindow?
-    /// True while we sit inside the system window that draws the keys (keys up, that window
-    /// reachable); we then listen for the keys going down.
-    private var inKeysWindow = false
-    /// The chat window's safe area, kept because the keys' window may report none of its own.
+    /// The chat window's safe area, kept in case our window reports none of its own yet.
     private var appInsets: UIEdgeInsets = .zero
     private var rowHeight: CGFloat = 0
     private var rowWidth: CGFloat = 0
     /// The card's inner width (the scroll's), the bubble plus the eye column.
     private var previewWidth: CGFloat = 0
     private var dismissing = false
+    /// A close that brought the keys back, waiting for the bar to move up with them before the
+    /// card shrinks into it (`shrinkIntoBar`).
+    private var waitingForBar = false
 
     private static func glassCircle() -> UIVisualEffectView {
         let g = UIGlassEffect(style: .regular)
@@ -99,36 +104,23 @@ final class QuotePreviewOverlay: UIView {
 
     // MARK: - Present / dismiss
 
-    /// Grows the card out of `source` (the quote bar), over `window` (the chat's) and over the
-    /// keyboard, in a window of its own. Any card already up goes first.
+    /// Grows the card out of `source` (the quote bar), over `window` (the chat's), in a window of its
+    /// own. The chat has put the keys down first. Any card already up goes first.
     @discardableResult
     static func present(in window: UIWindow, from source: UIView, content: Content) -> QuotePreviewOverlay {
         current?.dismiss(animated: false)
         let v = QuotePreviewOverlay(content: content, source: source)
         v.appInsets = window.safeAreaInsets
-        if let keys = KeyboardCover.keysWindow(besides: window) {
-            // Keys up: INTO the window that draws them (`KeyboardCover`), laid over the chat's
-            // window. That window wears the keyboard's look, so ours is copied onto the view.
-            v.inKeysWindow = true
-            v.overrideUserInterfaceStyle = window.traitCollection.userInterfaceStyle
-            v.tintColor = window.tintColor
-            v.frame = KeyboardCover.convert(window.bounds, of: window, to: keys)
-            keys.addSubview(v)
-            // The keys going down would take their window, and the card with it, off screen.
-            NotificationCenter.default.addObserver(v, selector: #selector(QuotePreviewOverlay.keysWillHide(_:)),
-                                                   name: UIResponder.keyboardWillHideNotification, object: nil)
+        let host: UIView
+        if let own = makeWindowAboveKeyboard(over: window) {
+            v.hostWindow = own
+            host = own.rootViewController?.view ?? own
         } else {
-            let host: UIView
-            if let own = makeWindowAboveKeyboard(over: window) {
-                v.hostWindow = own
-                host = own.rootViewController?.view ?? own
-            } else {
-                host = window   // no scene to put a window in: the old way, under the keys
-            }
-            v.frame = host.bounds
-            v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            host.addSubview(v)
+            host = window   // no scene to put a window in: inside the chat's window
         }
+        v.frame = host.bounds
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.addSubview(v)
         current = v
         v.setNeedsLayout()
         v.layoutIfNeeded()
@@ -137,15 +129,14 @@ final class QuotePreviewOverlay: UIView {
         return v
     }
 
-    /// A window one level above the highest one on screen (the keyboard's while the keys are up),
-    /// laid over the chat's window edge to edge. The level is measured, as `CMOverlay` and the send
-    /// effects do, never a written-down keyboard level.
+    /// A window one level above the highest one on screen, laid over the chat's window edge to
+    /// edge. The level is measured, as `CMOverlay` and the send effects do.
     ///
     /// ⛔ NEVER KEY (`CMNonKeyWindow`, `isHidden = false`, not `makeKeyAndVisible`): a key window
-    /// would take first responder from the field and the keyboard would go down under the card.
+    /// would hold the responder chain, and the field could not take the keys back on close.
     private static func makeWindowAboveKeyboard(over app: UIWindow) -> UIWindow? {
         guard let scene = app.windowScene else { return nil }
-        let level = KeyboardCover.levelAboveKeyboard(over: app)   // measured, floored at the keys' level
+        let level = KeyboardCover.levelAboveKeyboard(over: app)
         let own = CMNonKeyWindow(windowScene: scene)
         own.frame = app.frame
         own.backgroundColor = .clear
@@ -165,9 +156,10 @@ final class QuotePreviewOverlay: UIView {
     /// invisibly over the keyboard and swallow every touch meant for the keys.
     override func removeFromSuperview() {
         super.removeFromSuperview()
-        if inKeysWindow {
-            inKeysWindow = false
-            NotificationCenter.default.removeObserver(self, name: UIResponder.keyboardWillHideNotification, object: nil)
+        if waitingForBar {
+            waitingForBar = false
+            NotificationCenter.default.removeObserver(self, name: UIResponder.keyboardWillShowNotification, object: nil)
+            NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(shrinkIntoBar), object: nil)
         }
         guard let own = hostWindow else { return }
         hostWindow = nil          // break the cycle first: its root view held us, we held it
@@ -253,6 +245,9 @@ final class QuotePreviewOverlay: UIView {
 
     /// Closes the card back into the bar. The choice (hidden or not) is already the chat's.
     func dismiss(animated: Bool) {
+        // A close already waiting for the keys to come back: anything that closes now (the chat
+        // going away, a send) does not wait, the card goes at once.
+        if waitingForBar { removeFromSuperview(); onClosed(); return }
         guard !dismissing else { return }
         dismissing = true
         if Self.current === self { Self.current = nil }
@@ -276,8 +271,8 @@ final class QuotePreviewOverlay: UIView {
     private func sourceTransform() -> CGAffineTransform {
         let to = card.center
         var from = CGPoint(x: bounds.midX, y: bounds.maxY - 80)
-        // The bar is in the chat's window and we are in our own or in the keys' window, which may
-        // not lie edge to edge with the chat's: the bar's centre goes through the screen.
+        // The bar is in the chat's window and we are in our own: the bar's centre goes through the
+        // screen. Read at the moment of the move, so a bar that moved with the keys is found there.
         if let s = source, s.window != nil, window != nil {
             let mid = CGRect(x: s.bounds.midX, y: s.bounds.midY, width: 0, height: 0)
             let r = KeyboardCover.convert(mid, of: s, to: self)
@@ -485,11 +480,54 @@ final class QuotePreviewOverlay: UIView {
 
     // MARK: - Actions
 
-    @objc private func closeTapped() { dismiss(animated: true) }
+    /// Done, the ✕ or a tap on the dim. When the keys were up as the card opened, they come back
+    /// first; the dim fades at once, and the card shrinks once the bar has moved up with the keys
+    /// (`keysWillShow`), so it lands where the bar ends, not where it was.
+    @objc private func closeTapped() {
+        guard let restore = onRestoreKeyboard, !dismissing, window != nil else { dismiss(animated: true); return }
+        onRestoreKeyboard = nil
+        dismissing = true
+        if Self.current === self { Self.current = nil }
+        isUserInteractionEnabled = false
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+            self.dim.alpha = 0
+            self.blur.alpha = 0
+        }
+        waitingForBar = true
+        NotificationCenter.default.addObserver(self, selector: #selector(keysWillShow(_:)),
+                                               name: UIResponder.keyboardWillShowNotification, object: nil)
+        restore()
+        // No keys coming (a hardware keyboard, the field gone): into the bar where it is.
+        perform(#selector(shrinkIntoBar), with: nil, afterDelay: 0.15)
+    }
 
-    /// The keys are going down while we live in their window: that window leaves with them, so the
-    /// card closes now instead of vanishing with it and leaving the preview half open.
-    @objc private func keysWillHide(_ note: Notification) { dismiss(animated: false) }
+    /// The keys are on their way up. The composer hangs from the keyboard's layout guide, which
+    /// UIKit moves in this same turn of the run loop: one turn later the bar's frame is its settled
+    /// one (the model frame; only the drawing is still animating).
+    @objc private func keysWillShow(_ note: Notification) {
+        guard waitingForBar else { return }
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(shrinkIntoBar), object: nil)
+        perform(#selector(shrinkIntoBar), with: nil, afterDelay: 0)
+    }
+
+    /// The card back into the bar, read where the bar is NOW, on the keys' own pace.
+    @objc private func shrinkIntoBar() {
+        guard waitingForBar else { return }
+        waitingForBar = false
+        NotificationCenter.default.removeObserver(self, name: UIResponder.keyboardWillShowNotification, object: nil)
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(shrinkIntoBar), object: nil)
+        let finish = { [weak self] in
+            guard let self else { return }
+            self.removeFromSuperview()
+            self.onClosed()
+        }
+        guard window != nil else { finish(); return }
+        let end = sourceTransform()
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState], animations: {
+            self.card.transform = end
+            self.card.alpha = 0
+        }, completion: { _ in finish() })
+    }
 
     @objc private func eyeTapped() {
         guard hasMedia else { return }
