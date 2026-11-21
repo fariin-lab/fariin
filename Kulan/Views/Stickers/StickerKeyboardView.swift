@@ -968,8 +968,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         buildStrip()
     }
 
-    @MainActor func reload() {
+    /// `animated`: a change I made in the panel itself (Favorites add/remove, Delete). The shelves
+    /// diff in place, so a sticker fades out and the rest slide over, and a Favorites shelf opens or
+    /// closes instead of every pack jumping; the pack strip cross-fades. Catalog changes, first fill
+    /// and returning to the panel stay a plain reload.
+    @MainActor func reload(animated: Bool = false) {
         let store = StickerStore.shared
+        // What the grid shows now, read before `sections` changes (nil = not on screen or not in step).
+        let before = animated && grid.window != nil ? syncedGridKeys() : nil
         // The *Shown lists leave out what the admin panel hides (2026-10-19).
         let recents = store.recentsShown, favorites = store.favoritesShown
         var s: [Section] = [Section(shelf: .recents, stickers: recents)]
@@ -979,9 +985,79 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         let anyMine = !recents.isEmpty || !favorites.isEmpty
         editButton.isHidden = !anyMine || tabs.selectedSegmentIndex == 0 || !AppFeatures.stickerEdit
         if editing && !anyMine { endEditing() }
-        grid.reloadData()
-        buildStrip()
-        if stripAtFoot { layoutCardSubviews() }   // the bar's width follows its icons and Edit
+        guard let before else {
+            grid.reloadData()
+            buildStrip()
+            if stripAtFoot { layoutCardSubviews() }   // the bar's width follows its icons and Edit
+            return
+        }
+        if UIAccessibility.isReduceMotionEnabled || !applyGridDiff(from: before) {
+            // Reduce Motion (nothing slides), or a change the diff does not cover: one short cross-fade.
+            UIView.transition(with: grid, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction],
+                              animations: { self.grid.reloadData() })
+        }
+        UIView.transition(with: strip, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction],
+                          animations: { self.buildStrip() })
+        if stripAtFoot {
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutCardSubviews()
+            }
+        }
+    }
+
+    /// One key per shelf and one per tile, in the order cellForItemAt draws them: the create tile,
+    /// each shown sticker, the "+N" tile. Reads the current `sections`.
+    private func gridKeys() -> [(shelf: String, items: [String])] {
+        sections.indices.map { i -> (shelf: String, items: [String]) in
+            let sec = sections[i]
+            var items: [String] = sec.shelf == .recents ? ["+create"] : []
+            items += sec.stickers.prefix(shownCount(i)).map(\.id)
+            if moreCount(i) > 0 { items.append("+more\(moreCount(i))") }
+            let shelf: String
+            if case .pack(let p) = sec.shelf { shelf = "p:" + p.id } else { shelf = sec.shelf.key }
+            return (shelf: shelf, items: items)
+        }
+    }
+
+    /// `gridKeys()`, but only when the grid has already counted exactly these rows (asking it also
+    /// makes it load any pending reload first), so a batch update can never start from the wrong count.
+    private func syncedGridKeys() -> [(shelf: String, items: [String])]? {
+        let keys = gridKeys()
+        guard grid.numberOfSections == keys.count,
+              keys.indices.allSatisfy({ grid.numberOfItems(inSection: $0) == keys[$0].items.count })
+        else { return nil }
+        return keys
+    }
+
+    /// Applies old → current `sections` as section/item deletes and inserts. False (nothing done) when
+    /// the shelves that stay changed order or a key repeats; the caller then reloads.
+    private func applyGridDiff(from old: [(shelf: String, items: [String])]) -> Bool {
+        let new = gridKeys()
+        let oldKeys = old.map(\.shelf), newKeys = new.map(\.shelf)
+        guard Set(oldKeys).count == oldKeys.count, Set(newKeys).count == newKeys.count else { return false }
+        let kept = Set(oldKeys).intersection(newKeys)
+        guard oldKeys.filter(kept.contains) == newKeys.filter(kept.contains) else { return false }
+        var deadSections = IndexSet(), bornSections = IndexSet()
+        var deadItems: [IndexPath] = [], bornItems: [IndexPath] = []
+        for (i, k) in oldKeys.enumerated() where !kept.contains(k) { deadSections.insert(i) }
+        for (i, k) in newKeys.enumerated() where !kept.contains(k) { bornSections.insert(i) }
+        for (ni, k) in newKeys.enumerated() where kept.contains(k) {
+            guard let oi = oldKeys.firstIndex(of: k) else { continue }
+            for change in new[ni].items.difference(from: old[oi].items) {
+                switch change {
+                case .remove(let at, _, _): deadItems.append(IndexPath(item: at, section: oi))
+                case .insert(let at, _, _): bornItems.append(IndexPath(item: at, section: ni))
+                }
+            }
+        }
+        guard !(deadSections.isEmpty && bornSections.isEmpty && deadItems.isEmpty && bornItems.isEmpty) else { return true }
+        grid.performBatchUpdates {
+            self.grid.deleteSections(deadSections)
+            self.grid.insertSections(bornSections)
+            self.grid.deleteItems(at: deadItems)
+            self.grid.insertItems(at: bornItems)
+        }
+        return true
     }
 
     private func isCreate(_ ip: IndexPath) -> Bool { sections[ip.section].shelf == .recents && ip.item == 0 }
@@ -1303,29 +1379,40 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     private func beginEditing() {
         editing = true
         picked = []
-        deleteBar.isHidden = false
         setPen()
         updateDeleteButton()
-        setNeedsLayout()
-        refreshChecks()
+        animateEditChrome()
     }
 
     private func endEditing() {
         editing = false
         picked = []
-        deleteBar.isHidden = true
         setPen()
-        setNeedsLayout()
-        refreshChecks()
+        animateEditChrome()
+    }
+
+    /// Edit / Done: the pack strip and the switch fade out as the Delete bar fades in (and back), on the
+    /// scroll hide's own 0.25 s curve, and the visible ticks fade with them. Only opacity changes here,
+    /// so Reduce Motion needs nothing different. The bar keeps `isHidden` at rest (touches, VoiceOver).
+    private func animateEditChrome() {
+        if editing, deleteBar.isHidden { deleteBar.alpha = 0; deleteBar.isHidden = false }
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.layoutCardSubviews()
+            self.deleteBar.alpha = self.editing ? 1 : 0
+        } completion: { _ in
+            // Edit tapped again mid-fade: the bar stays.
+            if !self.editing { self.deleteBar.isHidden = true; self.deleteBar.alpha = 1 }
+        }
+        refreshChecks(animated: true)
     }
 
     /// The pen only turns the tick circles on or off. A full reload re-decoded every sticker on screen,
     /// which read as a flash (owner 2026-10-18); cells scrolled in later get the state in cellForItemAt.
-    private func refreshChecks() {
+    private func refreshChecks(animated: Bool = false) {
         for ip in grid.indexPathsForVisibleItems {
             guard !isCreate(ip), let s = sticker(at: ip), let c = grid.cellForItem(at: ip) as? StickerCell else { continue }
             let shelf = sections[ip.section].shelf
-            c.setChecking(editing && shelf.editable, on: picked.contains("\(shelf.key)|\(s.id)"))
+            c.setChecking(editing && shelf.editable, on: picked.contains("\(shelf.key)|\(s.id)"), animated: animated)
         }
     }
 
@@ -1342,7 +1429,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         if !recents.isEmpty { StickerStore.shared.removeFromRecents(recents) }
         if !favorites.isEmpty { StickerStore.shared.removeFavorites(favorites) }
         endEditing()
-        reload()
+        reload(animated: true)
     }
 
     // MARK: Grid
@@ -1427,16 +1514,16 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
                 var items: [UIMenuElement] = []
                 if store.isFavorite(s) {
                     items.append(UIAction(title: "Remove from Favorites", image: UIImage(systemName: "star.slash")) { [weak self] _ in
-                        store.removeFavorites([s.id]); self?.reload()
+                        store.removeFavorites([s.id]); self?.reload(animated: true)
                     })
                 } else {
                     items.append(UIAction(title: "Add to Favorites", image: UIImage(systemName: "star")) { [weak self] _ in
-                        store.addFavorite(s); self?.reload()
+                        store.addFavorite(s); self?.reload(animated: true)
                     })
                 }
                 if s.source == .mine {
                     items.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                        store.removeFavorites([s.id]); store.removeFromRecents([s.id]); self?.reload()
+                        store.removeFavorites([s.id]); store.removeFromRecents([s.id]); self?.reload(animated: true)
                     })
                 }
                 return UIMenu(children: items)
@@ -1568,20 +1655,38 @@ private final class StickerCell: UICollectionViewCell {
         isAccessibilityElement = true
     }
 
-    func setChecking(_ on: Bool, on picked: Bool) {
-        check.isHidden = !on
+    /// `animated` only when Edit / Done flips the circle on or off (0.2 s fade); a tick inside edit
+    /// mode and every cellForItemAt stay instant.
+    func setChecking(_ on: Bool, on picked: Bool, animated: Bool = false) {
         check.image = UIImage(systemName: picked ? "checkmark.circle.fill" : "circle")
         check.tintColor = picked ? .fariinAction : .white
         check.backgroundColor = picked ? .white : UIColor.black.withAlphaComponent(0.25)
         check.layer.cornerRadius = 10
         check.clipsToBounds = true
-        player.alpha = on && !picked ? 0.75 : 1
+        let dim: CGFloat = on && !picked ? 0.75 : 1
+        guard animated, check.isHidden == on else {
+            check.layer.removeAllAnimations()
+            check.isHidden = !on
+            check.alpha = 1
+            player.alpha = dim
+            return
+        }
+        if on { check.alpha = 0; check.isHidden = false }
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.check.alpha = on ? 1 : 0
+            self.player.alpha = dim
+        } completion: { _ in
+            // Still fading out (not turned back on, not reused): hide it for real.
+            if !on, self.check.alpha == 0 { self.check.isHidden = true; self.check.alpha = 1 }
+        }
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         player.stop()
+        check.layer.removeAllAnimations()
         check.isHidden = true
+        check.alpha = 1
         player.alpha = 1
     }
 }

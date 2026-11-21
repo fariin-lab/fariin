@@ -346,6 +346,9 @@ struct AttachRecentsStrip: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !selectedIds.isEmpty {
                 captionBar
+                    // The bar rises in as the source row sinks out (ThreadView's `sourceBar`), on the
+                    // same transaction as the first tick, the way the reference app swaps its panels.
+                    .transition(Self.barSwap)
             }
         }
         .overlay { if loadingPick { ProgressView().tint(.secondary) } }
@@ -372,7 +375,10 @@ struct AttachRecentsStrip: View {
             }
             load(); loadAlbums()
         }
-        .onChange(of: selectedIds.isEmpty) { _, empty in hasSelection = !empty }
+        // Animated so the chat's source row (bound to this) leaves on the same curve as the bar arrives.
+        .onChange(of: selectedIds.isEmpty) { _, empty in
+            withAnimation(Self.selectionMotion) { hasSelection = !empty }
+        }
         .onChange(of: inAlbum) { _, now in exitAlbumIfNeeded(now) }
         .onChange(of: removedIds) { _, gone in
             guard !gone.isEmpty else { return }
@@ -998,18 +1004,37 @@ struct AttachRecentsStrip: View {
         return i + 1
     }
 
+    /// The tick, the bar swap and the source row all ride this one curve (the sheet's own snappy 0.3,
+    /// as the album switch above). Reduce Motion: a plain short fade, nothing moves.
+    static var selectionMotion: Animation {
+        UIAccessibility.isReduceMotionEnabled ? .easeInOut(duration: 0.2) : .snappy(duration: 0.3)
+    }
+    /// Caption bar in / source row out: rise from the bottom edge and fade (fade only with Reduce Motion).
+    static var barSwap: AnyTransition {
+        UIAccessibility.isReduceMotionEnabled ? .opacity : .opacity.combined(with: .move(edge: .bottom))
+    }
+    /// A tile's blue disc and number: scale up from 60% and fade (fade only with Reduce Motion).
+    static var tickMark: AnyTransition {
+        UIAccessibility.isReduceMotionEnabled ? .opacity : .scale(scale: 0.6).combined(with: .opacity)
+    }
+
     private func toggle(_ a: PHAsset) {
         if let i = selectedIds.firstIndex(of: a.localIdentifier) {
-            selectedIds.remove(at: i)
-            selectedAssets.removeValue(forKey: a.localIdentifier)
+            // A tap, not a scroll: the visible tiles' discs/numbers and the bar swap animate together.
+            withAnimation(Self.selectionMotion) {
+                _ = selectedIds.remove(at: i)
+                selectedAssets.removeValue(forKey: a.localIdentifier)
+            }
         } else {
             // Cap at Limits.mediaPerMessage (32): warn instead of silently over-selecting.
             guard selectedIds.count < Limits.mediaPerMessage else {
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 return
             }
-            selectedIds.append(a.localIdentifier)
-            selectedAssets[a.localIdentifier] = a   // keep the asset itself — survives album switches
+            withAnimation(Self.selectionMotion) {
+                selectedIds.append(a.localIdentifier)
+                selectedAssets[a.localIdentifier] = a   // keep the asset itself — survives album switches
+            }
         }
         UISelectionFeedbackGenerator().selectionChanged()
     }
@@ -1577,13 +1602,17 @@ private struct RecentThumb: View {
                             // and it is the only thing distinguishing a numbered tile from an
                             // empty one at a glance.
                             if selected {
+                                // Grows in / shrinks out on the tick's transaction (`toggle`).
                                 Circle().fill(Color(hex: 0x3DA1FD)).frame(width: 26, height: 26)
+                                    .transition(AttachRecentsStrip.tickMark)
                             }
                             Circle().stroke(.white, lineWidth: 1.5).frame(width: 26, height: 26)
                                 .shadow(color: .black.opacity(selected ? 0 : 0.45), radius: 2, y: 0.5)
                         }
                         if let n = selectionNumber {
                             Text("\(n)").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                                .contentTransition(.numericText(value: Double(n)))
+                                .transition(AttachRecentsStrip.tickMark)
                         }
                     }
                     // Big invisible hit area (whole top-trailing corner, ~52pt square incl. corners) —

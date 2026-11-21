@@ -8297,6 +8297,8 @@ struct ThreadView: View {
             // so the arithmetic stays device-derived and a phone with no band still collapses to the
             // layout's own margin rather than being pulled off the edge.
             .padding(.bottom, -Self.composerRestDip)
+            // Sinks out as the caption bar rises in (the strip writes `recentsHasSelection` animated).
+            .transition(AttachRecentsStrip.barSwap)
         }
     }
 
