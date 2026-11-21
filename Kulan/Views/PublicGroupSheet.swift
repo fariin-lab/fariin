@@ -71,6 +71,8 @@ struct PublicGroupSheet: View {
             if let readable = GroupDirectory.cachedPeek(p.cid) {
                 _guest = State(initialValue: PublicGroupGuest(p, readable: readable))
                 if readable { Self.prefetchMedia(p.cid) }
+                // A kept no is not final either: `load` asks again and a yes opens the posts in place.
+                if !readable { _provisionalGuest = State(initialValue: true) }
             } else {
                 // Loading audit 2026-11-17: the preview is known but not yet whether its messages can
                 // be read. Its chat with Join at the foot is drawn now, from the cached preview, in
@@ -319,7 +321,10 @@ struct PublicGroupSheet: View {
             let me = AuthService.shared.uid ?? ""
             if p.isMember, ConversationsRepository.shared.conversations
                 .contains(where: { $0.id == p.cid && $0.users.contains(me) }) { openChat(p); return }
-            if let known = GroupDirectory.cachedPeek(p.cid) { guest = PublicGroupGuest(p, readable: known) }
+            if let known = GroupDirectory.cachedPeek(p.cid) {
+                guest = PublicGroupGuest(p, readable: known)
+                if !known { provisionalGuest = true }
+            }
             preview = p
         }
         // Both questions at once when the group is known by id (a search row); by @name the
@@ -335,9 +340,9 @@ struct PublicGroupSheet: View {
         case .found(let p):
             if p.isMember { openChat(p); return }
             // owner 2026-10-21: the real chat when the rules let me read it from outside.
-            let early = await earlyPeek
-            let readable: Bool
-            if let early { readable = early } else { readable = await GroupDirectory.canPeek(cid: p.cid) }
+            var peekAnswer = await earlyPeek
+            if peekAnswer == nil { peekAnswer = await GroupDirectory.peekAnswer(cid: p.cid) }
+            let readable = peekAnswer ?? false
             guard !Task.isCancelled else { return }
             // ⛔ THE CHAT, ALWAYS (owner 2026-10-23, the reference app read by five agents): a public
             // group's link pushes its chat with Join at the foot, readable or not. The info page is
@@ -357,6 +362,7 @@ struct PublicGroupSheet: View {
             }
             provisionalGuest = false
             preview = p
+            if peekAnswer == nil { await askAgainWhileLocked(p.cid) }
         case .refused(let why):
             // Known from the cache, the server now says no (banned, closed): the page or the guest
             // chat's Join bar goes grey with its words, as the invite link's page does (audit
@@ -367,16 +373,49 @@ struct PublicGroupSheet: View {
             if preview == nil { failedText = why }
             // Known from the cache but the server could not be reached (offline): the guest chat with
             // Join at the foot rather than an empty page (review 2026-10-23).
-            else if guest == nil, let p = preview {
-                armFocus()
-                guest = PublicGroupGuest(p, readable: GroupDirectory.cachedPeek(p.cid) ?? false)
+            // The posts may still be readable with the header's call down (a cold callable at launch
+            // runs past its 8 s), so the peek's own answer counts here too (owner 2026-11-21, VE3).
+            else if let p = preview {
+                let peekAnswer = await earlyPeek
+                guard !Task.isCancelled else { return }
+                let readable = peekAnswer ?? GroupDirectory.cachedPeek(p.cid) ?? false
+                if guest == nil || (provisionalGuest && readable && guest?.joined != true) {
+                    await afterPush()
+                    guard !Task.isCancelled else { return }
+                    if guest == nil || (provisionalGuest && readable && guest?.joined != true) {
+                        armFocus()
+                        guest = PublicGroupGuest(p, readable: readable)
+                        if readable { Self.prefetchMedia(p.cid) }
+                    }
+                }
+                provisionalGuest = false
+                if peekAnswer == nil { await askAgainWhileLocked(p.cid) }
             }
         }
     }
 
+    /// ⛔ A LOCKED PAGE IS NOT FINAL UNTIL THE SERVER SAID NO (owner 2026-11-21: VE3 from Explore
+    /// showed its posts, then after the app was closed and opened again it said "Follow this channel
+    /// to see its posts." for good). A peek that got no answer (offline, a cold launch) used to lock
+    /// the page until it was opened again. While it is on screen it asks again, a few times, and a
+    /// yes opens the posts in place.
+    private func askAgainWhileLocked(_ cid: String) async {
+        for wait in [2.0, 4.0, 8.0, 16.0] {
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled, let g = guest, !g.readable, !g.joined, g.refusal == nil else { return }
+            guard let yes = await GroupDirectory.peekAnswer(cid: cid) else { continue }
+            guard !Task.isCancelled, yes, let now = guest, !now.readable, !now.joined, now.refusal == nil else { return }
+            armFocus()
+            guest = PublicGroupGuest(preview ?? now.preview, readable: true)
+            Self.prefetchMedia(cid)
+            return
+        }
+    }
+
+    /// nil: no id known yet, or no answer from the server (see `GroupDirectory.peekAnswer`).
     private static func peek(_ cid: String?) async -> Bool? {
         guard let cid else { return nil }
-        return await GroupDirectory.canPeek(cid: cid)
+        return await GroupDirectory.peekAnswer(cid: cid)
     }
 
     /// Until the push that brought this page in has finished, nothing here changes `path`.

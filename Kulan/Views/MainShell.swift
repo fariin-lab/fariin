@@ -4222,8 +4222,21 @@ struct ChatsView: View {
         // Navigate even if the conv isn't cached yet (e.g. a brand-new 1:1 opened from a
         // group member sheet) — fall back to the name/photo the caller supplied.
         let conv = repo.conversations.first(where: { $0.id == cid })
-        let name = conv?.displayName(me) ?? router.pendingChatName ?? "Chat"
-        let photo = conv?.displayPhoto(me) ?? router.pendingChatPhoto
+        // ⛔ A NAMELESS OPEN OF A PUBLIC CHANNEL I AM NOT IN (owner 2026-11-21: VE3 drew as "Chat"
+        // with the placeholder photo, a Follow bar and its posts). The player and voice bars hand over
+        // only the id of the chat whose post is playing, and a visitor's song plays from the visitor
+        // page, so this built the member's chat for a channel I do not follow. Its visitor page
+        // opens instead, at the same post (`pendingMessageId` stays for it).
+        let known = conv == nil && !cid.contains("_") ? GroupDirectory.cachedPreview(name: nil, cid: cid) : nil
+        let followed = conv == nil ? ChannelFollows.shared.conversations.first(where: { $0.id == cid }) : nil
+        if let known, !known.isMember, followed == nil, router.pendingChatName == nil {
+            router.pendingChatId = nil
+            router.pendingChatPhoto = nil
+            router.pendingPublicGroup = PublicGroupTarget(cid: cid, name: nil)
+            return
+        }
+        let name = conv?.displayName(me) ?? router.pendingChatName ?? followed?.title ?? known?.title ?? "Chat"
+        let photo = conv?.displayPhoto(me) ?? router.pendingChatPhoto ?? followed?.avatarUrl ?? known?.photoUrl
         if wide {
             // Two panes: the chat goes in the right-hand pane; the list column keeps its pages,
             // except the public group's visitor page that just asked for its chat (Join, Open):

@@ -546,8 +546,15 @@ enum GroupNameCheck: Equatable {
     /// refusal or failure means no (an old encrypted group, history hidden from newcomers, ended,
     /// banned, rules not deployed yet, offline), and the join page shows as before. Never routed to
     /// SessionRecovery: a refusal here is an answer, not a broken session. owner 2026-10-21.
-    static func canPeek(cid: String) async -> Bool {
+    static func canPeek(cid: String) async -> Bool { await peekAnswer(cid: cid) ?? false }
+
+    /// The same question, with "no answer" kept apart from "no": nil when the server was not reached
+    /// (offline, a cold launch's first seconds) or no account was signed in yet. Only a refusal to the
+    /// account still signed in is kept as a no (owner 2026-11-21: VE3 opened locked after a relaunch,
+    /// and the locked page never asked again).
+    static func peekAnswer(cid: String) async -> Bool? {
         guard KulanApp.safeSegment(cid) else { return false }
+        guard let uid = AuthService.shared.uid, !uid.isEmpty else { return nil }
         do {
             _ = try await FirestoreHub.db.collection("conversations").document(cid).collection("messages")
                 .order(by: "createdAt", descending: true).limit(to: 1)
@@ -555,9 +562,11 @@ enum GroupNameCheck: Equatable {
             await MainActor.run { peeks[cid] = true }
             return true
         } catch {
-            // Offline is not an answer to keep; a refusal is.
             let ns = error as NSError
-            if ns.code == FirestoreErrorCode.permissionDenied.rawValue { await MainActor.run { peeks[cid] = false } }
+            DiagLog.add("PEEK# \(cid.prefix(8)) err=\(ns.code) online=\(NetworkState.shared.isOnline)")
+            guard ns.code == FirestoreErrorCode.permissionDenied.rawValue,
+                  AuthService.shared.uid == uid else { return nil }
+            await MainActor.run { peeks[cid] = false }
             return false
         }
     }
