@@ -2343,7 +2343,7 @@ struct ThreadView: View {
                             },
                             onImported: { result in
                                 guard case .success = result else { return }
-                                handlePickedFile(result)
+                                handlePickedFile(result, closingSheet: true)
                                 attachFiles = false
                             },
                             onPickedPhotos: { assets in
@@ -2405,6 +2405,10 @@ struct ThreadView: View {
         .fullScreenCover(item: $pdfDoc) { PDFViewerSheet(url: $0.url, title: $0.title) }
         // Customize screenshot (owner 2026-11-13): a sheet over the chat; a send reports back here.
         .sheet(item: $screenshotEditor) { ScreenshotEditorView(snapshot: $0, onSent: { showJumpToast($0) }) }
+        // New Playlist (owner 2026-11-21): cover, name and order before two or more songs go out.
+        .sheet(item: $playlistDraft, onDismiss: dropUnsentPlaylist) { d in
+            PlaylistComposeSheet(draft: d) { choice in sendPlaylistChoice(choice, folder: d.folder) }
+        }
         // A forward staged onto this chat while it is on screen (owner 2026-11-15). Here, in this
         // short chain, not on body's or threadContent's, which are at the type-checker's limit.
         .onReceive(NotificationCenter.default.publisher(for: .forwardStaged)) { _ in takePendingForward() }
@@ -6553,6 +6557,10 @@ struct ThreadView: View {
     @State private var screenshotOffer: ScreenshotSnapshot?
     /// The editor, open over the chat.
     @State private var screenshotEditor: ScreenshotSnapshot?
+    /// The New Playlist sheet (owner 2026-11-21), open over the chat after two or more songs are picked.
+    @State private var playlistDraft: PlaylistDraft?
+    /// The open draft's copied songs, removed when the sheet closes without sending.
+    @State private var playlistUnsentFolder: URL?
 
     /// 1:1 chats and groups only. Not a channel, not the peek, not a visitor, and never a chat whose
     /// content is protected: there the screenshot is blank and redoing it would undo the protection.
@@ -8574,32 +8582,87 @@ struct ThreadView: View {
         else { filePreview = PreviewFile(url: url) }
     }
 
-    private func handlePickedFile(_ result: Result<[URL], Error>) {
+    /// `closingSheet`: the pick came from the Add files page, which is closing as this runs; the
+    /// New Playlist sheet waits for it to be gone before it presents.
+    private func handlePickedFile(_ result: Result<[URL], Error>, closingSheet: Bool = false) {
         guard case .success(let urls) = result, !urls.isEmpty else { return }
         Task {
             // ⛔ SEVERAL SONGS ARE ONE PLAYLIST — owner 2026-11-21. Two or more audio files picked
-            // together go out as playlist messages (up to `MusicFiles.maxTracks` songs each); anything
-            // else picked with them, and a lone song, goes out as its own file, as before, in order.
+            // together open the New Playlist sheet (cover, name, order); it sends them as playlist
+            // messages (up to `MusicFiles.maxTracks` songs each). Anything else picked with them goes
+            // out as its own file, as before; a lone song too, with no sheet.
             let songs = urls.filter { MusicFiles.isAudio(url: $0) }
             guard songs.count >= 2 else {
                 for url in urls { await sendDocument(url) }
                 return
             }
-            var start = 0
-            while start < songs.count {
-                let end = min(songs.count, start + MusicFiles.maxTracks)
-                let chunk = Array(songs[start..<end])
-                if chunk.count >= 2 { await sendPlaylist(chunk) } else { await sendDocument(chunk[0]) }
-                start = end
-            }
+            await openPlaylistSheet(songs, closingSheet: closingSheet)
             for url in urls where !MusicFiles.isAudio(url: url) { await sendDocument(url) }
         }
     }
 
-    /// One playlist message out of 2...`MusicFiles.maxTracks` picked songs (owner 2026-11-21). The
-    /// same size cap, pending bubble and failure handling as `sendDocument`; the songs' tags name the
-    /// playlist (the album they share) and give it its cover (the first song's).
-    private func sendPlaylist(_ urls: [URL]) async {
+    /// Copies the picked songs in, reads their tags, and opens the New Playlist sheet. Fewer than two
+    /// songs usable: they go out one by one, the old way.
+    private func openPlaylistSheet(_ urls: [URL], closingSheet: Bool) async {
+        if DemoMode.isDemoConversation(cid) { return }
+        if editingMessage != nil { await MainActor.run { _ = mediaHeldBackWhileEditing() }; return }
+        let started = Date()
+        // A nonisolated async function: the copying and tag reading run off the main thread.
+        let (draft, refused) = await PlaylistDraft.prepare(urls)
+        guard let draft else {
+            for url in urls { await sendDocument(url) }
+            return
+        }
+        if refused > 0 {
+            let n = refused
+            await MainActor.run {
+                sendError = n == 1 ? "A song is too large to send (max \(Limits.fileUploadBytes / (1024*1024)) MB)."
+                                   : "\(n) songs are too large to send (max \(Limits.fileUploadBytes / (1024*1024)) MB)."
+            }
+        }
+        // A sheet cannot present while the picker (or the Add files page under it) is still leaving.
+        let settle = (closingSheet ? 0.65 : 0.35) - Date().timeIntervalSince(started)
+        if settle > 0 { try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000)) }
+        await MainActor.run {
+            playlistUnsentFolder = draft.folder
+            playlistDraft = draft
+        }
+    }
+
+    /// The sheet's Send: the songs in the order chosen, with the typed name and the chosen cover.
+    /// One song left goes out as an ordinary single song. More than `MusicFiles.maxTracks` go out as
+    /// several playlists with the same name and cover, as a big pick always did.
+    private func sendPlaylistChoice(_ choice: PlaylistComposeSheet.Choice, folder: URL) {
+        playlistUnsentFolder = nil   // the send owns the copies now; closing the sheet must not remove them
+        let songs = choice.songs
+        Task {
+            if songs.count == 1 {
+                await sendDocument(songs[0])
+            } else {
+                var start = 0
+                while start < songs.count {
+                    let end = min(songs.count, start + MusicFiles.maxTracks)
+                    let chunk = Array(songs[start..<end])
+                    if chunk.count >= 2 { await sendPlaylist(chunk, name: choice.name, cover: choice.cover) }
+                    else { await sendDocument(chunk[0]) }
+                    start = end
+                }
+            }
+            // Every send above has read its bytes and kept its own copies by now.
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    private func dropUnsentPlaylist() {
+        if let folder = playlistUnsentFolder { try? FileManager.default.removeItem(at: folder) }
+        playlistUnsentFolder = nil
+    }
+
+    /// One playlist message out of 2...`MusicFiles.maxTracks` songs (owner 2026-11-21). The same size
+    /// cap, pending bubble and failure handling as `sendDocument`. `name` and `cover` come from the
+    /// New Playlist sheet: the typed name (empty = "Playlist") and the chosen cover as a JPEG, which
+    /// rides as the message's sealed preview picture.
+    private func sendPlaylist(_ urls: [URL], name: String, cover: Data?) async {
         if DemoMode.isDemoConversation(cid) { return }
         if editingMessage != nil { await MainActor.run { _ = mediaHeldBackWhileEditing() }; return }
         var picked: [ChatService.PlaylistSong] = []
@@ -8628,10 +8691,7 @@ struct ThreadView: View {
             }
             return
         }
-        var metas: [MusicMeta] = []
-        for song in picked { metas.append(await MusicFiles.readMeta(data: song.data, fileName: song.name)) }
-        let listName = MusicFiles.sharedAlbum(metas) ?? ""
-        let cover = MusicFiles.artworkJPEG(metas.first?.artwork)
+        let listName = name
         let clientId = UUID().uuidString
         // My own copies: my songs play without downloading my own upload (`MusicTrackRef.ownCopy`),
         // and a failed send can go again from them (`resend`).

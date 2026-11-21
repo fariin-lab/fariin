@@ -25,6 +25,10 @@ final class MusicPlayButton: UIView {
     var square = false { didSet { setNeedsLayout() } }
     var tint: UIColor = .label { didSet { refresh() } }
     var hasCover = false { didSet { refresh() } }
+    /// No cover: a faint wash of `tint` under a `tint` glyph instead of a solid `tint` fill. The
+    /// playlist's square (owner 2026-11-21, design PL3): a solid fill in a sent bubble read as a plain
+    /// white box.
+    var soft = false { didSet { if soft != oldValue { refresh() } } }
     var symbol = "play.fill" { didSet { if symbol != oldValue { refresh() } } }
     var glyphSize: CGFloat = 17 { didSet { refresh() } }
     /// nil = no ring; a value = the fraction downloaded; `busy` with nil fraction = a turning arc.
@@ -86,7 +90,7 @@ final class MusicPlayButton: UIView {
         cover.isHidden = !hasCover
         dim.isHidden = !hasCover
         let resolved = tint.resolvedColor(with: traitCollection)
-        let ink: UIColor = hasCover ? .white : Self.contrasting(with: resolved)
+        let ink: UIColor = hasCover ? .white : (soft ? resolved : Self.contrasting(with: resolved))
         glyph.image = UIImage(systemName: symbol,
                               withConfiguration: UIImage.SymbolConfiguration(pointSize: glyphSize, weight: .semibold))?
             .withRenderingMode(.alwaysTemplate)
@@ -122,7 +126,8 @@ final class MusicPlayButton: UIView {
         let path = square
             ? UIBezierPath(roundedRect: bounds, cornerRadius: 8)
             : UIBezierPath(ovalIn: bounds)
-        ctx.setFillColor(tint.resolvedColor(with: traitCollection).cgColor)
+        let fill = tint.resolvedColor(with: traitCollection)
+        ctx.setFillColor((soft ? fill.withAlphaComponent(0.16) : fill).cgColor)
         ctx.addPath(path.cgPath)
         ctx.fillPath()
     }
@@ -343,6 +348,7 @@ final class MusicBubbleView: UIView {
 
         button.frame = plan.button
         button.square = mu.isPlaylist
+        button.soft = mu.isPlaylist
         button.glyphSize = mu.isPlaylist ? 18 : 17
         button.tint = tint
         titleLabel.frame = plan.title
@@ -387,8 +393,9 @@ final class MusicBubbleView: UIView {
             clipWhileMoving()
         }
 
-        // Covers: a playlist's square and the single song's button take the first track's own cover
-        // once its tags are read; before that, the sealed thumbnail the sender attached.
+        // Covers: the single song's button takes its own cover once its tags are read, before that the
+        // sealed thumbnail the sender attached. A playlist's square is the playlist's cover (that
+        // thumbnail, which the sender chose); each track its own picture, else that cover.
         configureCovers(sameMessage: sameMessage)
         for t in mu.tracks { MusicMetaStore.shared.ensure(t) }
         refreshCached()
@@ -398,31 +405,52 @@ final class MusicBubbleView: UIView {
     }
 
     private func configureCovers(sameMessage: Bool) {
-        guard let f = body, let mu = music, let first = mu.tracks.first else { return }
-        if let img = MusicMetaStore.shared.cover(first.id) {
-            button.cover.reset()
-            button.cover.image = img
+        guard let mu = music, let first = mu.tracks.first else { return }
+        let store = MusicMetaStore.shared
+        let mainRadius: CGFloat = mu.isPlaylist ? 8 : plan.map { $0.button.width / 2 } ?? 23
+        if !mu.isPlaylist, let img = store.cover(first.id) {
+            showOwn(img, on: button)
+        } else if showListCover(on: button.cover, radius: mainRadius) {
             button.hasCover = true
-        } else if let local = f.localPreview {
-            button.hasCover = button.cover.showLocalBytes(local)
-        } else if let u = f.previewUrl, !u.isEmpty {
-            button.cover.configure(url: u, enc: f.previewEnc, cid: cid,
-                                   cornerRadius: mu.isPlaylist ? 8 : plan.map { $0.button.width / 2 } ?? 23)
-            button.hasCover = true
+        } else if let img = store.cover(first.id) {
+            // A playlist sent without a cover (none chosen, no picture in the first song).
+            showOwn(img, on: button)
         } else {
             if !sameMessage { button.cover.reset() }
             button.hasCover = false
         }
         for (i, r) in rows.enumerated() where i < mu.tracks.count {
-            if let img = MusicMetaStore.shared.cover(mu.tracks[i].id) {
-                r.button.cover.reset()
-                r.button.cover.image = img
+            if let img = store.cover(mu.tracks[i].id) {
+                showOwn(img, on: r.button)
+            } else if mu.isPlaylist, showListCover(on: r.button.cover, radius: 20) {
                 r.button.hasCover = true
             } else {
                 r.button.cover.reset()
                 r.button.hasCover = false
             }
         }
+    }
+
+    /// A song's own picture, decoded by `MusicMetaStore`. Set only when it changes, so a repaint does
+    /// not reset a picture that is already there.
+    private func showOwn(_ img: UIImage, on b: MusicPlayButton) {
+        if b.cover.image !== img {
+            b.cover.reset()
+            b.cover.image = img
+        }
+        b.hasCover = true
+    }
+
+    /// The message's sealed preview picture (the playlist's cover): my own bytes while it is sending,
+    /// else the uploaded file. false when the message has none.
+    private func showListCover(on v: RowImageView, radius: CGFloat) -> Bool {
+        guard let f = body else { return false }
+        if let local = f.localPreview, v.showLocalBytes(local) { return true }
+        if let u = f.previewUrl, !u.isEmpty {
+            v.configure(url: u, enc: f.previewEnc, cid: cid, cornerRadius: radius)
+            return true
+        }
+        return false
     }
 
     private func subscribe() {
