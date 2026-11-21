@@ -3072,6 +3072,7 @@ struct ThreadView: View {
         replyingTo = nil
         quoting = QuoteDraft(qid: "", card: q.card, token: q.token, picture: q.picture)
         resolveQuote(q.token)
+        sharpenQuoteBar(q.token)
         // ⛔ THE KEYBOARD AFTER THE PUSH, NOT DURING IT (owner 2026-11-06: it slid in from the right
         // with the chat). This chat was just pushed; focusing at once raised the keyboard inside the
         // sliding screen. Once the push has landed it rises from the bottom as usual.
@@ -5570,7 +5571,18 @@ struct ThreadView: View {
         let mayPicture = m.authorId == me || conversation.map { $0.isOwner(me) || $0.admins.contains(me) } == true
         let sendsPicture = sealed && mayPicture
         let c = cid
-        return { QuoteStore.shared.start(cid: c, mid: m.id) { sendsPicture ? await Self.quotePicture(m) : nil } }
+        // The post's own R2 picture(s) and video length, which the server's answer leaves out.
+        var local = QuoteCard(state: .ok)
+        local.cid = c
+        local.mid = m.id
+        local.kind = !m.album.isEmpty ? "album" : (m.type == "video" ? "video" : (m.type == "image" ? "photo" : "text"))
+        if !sealed {
+            local.image = (m.isVideo ? m.thumbUrl : (m.album.first?.imageUrl ?? m.imageUrl ?? m.thumbUrl)) ?? ""
+            let pics = m.album.prefix(4).map(\.imageUrl).filter { !$0.isEmpty }
+            if pics.count >= 2 { local.images = Array(pics) }
+        }
+        if local.kind == "video", let d = MediaDuration.clean(m.duration), d > 0 { local.duration = d }
+        return { QuoteStore.shared.start(cid: c, mid: m.id, local: local) { sendsPicture ? await Self.quotePicture(m) : nil } }
     }
 
     private func copyPostLink(_ link: String) {
@@ -9138,7 +9150,6 @@ struct ThreadView: View {
         let mayPicture = m.authorId == me || conversation.map { $0.isOwner(me) || $0.admins.contains(me) } == true
         let sendsPicture = sealed && mayPicture
         let makePicture: () async -> Data? = { sendsPicture ? await Self.quotePicture(m) : nil }
-        let token = QuoteStore.shared.start(cid: cid, mid: m.id, picture: makePicture)
         var card = QuoteCard(state: .ok)
         card.cid = cid
         card.mid = m.id
@@ -9147,21 +9158,49 @@ struct ThreadView: View {
         card.text = m.text
         card.kind = !m.album.isEmpty ? "album" : (m.type == "video" ? "video" : (m.type == "image" ? "photo" : "text"))
         // The post's own picture, the one the server will point at, for the bar until it answers.
-        if !sealed { card.image = (m.isVideo ? m.thumbUrl : (m.album.first?.imageUrl ?? m.imageUrl ?? m.thumbUrl)) ?? "" }
+        if !sealed {
+            card.image = (m.isVideo ? m.thumbUrl : (m.album.first?.imageUrl ?? m.imageUrl ?? m.thumbUrl)) ?? ""
+            // An album's pictures, 2 to 4, and a video's length (2026-11-21): the server's answer has
+            // none of them for a post whose files are on R2 (`QuoteCard.keepingMedia`).
+            let pics = m.album.prefix(4).map(\.imageUrl).filter { !$0.isEmpty }
+            if pics.count >= 2 { card.images = Array(pics) }
+        }
+        if card.kind == "video", let d = MediaDuration.clean(m.duration), d > 0 { card.duration = d }
+        let token = QuoteStore.shared.start(cid: cid, mid: m.id, local: card, picture: makePicture)
+        // The bar's thumbnail from what this phone already holds (2026-11-21: a video post's bar had
+        // none): the picture in memory, else the post's small inline thumbnail.
+        let barPicture: UIImage? = {
+            if !card.image.isEmpty, let hit = DiskImageCache.shared.memoryImage(card.image) { return hit }
+            if let t = m.thumb, let d = Data(base64Encoded: t) { return UIImage(data: d) }
+            return nil
+        }()
         if dest.id == cid {
             replyingTo = nil
-            quoting = QuoteDraft(qid: "", card: card, token: token,
+            quoting = QuoteDraft(qid: "", card: card, token: token, picture: barPicture,
                                  makePicture: sendsPicture ? QuotePictureMaker(make: makePicture) : nil)
             inputFocused = true
             resolveQuote(token)
+            sharpenQuoteBar(token)
             return
         }
         let r = AppRouter.shared
-        r.pendingQuote = (dest.id, token, card, nil)
+        r.pendingQuote = (dest.id, token, card, barPicture)
         r.pendingChatName = dest.displayName(me)
         r.pendingChatPhoto = dest.displayPhoto(me)
         r.pendingChatPush = true
         r.pendingChatId = dest.id
+    }
+
+    /// The quote bar's picture from the disk cache when memory did not have it (2026-11-21): the
+    /// inline thumbnail it may be showing is only a blur.
+    private func sharpenQuoteBar(_ token: String) {
+        guard let url = quoting?.card.image, !url.isEmpty,
+              DiskImageCache.shared.memoryImage(url) == nil else { return }
+        Task { @MainActor in
+            guard let img = await DiskImageCache.shared.image(for: url),
+                  quoting?.token == token, quoting?.card.image == url else { return }
+            quoting?.picture = img
+        }
     }
 
     /// The server's quote landing under a draft that is still open: its id, its card and the picture
@@ -9270,7 +9309,7 @@ struct ThreadView: View {
                     // (a quote brought from another chat), or none for a plain post.
                     let maker = q.makePicture?.make
                     let shown = q.card.image.isEmpty ? q.picture?.jpegData(compressionQuality: 0.85) : nil
-                    again.token = QuoteStore.shared.start(cid: q.card.cid, mid: q.card.mid) {
+                    again.token = QuoteStore.shared.start(cid: q.card.cid, mid: q.card.mid, local: q.card) {
                         if let maker { return await maker() }
                         return shown
                     }

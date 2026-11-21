@@ -164,6 +164,10 @@ final class LinkPreviewBubbleView: UIView {
     /// with up to 4 tiles inside it (`LinkPreviewPlan.heroTiles`).
     private let albumBox = UIView()
     private let albumTiles = (0..<4).map { _ in RowImageView(frame: .zero) }
+    /// A quoted video post's play glyph over its poster, and its length (2026-11-21).
+    private let videoPlay = UIImageView()
+    private let videoPill = UIView()
+    private let videoLength = UILabel()
     private let avatar = RowAvatarView()
     private let title = UILabel()
     private let subtitle = UILabel()
@@ -219,6 +223,19 @@ final class LinkPreviewBubbleView: UIView {
             albumBox.addSubview(t)
         }
         backing.addSubview(albumBox)
+        videoPlay.contentMode = .scaleAspectFit
+        videoPlay.layer.shadowColor = UIColor.black.cgColor
+        videoPlay.layer.shadowOpacity = 0.4
+        videoPlay.layer.shadowRadius = 3
+        videoPlay.layer.shadowOffset = .zero
+        videoPlay.isHidden = true
+        videoPill.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+        videoPill.isHidden = true
+        videoLength.textAlignment = .center
+        videoLength.isHidden = true
+        backing.addSubview(videoPlay)
+        backing.addSubview(videoPill)
+        backing.addSubview(videoLength)
         backing.addSubview(avatar)
         for l in [title, subtitle, host] {
             l.numberOfLines = 2
@@ -246,6 +263,38 @@ final class LinkPreviewBubbleView: UIView {
         backing.addSubview(pressDim)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// The play glyph in the middle of a quoted video's poster and its length at the top left, as a
+    /// video bubble wears them; hidden for any other card (`rect` nil).
+    private func layoutVideoBadge(over rect: CGRect?, length: String?) {
+        guard let rect, rect.width >= 24, rect.height >= 24 else {
+            videoPlay.isHidden = true; videoPill.isHidden = true; videoLength.isHidden = true
+            return
+        }
+        let side = min(44, (min(rect.width, rect.height) * 0.42).rounded())
+        videoPlay.isHidden = false
+        videoPlay.frame = CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side)
+        videoPlay.image = MediaPlayGlyph.image(side: side)
+        videoPlay.layer.shadowPath = UIBezierPath(ovalIn: videoPlay.bounds.insetBy(dx: side * 0.04, dy: side * 0.04)).cgPath
+        backing.bringSubviewToFront(videoPlay)
+        if let length, !length.isEmpty, rect.width >= 60 {
+            let attr = NSAttributedString(string: length, attributes: [
+                .font: UIFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: UIColor.white])
+            let w = ceil(attr.size().width) + 12
+            let pill = CGRect(x: rect.minX + 6, y: rect.minY + 6, width: min(w, rect.width - 12), height: 18)
+            videoPill.isHidden = false
+            videoLength.isHidden = false
+            videoPill.frame = pill
+            videoPill.layer.cornerRadius = pill.height / 2
+            videoLength.frame = pill
+            videoLength.attributedText = attr
+            backing.bringSubviewToFront(videoPill)
+            backing.bringSubviewToFront(videoLength)
+        } else {
+            videoPill.isHidden = true
+            videoLength.isHidden = true
+        }
+    }
 
     /// A loading quote: the photo, name and text hide and grey bars pulse in their places. `nil` puts
     /// the card back to normal (a reused cell, or the answer landed).
@@ -427,6 +476,8 @@ final class LinkPreviewBubbleView: UIView {
             hero.isHidden = true
             hero.reset()
         }
+        layoutVideoBadge(over: quoteCard && p.quotedVideo && !p.postLink && albumTileRects.isEmpty
+                         && groupPhotoRect == nil ? plan.hero : nil, length: p.videoDuration)
 
         if let rect = plan.avatar {
             avatar.isHidden = false

@@ -941,11 +941,14 @@ enum MessageRowModelBuilder {
         // copy: the card would read private for a few seconds and then come back.
         let served = qid.isEmpty ? nil : QuoteStore.shared.card(qid)
         let keepCopy = snap != nil && QuoteStore.shared.isProvisionalPrivate(qid)
-        guard !qid.isEmpty, let c = (keepCopy ? snap : served) ?? snap else {
+        guard !qid.isEmpty, var c = (keepCopy ? snap : served) ?? snap else {
             // Drawn as skeleton bars, never as these words (owner 2026-11-10, `QuoteSkeleton`).
             return BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://\(qid)", title: QuoteSkeleton.title,
                                           desc: QuoteSkeleton.desc, host: "Quoted post", imageUrl: nil, imageEnc: nil)
         }
+        // The server's answer leaves out a post's R2 picture (2026-11-21, "images/videos disappear
+        // when I quote VE3"): the copy this message carries still has it (`QuoteCard.keepingMedia`).
+        if let snap { c = c.keepingMedia(of: snap) }
         let image = c.state == .ok && !c.image.isEmpty ? c.image : nil
         // An album post's pictures (owner 2026-11-08: two photos quoted showed one). Only with a
         // first picture, and only 2 to 4 of them; anything else is the single-picture card.
@@ -963,9 +966,18 @@ enum MessageRowModelBuilder {
         }
         // The card (owner 2026-11-06, his reference): the channel's photo and name, the post's
         // picture, its words; under my own words (MessageRowLayout places it below the text).
+        // A video post's poster wears a play badge and its length (2026-11-21).
+        let video = image != nil && c.kind == "video"
+        let length: String? = video ? c.duration.flatMap { raw -> String? in
+            guard let d = MediaDuration.clean(raw), d > 0 else { return nil }
+            let s = Int(d)
+            return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
+                             : String(format: "%d:%02d", s / 60, s % 60)
+        } : nil
         return BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://\(qid)", title: c.heading,
                                       desc: c.body, host: "", imageUrl: images.first ?? image, imageEnc: nil,
-                                      avatarUrl: c.photoUrl.isEmpty ? nil : c.photoUrl, imageUrls: images)
+                                      avatarUrl: c.photoUrl.isEmpty ? nil : c.photoUrl, imageUrls: images,
+                                      quotedVideo: video, videoDuration: length)
     }
 
     /// owner 2026-10-18: a group link's card. What the sender's phone got from the server travels in
