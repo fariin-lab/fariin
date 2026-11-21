@@ -611,7 +611,6 @@ struct ThreadView: View {
     // says whether this bubble's quote is a door at all, which is all the namespace was really
     // doing for the last few builds.)
     @State private var newWhileAway = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var unreadOnOpen = 0
     @State private var firstUnreadId: String?
     @State private var unreadJumpUsed = false   // owner 2026-10-21: the arrow's first-unread stop is spent
@@ -684,6 +683,14 @@ struct ThreadView: View {
     @State private var inputFocused = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
+    /// Reduce Motion: the chat's chrome (pinned bar, call bar, search pills, the down arrow) swaps
+    /// on a short crossfade instead of a slide or a scale.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The chat chrome's one spring for bars coming and going: critically damped, as the reference
+    /// moves its title-panel accessories. Reduce Motion gets a plain 0.2s ease.
+    private var chromeSpring: Animation {
+        reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.3, dampingFraction: 1)
+    }
     /// Non-nil only inside the profile sheet over a story: the header pulls the sheet away.
     @Environment(\.chatSheetPullDown) private var sheetPullDown
     /// The right-hand pane of the two-pane Chats layout (iPad, unfolded iPhone Duo): no back button,
@@ -1017,11 +1024,12 @@ struct ThreadView: View {
                             jumpToBottomButton
                         }
                     }
-                    // ⛔ THE ARROW'S SPRING SITS ON ITS CONTAINER (owner 2026-11-21, animation pass:
-                    // the arrow popped in and out). On the arrow itself it was on the very view being
-                    // inserted and removed, and the flag is set bare, so the transition ran with no
-                    // animation at all.
-                    .animation(.spring(response: 0.32, dampingFraction: 0.72), value: jumpButtonShown)
+                    // ⛔ THE ARROW'S SCALE + FADE IS DRIVEN FROM HERE, the parent that stays when the
+                    // arrow's own branch leaves. `showJumpButton` arrives from the list's scroll
+                    // callback with no transaction, and only flips at the distance threshold, so
+                    // this runs twice per scroll-away, not per scroll tick.
+                    .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.32, dampingFraction: 0.72),
+                               value: showsJumpButton)
                     // ⛔ ABOVE THE COMPOSER, MEASURED WHERE THE COMPOSER IS PUT. This was a bare 10,
                     // which worked only while the bar was SwiftUI's `safeAreaBar` and grew the bottom
                     // safe area. The bar is UIKit's now, so the padding started at the keyboard and the
@@ -1606,6 +1614,8 @@ struct ThreadView: View {
                     .overlay(alignment: .top) {
                         if newWhileAway > 0 {
                             Text("\(newWhileAway)").font(.system(size: 11, weight: .bold))
+                                // The count rolls rather than cuts as more land while away.
+                                .contentTransition(.numericText(value: Double(newWhileAway)))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 5).padding(.vertical, 1)
                                 // Fixed brand blue — Color.accentColor is WHITE in dark mode, so a white
@@ -1619,15 +1629,19 @@ struct ThreadView: View {
                                             : AnyTransition.scale.combined(with: .opacity))
                         }
                     }
-                    // The count rolls to its new number and the badge grows in and out (owner
-                    // 2026-11-21, animation pass: it popped).
-                    .animation(.spring(response: 0.32, dampingFraction: 0.72), value: newWhileAway)
+                    // ⛔ ON A VIEW THAT STAYS: the badge's own branch comes and goes, so the
+                    // animation that drives its transition has to live outside it. `newWhileAway`
+                    // is written from the message listener with no transaction of its own.
+                    .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.32, dampingFraction: 0.72),
+                               value: newWhileAway)
             }
             .padding(.trailing, composerSide)   // the composer's edge, reported by the controller that places it
             // On the keyboard's own curve, as the bar is: its side inset changes inside the keyboard
             // block in UIKit, and without this the button snapped 29 → 20 while the bar slid.
             .animation(keyboard.systemAnimation, value: composerSide)
             .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.scale.combined(with: .opacity))
+            // (The animation that drives this transition is on the overlay's VStack, which stays in
+            // the tree: one attached here left WITH the view, so the arrow popped in and out.)
         }
     }
 

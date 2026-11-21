@@ -152,6 +152,10 @@ final class ChatHeaderView: UIView {
     private var probeHasDecided = false
     /// The measured seed from the last `configure`, re-applied when the app's appearance flips.
     private var lastBackdrop: UIUserInterfaceStyle = .unspecified
+    /// What the subtitle line showed after the last `configure`: its words and which of the three
+    /// colours. nil before the first one, which is placed without animation. See `configure`.
+    private struct SubtitleKey: Equatable { var text: String?; var colorKind: Int }
+    private var lastSubtitleKey: SubtitleKey?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -284,14 +288,72 @@ final class ChatHeaderView: UIView {
 
     func configure(_ model: ChatHeaderModel) {
         titleLabel.text = model.name
-        subtitleLabel.text = model.subtitle
-        subtitleLabel.isHidden = model.subtitle == nil
-        subtitleRow.isHidden = model.subtitle == nil
-        // Not over "typing…": the faces belong to the member count.
-        facesView.set(model.subtitleIsLive ? [] : model.subtitleFaces)
+        // ⛔ THE SUBTITLE CHANGES ON A CROSSFADE, AND THE ROW COMES AND GOES ON A GLIDE. The
+        // reference moves its activity line ("typing…") on a transition and re-lays out the title
+        // on a 0.3s spring; ours cut "online" → "typing…" → "last seen" in one frame and dropped
+        // the name up when the row unhid. Only a CHANGE animates, and never the first configure or
+        // a header that is not on screen yet, so the open draws its first frame as it always did.
+        let colorKind = model.subtitleIsLive ? 1 : model.subtitleIsStrong ? 2 : 0
+        let subtitleKey = SubtitleKey(text: model.subtitle, colorKind: colorKind)
+        let changed = subtitleKey != lastSubtitleKey
+        let animates = changed && lastSubtitleKey != nil && window != nil
+        lastSubtitleKey = subtitleKey
+        let rowWillHide = model.subtitle == nil
+        let rowChanges = subtitleRow.isHidden != rowWillHide
         // Typing is the one state that colours the line; everything else is their full-opacity label.
         // `.tintColor` is UIKit's `Color.accentColor`, which is what the SwiftUI line used for typing.
-        subtitleLabel.textColor = model.subtitleIsLive ? .tintColor : model.subtitleIsStrong ? Self.subtitleStrongColor : Self.subtitleColor
+        let subtitleColor: UIColor = model.subtitleIsLive ? .tintColor : model.subtitleIsStrong ? Self.subtitleStrongColor : Self.subtitleColor
+        if changed && !animates {
+            // First configure, or off screen: placed at once, as before.
+            subtitleLabel.text = model.subtitle
+            subtitleLabel.textColor = subtitleColor
+            subtitleLabel.isHidden = rowWillHide
+            if subtitleRow.isHidden != rowWillHide { subtitleRow.isHidden = rowWillHide }
+            subtitleRow.alpha = 1
+        } else if animates && !rowChanges {
+            // Same row, new words or colour ("online" → "typing…"): a 0.2s crossfade of the label.
+            UIView.transition(with: subtitleLabel, duration: 0.2,
+                              options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState]) {
+                self.subtitleLabel.text = model.subtitle
+                self.subtitleLabel.textColor = subtitleColor
+            }
+        } else if animates {
+            // The row arrives or leaves: it fades while the name glides to its new centre, on the
+            // reference's 0.3s title spring. A leaving row keeps its last line until it is gone.
+            if !rowWillHide {
+                subtitleLabel.text = model.subtitle
+                subtitleLabel.textColor = subtitleColor
+                subtitleLabel.isHidden = false
+                subtitleRow.alpha = 0
+            }
+            let done: (Bool) -> Void = { _ in
+                // Still gone after the glide (no newer configure brought it back): the line goes too.
+                guard self.subtitleRow.isHidden else { return }
+                self.subtitleLabel.text = nil
+                self.subtitleLabel.isHidden = true
+                self.subtitleRow.alpha = 1
+            }
+            if UIAccessibility.isReduceMotionEnabled {
+                // Reduce Motion: the row is placed at once; an arriving line only fades in.
+                subtitleRow.isHidden = rowWillHide
+                if rowWillHide {
+                    done(true)
+                } else {
+                    UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction]) {
+                        self.subtitleRow.alpha = 1
+                    }
+                }
+            } else {
+                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+                               options: [.allowUserInteraction, .beginFromCurrentState], animations: {
+                    self.subtitleRow.isHidden = rowWillHide
+                    self.subtitleRow.alpha = rowWillHide ? 0 : 1
+                    self.layoutIfNeeded()
+                }, completion: done)
+            }
+        }
+        // Not over "typing…": the faces belong to the member count.
+        facesView.set(model.subtitleIsLive ? [] : model.subtitleFaces)
         titleIcon = model.titleIcon
         plusTitleIcon = model.plusIcon
         secondaryTitleIcon = model.secondaryIcon

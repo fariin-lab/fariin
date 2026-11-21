@@ -126,13 +126,21 @@ struct ChatNavigationItem: UIViewRepresentable {
         private var observations: [NSKeyValueObservation] = []
         private var reassertScheduled = false
         private var relayoutScheduled = false
+        /// Set by `setBar` when selection mode starts or ends on screen; the next `assertAll` uses
+        /// the animated setters and consumes it. Every other write (a KVO re-assert after SwiftUI
+        /// cleared an item, the first install) stays instant.
+        private var animateModeChange = false
 
         // MARK: Bar
 
         func setBar(_ new: Bar) {
+            let modeFlips = new.signature.hasPrefix("sel:") != barSignature.hasPrefix("sel:")
             bar = new                                   // closures always current
             let sig = new.signature
             guard sig != barSignature else { return }   // shape unchanged → nothing to rebuild
+            // Entering or leaving selection on a chat that is on screen: the next write swaps the
+            // bar on the system's own fade (see `assertAll`). The first bar of a chat never animates.
+            if modeFlips, !barSignature.isEmpty, target?.viewIfLoaded?.window != nil { animateModeChange = true }
             barSignature = sig
             rebuildItems()
             scheduleAssert()
@@ -286,12 +294,20 @@ struct ChatNavigationItem: UIViewRepresentable {
         private func assertAll() {
             guard !removed, let item = target?.navigationItem else { return }
             var changed = false
+            // ⛔ SELECTION IN AND OUT CROSSFADES, as the reference's `uiModeDidChange` does with its
+            // animated bar-item setters. The avatar, name and call buttons used to vanish in one
+            // frame while the rows ran their 0.2s checkbox slide.
+            let animated = animateModeChange && target?.viewIfLoaded?.window != nil
+            animateModeChange = false
             // The header owns the title area except in selection mode, where theirs hands it back
             // to the bar so Delete All and Cancel sit alone.
             let wantedTitle: UIView? = showsTitle ? header : nil
-            if item.titleView !== wantedTitle { item.titleView = wantedTitle; changed = true }
+            if item.titleView !== wantedTitle {
+                if animated { crossfadeTitle(from: item.titleView, to: wantedTitle) }
+                item.titleView = wantedTitle; changed = true
+            }
             if !(item.rightBarButtonItems ?? []).elementsEqual(rightItems, by: ===) {
-                item.rightBarButtonItems = rightItems; changed = true
+                item.setRightBarButtonItems(rightItems, animated: animated); changed = true
             }
             if hidesBackAlways {
                 // ⛔ THE RIGHT-HAND PANE KEEPS THE SYSTEM'S SIDEBAR BUTTON. Writing `leftBarButtonItem`
@@ -301,17 +317,45 @@ struct ChatNavigationItem: UIViewRepresentable {
                 let current = item.leftBarButtonItems ?? []
                 let others = current.filter { $0 !== placedLeft && $0 !== leftItem }
                 let wanted = (leftItem.map { [$0] } ?? []) + others
-                if !current.elementsEqual(wanted, by: ===) { item.leftBarButtonItems = wanted; changed = true }
+                if !current.elementsEqual(wanted, by: ===) {
+                    item.setLeftBarButtonItems(wanted, animated: animated); changed = true
+                }
                 placedLeft = leftItem
-            } else if item.leftBarButtonItem !== leftItem { item.leftBarButtonItem = leftItem; changed = true }
+            } else if item.leftBarButtonItem !== leftItem {
+                item.setLeftBarButton(leftItem, animated: animated); changed = true
+            }
             let wantHidesBack = hidesBack || hidesBackAlways
-            if item.hidesBackButton != wantHidesBack { item.hidesBackButton = wantHidesBack; changed = true }
+            if item.hidesBackButton != wantHidesBack {
+                item.setHidesBackButton(wantHidesBack, animated: animated); changed = true
+            }
             // The plain `title` is set beside the custom `titleView`, as the reference app does: the
             // bar never draws it while a title view is installed, but the back button on any screen
             // pushed from this chat reads it, so its long-press menu shows the name.
             if let name = lastModel?.name, item.title != name { item.title = name; changed = true }
             // Only a flag, never a synchronous layout: this can be reached from the KVO path.
             if changed { target?.navigationController?.navigationBar.setNeedsLayout() }
+        }
+
+        /// The title view's half of the mode swap. A leaving header is removed from the bar at once,
+        /// so a live snapshot of it fades out where it stood; an arriving one fades in. 0.2s, the
+        /// length of the rows' checkbox slide, and a plain fade (no motion) under Reduce Motion too.
+        private func crossfadeTitle(from old: UIView?, to new: UIView?) {
+            if let old, old.window != nil, let bar = target?.navigationController?.navigationBar,
+               let ghost = old.snapshotView(afterScreenUpdates: false) {
+                ghost.frame = old.convert(old.bounds, to: bar)
+                ghost.isUserInteractionEnabled = false
+                bar.addSubview(ghost)
+                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction],
+                               animations: { ghost.alpha = 0 },
+                               completion: { _ in ghost.removeFromSuperview() })
+            }
+            if let new {
+                new.alpha = 0
+                UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction,
+                                                                      .beginFromCurrentState]) {
+                    new.alpha = 1
+                }
+            }
         }
 
         private func scheduleAssert() {
