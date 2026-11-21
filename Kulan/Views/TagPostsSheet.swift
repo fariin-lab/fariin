@@ -303,8 +303,6 @@ struct TagPostsSheet: View {
     @State private var all: TagPostsLoader
     @State private var following: TagPostsLoader
     @Environment(\.colorScheme) private var scheme
-    /// Ties the tab bar's glass to the page showing, for the soft top edge (`ScrollEdgeLink`).
-    @State private var edge = ScrollEdgeLink()
     /// The header's height (the X, the title, the tabs): each list starts below it and scrolls under it.
     @State private var headerH: CGFloat = 0
     private var plus: PlusStore { PlusStore.shared }
@@ -351,19 +349,24 @@ struct TagPostsSheet: View {
     /// floats over their top; each list starts below it (`topInset`) and scrolls under it, and the
     /// system's soft top edge covers the header: no fill, no line of our own.
     ///
-    /// An OVERLAY, not `safeAreaBar`: over a paged TabView the bar's inset reaches the TabView, not
-    /// the lists inside it, so it only reserved a strip (All Media found this on the phone, see
-    /// `MediaGalleryView`). The system's edge on a UIKit list needs UIKit elements registered with
-    /// it: the tab bar's glass (`edgeLink`, moved to the page showing) and each list's own clear
-    /// box over the header (`TagResultsHost`).
+    /// The header itself is an OVERLAY, so it stays put while the pages swipe: a `safeAreaBar` around
+    /// the paged TabView reaches the TabView, not the lists inside it, and only reserved a strip (All
+    /// Media found this on the phone, see `MediaGalleryView`).
+    ///
+    /// ⛔ THE SOFT EDGE IS EACH PAGE'S OWN `safeAreaBar` (owner 2026-11-21, device screenshot: the
+    /// cards were fully sharp under the title and the tabs). The first try kept a UIKit list and
+    /// registered UIKit edge elements with it (a clear box over the header, the tab bar's glass);
+    /// the phone drew no edge at all. Each page is now a SwiftUI ScrollView whose own top bar is the
+    /// header's height (`TagResultsList`), the way the system expects a custom bar, so the system
+    /// draws its soft edge over that whole band itself.
     private var pages: some View {
         TabView(selection: Binding(get: { tab }, set: { v in
             withAnimation(.spring(duration: 0.4)) { tab = v }
         })) {
-            TagPostsPage(loader: all, hostCid: hostCid, active: tab == 0, page: 0, edge: edge,
+            TagPostsPage(loader: all, hostCid: hostCid, active: tab == 0,
                          topInset: headerH, onOpen: onOpen, onTag: tagTapped)
                 .tag(0)
-            TagPostsPage(loader: following, hostCid: hostCid, active: tab == 1, page: 1, edge: edge,
+            TagPostsPage(loader: following, hostCid: hostCid, active: tab == 1,
                          topInset: headerH, onOpen: onOpen, onTag: tagTapped)
                 .tag(1)
         }
@@ -378,15 +381,13 @@ struct TagPostsSheet: View {
                 MediaTabBar(titles: ["All Channels", "Following"],
                             selection: Binding(get: { tab }, set: { tab = $0 }),
                             progress: CGFloat(tab),
-                            animatesProgress: true,
-                            edgeLink: edge)
+                            animatesProgress: true)
                     .padding(.bottom, 8)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
                 if abs(h - headerH) > 0.5 { headerH = h }
             }
         }
-        .onChange(of: tab, initial: true) { _, t in edge.show(page: t) }
     }
 
     private func tagTapped(_ t: String) {
@@ -445,9 +446,6 @@ private struct TagPostsPage: View {
     let loader: TagPostsLoader
     let hostCid: String
     let active: Bool
-    /// This page's place in the pager, and the link that ties the tab bar's glass to its list.
-    let page: Int
-    let edge: ScrollEdgeLink
     /// The header floating over the page's top: the list's first card starts below it.
     let topInset: CGFloat
     let onOpen: (ForwardSource) -> Void
@@ -456,8 +454,7 @@ private struct TagPostsPage: View {
     var body: some View {
         ZStack {
             TagResultsList(results: loader.results,
-                           page: page,
-                           edge: edge,
+                           onWallpaper: WallpaperStore.shared.hasWallpaper(for: hostCid),
                            topInset: topInset,
                            onOpen: { r in if let f = r.source { onOpen(f) } },
                            onTag: onTag,
@@ -550,9 +547,6 @@ enum TagCard {
     static let minMediaH: CGFloat = 160
     static let albumH: CGFloat = 200
 
-    static func fill(_ dark: Bool) -> Color {
-        dark ? Color(red: 20 / 255, green: 20 / 255, blue: 22 / 255) : Color(uiColor: .secondarySystemBackground)
-    }
     static func rim(_ dark: Bool) -> Color {
         dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
     }
@@ -728,6 +722,9 @@ struct TagPostCard: View {
     /// The card's own width, so a picture's box is known before it loads (the cell sizes itself
     /// once, and a loading photo never changes its height).
     let width: CGFloat
+    /// The chat behind the sheet has a wallpaper: the card wears the incoming bubble's material over
+    /// it, as the channel's posts do there.
+    var onWallpaper: Bool = false
     /// A link or tag in the words: the url, and whether it is words linked to an address they do
     /// not show (Format > Link), which asks first.
     let onLink: (URL, Bool) -> Void
@@ -778,7 +775,10 @@ struct TagPostCard: View {
             .padding(.bottom, 14)
         }
         .frame(width: width, alignment: .topLeading)
-        .background(TagCard.fill(dark))
+        // The channel post's own bubble surface (owner 2026-11-21: the cards look like the channel's
+        // posts): the incoming grey, or the bubble's material on a wallpaper. The material, not the
+        // wallpaper slice: the slices are cut for the chat's full-screen wallpaper, not this sheet's.
+        .background { ReceivedBubbleSurface(dark: dark, onWallpaper: onWallpaper, blur: nil) }
         .clipShape(shape)
         .overlay(shape.strokeBorder(TagCard.rim(dark), lineWidth: 1 / max(1, displayScale)))
         .contentShape(shape)
@@ -951,273 +951,94 @@ struct TagPostCard: View {
 
 // MARK: - The list
 
-private struct TagResultsList: UIViewRepresentable {
+/// One page's list: a SwiftUI ScrollView the full height of the page, whose own top bar is a clear
+/// band the header's height (`safeAreaBar`). The cards start below the band and scroll under the
+/// header floating over it, and the system draws its soft top edge over the band: no blur, fill or
+/// line of our own. The band takes no touches; the header over it has them.
+///
+/// ⛔ A SWIFTUI SCROLL VIEW ON PURPOSE (owner 2026-11-21, device screenshot: sharp cards under the
+/// header). This was a UIKit collection view with UIKit edge elements registered over its top, and
+/// the phone drew no edge under them. A `safeAreaBar` on the page's own scroll view is the system's
+/// own custom-bar path, and it sits inside the page, below the pager, so the bar's inset reaches it.
+private struct TagResultsList: View {
     let results: [TagPostResult]
-    let page: Int
-    let edge: ScrollEdgeLink
+    /// The chat behind the sheet has a wallpaper: the cards wear the bubble's material, as its posts do.
+    let onWallpaper: Bool
+    /// The header floating over the page's top: the height of the clear bar.
     let topInset: CGFloat
     let onOpen: (TagPostResult) -> Void
     let onTag: (String) -> Void
     let onNearEnd: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    /// When a link in a card's words last took a tap, so the same tap does not also open the post.
+    @State private var lastLinkTap: Date?
 
-    func makeUIView(context: Context) -> TagResultsHost {
-        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(300))
-        let item = NSCollectionLayoutItem(layoutSize: size)
-        let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
-        let section = NSCollectionLayoutSection(group: group)
-        section.interGroupSpacing = TagCard.gap
-        section.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: TagCard.leftInset,
-                                                        bottom: 24, trailing: TagCard.rightInset)
-        let cv = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout(section: section))
-        cv.backgroundColor = .clear
-        cv.allowsSelection = false
-        cv.alwaysBounceVertical = true
-        cv.register(UICollectionViewCell.self, forCellWithReuseIdentifier: Coordinator.cardId)
-        cv.dataSource = context.coordinator
-        cv.delegate = context.coordinator
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
-        tap.cancelsTouchesInView = false
-        tap.delegate = context.coordinator
-        cv.addGestureRecognizer(tap)
-        // The system's soft top edge under the header floating over this list (owner 2026-11-21).
-        cv.topEdgeEffect.isHidden = false
-        cv.topEdgeEffect.style = .soft
-        context.coordinator.cv = cv
-        edge.register(cv, page: page)
-        return TagResultsHost(list: cv)
-    }
-
-    func updateUIView(_ host: TagResultsHost, context: Context) {
-        let c = context.coordinator
-        c.onOpen = onOpen
-        c.onTag = onTag
-        c.onNearEnd = onNearEnd
-        host.setTopInset(topInset)
-        edge.register(host.list, page: page)
-        c.update(results: results)
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate,
-                             UIGestureRecognizerDelegate {
-        static let cardId = "TagPostCard"
-
-        weak var cv: UICollectionView?
-        var onOpen: (TagPostResult) -> Void = { _ in }
-        var onTag: (String) -> Void = { _ in }
-        var onNearEnd: () -> Void = {}
-
-        private var results: [TagPostResult] = []
-        /// The list width the cards were sized for; a new width redraws them.
-        private var drawnWidth: CGFloat = 0
-        /// When a link in a card's words last took a tap, so the same tap does not also open the post.
-        private var lastLinkTap: Date?
-
-        func update(results new: [TagPostResult]) {
-            let oldIds = results.map(\.id)
-            let newIds = new.map(\.id)
-            let widthChanged = (cv.map { $0.bounds.width } ?? 0) != drawnWidth && drawnWidth > 0
-            guard widthChanged || oldIds != newIds else { return }
-            results = new
-            guard let cv else { return }
-            // Pages land at the end: add them without disturbing the cards already on screen.
-            if !widthChanged, !oldIds.isEmpty, newIds.count > oldIds.count,
-               Array(newIds.prefix(oldIds.count)) == oldIds {
-                let added = (oldIds.count..<newIds.count).map { IndexPath(item: $0, section: 0) }
-                UIView.performWithoutAnimation { cv.insertItems(at: added) }
-            } else {
-                cv.reloadData()
+    var body: some View {
+        GeometryReader { g in
+            let cardW = TagCard.width(in: g.size.width)
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: TagCard.gap) {
+                    ForEach(Array(results.enumerated()), id: \.element.id) { i, r in
+                        TagPostCard(result: r, width: cardW, onWallpaper: onWallpaper,
+                                    onLink: { url, hidden in linkTapped(url, hidden: hidden, cid: r.cid) })
+                            // Alongside the words' own link taps, as the old list's tap was.
+                            .simultaneousGesture(TapGesture().onEnded { tapped(r) })
+                            .onAppear { if i >= results.count - 4 { onNearEnd() } }
+                    }
+                }
+                .padding(.top, 6)
+                .padding(.bottom, 24)
+                .padding(.leading, TagCard.leftInset)
+                .padding(.trailing, TagCard.rightInset)
             }
-        }
-
-        // MARK: Data source
-
-        func numberOfSections(in collectionView: UICollectionView) -> Int { 1 }
-
-        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-            results.count
-        }
-
-        func collectionView(_ collectionView: UICollectionView,
-                            cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.cardId, for: indexPath)
-            cell.backgroundConfiguration = .clear()
-            guard results.indices.contains(indexPath.item) else { cell.contentConfiguration = nil; return cell }
-            let r = results[indexPath.item]
-            drawnWidth = collectionView.bounds.width
-            let w = TagCard.width(in: collectionView.bounds.width)
-            let link: (URL, Bool) -> Void = { [weak self] url, hidden in
-                self?.linkTapped(url, hidden: hidden, cid: r.cid)
-            }
-            cell.contentConfiguration = UIHostingConfiguration {
-                TagPostCard(result: r, width: w, onLink: link)
-            }
-            .margins(.all, 0)
-            return cell
-        }
-
-        func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
-                            forItemAt indexPath: IndexPath) {
-            if indexPath.item >= results.count - 4 { onNearEnd() }
-        }
-
-        // MARK: Taps
-
-        func gestureRecognizer(_ g: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-
-        /// Anywhere on a card opens the post, except a link or tag in its words (the card's own
-        /// tap). Both see the same touch, so the open waits a beat and stands down if a link took it.
-        @objc func tapped(_ g: UITapGestureRecognizer) {
-            guard let cv, g.state == .ended else { return }
-            let p = g.location(in: cv)
-            guard let ip = cv.indexPathForItem(at: p), results.indices.contains(ip.item) else { return }
-            let r = results[ip.item]
-            let at = Date()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                guard let self else { return }
-                if let l = self.lastLinkTap, abs(l.timeIntervalSince(at)) < 0.6 { return }
-                self.onOpen(r)
-            }
-        }
-
-        /// A link or tag in a card's words: as a channel row does it (`MessageRowCell`).
-        private func linkTapped(_ url: URL, hidden: Bool, cid: String) {
-            lastLinkTap = Date()
-            if let t = TagPosts.tag(from: url) {
-                if TagPosts.tapsOpen { onTag(t) }
-                return
-            }
-            // Words linked to an address they do not show (Format > Link): the address first, so a
-            // link cannot pass for another site. A channel the admin panel trusts opens straight away.
-            if hidden, !LiveFeatures.shared.trustedLinkChannels.contains(cid), let top = WebLink.topViewController() {
-                let shown = url.absoluteString.count > 300
-                    ? String(url.absoluteString.prefix(299)) + "…" : url.absoluteString
-                let ask = UIAlertController(title: "Open This Link?", message: shown, preferredStyle: .alert)
-                ask.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-                let open = UIAlertAction(title: "Open", style: .default) { _ in Self.open(url) }
-                ask.addAction(open)
-                ask.preferredAction = open
-                top.present(ask, animated: true)
-                return
-            }
-            Self.open(url)
-        }
-
-        private static func open(_ url: URL) {
-            if let s = url.scheme?.lowercased(), s == "http" || s == "https" {
-                WebLink.open(url)
-            } else {
-                UIApplication.shared.open(url)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .safeAreaBar(edge: .top, spacing: 0) {
+                Color.clear
+                    .frame(height: max(0, topInset))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
     }
-}
 
-/// One page's list, the full height of the page, with the header's room kept as a top content
-/// inset so the cards start below the header and scroll under it. Over its top sits a clear box the
-/// header's size, an edge element of the list, so the system's soft top edge reaches down to the
-/// header's bottom (the tab bar's glass is one too, `ScrollEdgeLink`). The box takes no touches.
-///
-/// ⚠️ THE BOX HOLDS A REAL ELEMENT. The edge's shape comes from the container's descendants (labels,
-/// images, glass, controls), and a container with none draws nothing (the 2026-09-27 lesson in
-/// `NativeMessageList`), so it holds a clear image view its own size.
-final class TagResultsHost: UIView {
-    let list: UICollectionView
-    private let edgeBox = UIView()
-    private let edgeElement = UIImageView(image: TagResultsHost.clearImage)
-    private let edgeInteraction = UIScrollEdgeElementContainerInteraction()
-    private var topInset: CGFloat = 0
-
-    private static let clearImage: UIImage = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
-
-    init(list: UICollectionView) {
-        self.list = list
-        super.init(frame: .zero)
-        backgroundColor = .clear
-        list.frame = bounds
-        list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addSubview(list)
-        edgeBox.backgroundColor = .clear
-        edgeBox.isUserInteractionEnabled = false
-        edgeElement.contentMode = .scaleToFill
-        edgeElement.isUserInteractionEnabled = false
-        edgeElement.isAccessibilityElement = false
-        edgeBox.addSubview(edgeElement)
-        addSubview(edgeBox)
-        edgeInteraction.edge = .top
-        edgeInteraction.scrollView = list
-        edgeBox.addInteraction(edgeInteraction)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let box = CGRect(x: 0, y: 0, width: bounds.width, height: topInset)
-        if edgeBox.frame != box {
-            edgeBox.frame = box
-            edgeElement.frame = edgeBox.bounds
+    /// Anywhere on a card opens the post, except a link or tag in its words (the card's own tap).
+    /// Both see the same touch, so the open waits a beat and stands down if a link took it.
+    private func tapped(_ r: TagPostResult) {
+        let at = Date()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            if let l = lastLinkTap, abs(l.timeIntervalSince(at)) < 0.6 { return }
+            onOpen(r)
         }
     }
 
-    /// The header's height. A list resting at its top stays at its top as the header grows (the
-    /// count line comes in under the title once the first page lands); a scrolled one is left alone.
-    func setTopInset(_ h: CGFloat) {
-        let h = max(0, h.rounded())
-        guard abs(h - topInset) > 0.5 else { return }
-        let atTop = list.contentOffset.y <= -list.adjustedContentInset.top + 1
-        topInset = h
-        list.contentInset.top = h
-        list.verticalScrollIndicatorInsets.top = h
-        if atTop {
-            list.contentOffset.y = -list.adjustedContentInset.top
+    /// A link or tag in a card's words: as a channel row does it (`MessageRowCell`).
+    private func linkTapped(_ url: URL, hidden: Bool, cid: String) {
+        lastLinkTap = Date()
+        if let t = TagPosts.tag(from: url) {
+            if TagPosts.tapsOpen { onTag(t) }
+            return
         }
-        setNeedsLayout()
-    }
-}
-
-/// The tag sheet's pages and the UIKit edge elements over them that are not part of any one page
-/// (the tab bar's glass, `LensTabStripHost.edgeLink`). An edge element serves one list at a time, so
-/// the link points every element it holds at the list of the page showing, and again when the page
-/// changes or a list arrives.
-@MainActor
-final class ScrollEdgeLink {
-    private struct WeakList { weak var view: UIScrollView? }
-
-    private var lists: [Int: WeakList] = [:]
-    private var active = 0
-    private let interactions = NSHashTable<UIScrollEdgeElementContainerInteraction>.weakObjects()
-
-    private var current: UIScrollView? { lists[active]?.view }
-
-    func register(_ list: UIScrollView, page: Int) {
-        guard lists[page]?.view !== list else { return }
-        lists[page] = WeakList(view: list)
-        retarget()
+        // Words linked to an address they do not show (Format > Link): the address first, so a
+        // link cannot pass for another site. A channel the admin panel trusts opens straight away.
+        if hidden, !LiveFeatures.shared.trustedLinkChannels.contains(cid), let top = WebLink.topViewController() {
+            let shown = url.absoluteString.count > 300
+                ? String(url.absoluteString.prefix(299)) + "…" : url.absoluteString
+            let ask = UIAlertController(title: "Open This Link?", message: shown, preferredStyle: .alert)
+            ask.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            let open = UIAlertAction(title: "Open", style: .default) { _ in Self.open(url) }
+            ask.addAction(open)
+            ask.preferredAction = open
+            top.present(ask, animated: true)
+            return
+        }
+        Self.open(url)
     }
 
-    func show(page: Int) {
-        guard page != active else { return }
-        active = page
-        retarget()
-    }
-
-    func add(_ interaction: UIScrollEdgeElementContainerInteraction) {
-        interactions.add(interaction)
-        interaction.scrollView = current
-    }
-
-    func remove(_ interaction: UIScrollEdgeElementContainerInteraction) {
-        interactions.remove(interaction)
-    }
-
-    private func retarget() {
-        let list = current
-        for interaction in interactions.allObjects where interaction.scrollView !== list {
-            interaction.scrollView = list
+    private static func open(_ url: URL) {
+        if let s = url.scheme?.lowercased(), s == "http" || s == "https" {
+            WebLink.open(url)
+        } else {
+            UIApplication.shared.open(url)
         }
     }
 }

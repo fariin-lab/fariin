@@ -51,8 +51,6 @@ struct MediaTabBar: View {
     ///   • `chatListEdge`: the folder tabs over the chat list; the bar's glass is an edge element of
     ///     the list's table, so the system's soft top edge covers it (`LensTabStripHost`).
     var chatListEdge = false
-    ///   • `edgeLink`: the tag sheet's bar over its results; the same, tied to the page showing.
-    var edgeLink: ScrollEdgeLink? = nil
 
     /// The bar's own height. Stated so the scroll views can reserve a matching top margin — a
     /// floating bar and the content that must clear it cannot each guess.
@@ -121,8 +119,7 @@ struct MediaTabBar: View {
                            badgesMuted: badgesMuted,
                            animatesProgress: animatesProgress,
                            menu: uiMenu,
-                           chatListEdge: chatListEdge,
-                           edgeLink: edgeLink)
+                           chatListEdge: chatListEdge)
         .frame(height: Self.barHeight)
         // The glass is drawn by the strip itself now, as interactive glass (`LensTabStripHost`).
         .padding(.horizontal, Self.pageInset)
