@@ -3662,11 +3662,22 @@ struct ThreadView: View {
         // but the pair still sat 2pt apart and the photo kept its small run corner, so they read as
         // one glued block. A document/song/playlist next to a photo, video, GIF or album now starts
         // a new run: full gap, full corners on both. File after file and text after text unchanged.
-        // 1 = picture, 2 = file, 0 = anything else.
+        // ⛔ AND A BARE PICTURE NEVER RUNS WITH A BUBBLE (owner 2026-11-21, a GIF with no caption
+        // sat 2pt over the text post under it): a photo, video, GIF, album or sticker with no
+        // caption, quote, reply or Forwarded line has no bubble of its own, so a text, link, poll,
+        // file or quote bubble 2pt from it read as one block. Either order now starts a new run.
+        // Picture after picture (bare or captioned) still runs.
+        // Mirrors the routing in `MessageRowModelBuilder.bubble` and its `bareMedia` test.
+        // 0 = anything else, 1 = picture with words or a header, 2 = file, 3 = bare picture.
         let mediaKind: [UInt8] = items.map { m -> UInt8 in
+            if m.deleted || m.viewOnce { return 0 }     // a tombstone / a view-once pill
+            let headerless = m.replyTo == nil && !m.forwarded
+            if m.isSticker { return headerless ? 3 : 1 }
+            if let p = m.pendingMediaKind, p != "audio", p != "image", p != "video" { return 0 }   // the pending pill
+            if m.isImage || m.isVideo || m.isGif || m.isPendingImage || m.pendingMediaKind == "video" || m.isAlbum {
+                return headerless && m.text.isEmpty && m.quoteId == nil ? 3 : 1
+            }
             if m.isFile { return 2 }
-            if m.isImage || m.isVideo || m.isGif || m.isAlbum || m.isPendingImage
-                || m.pendingMediaKind == "video" { return 1 }
             return 0
         }
 
@@ -3678,17 +3689,23 @@ struct ThreadView: View {
         if n > 1 {
             for i in 1..<n {
                 sameDay[i] = Self.cal.isDate(when[i - 1], inSameDayAs: when[i])
-                let fileMeetsPicture: Bool = (mediaKind[i - 1] | mediaKind[i]) == 3
-                // Learnt from the reference app's grouping code (2026-10-29): a channel's posts all
-                // come from the channel, so which admin wrote one never splits a run; the "unread"
-                // line splits it (a bubble's tail never runs across it); and a forwarded message
-                // does not join one of the sender's own.
+                let a = mediaKind[i - 1], b = mediaKind[i]
+                let aPic = a == 1 || a == 3, bPic = b == 1 || b == 3
+                let mediaSplit: Bool = (a == 2 && bPic) || (aPic && b == 2)   // file meets picture
+                    || (a == 3 && !bPic) || (!aPic && b == 3)                 // bare picture meets a bubble
+                // The "unread" line splits a run (a bubble's tail never runs across it), and a
+                // forwarded message does not join one of the sender's own.
+                // ⛔ A CHANNEL POST NEVER RUNS WITH ANOTHER (owner 2026-11-21): every post is its own
+                // card, with its own share button off its corner, its own views and time, and its own
+                // replies / quotes bar, so two posts 2pt apart stacked those as one block. Each post
+                // gets the full between-messages gap and its own four corners.
                 joins[i] = sameDay[i]
-                    && (channel || items[i - 1].authorId == items[i].authorId)
+                    && !channel
+                    && items[i - 1].authorId == items[i].authorId
                     && !breaks[i - 1] && !breaks[i]
                     && items[i].id != unreadId
                     && items[i - 1].forwarded == items[i].forwarded
-                    && !fileMeetsPicture
+                    && !mediaSplit
                     && when[i].timeIntervalSince(when[i - 1]) <= Self.clusterGap
             }
         }
