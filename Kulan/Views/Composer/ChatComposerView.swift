@@ -608,8 +608,9 @@ final class ChatComposerView: UIView {
             guard let self else { return }
             // The icon answers the finger now; the state that confirms it arrives a beat later.
             let willPlay = !self.shown.previewPlaying
-            self.playButton.icon.image = UIImage(systemName: willPlay ? "pause.fill" : "play.fill",
-                                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 14))
+            self.playButton.swapIcon(UIImage(systemName: willPlay ? "pause.fill" : "play.fill",
+                                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 14)),
+                                     key: willPlay ? "pause" : "play", replace: true)
             self.actions.togglePreview()
         }, for: .touchUpInside)
         waveform.onSeek = { [weak self] pct in self?.actions.seekPreview(pct) }
@@ -1036,8 +1037,20 @@ final class ChatComposerView: UIView {
         let accent = UIColor(Theme.accent(s.dark))
         let onAccent = UIColor(Theme.onAccent(s.dark))
 
-        plusButton.configuration?.image = s.attachBusy ? UIImage(systemName: "ellipsis")
-                                                       : UIImage(named: "ic_composer_plus")
+        // "+" ⇄ "…" while an attachment goes out: cross-dissolved when it is on screen, assigned
+        // only on a change (this runs on every keystroke).
+        if plusShowsBusy != s.attachBusy {
+            let first = plusShowsBusy == nil
+            plusShowsBusy = s.attachBusy
+            let img = s.attachBusy ? UIImage(systemName: "ellipsis") : UIImage(named: "ic_composer_plus")
+            if !first, window != nil, !plusButton.isHidden, plusButton.alpha > 0.01 {
+                UIView.transition(with: plusButton, duration: 0.2,
+                                  options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState],
+                                  animations: { self.plusButton.configuration?.image = img })
+            } else {
+                plusButton.configuration?.image = img
+            }
+        }
         syncSendGlyph()
         // ⛔ THE CHAT'S OWN COLOUR, NOT A FIXED BLUE — both sends (text and voice) resolve the same
         // tint, so a chat colour cannot reach one and miss the other.
@@ -1054,8 +1067,10 @@ final class ChatComposerView: UIView {
         // carries far more ink at the same point size, so matching the numbers was never going to
         // match the weight. 14 puts it under the text beside it, which is where the eye stops
         // reading it as the loudest thing in a strip whose subject is the waveform.
-        playButton.icon.image = UIImage(systemName: s.previewPlaying ? "pause.fill" : "play.fill",
-                                        withConfiguration: UIImage.SymbolConfiguration(pointSize: 14))
+        // Play ⇄ pause with the SF Symbols Replace transition, the way the system players swap it.
+        playButton.swapIcon(UIImage(systemName: s.previewPlaying ? "pause.fill" : "play.fill",
+                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 14)),
+                            key: s.previewPlaying ? "pause" : "play", replace: true)
         // 2026-10-15 picture: a black play and a grey wave, like the rest of the bar's glyphs.
         playButton.icon.tintColor = .label
         playButton.accessibilityLabel = s.previewPlaying ? "Pause preview" : "Play preview"
@@ -1081,9 +1096,10 @@ final class ChatComposerView: UIView {
         waveform.progress = s.previewProgress
         waveform.played = .label
         waveform.unplayed = .secondaryLabel
-        onceButton.icon.image = UIImage(systemName: s.voiceOnce ? "1.circle.fill" : "1.circle",
-                                        withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))
-        onceButton.icon.tintColor = s.voiceOnce ? M.onceBlue : .label
+        // Outline ⇄ filled blue: the glyph and its tint cross-dissolve together over 0.2s.
+        onceButton.swapIcon(UIImage(systemName: s.voiceOnce ? "1.circle.fill" : "1.circle",
+                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)),
+                            key: s.voiceOnce ? "once" : "off", tint: s.voiceOnce ? M.onceBlue : .label)
         onceButton.accessibilityLabel = s.voiceOnce ? "One-time listen on" : "One-time listen off"
 
         // The disc is the ACCENT, which is white at night — so the glyph on it is `onAccent`, or
@@ -1152,8 +1168,9 @@ final class ChatComposerView: UIView {
         let bellShown = s.channelSilent != nil
         bellButton.alpha = (bellShown && !stickerPanelUp) ? fieldIcons : 0
         bellButton.isUserInteractionEnabled = bellShown
-        bellButton.icon.image = UIImage(named: s.channelSilent == true ? "ic_bell_off_outline" : "ic_bell_outline")?
-            .withRenderingMode(.alwaysTemplate)
+        // Bell ⇄ bell-off cross-dissolves; assigned only when it changes.
+        bellButton.swapIcon(UIImage(named: s.channelSilent == true ? "ic_bell_off_outline" : "ic_bell_outline"),
+                            key: s.channelSilent == true ? "off" : "on")
         bellButton.accessibilityLabel = s.channelSilent == true ? "Posting without sound" : "Posting with sound"
         if bellSlot != bellShown { bellSlot = bellShown; setNeedsLayout() }
         // Hold Post to schedule it (a channel admin with words written; 2026-10-28). A tap still
@@ -1236,6 +1253,8 @@ final class ChatComposerView: UIView {
 
     /// The glyph the send button is showing now ("arrow.up" is what `glassButton` built it with).
     private var sendGlyph = "arrow.up"
+    /// Whether "+" shows the busy "…"; `nil` until the first pass, which assigns at once.
+    private var plusShowsBusy: Bool?
 
     /// Arrow ⇄ checkmark (an inline edit opening or closing). A button that stays on screen
     /// replaces the glyph; one that is shrinking away keeps the glyph it had until it is

@@ -13161,6 +13161,7 @@ struct ThreadView: View {
                                 if let h = mentionHandles[c.uid], !h.isEmpty {
                                     Text("@\(h)").font(.system(size: 14))
                                         .foregroundStyle(.secondary).lineLimit(1)
+                                        .transition(.opacity)
                                 }
                             }
                             Spacer(minLength: 0)
@@ -13191,7 +13192,8 @@ struct ThreadView: View {
         let uids = groupMembers.filter { $0 != me }
         Task {
             let h = await ProfileStore.shared.handles(for: uids)
-            if !h.isEmpty { mentionHandles = h }
+            // Fades the second line in (and eases the name up) rather than popping it into every row.
+            if !h.isEmpty { withAnimation(.easeOut(duration: 0.2)) { mentionHandles = h } }
         }
     }
 
