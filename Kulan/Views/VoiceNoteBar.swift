@@ -21,6 +21,17 @@ struct VoiceNoteBar: View {
     @State private var barWidth: CGFloat = 0
 
     static let height: CGFloat = 44
+
+    /// ⛔ iOS 26.2+ (built with Xcode 26.2+): the player is the TAB BAR'S ACCESSORY instead of this
+    /// floating bar (owner's M1/M2 design, 2026-11-21; see `PlayerAccessory`). The one switch both
+    /// paths read: this bar steps aside, and the chat list stops reserving a slot for it, because the
+    /// system makes room for its own accessory.
+    static let usesTabAccessory: Bool = {
+        #if compiler(>=6.2.3)
+        if #available(iOS 26.2, *) { return true }
+        #endif
+        return false
+    }()
     /// The whole slot the bar takes under a header: the capsule plus its 6 above and 4 below
     /// (`body`'s paddings). The chat list reserves exactly this (`ChatListTable.voiceBar`).
     static let slotHeight: CGFloat = height + 6 + 4
@@ -162,8 +173,8 @@ struct VoiceNoteBar: View {
 }
 
 /// The speed, the reference's way: the number in a thin rounded outline. Replaces the dashed rules
-/// above and below it (owner, 2026-09-29, "make it minimalist").
-private struct SpeedMark: View {
+/// above and below it (owner, 2026-09-29, "make it minimalist"). Shared with `PlayerAccessory`.
+struct SpeedMark: View {
     let text: String
 
     var body: some View {
@@ -189,9 +200,13 @@ extension View {
     /// ⛔ MOVED TO THE BOTTOM — owner 2026-11-15 (screenshot, "that bar put bottom"): it now sits
     /// just above the tab bar, where a now-playing strip lives on iOS. Still an inset, so the list
     /// ends above it instead of under it.
+    /// ⛔ ON iOS 26.2+ THE SLOT STAYS EMPTY: the player is the tab bar's accessory there
+    /// (`VoiceNoteBar.usesTabAccessory`). The root still reports itself, because the accessory is
+    /// shown only while a tab's root page is on screen, as this bar was (`PlayerBarGate`).
     func voiceNoteBarSlot(showing: Bool = true) -> some View {
         safeAreaInset(edge: .bottom, spacing: 0) {
-            if showing { VoiceNoteBar() }
+            if showing && !VoiceNoteBar.usesTabAccessory { VoiceNoteBar() }
         }
+        .modifier(PlayerBarRootMarker(showing: showing))
     }
 }

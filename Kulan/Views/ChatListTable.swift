@@ -868,7 +868,9 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// M3: the bar's slot from the player's current answer. Cheap (a few comparisons), and a no-op
     /// unless the answer changed, so it is fine to run on every player tick.
     func syncVoiceBarInset() {
-        setVoiceBarInset(VoiceNotePlayer.shared.barVisible ? VoiceNoteBar.slotHeight : 0)
+        // iOS 26.2+: the player is the tab bar's accessory and the system makes its own room.
+        let floating = VoiceNotePlayer.shared.barVisible && !VoiceNoteBar.usesTabAccessory
+        setVoiceBarInset(floating ? VoiceNoteBar.slotHeight : 0)
     }
 
     /// M3: the player's own change signal, heard by this controller and not by SwiftUI. It fires

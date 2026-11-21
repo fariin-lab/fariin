@@ -501,6 +501,10 @@ struct MainShell: View {
                 settingsTabLabel
             }
         }
+        // ⛔ THE PLAYER IN THE TAB BAR — owner's M1/M2 design, 2026-11-21. iOS 26.2+ only; older
+        // systems keep the floating bar on each tab's root (`voiceNoteBarSlot`). Only the chat list
+        // (tab 2) shrinks the bar when scrolled down.
+        .modifier(PlayerTabAccessory(minimizeOnScroll: tab == 2))
     }
 
     private var legacyTabView: some View {

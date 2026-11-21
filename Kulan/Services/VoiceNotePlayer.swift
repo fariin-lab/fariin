@@ -97,6 +97,8 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
     @Published private(set) var progress: Double = 0
     /// Whether the note now playing is one of mine, so the bar can say "You".
     @Published private(set) var isMine = false
+    /// Who sent the open voice note (empty for a song), so the player bar can show their face.
+    @Published private(set) var authorId = ""
     /// A note is OPEN: it has been started and has not finished or been dismissed. Not the same as
     /// `playing`.
     ///
@@ -372,9 +374,11 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
 
     /// The thing loaded is a song, not a voice note.
     @Published private(set) var isMusic = false
-    private var musicTitle = ""
-    private var musicArtist = ""
-    private var musicCover: UIImage?
+    @Published private(set) var musicTitle = ""
+    /// The song's artist (empty when its tags name none), for the player bar's second line.
+    @Published private(set) var musicArtist = ""
+    /// The song's own cover art, for the player bar and the lock screen.
+    @Published private(set) var musicCover: UIImage?
     /// The rest of the playlist after the song now playing.
     private var musicNext: [MusicTrackRef] = []
     /// The song loaded now, so its tags can be picked up when they finish reading.
@@ -384,6 +388,34 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
     func duration(for id: String) -> Double? {
         guard messageId == id, let p = player, p.duration > 0 else { return nil }
         return p.duration
+    }
+
+    /// Something is queued after the open item: the rest of a playlist, or (outside its chat) the
+    /// rest of a run of voice notes. The player bar shows its Next button only then.
+    var hasNext: Bool {
+        if isMusic { return !musicNext.isEmpty }
+        return !followOn.isEmpty && cid != (AppRouter.shared.activeChatId ?? "")
+    }
+
+    /// The player bar's Next: straight on to the next song of the playlist, or the next voice note of
+    /// the run, the same way the item finishing would have gone on to it.
+    func skipToNext() {
+        if isMusic {
+            guard !musicNext.isEmpty else { return }
+            let next = musicNext.removeFirst()
+            pausedProgress.removeValue(forKey: messageId)
+            pausedByUser = false
+            let c = cid, mine = isMine
+            Task { await loadMusic(next, cid: c, isMe: mine) }
+            return
+        }
+        guard !followOn.isEmpty, cid != (AppRouter.shared.activeChatId ?? "") else { return }
+        let next = followOn.removeFirst()
+        pausedProgress.removeValue(forKey: messageId)
+        pausedByUser = false
+        let c = cid
+        let mine = next.authorId == (AuthService.shared.uid ?? "")
+        Task { await load(message: next, cid: c, isMe: mine) }
     }
 
     /// Play or pause one song. `next` is what follows it in its playlist (empty for a single song).
@@ -405,6 +437,7 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
         resumeAfterInterruption = false
         messageId = t.id
         isMusic = true
+        authorId = ""
         progress = pausedProgress[t.id] ?? 0
         self.cid = cid
         self.isMine = isMe
@@ -472,6 +505,7 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
         resumeAfterInterruption = false
         self.messageId = message.id
         isMusic = false
+        authorId = message.authorId
         // AND THE KNOB MOVES WITH IT. `progress` is ONE shared number, and `progress(for:)` hands it to
         // whichever bubble currently owns `messageId` — so the instant the id moves, the new bubble
         // starts drawing the position the PREVIOUS note was paused at. It then holds that wrong
