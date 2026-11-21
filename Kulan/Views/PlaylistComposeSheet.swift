@@ -370,6 +370,11 @@ struct PlaylistEditSheet: View {
     @State private var renameTitle = ""
     @State private var renameArtist = ""
     @State private var renameOpen = false
+    /// How far the keys reach up over the bottom of the list, in the list's points (0 = no keys).
+    /// The list draws under the keys (it ignores the keyboard safe area) and gets this much extra
+    /// scroll room instead, so the last song can always be scrolled up above the keys. Measured by
+    /// hand because the system's own keyboard inset did not reach this sheet's list on device.
+    @State private var keyboardRoom: CGFloat = 0
     @Environment(\.dismiss) private var dismiss
     let onDone: (Edits) -> Void
 
@@ -405,6 +410,7 @@ struct PlaylistEditSheet: View {
 
     var body: some View {
         NavigationStack {
+          ScrollViewReader { proxy in
             List {
                 Section {
                     coverMenu
@@ -432,6 +438,8 @@ struct PlaylistEditSheet: View {
                             .contentShape(Rectangle())
                             .onTapGesture { startRename(song) }
                             .deleteDisabled(songs.count <= 1)
+                            // The song being renamed is lit lightly while its alert is open.
+                            .listRowBackground(renameId == song.id ? renameHighlight : nil)
                     }
                     .onMove { from, to in
                         songs.move(fromOffsets: from, toOffset: to)
@@ -461,19 +469,36 @@ struct PlaylistEditSheet: View {
             }
             .listStyle(.insetGrouped)
             .scrollDismissesKeyboard(.interactively)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .contentMargins(.bottom, keyboardRoom, for: .scrollContent)
+            .background { KeyboardOverlapProbe(overlap: $keyboardRoom) }
+            // Rename: bring that song into view once the alert's keys are up. Once now (the keys
+            // may already be up from the caption, so no frame change comes), again when they move.
+            .onChange(of: renameId) { _, id in
+                guard id != nil else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showRenamed(proxy) }
+            }
+            .onChange(of: keyboardRoom) { _, _ in
+                guard renameId != nil else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { showRenamed(proxy) }
+            }
             .navigationTitle(isPlaylist ? "Edit Playlist" : "Edit Song")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 CloseXToolbarItem { dismiss() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(action: done) {
+                        // One line always: the bar proposed a narrow width and it broke as "Don" / "e".
                         Text("Done")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(Color.onFariinAction)
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 16)
                             .frame(height: 38)
                             .background(Color.fariinAction, in: Capsule())
                             .contentShape(Capsule())
+                            .fixedSize()
                     }
                     .buttonStyle(.plain)
                     .disabled(loadingCover || importing || songs.isEmpty)
@@ -501,6 +526,7 @@ struct PlaylistEditSheet: View {
                 Button("Cancel", role: .cancel) { renameId = nil }
                 Button("Save") { applyRename() }
             }
+          }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -559,6 +585,20 @@ struct PlaylistEditSheet: View {
         guard let jpeg = PlaylistDraft.coverJPEG(from: data) else { return }
         cover = .picked(jpeg)
         refreshCover()
+    }
+
+    // MARK: Keyboard
+
+    /// The song being renamed, moved to just under the bar: the alert sits in the middle of the
+    /// room above the keys, so the top of that room is where the row stays in sight.
+    private func showRenamed(_ proxy: ScrollViewProxy) {
+        guard let id = renameId else { return }
+        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) }
+    }
+
+    private var renameHighlight: some View {
+        Color(uiColor: .secondarySystemGroupedBackground)
+            .overlay(Color.fariinAction.opacity(0.14))
     }
 
     // MARK: Songs
@@ -648,5 +688,77 @@ private struct SongEditRow: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.primary.opacity(0.1))
         }
+    }
+}
+
+/// Sits behind a view and reports how far the keys reach up over that view's bottom edge, in the
+/// view's own points (0 = no keys, or keys that end above it). The keyboard's frame comes in
+/// screen points and is converted here, so it holds in a sheet and in any window size. If the
+/// system has already lifted the view above the keys, its bottom is the keys' top and this is 0,
+/// so the room is never counted twice.
+private struct KeyboardOverlapProbe: UIViewRepresentable {
+    @Binding var overlap: CGFloat
+
+    func makeUIView(context: Context) -> OverlapProbeView {
+        let v = OverlapProbeView()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+
+    func updateUIView(_ v: OverlapProbeView, context: Context) {
+        let binding = $overlap
+        v.onChange = { h in
+            if abs(binding.wrappedValue - h) > 0.5 { binding.wrappedValue = h }
+        }
+    }
+}
+
+private final class OverlapProbeView: UIView {
+    var onChange: ((CGFloat) -> Void)?
+    /// The keys' last end frame, in screen points. nil = hidden.
+    private var keys: CGRect?
+    private var reported: CGFloat = -1
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        NotificationCenter.default.addObserver(self, selector: #selector(keysMoved(_:)),
+                                               name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keysHidden(_:)),
+                                               name: UIResponder.keyboardWillHideNotification, object: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func keysMoved(_ n: Notification) {
+        keys = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        report()
+    }
+
+    @objc private func keysHidden(_ n: Notification) {
+        keys = nil
+        report()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        report()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        report()
+    }
+
+    private func report() {
+        var h: CGFloat = 0
+        if let keys, keys.height > 1, let window {
+            let local = convert(keys, from: window.screen.coordinateSpace)
+            h = max(0, bounds.maxY - local.minY)
+        }
+        guard abs(h - reported) > 0.5 else { return }
+        reported = h
+        // Never inside SwiftUI's own update or layout pass.
+        DispatchQueue.main.async { [weak self] in self?.onChange?(h) }
     }
 }
