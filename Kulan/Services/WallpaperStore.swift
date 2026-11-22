@@ -806,14 +806,19 @@ enum ChatWallpapers {
     /// none any more.
     private func syncPairWallpapers(_ convs: [Conversation]) {
         var changed = false
-        for c in convs where !c.isGroup && SharedWallpaperService.isPairChat(c.id) && pairShared[c.id] != c.pairWallpaper {
+        // A message request never draws, or fetches, the stranger's shared wallpaper (bug hunt J-13).
+        // Accepting it makes the next snapshot take the wallpaper as usual.
+        func shared(_ c: Conversation) -> PairWallpaper? {
+            MessageRequests.stance(c) == .incoming ? nil : c.pairWallpaper
+        }
+        for c in convs where !c.isGroup && SharedWallpaperService.isPairChat(c.id) && pairShared[c.id] != shared(c) {
             // A shared photo replaced or removed: its opened copy does not stay on the phone.
-            if let old = pairShared[c.id], old.isPhoto, old.w != c.pairWallpaper?.w {
+            if let old = pairShared[c.id], old.isPhoto, old.w != shared(c)?.w {
                 let oldId = Self.pairPhotoId(c.id, old.w)
                 imageCache.removeObject(forKey: oldId as NSString)
                 try? FileManager.default.removeItem(at: Self.libraryURL(oldId))
             }
-            if let s = c.pairWallpaper {
+            if let s = shared(c) {
                 pairShared[c.id] = s
                 // A new photo that this phone will show: fetched now, before the chat is opened.
                 if s.isPhoto, pairOwn[c.id] != s.at,
@@ -985,6 +990,13 @@ enum ChatWallpapers {
                 try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                          withIntermediateDirectories: true)
                 saved = (try? plain.write(to: file, options: .atomic)) != nil
+                // The other person's photo, opened: never into an iCloud backup (bug hunt J-35).
+                if saved {
+                    var u = file
+                    var values = URLResourceValues()
+                    values.isExcludedFromBackup = true
+                    try? u.setResourceValues(values)
+                }
             }
             await MainActor.run {
                 let store = WallpaperStore.shared

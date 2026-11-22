@@ -116,6 +116,14 @@ final class PlusPurchases {
             notice = "Could not start the purchase. Check your connection and try again."
             return
         }
+        // One Apple Account pays for one Fariin account (bug hunt J-79): buying here would change
+        // and bill the other account's plan, and this account would get nothing.
+        for await result in Transaction.currentEntitlements {
+            let t = result.unsafePayloadValue
+            guard Self.productIDs.contains(t.productID), let owner = t.appAccountToken, owner != token else { continue }
+            notice = "This Apple Account already has Fariin Plus on another Fariin account."
+            return
+        }
         do {
             let result = try await product.purchase(options: [.appAccountToken(token)])
             switch result {

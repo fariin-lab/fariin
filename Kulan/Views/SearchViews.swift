@@ -459,6 +459,8 @@ enum MessageSearch {
                         // searches agree: a message deleted for me, and a tombstone, are not findable.
                         if HiddenMessages.isHidden(doc.documentID) { return nil }
                         if data["deleted"] as? Bool == true { return nil }
+                        // Nor a disappearing message whose time is up (bug hunt J-32).
+                        if let e = data["expiresAt"] as? Timestamp, e.dateValue() <= Date() { return nil }
                         let author = data["authorId"] as? String ?? ""
                         let text = isGroup
                             ? Crypto.shared.decrypt(data["text"] as? String ?? "", cid: c.id, authorId: author)
@@ -501,6 +503,8 @@ struct InChatMessage: Identifiable {
     let authorId: String
     let date: Date
     var tokens: [String] = []   // normalized search tokens, computed ONCE at corpus build (not per keystroke)
+    /// A disappearing message's end, so a kept corpus drops it the moment it goes (bug hunt J-32).
+    var expiresAt: Date? = nil
 }
 
 extension MessageSearch {
@@ -569,12 +573,15 @@ extension MessageSearch {
             // A tombstone has no content left to find; matching one would be matching the words of
             // a message both sides were told was destroyed.
             if data["deleted"] as? Bool == true { return nil }
+            // A disappearing message whose time is up has left the chat (bug hunt J-32).
+            let expires = (data["expiresAt"] as? Timestamp)?.dateValue()
+            if let expires, expires <= Date() { return nil }
             let date = (data["createdAt"] as? Timestamp)?.dateValue() ?? Date()
             if date.timeIntervalSince1970 * 1000 <= clearedMs { return nil }
             // Same raw-marker guard as the global corpus: index/display the safe label.
             let safe = quoteSafeLabel(text)
             return InChatMessage(id: doc.documentID, text: safe, authorId: author, date: date,
-                                 tokens: ChatSearch.tokens(safe))
+                                 tokens: ChatSearch.tokens(safe), expiresAt: expires)
         }
         corpusCache[cid] = (Date(), out)
         return out

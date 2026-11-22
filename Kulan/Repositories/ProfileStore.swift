@@ -121,6 +121,11 @@ final class ProfileStore {
     /// 2026-09-24 decision D11: posted when another device's privacy change has been copied into
     /// this phone's prefs, so a page that seeded its selection once can re-read it.
     static let privacySynced = Notification.Name("ProfileStore.privacySynced")
+    /// Posted (with the due Date) when another device schedules this account's deletion (bug hunt
+    /// J-19): this phone goes to the Restore page now, not at its next launch.
+    static let deletionScheduledElsewhere = Notification.Name("ProfileStore.deletionScheduledElsewhere")
+    /// True while this phone is scheduling the deletion itself, so its own write is not "elsewhere".
+    @ObservationIgnored var schedulingHere = false
 
     @ObservationIgnored private var privacyListener: ListenerRegistration?
     @ObservationIgnored private var privacyListenerUid: String?
@@ -136,6 +141,7 @@ final class ProfileStore {
         if privacyListener != nil, privacyListenerUid == uid { return }
         privacyListener?.remove()
         privacyListenerUid = uid
+        schedulingHere = false   // a new sign-in: any deletion seen from here on was made elsewhere
         privacyListener = db.collection("users").document(uid).addSnapshotListener { snap, error in
             // 2026-09-28: an error ends this listener for good, and the guard at the top of this
             // method would have kept the dead one for the rest of the process. Let go of it so the
@@ -166,6 +172,16 @@ final class ProfileStore {
                 Task { @MainActor in
                     guard Auth.auth().currentUser?.uid == uid else { return }
                     PlusBubbleStore.shared.record(plusBubble)
+                }
+            }
+            // Deletion scheduled on another device (J-19).
+            if let snap, snap.exists, !snap.metadata.isFromCache, Auth.auth().currentUser?.uid == uid,
+               let ts = snap.data()?["deletionScheduledFor"] as? Timestamp {
+                let due = ts.dateValue()
+                Task { @MainActor in
+                    guard Auth.auth().currentUser?.uid == uid, !self.schedulingHere,
+                          self.me?.deletionScheduledFor == nil else { return }
+                    NotificationCenter.default.post(name: Self.deletionScheduledElsewhere, object: due)
                 }
             }
             // Fariin Plus animatedAvatar: my own video, set or turned off by the server, shows at once.
@@ -670,7 +686,9 @@ final class ProfileStore {
         let text = reasonText.trimmingCharacters(in: .whitespacesAndNewlines)
         if reasonCode == "other", !text.isEmpty { payload["reasonText"] = String(text.prefix(255)) }
         if let code = appleAuthorizationCode, !code.isEmpty { payload["appleAuthorizationCode"] = code }
-        let d = try await AccountCall.run("scheduleAccountDeletion", payload)
+        schedulingHere = true   // this phone's own change; reset by a failure or the sign-out
+        let d: [String: Any]
+        do { d = try await AccountCall.run("scheduleAccountDeletion", payload) } catch { schedulingHere = false; throw error }
         let raw = d["deleteAt"] ?? d["due"]
         if let ms = (raw as? NSNumber)?.doubleValue {
             me?.deletionScheduledFor = Date(timeIntervalSince1970: ms / 1000)

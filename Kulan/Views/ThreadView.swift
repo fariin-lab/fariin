@@ -2421,7 +2421,9 @@ struct ThreadView: View {
         // .ignoresSafeArea stretched the preview edge-to-edge, hiding the grabber and any Done chrome —
         // and since file content scrolls, swipe-down scrolled the text instead of dismissing ("can't
         // close it"). PDFs get the same sheet look instead of a bare full page.
-        .sheet(item: $filePreview) { FilePreviewSheet(url: $0.url, canShare: savingAllowed) }
+        .sheet(item: $filePreview) {
+            FilePreviewSheet(url: $0.url, canShare: savingAllowed).modifier(RestrictedCapture(cid: cid))
+        }
     }
 
     // Fifth slice of the picker chain (link/not-found/pdf/reaction/forward/group/info), erased boundary.
@@ -2462,7 +2464,10 @@ struct ThreadView: View {
         .alert("Sorry, this user doesn't seem to exist.", isPresented: $tappedUserNotFound) {
             Button("OK", role: .cancel) {}
         }
-        .fullScreenCover(item: $pdfDoc) { PDFViewerSheet(url: $0.url, title: $0.title) }
+        // Only opened in a No Saving chat (see `showDocument`): no Share, and No Screenshots holds (bug hunt J-9).
+        .fullScreenCover(item: $pdfDoc) {
+            PDFViewerSheet(url: $0.url, title: $0.title, canShare: savingAllowed).modifier(RestrictedCapture(cid: cid))
+        }
         // Customize screenshot (owner 2026-11-13): a sheet over the chat; a send reports back here.
         .sheet(item: $screenshotEditor) { ScreenshotEditorView(snapshot: $0, onSent: { showJumpToast($0) }) }
         // The song send sheet (owner 2026-11-21, design W3): any song picked waits here for Send.
@@ -7570,16 +7575,28 @@ struct ThreadView: View {
         }
     }
 
-    /// The matcher itself, unchanged: the corpus and the live window merged (the window wins
-    /// nothing: the first copy of an id is kept), token-prefix AND match, oldest first, newest 500.
+    /// The matcher itself: the corpus and the live window merged, token-prefix AND match, oldest
+    /// first, newest 500. The LIVE copy wins (bug hunt J-33): an edit, a delete for everyone or a
+    /// delete for me replaces or drops the corpus's old words. A message whose disappearing time is
+    /// up is dropped on every run (J-32), since the corpus is loaded once per search.
     nonisolated private static func searchMatching(corpus: [InChatMessage], live: [Message],
                                                    terms: [String]) -> [InChatMessage] {
+        let now = Date()
         var seen = Set<String>()
         var pool: [InChatMessage] = []
-        for m in corpus where seen.insert(m.id).inserted { pool.append(m) }
-        for m in live where !m.text.isEmpty && !m.viewOnce && seen.insert(m.id).inserted {
-            pool.append(InChatMessage(id: m.id, text: m.text, authorId: m.authorId,
-                                      date: m.createdAt, tokens: ChatSearch.tokens(m.text)))
+        for m in live {
+            let gone = m.deleted || HiddenMessages.isHidden(m.id) || (m.expiresAt.map { $0 <= now } ?? false)
+            // A live row with no words yet (still opening) leaves the corpus copy in place.
+            guard gone || !m.text.isEmpty, seen.insert(m.id).inserted else { continue }
+            if gone || m.viewOnce || m.text.isEmpty { continue }
+            let safe = quoteSafeLabel(m.text)   // a card's label, never its marker (as the corpus)
+            pool.append(InChatMessage(id: m.id, text: safe, authorId: m.authorId,
+                                      date: m.createdAt, tokens: ChatSearch.tokens(safe)))
+        }
+        for m in corpus where seen.insert(m.id).inserted {
+            if let e = m.expiresAt, e <= now { continue }
+            if HiddenMessages.isHidden(m.id) { continue }
+            pool.append(m)
         }
         let matched = pool
             .filter { ChatSearch.matches(tokens: $0.tokens, terms: terms) }

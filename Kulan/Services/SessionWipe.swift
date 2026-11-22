@@ -128,6 +128,9 @@ enum SessionWipe {
         // knock still waiting at a link's door. The callers now run `endCallsBeforeSignOut()`
         // first, while the writes are still allowed; this stays as the net for any other path.
         endGroupCall()
+        // A live location share ends with its account (bug hunt J-37): the GPS and the blue pill
+        // kept running after a remote sign-out.
+        LiveLocationSharer.shared.stop(cid: nil)
         // The call screen's cached names and photos passed this account's privacy check
         // (audit M-079 follow-up, verifier V4): the next account must not see them.
         GroupCallStage.clearPeerProfiles()
@@ -406,6 +409,7 @@ enum SessionWipe {
         ]
         for k in exact { d.removeObject(forKey: k) }
         HiddenMessages.clear()   // stored key + its in-memory mirror
+        HiddenLast.clear()       // the sealed "line before" of chats whose newest I deleted (J-34)
         LastGoodPreview.clear()   // each chat's last chat-list line (2026-11-15)
         LocalLineMatch.clear()    // the server line each chat's newest was first seen with (H-31)
         // Per-chat sounds are keyed by cid, so they have to be swept by prefix.

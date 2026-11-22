@@ -123,11 +123,14 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
     /// Stop (in one chat, or everywhere with nil): the doc says ended and loses its position.
     func stop(cid: String?) {
         let gone = cid.map { [$0] } ?? Array(shares.keys)
-        guard let uid = Auth.auth().currentUser?.uid else { return }
+        // Signed out already (remote sign-out, suspension, deletion): nothing can be written, but
+        // the GPS and the timers still stop (bug hunt J-37).
+        let uid = Auth.auth().currentUser?.uid
         for c in gone {
             let msgId = shares[c]?.msgId ?? ""
             let end = shares[c]?.until ?? Date()   // the share's own end, as Android writes it
             shares[c] = nil
+            guard let uid else { continue }
             LiveDocs.ref(cid: c, uid: uid).setData([
                 "msgId": msgId, "until": Timestamp(date: end), "ended": true,
                 "updatedAt": FieldValue.serverTimestamp(),

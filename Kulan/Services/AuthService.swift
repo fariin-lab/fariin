@@ -822,13 +822,36 @@ final class AuthService: NSObject {
         // Fire-and-forget for the same reason `reportSignInMethodChange` below is: the unlink they
         // asked for has already succeeded, and failing it over bookkeeping would send them back to
         // do it again.
-        _ = try? await Functions.functions(region: "me-central1")
-            .httpsCallable("reconcileAccountEmail").call([:])
+        // A failure is tried again at the next launch (bug hunt J-17): until it lands, the removed
+        // address could still be the one login codes are sent to.
+        do {
+            _ = try await Functions.functions(region: "me-central1")
+                .httpsCallable("reconcileAccountEmail").call([:])
+            UserDefaults.standard.removeObject(forKey: Self.reconcilePendingKey(user.uid))
+        } catch {
+            UserDefaults.standard.set(true, forKey: Self.reconcilePendingKey(user.uid))
+        }
 
         // providerData is read straight off the cached user, and every screen showing what is
         // connected reads it — without this the removed row stays on screen until the next launch.
         // AFTER the reconcile, so it also picks up the repointed address.
         try? await user.reload()
+    }
+
+    private static func reconcilePendingKey(_ uid: String) -> String { "reconcileEmailPending.\(uid)" }
+
+    /// The `reconcileAccountEmail` that failed after a removal, asked again at launch (bug hunt J-17).
+    func retryEmailReconcileIfPending() async {
+        guard let user = Auth.auth().currentUser,
+              UserDefaults.standard.bool(forKey: Self.reconcilePendingKey(user.uid)) else { return }
+        do {
+            _ = try await Functions.functions(region: "me-central1")
+                .httpsCallable("reconcileAccountEmail").call([:])
+            UserDefaults.standard.removeObject(forKey: Self.reconcilePendingKey(user.uid))
+            try? await user.reload()
+        } catch {
+            // Still pending: the next launch asks again.
+        }
     }
 
     /// The same call as `reportSignInMethodChange`, awaited instead of detached.

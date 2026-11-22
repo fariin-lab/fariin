@@ -4682,6 +4682,11 @@ enum ChatService {
         var urls = [m.imageUrl, m.thumbUrl].compactMap { $0 }
         for item in m.album { urls.append(item.imageUrl) }
         for u in urls where !u.isEmpty { DiskImageCache.shared.remove(url: u) }
+        // The opened copy of a document, kept for the next tap (bug hunt J-31).
+        if m.fileUrl != nil {
+            try? FileManager.default.removeItem(at: DocumentPrefetch.localURL(id: m.id, fileName: m.fileName)
+                .deletingLastPathComponent())
+        }
         if let cid { MessageSearch.invalidateChat(cid) }
     }
 
@@ -5928,6 +5933,9 @@ enum ChatService {
             // `releasedAt` stamp so nobody can snatch the name during the grace period — it is a
             // hold, not a pointer. Following it would let somebody reach you by a name you gave up.
             if let released = nd["releasedAt"], !(released is NSNull) { return nil }
+            // A name staff blocked (or any state but a plain hold) keeps its uid on the record, and
+            // must not lead to that account (bug hunt J-84). The server reads it the same way.
+            if let state = nd["state"] as? String, state != "held" { return nil }
             let d = try await db.collection("users").document(owner).getDocument()
             guard let data = d.data() else { return nil }
             let u = UserProfile(id: d.documentID, data: data)

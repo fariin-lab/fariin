@@ -142,13 +142,16 @@ final class NotificationService: UNNotificationServiceExtension {
         let forMe = !me.isEmpty && ((info["ackUid"] as? String).map { $0 == me } ?? true)
 
         // 1. The text.
+        // A disappearing message never puts its words on the lock screen (bug hunt J-28): the banner
+        // outlives the timer until the app is opened, so it keeps the server's plain line.
+        let disappearing = info["expiresAt"] != nil
         var text: String?
-        if forMe, let ct = info["ct"] as? String, !ct.isEmpty {
+        if forMe, !disappearing, let ct = info["ct"] as? String, !ct.isEmpty {
             text = Opener.open(ct, me: me, sender: aid)
         }
         // 2026-10-19 groups v2: a group that is no longer end-to-end encrypted sends its words as
         // they are (`tx`, only with Message Preview on), so there is nothing to open.
-        if text == nil, isGroup, let tx = info["tx"] as? String, !tx.isEmpty { text = tx }
+        if text == nil, isGroup, !disappearing, let tx = info["tx"] as? String, !tx.isEmpty { text = tx }
         // 1:1: the name this phone shows (a saved contact name wins). Group: the server's sender name,
         // unless I have them saved under another.
         let shownSender = (direct[NotifShared.Chat.name] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? senderName
@@ -213,7 +216,12 @@ final class NotificationService: UNNotificationServiceExtension {
             let done = updated ?? copy
             // The story's own picture at the banner's right edge (owner 2026-11-02). The server sends
             // `pv` only with Message Preview on, and a failed download leaves the plain banner.
-            guard isStory, let raw = info["pv"] as? String, let url = URL(string: raw), mediaHostAllowed(url),
+            // Never for a one-time or screenshot-protected story (bug hunt J-11): the banner would
+            // show it with nothing used up. The server should leave `pv` out for those; this holds too.
+            let guarded = ["oneTime", "captureProtected"].contains { k in
+                (info[k] as? String) == "1" || (info[k] as? String) == "true" || (info[k] as? Bool) == true
+            }
+            guard isStory, !guarded, let raw = info["pv"] as? String, let url = URL(string: raw), mediaHostAllowed(url),
                   let out = done.mutableCopy() as? UNMutableNotificationContent else { completion(done); return }
             attachPreview(url, to: out) { completion($0) }
         }
