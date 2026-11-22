@@ -386,15 +386,105 @@ final class MessageRowCell: UICollectionViewCell {
         accessibilityValue = m.selecting ? (m.selected ? "Selected" : "Not selected") : nil
         // A channel post's share button is drawn, not a control, so VoiceOver could not reach it
         // (owner 2026-10-29 audit U7). The same rule as the button: sent, not selecting.
+        var actions: [UIAccessibilityCustomAction] = []
         if case .bubble(let b) = m.content, b.wide, !b.showsFailedBadge, b.canSwipeToReply, !m.selecting {
-            accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Share") { [weak self] _ in
+            actions.append(UIAccessibilityCustomAction(name: "Share") { [weak self] _ in
                 guard let self else { return false }
                 self.delegate?.rowCellDidTapShare(self)
                 return true
-            }]
-        } else {
-            accessibilityCustomActions = nil
+            })
         }
+        // Built only while VoiceOver runs: the link scan is not free on every scroll.
+        if !m.selecting, UIAccessibility.isVoiceOverRunning { actions += partActions(m) }
+        accessibilityCustomActions = actions.isEmpty ? nil : actions
+    }
+
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    /// Bug hunt K-11: the parts a finger reaches by position, as actions. Each poll option, each
+    /// link in the words, and the quoted message.
+    private func partActions(_ m: MessageRowModel) -> [UIAccessibilityCustomAction] {
+        guard case .bubble(let b) = m.content else { return [] }
+        var out: [UIAccessibilityCustomAction] = []
+        func add(_ name: String, _ run: @escaping (MessageRowCell) -> Void) {
+            out.append(UIAccessibilityCustomAction(name: name) { [weak self] _ in
+                guard let self else { return false }
+                run(self)
+                return true
+            })
+        }
+        switch b.body {
+        case .poll(let p):
+            if !p.closed {
+                for (i, option) in p.options.enumerated() {
+                    add("Vote: \(option)") { $0.rowView.castPollVote(option: i) }
+                }
+            }
+            add("Poll results") { $0.delegate?.rowCellDidTapPollResults($0) }
+        case .text(let t):
+            var seen = Set<String>()
+            var urls: [URL] = t.links.compactMap { l in TextLink.cleanURL(l.url).flatMap { URL(string: $0) } }
+            if let detector = Self.linkDetector {
+                let ns = t.text as NSString
+                for r in detector.matches(in: t.text, range: NSRange(location: 0, length: ns.length)) {
+                    if let u = r.url { urls.append(u) }
+                }
+            }
+            for u in urls.prefix(10) where seen.insert(u.absoluteString).inserted {
+                add("Open link: \(u.absoluteString)") { $0.delegate?.rowCell($0, didTapLink: u) }
+            }
+        default:
+            break
+        }
+        if let q = b.quote {
+            add("Go to quoted message") { cell in
+                if q.isStatus { cell.delegate?.rowCell(cell, didTapStoryQuote: q.targetId) }
+                else { cell.delegate?.rowCell(cell, didTapQuoteJumpTo: q.targetId) }
+            }
+        }
+        return out
+    }
+
+    /// Bug hunt K-11: a VoiceOver double-tap used to land on the middle of the row, so a voice note
+    /// did not play and a poll voted for its middle option. It now runs the bubble's main action,
+    /// and never a vote.
+    override func accessibilityActivate() -> Bool {
+        guard let m = model else { return false }
+        if m.selecting {
+            if case .notice = m.content { return true }
+            rowView.setSelectedImmediately(!m.selected)
+            model?.selected.toggle()
+            delegate?.rowCellDidToggleSelection(self)
+            return true
+        }
+        switch m.content {
+        case .call:
+            delegate?.rowCellDidTapCallRow(self)
+        case .notice(let n):
+            if let target = n.tapTargetId, n.style == .pill { delegate?.rowCellDidTapPinNotice(self, jumpTo: target) }
+        case .bubble(let b):
+            switch b.body {
+            case .voice: delegate?.rowCellDidToggleVoice(self)
+            case .media:
+                if rowView.handleMediaDownloadTap() { break }
+                rowView.refreshFlightRects()
+                delegate?.rowCellDidTapMedia(self)
+            case .album:
+                if rowView.handleAlbumDownloadTap(tile: 0) { break }
+                rowView.refreshFlightRects()
+                delegate?.rowCell(self, didTapAlbumTile: 0)
+            case .file: if !rowView.fileIsMusic { delegate?.rowCellDidTapFile(self) }
+            case .location: delegate?.rowCellDidTapLocation(self)
+            case .contact: delegate?.rowCellDidTapContactCard(self)
+            case .poll: delegate?.rowCellDidTapPollResults(self)
+            case .pill(let pill): if pill.opens { delegate?.rowCellDidTapPill(self) }
+            case .text(let t):
+                if case .call? = t.linkPreview?.shape { delegate?.rowCellDidTapCallJoin(self) }
+                else if t.linkPreview != nil { delegate?.rowCellDidTapLinkCard(self) }
+            default: break
+            }
+        }
+        return true
     }
 
     static func spokenLabel(_ m: MessageRowModel) -> String {
@@ -460,7 +550,8 @@ final class MessageRowCell: UICollectionViewCell {
             return "File, \(f.name), \(f.sizeLabel)"
         case .location: return "Location"
         case .contact(let c): return "Contact, \(c.name)"
-        case .poll(let p): return "Poll, \(p.question)"
+        case .poll(let p):   // the options too (K-11); each one is a "Vote" action
+            return "Poll, \(p.question). Options: \(p.options.joined(separator: ", "))"
         case .voice(let v): return "Voice message, \(v.durationText)"
         case .pill(let p): return p.label
         }
