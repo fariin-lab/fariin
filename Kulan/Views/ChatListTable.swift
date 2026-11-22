@@ -1318,9 +1318,12 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         v.edgeSize = ChatListTableController.headerBandEdge
         return v
     }()
-    /// How far below the header the band reaches, and the height its fade runs over.
-    static let headerBandTail: CGFloat = 24
-    static let headerBandEdge: CGFloat = 40
+    /// How far below the header the band reaches, and the height its fade runs over. Owner
+    /// 2026-11-22 ("chatlist top header blur is soo hard"): the fade was 40 pt on a steep curve and
+    /// ended in a line; it now runs over about the band's lower 40% on the soft curve
+    /// (`HeaderSoftFade`), reaching a little further below the header.
+    static let headerBandTail: CGFloat = 36
+    static let headerBandEdge: CGFloat = 64
     /// Search is up over the list (the field took focus, or SwiftUI says it is searching).
     private var searchCoversList = false
 
@@ -2545,16 +2548,21 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     }
 
     /// ⛔ THE PLAYER FOLDS ON SCROLL, NOT THE TAB BAR — owner 2026-11-21. Down folds the player bar
-    /// into its round button (`PlayerMiniButton`), up or the top opens it (`PlayerBarGate`).
-    /// Direction counts only under a finger or its flick, past 12 pt one way, so a programmatic
-    /// move or a jitter does nothing; the rubber band at the end is ignored. Cheap per frame: the
-    /// gate acts only when the answer changes.
+    /// into its round button (`PlayerFoldView`), up or the top opens it (`PlayerBarGate`).
+    /// Direction counts only under a finger or its flick, so a programmatic move does nothing; the
+    /// rubber band at the end is ignored. Hysteresis (owner 2026-11-22, the change flapped): it
+    /// folds after 40 pt of travel down and opens after 20 pt up, so a small back and forth does
+    /// nothing. Nothing moves while the list is being reloaded. Cheap per frame: the gate acts
+    /// only when the answer changes.
     private var playerFoldLastY: CGFloat = 0
     private var playerFoldTravel: CGFloat = 0
+    static let playerFoldDown: CGFloat = 40
+    static let playerFoldUp: CGFloat = 20
     private func trackPlayerFold(_ table: UITableView) {
         let y = table.contentOffset.y
         let top = -table.adjustedContentInset.top
         defer { playerFoldLastY = y }
+        guard !isApplying else { playerFoldTravel = 0; return }
         if y <= top + 1 {
             playerFoldTravel = 0
             PlayerBarGate.shared.listScrolled(collapse: false)
@@ -2567,9 +2575,9 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         guard dy != 0 else { return }
         if (dy > 0) != (playerFoldTravel > 0) { playerFoldTravel = 0 }
         playerFoldTravel += dy
-        if playerFoldTravel > 12 {
+        if playerFoldTravel > Self.playerFoldDown {
             PlayerBarGate.shared.listScrolled(collapse: true)
-        } else if playerFoldTravel < -12 {
+        } else if playerFoldTravel < -Self.playerFoldUp {
             PlayerBarGate.shared.listScrolled(collapse: false)
         }
     }

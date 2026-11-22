@@ -37,6 +37,9 @@ enum NotifShared {
     static let pubRingKey = "notif.pubRing.v1"   // uid -> [b64] earlier keys, newest first (mirror of crypto.pubRing.v1)
     static let chatsKey = "notif.chats.v1"       // cid -> ChatInfo dictionary, see below
     static let widgetKey = "widget.snapshot.v1"  // the Home Screen widgets' data (WidgetShared)
+    /// F-8: true from sign-out until the next account's key copy is stored. While set, the
+    /// extension shows only "Fariin / New message": a push still sent to the old account says nothing.
+    static let signedOutKey = "notif.signedOut.v1"
 
     /// Per chat, as stored under `chatsKey[cid]`:
     ///   "g": "1" for a group
@@ -129,5 +132,6 @@ enum NotifShared {
         SecItemDelete(query as CFDictionary)
         defaults?.removeObject(forKey: uidKey)
         defaults?.removeObject(forKey: chatsKey)
+        defaults?.set(true, forKey: signedOutKey)
     }
 }

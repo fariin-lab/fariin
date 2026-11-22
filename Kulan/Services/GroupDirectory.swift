@@ -104,7 +104,7 @@ struct PublicGroupPreview: Equatable {
         self.members = (data["members"] as? [[String: Any]] ?? []).compactMap(PublicGroupMember.init)
         self.isChannel = data["channel"] as? Bool ?? false
         if self.isChannel { KnownChannels.note(cid) }
-        self.createdAt = (data["createdAt"] as? NSNumber)?.doubleValue ?? 0
+        self.createdAt = SafeNum.double(data["createdAt"], in: 0...SafeDate.maxMs) ?? 0   // finite, or Timestamp throws
     }
 }
 

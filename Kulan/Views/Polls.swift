@@ -34,6 +34,9 @@ enum PollService {
     /// The placeholder voters a channel poll is drawn with (`listenChannel`): never a real uid, so
     /// no screen can name them.
     static let anonPrefix = "~voter:"
+    /// The most votes a channel poll's option (and its voter total) is drawn with (H-42): one
+    /// placeholder is built per vote, so the post's own numbers are capped here.
+    static let maxShownVotes = 20_000
 
     /// Live map of uid → chosen option indices. Shared per poll (PollVotesHub); call on the main thread.
     /// `channel`: the caller's own answer (the row knows); nil asks the chat list and known channels.
@@ -116,11 +119,14 @@ enum PollService {
                 guard let snap else { PollVotesHub.shared.noteDead(key: key); return }
                 let d = snap.data() ?? [:]
                 var next: [Int: Int] = [:]
+                // H-42: one placeholder voter is built per vote below, so fake counts froze the app.
+                // Real option indices only, and at most `maxShownVotes` a option / in all.
                 for (k, val) in (d["pollCounts"] as? [String: Any]) ?? [:] {
-                    if let i = Int(k), let n = (val as? NSNumber)?.intValue, n > 0 { next[i] = n }
+                    if let i = Int(k), i >= 0, i < 20,
+                       let n = SafeNum.count(val, cap: PollService.maxShownVotes), n > 0 { next[i] = n }
                 }
                 counts = next
-                voters = (d["pollVoters"] as? NSNumber)?.intValue ?? 0
+                voters = SafeNum.count(d["pollVoters"], cap: PollService.maxShownVotes) ?? 0
                 tallyAt = (d["pollTallyAt"] as? NSNumber)?.doubleValue ?? 0
                 emit()
             }

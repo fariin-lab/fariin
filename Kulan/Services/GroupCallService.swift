@@ -424,6 +424,14 @@ final class GroupCallService: ObservableObject {
     private var inviteUid: String?
     private var inviteDocs: [(id: String, data: [String: Any])] = []
     private var declinedInvites: Set<String> = []
+    /// ⛔ AN INVITE WAITS FOR THE SERVER'S CHECK (bug hunt H-26). Anyone can write me onto an ad-hoc
+    /// call doc; the server takes out people whose Calls setting refuses the adder, but only after
+    /// the write. Acting on the doc at once flashed a full-screen invite, or told the stranger "busy".
+    /// So an invite seen by the listener is acted on only once it has stood `inviteGrace` seconds
+    /// here; a refused one is gone by then. A tapped push (`ageExemptInvites`) was already screened.
+    private var inviteFirstSeen: [String: Date] = [:]
+    private var inviteGraceTask: Task<Void, Never>?
+    private static let inviteGrace: TimeInterval = 3
     /// Opened from a tapped push: shown even past the ring minute, as long as the call is live.
     private var ageExemptInvites: Set<String> = []
     /// audit M-097, 2026-10-07: the account a tapped push raised an invitation for. On a cold launch
@@ -479,9 +487,13 @@ final class GroupCallService: ObservableObject {
     var removedUids: Set<String> { currentAdhocDoc?.removed ?? [] }
     /// The same per-person start, read from an invitation's doc on the invited phone.
     private static func inviteStart(in d: [String: Any], for uid: String) -> Date? {
-        if let m = d["invitedAt"] as? [String: Any], let t = (m[uid] as? Timestamp)?.dateValue() { return t }
+        if let m = d["invitedAt"] as? [String: Any], let t = (m[uid] as? Timestamp)?.dateValue(),
+           !inviteTimeInFuture(t) { return t }
         return (d["startedAt"] as? Timestamp)?.dateValue()
     }
+    /// Any member can write an `invitedAt` (bug hunt H-122); one far ahead kept a ring going for
+    /// ever and trapped the wait maths. Two minutes of slack for this phone's clock.
+    private static func inviteTimeInFuture(_ t: Date) -> Bool { t.timeIntervalSinceNow > 120 }
 
     /// audit M-072, 2026-10-07: a group conversation's call roles follow the group itself. The join
     /// answer's role was kept for the whole call, so a new owner or a demoted admin saw the wrong
@@ -2045,7 +2057,7 @@ final class GroupCallService: ObservableObject {
         let newest = rung.compactMap { inviteStart(for: $0.uid) }.max() ?? now
         let left = Self.ringWindow - now.timeIntervalSince(newest)
         ringbackTimeout = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(1, left + 0.5) * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: SafeNum.nanos(max(1, left + 0.5)))   // H-122: never traps
             guard !Task.isCancelled else { return }
             self?.updateRingback()
         }
@@ -3310,7 +3322,8 @@ final class GroupCallService: ObservableObject {
         var s = (adhocDoc?.roomId == roomId ? adhocDoc : nil) ?? AdhocDocState(roomId: roomId)
         var stamps: [String: Date] = [:]
         for (uid, v) in d["invitedAt"] as? [String: Any] ?? [:] {
-            if let t = (v as? Timestamp)?.dateValue() { stamps[uid] = t }
+            // H-122: any member writes these; a time in the future counts as now.
+            if let t = (v as? Timestamp)?.dateValue() { stamps[uid] = min(t, Date()) }
         }
         // This phone's own add stands until the server copy is there.
         for (uid, at) in s.invitedAt where stamps[uid] == nil && uids.contains(uid) { stamps[uid] = at }
@@ -3538,7 +3551,7 @@ final class GroupCallService: ObservableObject {
         guard let next else { return }
         let wait = max(1, Self.requestFreshness - now.timeIntervalSince(next) + 0.5)
         requestExpiry = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: SafeNum.nanos(wait))
             guard !Task.isCancelled, let self, self.requestsListener != nil else { return }
             self.refreshPendingRequests()
         }
@@ -3595,6 +3608,10 @@ final class GroupCallService: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self, self.inviteUid == uid else { return }
                     self.inviteDocs = docs
+                    let now = Date()
+                    var seen: [String: Date] = [:]
+                    for d in docs { seen[d.id] = self.inviteFirstSeen[d.id] ?? now }
+                    self.inviteFirstSeen = seen
                     self.reevaluateInvites()
                 }
             }
@@ -3610,6 +3627,26 @@ final class GroupCallService: ObservableObject {
         let me = myUid
         let now = Date()
         let blocks = BlockList.snapshot
+        // H-26: still inside the server's check. Looked at again when the wait is over.
+        var waitLeft: TimeInterval = 0
+        func settled(_ id: String) -> Bool {
+            if ageExemptInvites.contains(id) { return true }
+            let left = Self.inviteGrace - now.timeIntervalSince(inviteFirstSeen[id] ?? now)
+            if left <= 0 { return true }
+            waitLeft = waitLeft == 0 ? left : min(waitLeft, left)
+            return false
+        }
+        defer {
+            if waitLeft > 0 {
+                inviteGraceTask?.cancel()
+                let wait = waitLeft
+                inviteGraceTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64((wait + 0.05) * 1_000_000_000))
+                    guard !Task.isCancelled else { return }
+                    self?.reevaluateInvites()
+                }
+            }
+        }
         guard !me.isEmpty, activeCid == nil, !connecting, !waitingForApproval,
               !CallService.shared.isLive else {
             // In another call: the invitation is not shown, and the people ringing me are told
@@ -3628,7 +3665,8 @@ final class GroupCallService: ObservableObject {
                           !(d["busy"] as? [String] ?? []).contains(me),
                           !declinedInvites.contains(doc.id),
                           let at = Self.inviteStart(in: d, for: me),
-                          now.timeIntervalSince(at) < Self.ringWindow else { continue }
+                          now.timeIntervalSince(at) < Self.ringWindow,
+                          settled(doc.id) else { continue }
                     // audit M-094, 2026-10-07: a crossed start is not "busy" (see `crossedCall`).
                     switch crossedCall(roomId: doc.id, callerUid: by) {
                     case .iWin: continue
@@ -3665,7 +3703,8 @@ final class GroupCallService: ObservableObject {
                   !declinedInvites.contains(doc.id),
                   let invite = makeInvite(id: doc.id, data: d),
                   let start = Self.inviteStart(in: d, for: me),
-                  ageExemptInvites.contains(doc.id) || now.timeIntervalSince(start) < Self.ringWindow
+                  ageExemptInvites.contains(doc.id) || now.timeIntervalSince(start) < Self.ringWindow,
+                  settled(doc.id)
             else { continue }
             if incomingInvite != invite { incomingInvite = invite }
             return

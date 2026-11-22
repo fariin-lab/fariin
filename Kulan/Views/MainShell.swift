@@ -6217,7 +6217,7 @@ struct ChatRow: View, Equatable {
                     deadlines.append(midnight.timeIntervalSince1970 * 1000)
                 }
                 guard let next = deadlines.min() else { return }
-                try? await Task.sleep(nanoseconds: UInt64(max(1, (next - nowMs) / 1000) * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: SafeNum.nanos(max(1, (next - nowMs) / 1000)))   // never traps
                 guard !Task.isCancelled else { return }
                 clockTick.toggle()
             }

@@ -586,6 +586,23 @@ final class InAppBrowserViewController: UIViewController {
         }
     }
 
+    /// A page leaves the browser only on a real tap, and asks first (bug hunt J-43): a page or an ad
+    /// frame could open a Fariin chat with its author on load, telling them who read it, or launch
+    /// another app. Phone, mail and text links skip the question: they open a composer or a prompt.
+    private func leaveOnTap(_ action: WKNavigationAction, _ url: URL) {
+        let mainFrame = action.targetFrame?.isMainFrame ?? true
+        guard action.navigationType == .linkActivated, mainFrame else { return }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if ["tel", "mailto", "sms"].contains(scheme) { openOutside(url); return }
+        let ours = scheme == "kulan"
+        let alert = UIAlertController(title: ours ? "Open in Fariin?" : "Open in Another App?",
+                                      message: ours ? nil : "This page wants to open another app.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Open", style: .default) { [weak self] _ in self?.openOutside(url) })
+        present(alert, animated: true)
+    }
+
     /// Same exclusions as `WebLink.useSheet`: App Store and Apple Maps pages belong to their apps.
     private static func belongsToAnApp(_ url: URL) -> Bool {
         let host = (url.host ?? "").lowercased()
@@ -664,7 +681,7 @@ extension InAppBrowserViewController: WKNavigationDelegate {
         decisionHandler(.cancel)
         // A page must not be able to start a call on its own.
         if scheme == "facetime" || scheme == "facetime-audio" { return }
-        openOutside(url)
+        leaveOnTap(navigationAction, url)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
@@ -747,7 +764,7 @@ extension InAppBrowserViewController: WKUIDelegate {
             if scheme == "http" || scheme == "https" {
                 webView.load(navigationAction.request)
             } else if scheme != "facetime" && scheme != "facetime-audio" {
-                openOutside(url)
+                leaveOnTap(navigationAction, url)
             }
         }
         return nil

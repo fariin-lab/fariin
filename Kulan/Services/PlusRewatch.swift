@@ -35,11 +35,19 @@ enum PlusRewatch {
         PlusStore.shared.visible && PlusStore.shared.state("storyRewatch") == .on
     }
 
+    /// OFFICIAL STORIES (owner 2026-11-22): the "Fariin" story's viewers list shows the same chips,
+    /// keyed "official-<id>" (OfficialStoryViews.rawId). Official stories have no author and are not
+    /// a Plus feature: an admin holding 'send' (the people who see that list) gets the numbers from
+    /// `officialStoryRewatch({id})`, named viewers only.
+    static func showsFor(_ storyId: String) -> Bool {
+        OfficialStoryViews.rawId(storyId) != nil ? AdminStore.shared.can(.send) : shows
+    }
+
     /// The numbers already in hand for a story ([:] when none or the feature is not on). Falls back
     /// to the last answer kept on this phone, so a reopened sheet draws the chips at once and the
     /// server's answer only corrects them (owner 2026-11-20: they appeared late).
     static func counts(_ storyId: String) -> [String: Int] {
-        guard shows else { return [:] }
+        guard showsFor(storyId) else { return [:] }
         if let held = store[storyId]?.counts { return held }
         return disk()[storyId] ?? [:]
     }
@@ -92,7 +100,7 @@ enum PlusRewatch {
     /// Asks the server for a story's numbers, unless asked within the last 20 seconds. `done` runs on
     /// the main actor with the new numbers, only when they changed.
     static func refresh(_ storyId: String, done: @escaping @MainActor ([String: Int]) -> Void) {
-        guard shows, !storyId.isEmpty, !storyId.contains("/"),
+        guard showsFor(storyId), !storyId.isEmpty, !storyId.contains("/"),
               let me = AuthService.shared.uid, !me.isEmpty else { return }
         if let held = store[storyId], Date().timeIntervalSince(held.at) < 20 { return }
         guard !inFlight.contains(storyId) else {
@@ -107,10 +115,12 @@ enum PlusRewatch {
                 waiting[storyId] = nil
                 fireSettled(storyId)
             }
+            let official = OfficialStoryViews.rawId(storyId)
             let r = try? await Functions.functions(region: "me-central1")
-                .httpsCallable("plusStoryRewatch").call(["storyId": storyId])
+                .httpsCallable(official != nil ? "officialStoryRewatch" : "plusStoryRewatch")
+                .call(official.map { ["id": $0] } ?? ["storyId": storyId])
             // Another account by now, or the feature went away: show nothing.
-            guard AuthService.shared.uid == me, shows else { return }
+            guard AuthService.shared.uid == me, showsFor(storyId) else { return }
             let old = store[storyId]?.counts
             // No answer (offline, an error): keep what is held, and wait the same 20 seconds before
             // asking again, so a sheet whose list keeps moving does not ask on every change. Nothing

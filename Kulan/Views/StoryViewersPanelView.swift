@@ -82,15 +82,27 @@ final class StoryViewersPanelView: UIView {
     /// Emptied with every new list.
     private var rewatchFadeIds: Set<String> = []
 
+    /// OFFICIAL STORY (owner 2026-11-22): set by `OfficialViewersPanelController` (this panel's
+    /// `storyId` is then the bare record id). Its viewers get the rewatch chips too, asked of
+    /// `officialStoryRewatch` for an admin holding 'send', under the key "official-<id>". Set it
+    /// before `viewers`.
+    var officialRawId: String? = nil
+
+    /// The key `PlusRewatch` files this list's numbers under.
+    private var rewatchKey: String {
+        officialRawId.map { "official-" + $0 } ?? storyId
+    }
+
     private var rewatchAsked: Bool {
-        PlusRewatch.shows && !viewers.isEmpty && !viewersReadOnly && OfficialStoryViews.rawId(storyId) == nil
+        if officialRawId != nil { return PlusRewatch.showsFor(rewatchKey) && !viewers.isEmpty }
+        return PlusRewatch.shows && !viewers.isEmpty && !viewersReadOnly && OfficialStoryViews.rawId(storyId) == nil
     }
 
     /// The numbers already in hand, taken without redrawing: the rows about to be built use them.
     private func takeHeldRewatch() {
         rewatchFadeIds = []
         if let shown = previewRewatch { rewatch = shown; return }
-        rewatch = rewatchAsked ? PlusRewatch.counts(storyId) : [:]
+        rewatch = rewatchAsked ? PlusRewatch.counts(rewatchKey) : [:]
     }
 
     private func askRewatch() {
@@ -103,9 +115,9 @@ final class StoryViewersPanelView: UIView {
             if !rewatch.isEmpty { rewatch = [:]; if !showingReplies { table.reloadData() } }
             return
         }
-        let held = PlusRewatch.counts(storyId)
+        let held = PlusRewatch.counts(rewatchKey)
         if held != rewatch { showLateRewatch(held) }
-        PlusRewatch.refresh(storyId) { [weak self] counts in
+        PlusRewatch.refresh(rewatchKey) { [weak self] counts in
             guard let self, counts != self.rewatch else { return }
             self.showLateRewatch(counts)
         }
@@ -149,7 +161,7 @@ final class StoryViewersPanelView: UIView {
         let wants = previewRewatch == nil
             && PlusStore.shared.visible && PlusStore.shared.state("storyRewatch") == .locked
             && !viewers.isEmpty && !viewersReadOnly && !showingReplies
-            && OfficialStoryViews.rawId(storyId) == nil
+            && OfficialStoryViews.rawId(storyId) == nil && officialRawId == nil
         if wants == (table.tableFooterView != nil) { return }
         table.tableFooterView = wants ? Self.makeRewatchHint() : nil
     }
@@ -938,7 +950,8 @@ extension StoryViewersPanelView: UITableViewDataSource, UITableViewDelegate {
                 rewatchFadeIn: rewatchFadeIds.contains(v.id),
                 // owner 2026-10-25: no "…" on a group story's viewers, the poster's own included.
                 // Nor on an official Fariin story's (owner 2026-10-27): nothing to hide or block there.
-                readOnly: viewersReadOnly || isGroupStory || OfficialStoryViews.rawId(storyId) != nil))
+                readOnly: viewersReadOnly || isGroupStory || OfficialStoryViews.rawId(storyId) != nil
+                    || officialRawId != nil))
         return cell
     }
 

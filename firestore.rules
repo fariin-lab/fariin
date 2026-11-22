@@ -5,44 +5,13 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ── ANONYMOUS SIGN-IN IS CLOSED ──
-    // The Anonymous provider is still on in Firebase Auth, so anybody can mint a session against the
-    // REST API without the app. No real person uses one (2026-08-06: 494 anonymous accounts, the only
-    // six with a profile were seeded test accounts). Release audit 2026-11-10 L1: the seeded test
-    // accounts' exception is gone too; their accounts are to be deleted and the provider turned off.
+    // ── ANONYMOUS SIGN-IN IS CLOSED ── release audit 2026-11-10 L1: no seeded test account exception either.
     function isAnonymous() {
       return request.auth.token.firebase.sign_in_provider == 'anonymous';
     }
-    // A story or mirror media address: empty, or a Firebase Storage download link to this story's own
-    // folder (release audit 2026-11-10 M6). Nothing else, so a story never shows a picture we do not host.
-    function storyMediaUrlOk(id, u) {
-      return u == '' || (u is string && u.matches('https://firebasestorage[.]googleapis[.]com(:443)?/v0/b/[^/?]+/o/stories%2F'
-        + id + '%2F(photo[.]jpg|video[.]mp4|thumb[.]jpg)([?].*)?'));
-    }
-    // ⛔ TWO-STEP IS ENFORCED HERE, INSIDE `signedIn()`, AND THAT IS THE WHOLE FEATURE — owner,
-    // 2026-09-16: "make sure the backend logic, security, authentication … are properly implemented".
-    //
-    // ⚠️ A PASSWORD PROMPT THE APP DRAWS IS A CURTAIN, NOT A LOCK. A device that finished the
-    // ordinary Firebase sign-in already holds a token; anybody holding that token can talk to
-    // Firestore with a client we did not write, and a screen in our app stops none of it. So the
-    // additional password has to be a fact about the TOKEN, and the only place a token can be
-    // refused is here.
-    //
-    // `setAdditionalPassword` mints the claim `twoStep: { required: true, ok: false }` and revokes
-    // every refresh token, so each device comes back with a token that this function refuses;
-    // `verifyAdditionalPassword` re-mints it as `ok: true`. Turning the feature off deletes the
-    // claim entirely.
-    //
-    // ⚠️ ABSENT MEANS ALLOWED, DELIBERATELY. Every account that has never touched two-step carries
-    // no claim at all, so `required` defaults false and nothing changes for them — which is what
-    // makes this safe to deploy to a live app. Only a token that says it is required, and does not
-    // say it passed, is turned away.
-    // 2026-09-24 decision D1: PER SIGN-IN. `ok` alone was a fact about the account, so once any
-    // device passed, every later sign-in was let in too. Now the claim lists the `auth_time` of each
-    // session that entered the password (`authTimes`) and this token's own `auth_time` must be on it.
-    // A refresh keeps `auth_time`; a fresh sign-in gets a new one and is refused until it answers.
-    // `legacyAt` (or `at` on a claim with no list) keeps sessions let in before this change working
-    // until their next sign-in. Mirrored by `twoStepSessionPassed` in functions-account.
+    // ⛔ TWO-STEP IS ENFORCED HERE, inside `signedIn()` (owner 2026-09-16): a token whose twoStep claim is
+    // required must list this session's auth_time in authTimes (or predate legacyAt/at). No claim = allowed.
+    // Mirrored by `twoStepSessionPassed` in functions-account.
     function twoStepSatisfied() {
       let t = request.auth.token.get('twoStep', {});
       let at = request.auth.token.get('auth_time', 0);
@@ -53,8 +22,16 @@ service cloud.firestore {
                      || at * 1000 <= t.get('legacyAt', 0)));
     }
 
+    // COUNTRY ACCESS (owner 2026-11-16): getAppConfig puts the custom claim geo:'x' on an account
+    // used from a blocked country (functions-admin lib/geoblock.js) and takes it off once allowed.
+    // Here, like the two-step claim, it turns every signed-in rule off for that account.
+    function geoAllowed() {
+      return request.auth.token.get('geo', '') != 'x';
+    }
+
     function signedIn() {
-      return request.auth != null && !isAnonymous() && twoStepSatisfied();
+      return request.auth != null && !isAnonymous() && twoStepSatisfied()
+             && geoAllowed();
     }
 
     // ── OFFICIAL CHANNEL PERMISSIONS ──
@@ -129,28 +106,9 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('banned', false) == true;
     }
 
-    // ⛔ THE LIMITS ARE A DOCUMENT NOW, NOT A NUMBER IN THIS FILE (owner, 2026-08-21).
-    //
-    // Read from the reference app, which keeps every ceiling it enforces in one server-delivered
-    // blob of named values rather than in the client or in a rule. Their client fetches it at
-    // startup and again whenever the server says it changed, and their own documentation states the
-    // rule for a key that is not there: "a default value must be used". That is the whole design,
-    // and it is why they can widen a limit for everybody on a Tuesday without anybody installing
-    // anything.
-    //
-    // Ours is `config/limits`, one document, owner-writable and readable by every signed-in phone.
-    // The app listens to it (see AppLimits.swift) and this file reads it here, so ONE edit in the
-    // console moves both halves at once. Nothing has to be built and nothing has to be shipped.
-    //
-    // ⚠️ EVERY CALLER PASSES ITS OWN FALLBACK AND THAT FALLBACK IS THE REAL LIMIT until the
-    // document exists. A missing document, a missing key, or a key somebody typed as text instead
-    // of a number all land on it — the last one matters, because a hand-edited console field is a
-    // string by default, and `count < 'fifty'` does not evaluate to false, it ERRORS, which denies
-    // the write and would look like an outage rather than a typo.
-    //
-    // ⚠️ THE FALLBACKS HERE AND THE ONES IN AppLimits.swift ARE THE SAME NUMBERS AND MUST STAY
-    // THAT WAY. A rule cannot read Swift. If they drift, the app refuses at a different point than
-    // the database does, which is the one failure this arrangement can produce.
+    // ⛔ THE LIMITS ARE A DOCUMENT (owner 2026-08-21): config/limits, read here and by AppLimits.swift.
+    // Every caller passes its own fallback, which is the real limit until the key exists (a key typed as
+    // text errors and denies). Keep these fallbacks equal to AppLimits.swift.
     function limitsExist() {
       return exists(/databases/$(database)/documents/config/limits);
     }
@@ -273,11 +231,9 @@ service cloud.firestore {
                 // its own requests off or another person's key requirement, so only the server does.
                 'msgPolicy',
                 // owner 2026-10-23: group stories opened for this person by the panel.
-                'groupStoryOpen',
+                'groupStoryOpen', 'plusBubble', 'avatarVideo',
                 // release audit 2026-11-10 L8: the profile's Joined date. No app writes it.
-                'createdAt',
-                // owner 2026-11-19: the Fariin Plus bubble style, written only by plusBubbleStyle.
-                'plusBubble'];
+                'createdAt'];
       }
 
       // ⛔ THE PROFILE'S LINKS ARE CAPPED HERE, NOT ONLY IN THE APP — owner's Links feature,
@@ -349,25 +305,8 @@ service cloud.firestore {
       // reason and a fresh sign-in, and records the action in the hash-chained audit log. The Admin
       // SDK it uses does not pass through these rules, so nothing here needs to allow it.
 
-      // VERIFICATION. A separate capability from `moderate` on purpose: banning somebody and marking
-      // an account as genuine are different powers and should be grantable separately. `hasOnly` is
-      // what stops this being a general "edit any profile" right — an admin with `verify` cannot
-      // rename anyone, change a photo or touch a privacy setting, only this one map.
-      //
-      // Note this rule GRANTS and never revokes: rules are an OR, not a chain. That is exactly the
-      // mistake that left the ban flag writable by the banned account, so the field is in
-      // serverOnlyUserFields() above as well — the owner's own update rule refuses it there, and this
-      // is the only path that allows it.
-      // ⛔ 2026-10-13 AUDIT: NO CLIENT WRITES THE BADGE ANY MORE, ADMIN OR NOT. This used to let an
-      // admin holding `verify` write `verification` straight from the app: any shape, their OWN badge,
-      // and with no audit entry required, skipping everything the server path enforces (fresh sign-in,
-      // Access, the hash-chained adminAudit, no self-badge, the reason list, the state machine). Badges
-      // are granted, changed and removed only by adminApi `verifyApply` (admin.fariin.com), which writes
-      // with the Admin SDK and is not subject to these rules. `verification` stays in
-      // serverOnlyUserFields(), so nothing on this document can write it.
-      // NO delete. (A copy of the message-request decline rule was pasted here by mistake; it read
-      // conversation fields off a user document, so it could only ever error, and the real one lives
-      // on /conversations/{cid} where it belongs. Removed 2026-08-04, no behaviour change.)
+      // VERIFICATION: no client writes the badge, admin or not (2026-10-13 audit); only adminApi
+      // verifyApply (Admin SDK). `verification` stays in serverOnlyUserFields(). No delete.
 
       // ONLINE / LAST SEEN. In its own document precisely so it can carry its own read rule.
       //
@@ -439,10 +378,11 @@ service cloud.firestore {
         // made with no chat hides the stories too. Before, only the chat's copy was read, and two
         // people who had never spoken had none, so blocking a stranger hid nothing here.
         // `uid` is the path, not the document, so the profile's list query still evaluates.
-        allow read: if signedIn() && (
+        allow get: if signedIn() && (
           request.auth.uid == uid
-          || !isBlockedByUser(uid)
+          || (!isBlockedByUser(uid) && !(hashing.sha256('fariin-audience-v1:' + request.auth.uid).toHexString().lower() in resource.data.get('hiddenTokens', [])))
         );
+        allow list: if signedIn() && request.auth.uid == uid;
         // HISTORY (superseded 2026-10-12, see below): a moderator could take the mirror down.
         //
         // `stories/{id}` already allows a moderator to delete a reported story. This document is a
@@ -455,24 +395,8 @@ service cloud.firestore {
         // The client-side moderator delete is gone so every takedown lands in the audit log.
         allow write: if signedIn() && request.auth.uid == uid
           && (request.method == 'delete'
-              // ⚠️ `blurThumb` HAS TO BE ON THIS LIST OR NOTHING IS MIRRORED AT ALL. The list is a
-              // `hasOnly`, so a field the app writes and the rule does not name fails the WHOLE
-              // write, and `writePublicMirror` swallows the denial with `try?` — the story posts,
-              // reaches contacts normally, and is simply absent from the author's public profile.
-              // Safe to allow: it is a few hundred bytes of base64 JPEG derived from the media this
-              // same document already publishes, so it discloses nothing the mirror did not.
-              // ⚠️ `stickers` IS ON THIS LIST FOR THE SAME REASON `blurThumb` IS. A story posted with
-              // a Link or a Location sticker carries the rectangle that sticker occupies and what it
-              // opens; leave the key off a `hasOnly` and the WHOLE mirror write fails, silently, so
-              // the story would simply stop appearing on its author's public profile. It discloses
-              // nothing new — the sticker is already drawn into the picture this document publishes,
-              // and the url is the one the author chose to show.
-              // ⚠️ `captureProtected` IS ON THIS LIST FOR THE THIRD TIME FOR THE SAME REASON. It is
-              // the author's "do not let this be copied" switch, and the mirror is what a stranger
-              // reaching the profile actually reads — leave the key off and either the whole mirror
-              // write fails silently, or (worse) the story publishes to strangers with the
-              // protection stripped off it. It discloses nothing: it is a boolean about the
-              // author's own wishes for the picture this document already publishes.
+              // `blurThumb`, `stickers` and `captureProtected` must be on this hasOnly list, or the whole
+              // mirror write fails silently (or publishes without its protection). None discloses anything new.
               || (request.resource.data.keys().hasOnly(
                     ['authorUid', 'createdAt', 'expiresAt', 'mediaUrl', 'thumbUrl',
                      'type', 'caption', 'duration', 'allowsReplies', 'blurThumb', 'stickers',
@@ -483,9 +407,6 @@ service cloud.firestore {
                      // `captureProtected` each cost once already.
                      'repostOf'])
                   && request.resource.data.authorUid == uid
-                  // release audit 2026-11-10 M6: only links to the story's own files.
-                  && storyMediaUrlOk(storyId, request.resource.data.get('mediaUrl', ''))
-                  && storyMediaUrlOk(storyId, request.resource.data.get('thumbUrl', ''))
                   && !isBanned()));
       }
 
@@ -596,29 +517,9 @@ service cloud.firestore {
         allow read, write: if signedIn() && request.auth.uid == uid;
       }
 
-      // Signed-in devices (Settings > Devices): one doc per phone, holding its model,
-      // iOS version, app version, first/last seen and its push tokens. Private to the
-      // owner in both directions - only you can see where you are signed in, and
-      // deleting a doc here is how you sign that device out.
-      // ⛔ A NEW SIGN-IN CANNOT SIGN OUT OLDER DEVICES — owner, 2026-10-14. "If device B can
-      // immediately remove device A, the person who owns the account loses it." The reference
-      // messenger's rule, from its own API docs: a session may not log out other sessions until 24
-      // hours after it logged on (`FRESH_RESET_AUTHORISATION_FORBIDDEN`).
-      //
-      // Signing a device out IS deleting its record here, so the delete is the gate. The clock is
-      // the token's `auth_time` — the moment THIS sign-in happened, signed by the auth server — and
-      // `request.time` is the server's clock, so neither end is the phone's to set.
-      //
-      //   settled  ⇔  request.time ≥ auth_time + 24 h
-      //   delete   ⇔  owner ∧ (settled ∨ record.authTime == auth_time)
-      //
-      // The second clause is a phone removing ITS OWN record when it signs out in its first day: the
-      // record carries the `auth_time` of the sign-in that created it, which `create` proves equals
-      // the token's, and which no update may change — otherwise a new sign-in could copy its own
-      // value onto an older device's record and then delete it as "its own".
-      //
-      // `createdAt` is the server's time on create and fixed after, so the device limit (oldest five
-      // stay, enforced by the server's `enforceDeviceLimit`) cannot be dodged by backdating.
+      // Signed-in devices: one doc per phone, owner only both ways; deleting it signs that device out.
+      // ⛔ A NEW SIGN-IN CANNOT SIGN OUT OLDER DEVICES (owner 2026-10-14): delete = owner and (request.time
+      // >= auth_time + 24 h, or record.authTime == auth_time). authTime and createdAt are fixed after create.
       match /devices/{deviceId} {
         function sessionSettled() {
           return request.time >= timestamp.value(request.auth.token.auth_time * 1000) + duration.value(24, 'h');
@@ -649,8 +550,8 @@ service cloud.firestore {
         allow write: if false;
       }
 
-      // 2026-10-13: the app's connection log (DiagLog), write-once by the owner, read by the admin
-      // console. `expireAt` (optional, at most 60 days out) is for a TTL policy (audit H1 check).
+      // 2026-10-13: the app's own connection log (DiagLog), sent after a "dead until relaunch"
+      // episode. Write-once by the owner, small, and read only by the admin console (server side).
       match /diag/{id} {
         allow create: if signedIn() && request.auth.uid == uid
           && request.resource.data.keys().hasOnly(['text', 'build', 'ios', 'at', 'expireAt'])
@@ -661,11 +562,9 @@ service cloud.firestore {
         allow read, update, delete: if false;
       }
 
-      // ⛔ HIDE FROM — owner, 2026-09-25: people who never see my profile photo, whatever the
-      // audience says. One empty document per hidden account, so storage.rules can answer with a
-      // single `exists`. OWNER ONLY: who you hid is nobody else's business, and a hidden person must
-      // not be able to find out (or take themselves off the list). Capped at an ID shape so it cannot
-      // be used to store anything but a uid.
+      // Push tokens are moving to users/{uid}/push (owner only); the profile's old token fields may only shrink.
+      // ⛔ HIDE FROM (owner 2026-09-25): one empty doc per account that never sees my photo, so storage.rules
+      // needs one `exists`. Owner only, uid-shaped ids.
       match /photoHiddenFrom/{viewer} {
         allow read, delete: if signedIn() && request.auth.uid == uid;
         allow create, update: if signedIn() && request.auth.uid == uid
@@ -676,9 +575,6 @@ service cloud.firestore {
       }
 
       match /push/{docId} {
-        // Push tokens live here, owner only both ways; the profile's old token fields may only
-        // shrink (pushTokensNotAdded). Copying a token still left on an old profile into this doc
-        // is not something a rule can see; deleting those old fields closes it (audit M9).
         // 2026-09-24 audit: each token list is capped at 50. Uncapped, a modified client could grow
         // one past the 500 tokens a single multicast send accepts, and every push to the account
         // would then fail. A write that SHRINKS a list is always allowed, so an account already over
@@ -887,41 +783,10 @@ service cloud.firestore {
       }
     }
 
-    // ── THE NAME-TO-ACCOUNT MAP, AND THE ONLY WAY TO FIND SOMEBODY BY USERNAME ──
-    //
-    // `usernames/{lower}` is where uniqueness is decided (claimUsername writes it inside its
-    // transaction). It had NO match block at all, which made it unreachable by every client — and
-    // that was correct while the app found people by QUERYING profiles. Closing that query is what
-    // makes this block necessary: something has to turn "@ayaan" into an account.
-    //
-    // ⚠️ GET, AND NEVER LIST. This is the whole point and the two words are not interchangeable.
-    // `get` answers one question about one name you already typed in full. `list` would let somebody
-    // page through every username in Fariin, which is precisely the directory just closed next door —
-    // it would move the hole rather than fix it.
-    //
-    // What a `get` reveals: whether a name is taken, and which account holds it. Taken-ness is
-    // already public through `checkUsername` (it has to be — the person choosing a name must be told
-    // it is gone), and a uid is not a secret, it sits in every conversation you share. What it does
-    // NOT reveal is any name you did not already know.
-    //
-    // ⚠️ It also bypasses `checkUsername`'s 40-a-minute throttle, so a determined script can test
-    // names one read at a time. That is a real cost, accepted: it is dictionary GUESSING, which every
-    // platform with usernames permits, and it is enormously harder than the alphabetical walk this
-    // replaces. App Check is the proper answer to scripted clients and is still UNENFORCED.
-    //
-    // Writes stay closed. claimUsername runs with admin rights and does not pass through here; a
-    // client writing this directly would be taking a name without the transaction that keeps two
-    // people from taking the same one.
-    // ── CHAT PIN — owner's spec, 2026-09-11 ──
-    //
-    // The hash lives in `chatPins/{uid}` and every attempt counter in `pinAttempts/{uid}`, and both
-    // are the server's alone. Written and compared only by `setChatPin` / `verifyChatPin`
-    // (functions-chatpin in the backend repo), which run as admin and never pass through here.
-    //
-    // ⛔ WRITTEN OUT AS A REFUSAL rather than left to default-deny, so nobody reading this file has
-    // to know that an absent match denies. There is nothing a client may learn from these
-    // documents, not even that one exists: who has a pin is private (§34), and a counter the person
-    // being limited could read or reset is not a limit (the `usernameChecks` lesson).
+    // ── USERNAMES ── `usernames/{lower}` (match below): GET one name typed in full, never LIST, so there is
+    // no directory to walk. Writes only through claimUsername's transaction.
+    // ── CHAT PIN (2026-09-11) ── chatPins/{uid} and pinAttempts/{uid} belong to setChatPin / verifyChatPin
+    // alone; written out as a refusal so nobody has to know an absent match denies.
     match /chatPins/{uid} {
       allow read, write: if false;
     }
@@ -1030,27 +895,8 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ── GLOW ──
-    //
-    // One document per glow: /glows/{from}_{to}, exactly {from, to, createdAt}. A glow is the
-    // relationship behind Glow Stories — two people who are not friends and have never chatted
-    // reaching each other's stories. It is REMOVABLE (an edge, not an event), and it is kept
-    // strictly separate from conversations: nothing here reads that collection, and a person can
-    // be friend, glower, glowing, or any combination.
-    //
-    // ⛔ THE ID IS CHECKED AGAINST THE PAYLOAD. Without that, anybody could write a document whose
-    // id claims one edge while its fields claim another, and every reader that trusts one of the
-    // two is lied to by the other. With it, one edge has one possible document.
-    //
-    // ⛔ LISTS ARE OWNER-SCOPED, AND THAT IS THE PRIVACY MODEL (his ruling, 2026-09-02: counts are
-    // public, the name lists are yours alone). A list is only allowed when every returned document
-    // provably has the caller on one end — which in rules terms means the query pins `from` or
-    // `to` to the caller's own uid. Walking somebody ELSE's glower list is refused wholesale.
-    // The same class of decision that closed the user directory on 2026-08-10: public counts must
-    // not become a walkable graph.
-    //
-    // The public counts live on the user document as glowerCount / glowingCount, written only by
-    // the onGlowWrite function — both names are in serverOnlyUserFields() above.
+    // ── GLOW ── /glows/{from}_{to} = {from, to, createdAt}; the id must match the payload. Lists are
+    // owner-scoped (counts public, name lists private, 2026-09-02); the counts are written only by onGlowWrite.
     match /glows/{edgeId} {
       allow get: if signedIn()
         && (request.auth.uid == resource.data.from || request.auth.uid == resource.data.to);
@@ -1151,9 +997,10 @@ service cloud.firestore {
     // ⚠️ WRITE THEM AS NUMBERS. The console types a new field as a string unless it is told
     // otherwise, and a string here is ignored — `appLimit()` falls back rather than erroring, so a
     // limit typed as text looks like an edit that did nothing.
-    // 2026-10-17: Fariin's stories changed; phones re-ask `officialStoriesFeed`. Server-written only.
-    match /config/officialStoriesStamp {
-      allow read: if signedIn();
+    // Server-written stamps phones listen to: officialStoriesStamp (2026-10-17) and epoch (feature
+    // flags 2026-11-13: bumped on every flag change, phones then re-ask getAppConfig).
+    match /config/{stamp} {
+      allow get: if signedIn() && stamp in ['officialStoriesStamp', 'epoch'];
       allow write: if false;
     }
 
@@ -1433,6 +1280,36 @@ service cloud.firestore {
 
     // A conversation belongs to exactly two users.
     match /conversations/{cid} {
+      // Live location (2026-11-13 plan): own doc only, 8 h max, swept by liveSweep.
+      match /live/{uid} {
+        allow read: if request.auth != null && request.auth.uid in convData().users;
+        allow delete: if request.auth != null && request.auth.uid == uid;
+        allow create, update: if request.auth != null && request.auth.uid == uid
+          && request.auth.uid in convData().users
+          && request.resource.data.keys().hasOnly(['msgId', 'until', 'ended', 'updatedAt', 'pos'])
+          && request.resource.data.msgId is string && request.resource.data.msgId.size() <= 64
+          && request.resource.data.until is timestamp
+          && request.resource.data.ended is bool
+          && request.resource.data.updatedAt == request.time
+          && livePosOk(request.resource.data)
+          && (
+            (request.resource.data.ended == true && !('pos' in request.resource.data))
+            || (request.resource.data.ended == false
+                && (resource == null || resource.data.ended == true || resource.data.until < request.time)
+                && request.resource.data.until > request.time
+                && request.resource.data.until <= request.time + duration.value(482, 'm'))
+            || (request.resource.data.ended == false && resource != null
+                && resource.data.ended == false && request.time < resource.data.until
+                && request.resource.data.msgId == resource.data.msgId
+                && request.resource.data.until == resource.data.until)
+          );
+      }
+      function livePosOk(d) {
+        return !('pos' in d)
+          || (d.pos is string && d.pos.size() <= 2048)
+          || (d.pos is map && d.pos.keys().hasOnly(['lat', 'lon', 'acc'])
+              && d.pos.lat is number && d.pos.lon is number);
+      }
       // Delivery cursors (device-storage plan phase 2): one per member, only moving forward.
       match /cursors/{uid} {
         allow read: if request.auth != null && request.auth.uid in convData().users;
@@ -1460,9 +1337,6 @@ service cloud.firestore {
       // without that, every chat anybody already had would become a pending request the moment these
       // rules went live.
       //
-      // THE CLIENT IS NOT THE ENFORCEMENT. It decides what the screen offers; these rules decide what
-      // the database accepts, and they hold against a patched client, which is the only version of a
-      // limit that means anything.
       function isRequestPending() {
         return resource.data.get('startedBy', '') != '' && resource.data.get('accepted', false) == false;
       }
@@ -1544,25 +1418,9 @@ service cloud.firestore {
         return !exists(/databases/$(database)/documents/users/$(u))
           || get(/databases/$(database)/documents/users/$(u)).data.get('privacy', {}).get('messages', 'everyone') != 'contacts';
       }
-      // ⛔ MESSAGE POLICY FROM THE ADMIN PANEL — owner 2026-10-18: Message Requests and the Chat Key
-      // switched on or off for everybody, or for one person, at any time and with no app release.
-      //   config/msgPolicy        {requests, chatKeyRequired, chatKeyVisible}   the global switches
-      //   users/{u}.msgPolicy     {requests?, chatKeyRequired?}                 one person's override
-      // Both are written only by adminApi (config has no client write; `msgPolicy` is in
-      // serverOnlyUserFields). The person override wins over the global, the global over the
-      // shipped default, and the shipped default is TODAY'S behaviour: requests on, Chat Key
-      // required, Chat Key shown. A missing document, a missing key, or anything but `false`
-      // reads as on, so nothing changes until the owner flips a switch.
-      //
-      // THE RECIPIENT'S SETTING DECIDES. `u` is always the person being written to.
-      //
-      // The override lives on the user document, not in a collection of its own, because every
-      // check that needs it already reads `users/{u}` (`acceptsFromStrangers`) and rule evaluation
-      // caches that document: one extra read per request (the config), not three.
-      //
-      // ⚠️ EVERY CALLER PUTS TODAY'S CHECK FIRST AND THESE AFTER AN `||`. So an ordinary chat that
-      // passes today's rules never reads the config at all, and only a write today's rules would
-      // refuse asks whether the owner has switched that refusal off.
+      // ⛔ MESSAGE POLICY (owner 2026-10-18): config/msgPolicy (global) and users/{u}.msgPolicy (one person),
+      // both adminApi-only. The person wins over the global; missing or anything but `false` reads as on.
+      // The RECIPIENT's setting decides. Every caller checks today's rule first and these after an `||`.
       function msgPolicyGlobal() {
         return exists(/databases/$(database)/documents/config/msgPolicy)
           ? get(/databases/$(database)/documents/config/msgPolicy).data : {};
@@ -1739,15 +1597,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys()
                .hasOnly(['accepted', 'startedBy', 'lastSender', 'unfriendedBy', 'unfriendedAt', 'reqOff']);
       }
-      // ⚠️ A CHAT THAT DOES NOT EXIST YET MUST READ AS EMPTY, OR NO NEW CHAT CAN EVER BE STARTED
-      // (2026-08-04..09 outage: `uid in resource.data.users` errors on a missing doc, openConversation's
-      // pre-read was refused, and create never got its startedBy stamp). For a 1:1 the cid IS the two
-      // uids, so "my uid is half of the id" = membership, readable before the doc exists.
-      // ⚠️ DO NOT rewrite as `resource == null && ...`: a get on a missing doc does not satisfy it
-      // (proven with 8 cases against the live ruleset). Full story: git history of this comment.
-      // A channel's followers are not in `users` (2026-10-28): conversations/{cid}/followers/{uid},
-      // server-written by followChannel. They read the channel and its posts, nothing else.
-      // 2026-10-29 audit S8: + ban list.
+      // (Long history of this rule kept in the repo copy of firestore.rules; trimmed here for the 256 KB limit.)
       function follows(c) {
         return c.get('channel', false) == true
           && !(request.auth.uid in c.get('bannedUids', []))
@@ -2429,24 +2279,11 @@ service cloud.firestore {
             || (request.resource.data.text is string
                 && request.resource.data.text.size() <= 700000);
         }
-        // 2026-10-19 groups v2 (owner): GROUPS STOP END-TO-END ENCRYPTION for new messages. A group
-        // whose document says `e2ee == false` (server-written, see the conversation rules) takes text
-        // in the clear, held to the app's own ceiling (Limits.messageMaxChars, 65,536) instead of the
-        // sealed one. Sealed envelopes ("encg1:", "enc1:") stay allowed there: older builds keep
-        // sealing and every phone still opens them. A group that has NOT switched still takes only a
-        // sealed text on an ordinary message (no `type`), so no phone puts plain words into a chat
-        // that still promises end-to-end encryption. Notices and other typed messages are as before.
-        // 1:1 chats are untouched.
-        // ⛔ WHAT MEMBERS MAY SEND — owner 2026-10-19/20: a switch for each kind. `memberSend` on
-        // the group: {photos, videos, voice, files, stickers, gifs, links, polls, location}, a
-        // missing key or true = allowed. Admins are never limited; notices always pass. Types:
-        // image = photos, video = videos, album = both, audio = voice, file, sticker, gif. Polls:
-        // `pollMulti` is in the clear on every poll. Links and locations: a link card, or a
-        // plain-text group message (an end-to-end encrypted group's text cannot be read here, so
-        // there the app alone holds links, polls and locations back).
-        // `restrictedIn` is asked once here, not once per flag (2026-11-10): its admin, owner and
-        // time checks are the same for every flag, and seven copies of them pushed a restricted
-        // member's send past the engine's 1,000 expressions (admin-delete-1018.test.js).
+        // 2026-10-19 groups v2: a group with `e2ee == false` takes plain text up to 65,536 chars; sealed
+        // envelopes stay allowed. A group still encrypted takes only sealed text. 1:1 chats untouched.
+        // ⛔ WHAT MEMBERS MAY SEND (owner 2026-10-19/20): `memberSend` {photos, videos, voice, files, stickers,
+        // gifs, links, polls, location}; missing or true = allowed; admins never limited; notices pass.
+        // `restrictedIn`'s admin, owner and time checks are asked once, not per flag (2026-11-10: 1,000 cap).
         function groupSendRestrictOk() {
           let c = convData();
           let d = request.resource.data;
@@ -2500,7 +2337,9 @@ service cloud.firestore {
           return !(k in request.resource.data)
             || (request.resource.data[k] is string
                 && request.resource.data[k].size() <= 2048
-                && request.resource.data[k].matches('(https|sticker)://.+'));
+                && (request.resource.data[k].matches('(https|sticker)://.+')
+                    // 2026-11-12: chat media on Cloudflare R2 (mediaSign), "r2:chat/{cid}/{file}".
+                    || request.resource.data[k].matches('r2:chat/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9][A-Za-z0-9.-]{0,104}')));
         }
         function mediaUrlsOk() {
           return mediaUrlOk('imageUrl') && mediaUrlOk('videoUrl') && mediaUrlOk('audioUrl')
@@ -2540,10 +2379,9 @@ service cloud.firestore {
                  && (!('animated' in d) || d.animated is bool))
               : !d.keys().hasAny(['stickerPack', 'stickerId', 'emoji', 'animated']));
         }
-        // ATTACHMENT SHAPE (2026-09-24; audit C2 check 2026-11-10). Any `duration` is 0 to 359,999 s
-        // (older builds crash on 1e300), a voice note's 0 to 1,900. A waveform is at most 256 bars,
-        // none on a one-time note. One duration test for every kind: a restricted member's send is
-        // close to the engine's 1,000 expressions, so this costs about what the audio-only one did.
+        // ATTACHMENT SHAPE (2026-09-24; audit C2 2026-11-10): any `duration` 0 to 359,999 s (older
+        // builds crash on 1e300), a voice note's 0 to 1,900; a waveform at most 256 bars, none on a
+        // one-time note. One duration test for every kind keeps a restricted send under 1,000 expressions.
         function voiceShapeOk() {
           let d = request.resource.data;
           return (!('duration' in d) || (d.duration is number && d.duration >= 0
@@ -2657,9 +2495,7 @@ service cloud.firestore {
           // 2026-10-23: nor with `rk`, the group keys only releaseGroupKeys writes (every update
           // branch below is an allowlist without it).
           // Release audit 2026-11-10 L9: nor already reacted to, deleted (by an admin or not) or closed.
-          && !request.resource.data.keys().hasAny(['edits', 'editedAt', 'rk', 'views', 'quoteCount', 'quoteFaces', 'replyCount', 'repliesOff',
-                                                   'chg', 'postSeq', 'reactionCounts', 'pollCounts', 'pollVoters', 'pollTallyAt', 'replyFaces', 'held',
-                                                   'reactions', 'deleted', 'deletedBy', 'deletedAt', 'pollClosed'])   // server-only (B5-09, L9)
+          && !request.resource.data.keys().hasAny(['edits', 'editedAt', 'rk', 'views', 'quoteCount', 'quoteFaces', 'replyCount', 'repliesOff'])
           // ⛔ A STORY MENTION ONLY INTO A CHAT THAT ALREADY EXISTS — owner 2026-10-16: "mentioning
           // someone in my story must not message people I have never chatted with, and must not
           // create a chat". `exists`/`get` read the state BEFORE this write (and before the batch
@@ -2822,10 +2658,10 @@ service cloud.firestore {
                           <= 600 + 320 * convData().users.size())))
             || (request.auth.uid == resource.data.authorId
                 && request.resource.data.diff(resource.data).affectedKeys()
-                     .hasOnly(['text', 'edited', 'edits', 'editedAt', 'fmt'])   // + history; fmt = bold spans
-                && textWithinCap()   // 2026-09-24 decision D-composer-3: an edit has the same ceiling
-                && groupTextOk()     // 2026-10-19 groups v2: and plain words only where a send may
-                && editAllowedNow()  // 2026-09-24 feature-audit: tombstone, window, restriction
+                     .hasOnly(['text','edited','edits','editedAt','fmt','type','imageUrl','videoUrl','thumbUrl','thumbEnc','enc','width','height','duration','blurhash','thumb','album','origin'])&&request.resource.data.get('type','')in[resource.data.get('type',''),'image','video']&&mediaUrlsOk()&&voiceShapeOk()&&(request.resource.data.get('enc',0)==resource.data.get('enc',0)||memberSendOk()&&groupSendRestrictOk())
+                && textWithinCap()
+                && groupTextOk()
+                && editAllowedNow()
                 && editHistoryOk())  // 2026-09-24 feature-audit: append-only history
             || (request.auth.uid == resource.data.authorId
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['album']))
@@ -2871,11 +2707,16 @@ service cloud.firestore {
                      .hasOnly(['imageUrl', 'enc', 'album', 'uploading',
                                'audioUrl', 'fileUrl', 'videoUrl', 'thumbUrl', 'thumbEnc'])
                 && mediaUrlsOk())   // 2026-09-24 decision D-composer-3: the attached address too
-            // "Delete for Everyone": the AUTHOR turns their message into a tombstone (deleted:true,
-            // text '', type 'text', every content field REMOVED, the sealed file name included). The
-            // end state is pinned, so this cannot edit a message into anything but the marker.
-            // 2026-09-24: OR a group admin with "Delete messages" (`adminDeletesMessage`), never on a
-            // call row, signed `deletedBy` = the caller; the author's own carries no `deletedBy`.
+            // "Delete for Everyone": the AUTHOR may turn their own message into a tombstone -
+            // deleted:true, text emptied, type back to 'text', every content field REMOVED.
+            // The end state is pinned (no content key may remain and text/type are fixed), so
+            // this branch cannot be used to edit a message into anything except the marker.
+            // Without it the app's tombstone write was refused and fell back to a hard delete,
+            // so "deleted" messages vanished instead of leaving the placeholder.
+            // 2026-09-24 feature-audit: OR a group admin holding "Delete messages", on the same
+            // pinned end state (see `adminDeletesMessage`). Never a call row. The admin signs it
+            // (`deletedBy` = the caller) so the author is not shown "You deleted this message"; the
+            // author's own tombstone carries no `deletedBy`.
             || (((request.auth.uid == resource.data.authorId
                   && !('deletedBy' in request.resource.data))
                  || (adminDeletesMessage() && resource.data.get('type', '') != 'call'
@@ -2888,14 +2729,14 @@ service cloud.firestore {
                       'fileName', 'fileSize', 'waveform', 'duration', 'blurhash', 'thumb',
                       'linkPreview', 'poll', 'locationCard', 'contactCard', 'replyTo', 'reactions',
                       'videoEnc', 'thumbEnc', 'viewOnce', 'mentions', 'forwarded', 'fwdChannel', 'fwd',
-                      'edits', 'quote', 'bs', 'bsd', 'fileNameEnc'])   // 2026-09-24 feature-audit: the edit history is content too
+                      'edits', 'quote', 'bs', 'bsd', 'fileNameEnc'])   // the edit history is content too; M11 sealed name
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
                      ['deleted', 'text', 'type', 'enc', 'imageUrl', 'videoUrl', 'thumbUrl',
                       'audioUrl', 'fileUrl', 'album', 'fileName', 'fileSize', 'waveform',
                       'duration', 'blurhash', 'thumb', 'linkPreview', 'poll', 'locationCard',
                       'contactCard', 'replyTo', 'reactions', 'videoEnc', 'thumbEnc',
-                      'viewOnce', 'mentions', 'forwarded', 'fwdChannel', 'fwd', 'edits', 'editedAt',
-                      'deletedBy', 'quote', 'bs', 'bsd', 'fmt', 'fileNameEnc']))   // 2026-09-24 feature-audit: the admin's signature
+                      'viewOnce', 'mentions', 'forwarded', 'fwdChannel', 'edits', 'editedAt',
+                      'deletedBy', 'quote', 'bs', 'bsd', 'fmt', 'fwd', 'origin', 'fx', 'fileNameEnc']))   // 2026-09-24 feature-audit: the admin's signature
             // LIVE CALL ROW (2026-08-12): a call record is created at ring time ("Ringing") and the
             // SAME doc is finalised later (ongoing / answered / missed, duration, voice→video
             // upgrade). Either participant may update ONLY these call fields — the callee must be
@@ -3435,29 +3276,9 @@ service cloud.firestore {
         && ( isVerifiedCaller()
                ? appLimit('stories_enabled_verified', 1) != 0
                : appLimit('stories_enabled_default', 1) != 0 )
-        // ⛔ HOW MANY STORIES MAY BE ALIVE AT ONCE — a different question from how many were POSTED
-        // today, and it has its own pair of settings (owner, 2026-08-21, after reading the reference
-        // app's list: "It should control the maximum number of active stories a user can have at the
-        // same time").
-        //
-        //   config/limits.story_expiring_limit_default    ordinary accounts
-        //   config/limits.story_expiring_limit_verified   verified accounts
-        //
-        // Their key is `story_expiring_limit_default` / `_premium` and it sits beside their
-        // sent-per-week and sent-per-month limits for exactly this reason: an account can post
-        // fifty in a day and delete forty-nine, or post ten and keep all ten up for the full
-        // twenty-four hours. Only one of those fills a viewer's tray.
-        //
-        // ⚠️ THE DEFAULTS MATCH THE DAILY CEILINGS ON PURPOSE, so this changes nothing for anybody
-        // the day it ships. A story lives 24 hours, so an account's active count can never exceed
-        // what it posted in the last day anyway — which makes 50 and 100 exactly as permissive as
-        // today, and leaves the setting there to be turned DOWN when he wants it.
-        //
-        // ⚠️ THE COUNT IS A DOCUMENT, NOT A QUERY, and it is written a moment AFTER the story it is
-        // counting — a rule cannot count and a trigger is not instant. So a burst of posts fired
-        // inside that moment can each read the same number and land. It is a ceiling on how many
-        // stories somebody keeps up, not a security boundary, and the sweep behind it is the daily
-        // counter which does not have that gap.
+        // ⛔ HOW MANY STORIES MAY BE ALIVE AT ONCE (owner 2026-08-21): config/limits.story_expiring_limit_default
+        // and _verified; defaults equal the daily ceilings. The count doc lands just after the story, so a burst
+        // can slip past: a ceiling, not a security boundary.
         && ( isVerifiedCaller()
                ? activeStories() < appLimit('story_expiring_limit_verified', 100)
                : activeStories() < appLimit('story_expiring_limit_default', 50) )
@@ -3544,9 +3365,7 @@ service cloud.firestore {
         && ((request.resource.data.type == 'video'
              && request.resource.data.mediaPath == 'stories/' + storyId + '/video.mp4')
             || (request.resource.data.type != 'video'
-             && request.resource.data.mediaPath == 'stories/' + storyId + '/photo.jpg'))
-        && storyMediaUrlOk(storyId, request.resource.data.get('mediaUrl', ''))
-        && storyMediaUrlOk(storyId, request.resource.data.get('thumbUrl', ''));
+             && request.resource.data.mediaPath == 'stories/' + storyId + '/photo.jpg'));
       // Author-only, and the identity + lifetime fields are IMMUTABLE. The old rule pinned
       // nothing, so an author could rewrite authorUid to impersonate a victim (every recipient
       // then renders the victim's name/photo on the attacker's image) or push expiresAt out to
@@ -3579,50 +3398,21 @@ service cloud.firestore {
         // author could post a one-time story, let it be consumed, and clear the flag - or the
         // reverse, turning an ordinary story people have already opened into a burned one.
         && request.resource.data.get('oneTime', false) == resource.data.get('oneTime', false)
-        // WHO CAN SEE IT MAY CHANGE AFTER POSTING, and this is the clause that had to move for it.
-        //
-        // `recipientUids` and `audienceLabel` were both pinned here, so a posted story's audience was
-        // frozen for its whole life and the only way to reach a different one was to delete it and
-        // post it again. The owner asked for the reference app's behaviour instead (2026-08-18):
-        // change who can see an ACTIVE story, keeping its id, its posting time, its media and the
-        // people who have already watched it.
-        //
-        // ⚠️ THIS IS NOT A HOLE IN THE FREEZE BELOW, AND THE TWO MUST NOT BE CONFUSED. The picture
-        // and the caption stay frozen exactly as they were: the whole reason that freeze exists is
-        // that content people have already seen must not change under them, and nothing here touches
-        // content. Widening an audience shows the SAME story to more people; narrowing it shows it to
-        // fewer. Neither can rewrite what anybody already watched.
-        //
-        // Two guards stay, and each answers a real move:
-        //   • The fan-out cap, the same 1000 the create rule enforces. Without it here, an audience
-        //     could be capped at post time and then edited past the cap a moment later.
-        //   • A ONE-TIME story's audience is FROZEN. Being taken out of `recipientUids` is precisely
-        //     how a single view is spent (`onStoryConsumed` does the taking), so rewriting that list
-        //     would put somebody back in and hand them a second look at a story they have already
-        //     burned. `public` and `audienceLabel` are pinned with it, or the same story could be
-        //     made public and read off the profile after its one view was gone.
+        // The audience of an ACTIVE story may change (owner 2026-08-18); its picture and caption stay frozen.
+        // Guards: the same 1000 fan-out cap as create, and a one-time story's audience may only shrink.
         && (request.resource.data.recipientUids.size() <= 1000
             || (resource.data.get('groupId', '') != '' && resource.data.recipientUids.hasAll(request.resource.data.recipientUids)))
-        // ⚠️ A ONE-TIME STORY'S AUDIENCE MAY SHRINK, AND ONLY SHRINK. Pinning it outright was too
-        // strong and broke a real thing: `revokeAudience` takes a blocked person off every live
-        // story, and a one-time story needs that as much as any other. `hasAll` is a subset test —
-        // the OLD list must contain everything in the new one — so a name can be taken out and none
-        // can be put back, which is the whole of what "one view is spent" needs. The label and the
-        // public flag stay pinned with it, or the same story could be made readable off the profile
-        // after its single view was gone.
+        // A one-time story's audience may only shrink (revokeAudience); label and public stay pinned.
         && (resource.data.get('oneTime', false) == false
             || (resource.data.recipientUids.hasAll(request.resource.data.recipientUids)
                 && request.resource.data.get('audienceLabel', '') == resource.data.get('audienceLabel', '')
                 && request.resource.data.get('public', false) == resource.data.get('public', false)))
-        // owner 2026-10-27: the author may fix the CAPTION after posting; the picture stays frozen.
+        // Edit Story 2026-11-20: same picture, or a new one under stories/<id>/e<rev>/ with mediaRev+1.
         && (resource.data.get('mediaUrl', '') == ''
-            || (request.resource.data.get('mediaUrl', '') == resource.data.get('mediaUrl', '')
-                && request.resource.data.get('caption', '') is string))
-        // M6: the first fill (and any thumbnail change) is a link to this story's own files.
-        && (request.resource.data.get('mediaUrl', '') == resource.data.get('mediaUrl', '')
-            || storyMediaUrlOk(storyId, request.resource.data.get('mediaUrl', '')))
-        && (request.resource.data.get('thumbUrl', '') == resource.data.get('thumbUrl', '')
-            || storyMediaUrlOk(storyId, request.resource.data.get('thumbUrl', '')));
+            || ((request.resource.data.get('mediaUrl', '') == resource.data.get('mediaUrl', '')
+                || (request.resource.data.get('mediaRev', 0) == resource.data.get('mediaRev', 0) + 1
+                    && request.resource.data.mediaUrl.matches('https://firebasestorage[.]googleapis[.]com/v0/b/[^/]+/o/stories%2F' + storyId + '%2Fe[0-9a-z-]+%2F(photo[.]jpg|video[.]mp4)[?].*')))
+                && request.resource.data.get('caption', '') is string));
       // The author deletes; Fariin's moderators take stories down through adminApi storyRemove
       // (2026-10-12, audited).
       allow delete: if signedIn() && (request.auth.uid == resource.data.authorUid || groupStoryModerator());

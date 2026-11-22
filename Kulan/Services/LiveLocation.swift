@@ -68,7 +68,8 @@ enum LiveDocs {
                 lon = (obj["lon"] as? NSNumber)?.doubleValue
             }
         }
-        guard let lat, let lon else { return nil }
+        // Written by the sharer's phone (H-5): only a real spot on Earth reaches the map.
+        guard let lat, let lon, lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 else { return nil }
         let at = (data["updatedAt"] as? Timestamp)?.dateValue() ?? Date()
         return LiveSpot(uid: d.documentID, lat: lat, lon: lon, updatedAt: at, until: until)
     }
@@ -122,17 +123,29 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
     /// Stop (in one chat, or everywhere with nil): the doc says ended and loses its position.
     func stop(cid: String?) {
         let gone = cid.map { [$0] } ?? Array(shares.keys)
-        guard let uid = Auth.auth().currentUser?.uid else { return }
+        // Signed out already (remote sign-out, suspension, deletion): nothing can be written, but
+        // the GPS and the timers still stop (bug hunt J-37).
+        let uid = Auth.auth().currentUser?.uid
         for c in gone {
             let msgId = shares[c]?.msgId ?? ""
             let end = shares[c]?.until ?? Date()   // the share's own end, as Android writes it
             shares[c] = nil
+            guard let uid else { continue }
             LiveDocs.ref(cid: c, uid: uid).setData([
                 "msgId": msgId, "until": Timestamp(date: end), "ended": true,
                 "updatedAt": FieldValue.serverTimestamp(),
             ])
         }
         if shares.isEmpty { quiet() }
+    }
+
+    /// Leaving a group (bug hunt H-83): my share there ends first. Once I am off the member list
+    /// the rules refuse the "ended" write, so my last spot stayed on the others' map for hours and
+    /// the GPS kept running. `stop` queues the write before the leave's transaction is even read,
+    /// so it reaches the server first.
+    func endBeforeLeaving(cid: String) {
+        guard shares[cid] != nil else { return }
+        stop(cid: cid)
     }
 
     private func quiet() {

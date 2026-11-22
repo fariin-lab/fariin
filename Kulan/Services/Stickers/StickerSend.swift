@@ -141,7 +141,7 @@ enum StickerSend {
         var found = await ChatService.freshGroupMembers(cid, group)
         if found == nil, !cid.contains("_") {
             let snap = try? await db.collection("conversations").document(cid).getDocument()
-            found = snap?.data()?["users"] as? [String]
+            found = (snap?.data()?["users"] as? [String]).map(SafeId.members)   // H-44
         }
         let members = found
         trace?.mark("members")
@@ -214,6 +214,8 @@ enum StickerSend {
 
         try await convReady
         try Task.checkCancellation()
+        // Deleting the sending bubble cancels it (owner 2026-11-22, `SendCancel`).
+        try ChatService.stopIfCancelled(clientId)
         let batch = db.batch()
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
@@ -226,7 +228,8 @@ enum StickerSend {
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
         batch.updateData(convUpdate, forDocument: convRef)
-        try await batch.commit()
+        try await ChatService.commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId,
+                                                 whole: s.source != .mine)
         trace?.mark("commit")
         guard s.source == .mine else { return }
         onLanded?()
@@ -237,7 +240,10 @@ enum StickerSend {
             trace?.mark("upload")
             // The plaintext PNG under its url, so the attached copy draws at once, alpha intact.
             if let ui = UIImage(data: png) { DiskImageCache.shared.store(ui, data: png, for: url, owned: true) }
+            try await ChatService.takeDownIfCancelled(cid: cid, messageId: msgRef.documentID,
+                                                      clientId: clientId, landed: [url])
             try await msgRef.updateData(["imageUrl": url, "enc": fileMeta.asDict, "uploading": false])
+            SendCancel.delivered(clientId)
         } catch {
             // No file: the message would stay an empty sticker on every phone. It goes; my bubble
             // turns failed (the caller), and a resend from the keyboard starts over.

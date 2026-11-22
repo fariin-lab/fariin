@@ -137,6 +137,9 @@ struct MediaApprovalView: View {
     @State private var editPen = false
     @State private var exporting = false
     @State private var sent = false   // see send()
+    /// A trim that could not be made (bug hunt H-104): the full videos go only after a yes.
+    @State private var exportFailed = false
+    @State private var sendFull: (() -> Void)?
     @FocusState private var captionFocused: Bool
     @State private var captionTopY: CGFloat = 0
 
@@ -235,6 +238,12 @@ struct MediaApprovalView: View {
             if fromAttach, !chromeShown { DispatchQueue.main.async { chromeShown = true } }
         }
         .onDisappear { if fromAttach { MediaPresentGate.noteClosed() } }
+        .darkAlert("Couldn't prepare the trimmed video. Send the full video?",
+                   isPresented: $exportFailed,
+                   actions: [
+                    .cancel { sendFull = nil; sent = false },   // the screen stays open, Send works again
+                    .confirm("Send Full Video") { let run = sendFull; sendFull = nil; run?() },
+                   ])
         .allowsHitTesting(arrived)   // nothing is tappable until the still has landed
         // Per-IMAGE editing (the same tools as the single-photo editor), presented INLINE with the SAME
         // 0.28s cross-fade the single editor uses — they were fullScreenCovers (slide-up modals), which
@@ -577,6 +586,7 @@ struct MediaApprovalView: View {
             // Build the ORDERED mixed list (selection order preserved) so the chat can deliver photos
             // AND videos as ONE group.
             var ordered: [SendMedia] = []
+            var trimFailed = false
             for item in items {
                 switch item {
                 case .image(_, let ui):
@@ -592,6 +602,8 @@ struct MediaApprovalView: View {
                         // NOT the original length (using the original miscalibrated the player scrubber).
                         finalDuration = max(0.1, (trimEnd[id] ?? duration) - (trimStart[id] ?? 0))
                     } else {
+                        // H-104: a failed trim never sends the cut part silently; asked below.
+                        if didTrim { trimFailed = true }
                         finalURL = url
                     }
                     // A poster for the grid: the TRIMMED clip's first frame when trimmed (its real start
@@ -602,10 +614,11 @@ struct MediaApprovalView: View {
                     ordered.append(.video(url: finalURL, thumb: thumb ?? UIImage(), duration: finalDuration))
                 }
             }
+            let list = ordered, failed = trimFailed
             await MainActor.run {
                 exporting = false
-                onSend(ordered, cap, hd)
-                if selfDismissOnSend { dismiss() }
+                let deliver: () -> Void = { onSend(list, cap, hd); if selfDismissOnSend { dismiss() } }
+                if failed { sendFull = deliver; exportFailed = true } else { deliver() }
             }
         }
     }

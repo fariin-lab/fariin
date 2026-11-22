@@ -272,7 +272,7 @@ enum MarkdownHTML {
         guard h.contains("http://") || h.contains("https://") else { return h }
         var out = ""
         var rest = Substring(h)
-        while let r = rest.range(of: "https://") ?? rest.range(of: "http://") {
+        while let r = nextAddress(in: rest) {
             out += rest[..<r.lowerBound]
             var end = r.upperBound
             while end < rest.endIndex, !" \n\t<\"'".contains(rest[end]) { end = rest.index(after: end) }
@@ -283,6 +283,20 @@ enum MarkdownHTML {
             rest = rest[end...]
         }
         return out + rest
+    }
+
+    /// The first "https://" or "http://" in `s`, in one forward scan (bug hunt H-123). Asking for
+    /// "https://" first searched the whole rest of the file on every link of a file full of
+    /// "http://" ones, which froze the app on a big one.
+    private static func nextAddress(in s: Substring) -> Range<Substring.Index>? {
+        var from = s.startIndex
+        while let h = s[from...].range(of: "http") {
+            let tail = s[h.upperBound...]
+            if tail.hasPrefix("s://") { return h.lowerBound..<s.index(h.upperBound, offsetBy: 4) }
+            if tail.hasPrefix("://") { return h.lowerBound..<s.index(h.upperBound, offsetBy: 3) }
+            from = h.upperBound
+        }
+        return nil
     }
 
     /// `**a**` -> `<strong>a</strong>`, only for a marker that has a partner on the same line and

@@ -7217,7 +7217,7 @@ private struct LiveStoryWatch: ViewModifier {
         if let expiresAt {
             let wait = max(0, expiresAt.timeIntervalSince(ServerClock.now))
             expiry = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: SafeNum.nanos(wait))   // the author's expiresAt: never traps
                 guard !Task.isCancelled else { return }
                 gone(id)
             }

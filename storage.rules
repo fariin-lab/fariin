@@ -9,13 +9,20 @@ rules_version = '2';
 // and NEVER a bare `firebase deploy` (see the functions note in the backend memory).
 service firebase.storage {
   match /b/{bucket}/o {
+    // Signed in, and not blocked by country (owner 2026-11-16): getAppConfig puts the custom claim
+    // geo:'x' on an account used from a blocked country (functions-admin lib/geoblock.js). Every
+    // former `request.auth != null` reads this.
+    function authed() {
+      return request.auth != null && request.auth.token.get('geo', '') != 'x';
+    }
+
     // Phone-to-phone chat transfer (device-storage plan phase 4, 2026-11-12): only the account's own
-    // phones, files under 20 MB, swept after an hour by the server. LIVE 2026-11-12 (deployed on top
-    // of the live 2026-10-27 storage ruleset, not this file).
+    // phones, files under 20 MB, swept after an hour by the server.
     match /transfer/{uid}/{tid}/{file} {
-      allow read, write, delete: if request.auth != null && request.auth.uid == uid
+      allow read, write, delete: if authed() && request.auth.uid == uid
         && (request.resource == null || request.resource.size < 20 * 1024 * 1024);
     }
+
 
     // Profile photos: profiles/{uid}.jpg
     match /profiles/{file} {
@@ -53,7 +60,7 @@ service firebase.storage {
       // through `canSeePhoto`, which reads four documents against the cap of two, so it was
       // refused for everybody. The server now writes the people who MAY see it on the file
       // (`allow`: my accepted 1:1 chats, less anyone blocked or hidden), and this reads that list.
-      allow read: if request.auth != null
+      allow read: if authed()
         && (file.matches('group_.*')
             || (resource != null && resource.metadata.get('audience', '') == 'everyone')
             || (resource != null && resource.metadata.get('audience', '') == 'except'
@@ -80,7 +87,7 @@ service firebase.storage {
       // "User does not have permission to access .../profiles/<uid>-poster.jpg" — nobody could
       // change their picture at all (owner 2026-08-19). The fix keeps the ownership rule exactly as
       // strict; it just knows about the second name.
-      allow write: if request.auth != null
+      allow write: if authed()
         && (file == request.auth.uid + '.jpg' || file == request.auth.uid + '-poster.jpg'
             // 2026-09-24 fix-all: A GROUP'S PHOTO, `group_<cid>.jpg` (ChatService.uploadGroupAvatar).
             // Nothing matched it, so every group photo upload was refused and swallowed by the app's
@@ -94,7 +101,7 @@ service firebase.storage {
         && request.resource.size < 8 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
       // You may delete your OWN profile photos (both crops) — used on account deletion.
-      allow delete: if request.auth != null
+      allow delete: if authed()
         && (file == request.auth.uid + '.jpg' || file == request.auth.uid + '-poster.jpg'
             // owner 2026-10-18: the group's previous wallpaper, removed by whoever replaces it.
             || groupWallpaperEditor(file));
@@ -104,12 +111,9 @@ service firebase.storage {
     // as application/octet-stream (NOT an image). Don't require an image content
     // type (that was rejecting every encrypted photo + voice note); just auth + size.
     match /chat/{cid}/{file} {
-      // Release audit 2026-11-10 M8: a member reads (a removed member no longer does), and so do
-      // the people the Firestore message rule lets read the chat: a channel's followers and anyone
-      // reading a public, not encrypted group from outside. See `chatReader`.
-      // A real account (audit M8 check): Firestore's `signedIn()` refuses anonymous sessions, so
-      // their media reads are refused here too.
-      allow read: if uploader() && chatReader(cid);
+      // Owner 2026-11-13: members, followers of a channel, or readers of a public group only
+      // (was: any signed-in account, which could list and open every group's files).
+      allow read: if chatMediaUser() && chatReader(cid);
 
       // ⚠️ THIS RULE USED TO CHECK ONE THING: are you signed in. Nothing else. Not whether you are
       // in that chat, not whether the file already existed, not what kind of file it was.
@@ -159,10 +163,11 @@ service firebase.storage {
       //     message can be sent, so the lookup always has something to read.
       // ⚠️ The group half depends on firestore.get() working from Storage rules in this project (the
       // warning above). Emulator or one real group photo right after deploying, before trusting it.
-      // Release audit 2026-11-10 M5: no anonymous uploader, and only what both apps write here: a
-      // sealed `.enc` file named after its message, sent as application/octet-stream.
-      allow write: if uploader()
-        && request.resource.size < 64 * 1024 * 1024
+      // Owner 2026-11-13: chat videos up to 100 MB (app Limits.videoMessageBytes), 2 MB for encryption.
+      // Release audit 2026-11-10 M5: a real account, and only what both apps write here: a sealed-style
+      // `.enc` name after its message, sent as application/octet-stream (plain group files too).
+      allow write: if chatMediaUser()
+        && request.resource.size < 102 * 1024 * 1024
         && request.resource.contentType == 'application/octet-stream'
         && file.matches('[A-Za-z0-9_-]{1,128}([.][a-z0-9]{1,12})?[.]enc')
         && (resource == null || sameBytesRetry())   // 2026-09-24 fix-all: a lost-answer retry
@@ -194,7 +199,7 @@ service firebase.storage {
       // file is only ever matched to the message it is named after, in this chat.
       // A group admin holding "Delete messages" may delete the files of a message that is ALREADY
       // a tombstone (the Firestore rule lets them make it one), same right test as `adminCan`.
-      allow delete: if request.auth != null
+      allow delete: if authed()
         && (chatMessage(cid, file).data.authorId == request.auth.uid
             || (chatMessage(cid, file).data.get('deleted', false) == true
                 && !cid.matches('.*_.*')
@@ -232,6 +237,36 @@ service firebase.storage {
 
     function groupDoc(cid) {
       return firestore.get(/databases/(default)/documents/conversations/$(cid));
+    }
+
+    // A real account: anonymous sessions are refused, as Firestore's signedIn() does.
+    function chatMediaUser() {
+      return authed() && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    // Who may read a chat's files: the same people the Firestore message rule lets read the chat.
+    function chatReader(cid) {
+      return (cid.matches('.*_.*') && request.auth.uid in cid.split('_'))
+        || (!cid.matches('.*_.*')
+            && (request.auth.uid in groupDoc(cid).data.get('users', [])
+                || (groupDoc(cid).data.get('channel', false) == true
+                    && !(request.auth.uid in groupDoc(cid).data.get('bannedUids', []))
+                    && groupDoc(cid).data.get('archivedAt', null) == null
+                    && firestore.exists(/databases/(default)/documents/conversations/$(cid)/followers/$(request.auth.uid)))
+                || publicGroupReader(cid)));
+    }
+
+    function publicGroupReader(cid) {
+      return groupDoc(cid).data.get('type', '') == 'group'
+        && groupDoc(cid).data.get('isPublic', false) == true
+        && groupDoc(cid).data.get('e2ee', true) == false
+        && !(request.auth.uid in groupDoc(cid).data.get('bannedUids', []))
+        && (groupDoc(cid).data.get('hideHistoryAt', 0) == 0 || groupDoc(cid).data.get('hideHistoryAt', 0) == null)
+        && (groupDoc(cid).data.get('endedAt', 0) == 0 || groupDoc(cid).data.get('endedAt', 0) == null)
+        && groupDoc(cid).data.get('mod', {}).get('state', 'ok') != 'disabled'
+        && !(groupDoc(cid).data.get('mod', {}).get('state', 'ok') == 'suspended'
+             && (groupDoc(cid).data.get('mod', {}).get('until', null) == null
+                 || groupDoc(cid).data.get('mod', {}).get('until', null) > request.time));
     }
 
     // Profile photo privacy — see the note on `match /profiles`. `owner` is the uid the file is
@@ -280,56 +315,10 @@ service firebase.storage {
             && request.auth.uid in firestore.get(/databases/(default)/documents/conversations/$(cid)).data.users);
     }
 
-    // Release audit 2026-11-10 M8: who may READ a chat's media, the Firestore message read rule's
-    // people. A 1:1 from its id, as `chatMember`. A group or channel from its doc: a member; a
-    // channel follower the channel has not banned (`follows` in firestore.rules); or anyone, when the
-    // group is public and not encrypted (`publicPreviewRead`). One doc plus one `exists`, so two
-    // lookups at most.
-    function chatReader(cid) {
-      return (cid.matches('.*_.*') && request.auth.uid in cid.split('_'))
-        || (!cid.matches('.*_.*')
-            && (request.auth.uid in groupDoc(cid).data.get('users', [])
-                || (groupDoc(cid).data.get('channel', false) == true
-                    && !(request.auth.uid in groupDoc(cid).data.get('bannedUids', []))
-                    && groupDoc(cid).data.get('archivedAt', null) == null
-                    && firestore.exists(/databases/(default)/documents/conversations/$(cid)/followers/$(request.auth.uid)))
-                || publicGroupReader(cid)));
-    }
-
-    // firestore.rules `publicPreviewRead`, field for field (audit M8 check): a public, not encrypted
-    // group that has not hidden its history, has not ended and is not disabled or suspended. All of
-    // it from the one group document `chatReader` already read.
-    function publicGroupReader(cid) {
-      return groupDoc(cid).data.get('type', '') == 'group'
-        && groupDoc(cid).data.get('isPublic', false) == true
-        && groupDoc(cid).data.get('e2ee', true) == false
-        && !(request.auth.uid in groupDoc(cid).data.get('bannedUids', []))
-        && (groupDoc(cid).data.get('hideHistoryAt', 0) == 0 || groupDoc(cid).data.get('hideHistoryAt', 0) == null)
-        && (groupDoc(cid).data.get('endedAt', 0) == 0 || groupDoc(cid).data.get('endedAt', 0) == null)
-        && groupDoc(cid).data.get('mod', {}).get('state', 'ok') != 'disabled'
-        && !(groupDoc(cid).data.get('mod', {}).get('state', 'ok') == 'suspended'
-             && (groupDoc(cid).data.get('mod', {}).get('until', null) == null
-                 || groupDoc(cid).data.get('mod', {}).get('until', null) > request.time));
-    }
-
-    // Release audit 2026-11-10 M5: an uploader is a real account. An anonymous session can be made
-    // by anybody against the Auth REST API, and Firestore already refuses them (`signedIn`).
-    function uploader() {
-      return request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous';
-    }
-
     // An admin row (admins/{uid}), any rights.
     function isAdminUser() {
-      return request.auth != null
+      return authed()
         && firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid));
-    }
-
-    // Release audit 2026-11-10 L10: an admin who may post Official Stories, firestore.rules
-    // `adminCan('send')`: the owner, or `send` in the row's `perms`.
-    function officialPoster() {
-      return request.auth != null
-        && (firestore.get(/databases/(default)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'owner'
-            || 'send' in firestore.get(/databases/(default)/documents/admins/$(request.auth.uid)).data.get('perms', []));
     }
 
     function chatMessage(cid, file) {
@@ -364,7 +353,7 @@ service firebase.storage {
       // here would deny the author's own getDownloadURL — that was the real cause of the old
       // "permission denied on every post", not firestore.get being broken.) Audience is enforced
       // in Firestore (recipientUids); the tokenized URL is only handed to recipients.
-      allow read: if request.auth != null;
+      allow read: if authed();
       // CREATE-ONLY write: `resource == null` means the object doesn't exist yet, so the author's
       // first upload to a fresh {storyId} path succeeds, but NOBODY can overwrite an existing story
       // object (the vandalism hole). No firestore.get() — that lookup is unreliable in this
@@ -373,10 +362,9 @@ service firebase.storage {
       // 50 MB (was 25, 2026-10-12): story video is 720p HEVC at the clip's own frame rate now
       // (`StoryVideoEncoder`), up to 90 seconds. A 90 second 60 fps segment at ~4.5 Mbps is about
       // 50 MB, so the encoder sizes against 47 MB. The 25 MB cap is what forced the old 540p.
-      // Release audit 2026-11-10 M5: a cap per file, not 50 MB for each. Pictures are encoded to
-      // about 1.5 MB by both apps (`StoryPhoto.budget`), so 10 MB is far above any real one; only the
-      // video keeps 50 MB. No anonymous uploader.
-      allow write: if uploader()
+      // Release audit 2026-11-10 M5: a cap per file. Both apps encode pictures to about 1.5 MB
+      // (StoryPhoto.budget / StoryRules.PHOTO_BUDGET), so 10 MB; only the video keeps 50 MB. No anonymous uploader.
+      allow write: if chatMediaUser()
         && (resource == null || sameBytesRetry())   // 2026-09-24 fix-all: a lost-answer retry
         && request.resource.size < (file == 'video.mp4' ? 50 : 10) * 1024 * 1024
         && (
@@ -387,6 +375,18 @@ service firebase.storage {
       // Deletes happen server-side only: the onStoryDeleted Cloud Function (admin SDK, bypasses
       // rules) removes the media when the story doc is deleted. Blocking client deletes closes the
       // "any user can delete anyone's media" hole; the client's own delete call fails harmlessly.
+      allow delete: if false;
+    }
+
+    // Edit Story (2026-11-20): an edited story's new media, stories/<id>/e<rev>-<tail>/<file>,
+    // create-only like the first upload. Firestore only lets the author point the story at it.
+    match /stories/{storyId}/{rev}/{file} {
+      allow read: if authed();
+      allow write: if authed() && rev.matches('e[0-9a-z-]+')
+        && (resource == null || sameBytesRetry())
+        && request.resource.size < 50 * 1024 * 1024
+        && (((file == 'photo.jpg' || file == 'thumb.jpg') && request.resource.contentType.matches('image/.*'))
+          || (file == 'video.mp4' && request.resource.contentType.matches('video/.*')));
       allow delete: if false;
     }
 
@@ -402,11 +402,11 @@ service firebase.storage {
     // signed-in phone reads (every keyboard shows them). No client delete: a removed pack keeps its
     // files so stickers already sent still draw.
     match /stickerPacks/{packId}/{file} {
-      allow read: if request.auth != null;
+      allow read: if authed();
       // CREATE ONLY, AND THE OWNER ONLY (review 2026-10-18): saving a pack is the owner's (spackSave),
       // so the art is too, and a file once saved is never replaced: an overwrite would change every
       // phone's sticker and could drop the download link the pack record holds.
-      allow create: if request.auth != null
+      allow create: if authed()
         && resource == null
         && firestore.get(/databases/(default)/documents/admins/$(request.auth.uid)).data.get('role', '') == 'owner'
         && file.matches('^[a-z0-9][a-z0-9_-]{0,39}[.](webp|png)$')
@@ -418,8 +418,8 @@ service firebase.storage {
     // each account's own copy of the stickers it made and its Favorites list (StickerBackup.swift).
     // userStickers/{uid}/{stickerId}.png and userStickers/{uid}/index.json. The owner only, both ways.
     match /userStickers/{uid}/{file} {
-      allow read, delete: if request.auth != null && request.auth.uid == uid;
-      allow write: if request.auth != null && request.auth.uid == uid
+      allow read, delete: if authed() && request.auth.uid == uid;
+      allow write: if authed() && request.auth.uid == uid
         && request.resource.size <= 2 * 1024 * 1024
         && ((file == 'index.json' && request.resource.contentType == 'application/json')
             || (file.matches('^[A-Za-z0-9-]{1,64}[.]png$') && request.resource.contentType == 'image/png'));
@@ -427,11 +427,7 @@ service firebase.storage {
 
     match /officialStories/{storyId}/{file} {
       allow read: if isAdminUser();
-      // Release audit 2026-11-10 L10: only an admin who may post them (the owner, or `send`, the
-      // right ostorySave asks for), and only until the story is saved: ostorySave reads the files
-      // once, on its first save, so after that nothing may replace what phones are shown.
-      allow create, update: if officialPoster()
-        && !firestore.exists(/databases/(default)/documents/officialStories/$(storyId))
+      allow create, update: if isAdminUser()
         && request.resource.size <= 50 * 1024 * 1024
         && (
              (file == 'media.jpg' && request.resource.contentType == 'image/jpeg')
@@ -445,12 +441,10 @@ service firebase.storage {
     // photos. A broadcast to everybody cannot be a secret, so sealing it would be a costume: every
     // phone would hold the key.
     match /announcements/{announcementId}/{file} {
-      allow read: if request.auth != null;
-      // (History: this once let any signed-in account put bytes here, because a firestore.get() was
-      // thought unreliable in this project's Storage rules.)
-      // Release audit 2026-11-10 M5: only an admin row uploads here, by the same cross-service
-      // admin lookup the Official Stories and sticker rules above have used since 2026-10-16. That
-      // lookup works: the doc is the uploader's own admin row, which always exists.
+      allow read: if authed();
+      // Release audit 2026-11-10 M5: only an admin row uploads here (was any signed-in account), by the
+      // same cross-service admin lookup the Official Stories and sticker rules use. The only uploader is
+      // the admin screen (AnnouncementAdmin), gated on that same admins/{uid} row.
       allow write: if isAdminUser()
         && request.resource.size < 10 * 1024 * 1024
         && (resource == null || sameBytesRetry())              // create-only: no overwriting a live announcement's picture

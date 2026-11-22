@@ -13,11 +13,14 @@ import UIKit
 // and cover once its file is on the phone. The plan's rects never move when either changes.
 
 /// Round (a song, a track) or rounded-square (a playlist's cover) play button: the cover when there
-/// is one, dimmed under a white glyph; else a filled circle with the glyph in the opposite colour.
+/// is one, under a white glyph (dimmed only while it plays, see `setDark`); else a filled circle
+/// with the glyph in the opposite colour.
 /// A ring around it fills while the file downloads.
 final class MusicPlayButton: UIView {
     let cover = RowImageView(frame: .zero)
     private let dim = UIView()
+    /// The small dark disc under the glyph on a bright cover.
+    private let puck = UIView()
     private let glyph = UIImageView()
     private let ring = CAShapeLayer()
     var onTap: () -> Void = {}
@@ -30,12 +33,40 @@ final class MusicPlayButton: UIView {
     /// white box.
     var soft = false { didSet { if soft != oldValue { refresh() } } }
     var symbol = "play.fill" { didSet { if symbol != oldValue { refresh() } } }
-    var glyphSize: CGFloat = 17 { didSet { refresh() } }
+    var glyphSize: CGFloat = 17 { didSet { refresh(); setNeedsLayout() } }   // the disc is sized from it
     /// nil = no ring; a value = the fraction downloaded; `busy` with nil fraction = a turning arc.
     var fraction: Double? { didSet { refreshRing() } }
     var busy = false { didSet { if busy != oldValue { refreshRing() } } }
     /// Set only inside `resetRing()`, so clearing `busy`/`fraction` there skips the animated path.
     private var ringResetting = false
+    /// The cover is dimmed (see `setDark`).
+    private(set) var dark = false
+
+    /// ⛔ THE COVER IS DARK ONLY WHILE IT PLAYS — owner 2026-11-22: "album photo always using low
+    /// dark image". Dark while its song plays, or while a ring turns on it (a white ring on a bright
+    /// picture is lost). Paused or stopped the cover is at full brightness, with the glyph on a small
+    /// dark disc instead of a wash over the whole picture. The change fades in 0.2 s.
+    func setDark(_ on: Bool, animated: Bool) {
+        guard on != dark else { return }
+        dark = on
+        applyShade(animated: animated && window != nil)
+    }
+
+    private func applyShade(animated: Bool) {
+        let wash: CGFloat = hasCover && dark ? 1 : 0
+        let disc: CGFloat = hasCover && !dark ? 1 : 0
+        // Already there (or fading there): a layout pass must not cut the fade short.
+        guard dim.alpha != wash || puck.alpha != disc else { return }
+        let apply = { self.dim.alpha = wash; self.puck.alpha = disc }
+        if animated {
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction],
+                           animations: apply)
+        } else {
+            dim.layer.removeAllAnimations()
+            puck.layer.removeAllAnimations()
+            apply()
+        }
+    }
 
     /// A recycled cell: ring hidden and busy/fraction cleared at once, with no fade-out carried
     /// over onto the next message's row.
@@ -60,7 +91,12 @@ final class MusicPlayButton: UIView {
         addSubview(cover)
         dim.backgroundColor = UIColor.black.withAlphaComponent(0.32)
         dim.isUserInteractionEnabled = false
+        dim.alpha = 0
         addSubview(dim)
+        puck.backgroundColor = UIColor.black.withAlphaComponent(0.3)
+        puck.isUserInteractionEnabled = false
+        puck.alpha = 0
+        addSubview(puck)
         glyph.contentMode = .center
         glyph.isUserInteractionEnabled = false
         addSubview(glyph)
@@ -93,6 +129,9 @@ final class MusicPlayButton: UIView {
         cover.layer.cornerCurve = .continuous
         dim.layer.cornerRadius = r
         dim.layer.cornerCurve = .continuous
+        let d = min(min(bounds.width, bounds.height) * 0.72, glyphSize * 2.2)
+        puck.frame = CGRect(x: bounds.midX - d / 2, y: bounds.midY - d / 2, width: d, height: d)
+        puck.layer.cornerRadius = d / 2
         ring.frame = bounds
         ring.path = UIBezierPath(arcCenter: CGPoint(x: bounds.midX, y: bounds.midY),
                                  radius: max(1, min(bounds.width, bounds.height) / 2 - 2),
@@ -102,7 +141,7 @@ final class MusicPlayButton: UIView {
 
     private func refresh() {
         cover.isHidden = !hasCover
-        dim.isHidden = !hasCover
+        applyShade(animated: false)
         let resolved = tint.resolvedColor(with: traitCollection)
         let ink: UIColor = hasCover ? .white : (soft ? resolved : Self.contrasting(with: resolved))
         glyph.image = UIImage(systemName: symbol,
@@ -115,7 +154,9 @@ final class MusicPlayButton: UIView {
 
     private func refreshRing() {
         guard !ringResetting else { return }
-        let show = busy || fraction != nil
+        // ⛔ NO ROUND RING ON A SQUARE COVER (owner 2026-11-22: "album badge is square and you are
+        // using circle loading"). A playlist's square shows no ring; the bubble's clock says sending.
+        let show = !square && (busy || fraction != nil)
         guard show else {
             // The file arrived: the ring fades out (0.2 s) instead of vanishing, then stops turning.
             // Off screen (a recycle), or already hidden or fading: at once / nothing to do.
@@ -673,6 +714,7 @@ final class MusicBubbleView: UIView {
         if mu.isPlaylist && mu.expanded {
             button.busy = uploading
             button.fraction = nil
+            button.setDark(st.playing || (uploading && !button.square), animated: animated)
             if st.playing {
                 button.symbol = "waveform"
             } else if button.hasCover || !st.current.isEmpty || st.progress > 0 {
@@ -683,6 +725,7 @@ final class MusicBubbleView: UIView {
         } else {
             button.busy = uploading || st.loading == mainId
             button.fraction = (st.loading == mainId) ? mainDownload?.fraction : nil
+            button.setDark(st.playing || (!button.square && (button.busy || button.fraction != nil)), animated: animated)
             if !st.failed.isEmpty, st.failed == mainId, !button.busy {
                 button.symbol = "exclamationmark.triangle"
             } else if st.playing {
@@ -735,6 +778,8 @@ final class MusicBubbleView: UIView {
             let loading = st.loading == t.id
             r.button.busy = uploading || loading
             r.button.fraction = loading ? downloads[t.url]?.fraction : nil
+            r.button.setDark((isCurrent && st.playing) || r.button.busy || r.button.fraction != nil,
+                             animated: animated)
             if st.failed == t.id, !loading {
                 r.button.symbol = "exclamationmark.triangle"
             } else if isCurrent && st.playing {

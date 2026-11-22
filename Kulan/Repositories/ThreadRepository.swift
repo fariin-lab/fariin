@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import CryptoKit   // HiddenLast is sealed at rest
 import FirebaseAuth
 import FirebaseFirestore
 import FirebaseFunctions
@@ -96,13 +97,60 @@ extension Notification.Name {
 
 /// What the chat list shows after my newest message there was deleted for me: the line before it,
 /// tied to the conversation's `updatedAtMillis` at that moment, so any newer message replaces it.
+///
+/// Those are a message's words, so they are sealed with a device-only key, as `Drafts` are (bug hunt
+/// J-34: they sat in the clear in the preferences file and its backups). Cleared on sign-out.
 enum HiddenLast {
-    private static let key = "hiddenLastPreview"
-    private static var cache: [String: [String: Any]] =
-        (UserDefaults.standard.dictionary(forKey: key) as? [String: [String: Any]]) ?? [:]
+    private static let key = "hiddenLastPreview.sealed"
+    private static let legacyKey = "hiddenLastPreview"
+    private static let keychainKey = "hiddenLastKey"
+    private static var cache: [String: [String: Any]] = {
+        let d = UserDefaults.standard
+        var out: [String: [String: Any]] = [:]
+        if let blob = d.data(forKey: HiddenLast.key), let k = HiddenLast.sealingKey(),
+           let box = try? AES.GCM.SealedBox(combined: blob),
+           let json = try? AES.GCM.open(box, using: k),
+           let map = try? JSONSerialization.jsonObject(with: json) as? [String: [String: Any]] {
+            out = map
+        }
+        // The old plain copy moves into the sealed one once, then goes.
+        if let plain = d.dictionary(forKey: HiddenLast.legacyKey) as? [String: [String: Any]] {
+            for (cid, e) in plain where out[cid] == nil { out[cid] = e }
+            d.removeObject(forKey: HiddenLast.legacyKey)
+            HiddenLast.save(out)
+        }
+        return out
+    }()
     static func set(cid: String, at: Double, text: String) {
         cache[cid] = ["at": at, "text": text]
-        UserDefaults.standard.set(cache, forKey: key)
+        save(cache)
+    }
+
+    /// Sign-out: the next account starts with none of these lines.
+    static func clear() {
+        cache = [:]
+        UserDefaults.standard.removeObject(forKey: key)
+        UserDefaults.standard.removeObject(forKey: legacyKey)
+        Keychain.delete(keychainKey)
+    }
+
+    private static func sealingKey() -> SymmetricKey? {
+        if let stored = Keychain.get(keychainKey), let raw = Data(base64Encoded: stored) {
+            return SymmetricKey(data: raw)
+        }
+        let fresh = SymmetricKey(size: .bits256)
+        let raw = fresh.withUnsafeBytes { Data($0) }
+        return Keychain.set(keychainKey, raw.base64EncodedString()) ? fresh : nil
+    }
+
+    /// Never written in the clear: a line that cannot be sealed is not kept.
+    private static func save(_ map: [String: [String: Any]]) {
+        guard !map.isEmpty, let json = try? JSONSerialization.data(withJSONObject: map),
+              let k = sealingKey(), let sealed = try? AES.GCM.seal(json, using: k).combined else {
+            UserDefaults.standard.removeObject(forKey: key)
+            return
+        }
+        UserDefaults.standard.set(sealed, forKey: key)
     }
     /// The line to show instead, while the conversation has not moved on.
     static func text(cid: String, at: Double) -> String? {
@@ -206,6 +254,7 @@ final class ThreadRepository {
     private let windowCap = 500
     private let windowHighWater = 800
     private var windowTrimmed = false   // oldestDoc cursor no longer matches the kept window → cursor by value
+    private var serverGapChecked = false   // H-27: the first server window of this open was checked for a gap
 
     var messages: [Message] = []           // confirmed server messages (ascending)
     /// The channel's "created" line is among the oldest loaded rows, so nothing older exists. A
@@ -525,6 +574,7 @@ final class ThreadRepository {
         defer { persistPins() }
         for id in ids where pinnedPreviews[id] == nil && !pinnedFetching.contains(id) {
             if let inWindow = byId[id] { keepPinned(inWindow); continue }
+            guard SafeId.isDocId(id) else { continue }   // written by members: "a/b" crashed document()
             pinnedFetching.insert(id)
             db.collection("conversations").document(cid).collection("messages").document(id)
                 .getDocument { [weak self] snap, _ in
@@ -595,7 +645,8 @@ final class ThreadRepository {
         // it for free. A warm-only repository draws nothing, so it asks nothing.
         guard !warmOnly, sawServerWindow else { return }
         for m in items {
-            guard let r = m.replyTo, !r.isStatus, !m.deleted, !r.id.isEmpty else { continue }
+            // The id is the sender's: one with a "/" crashed document() for every member.
+            guard let r = m.replyTo, !r.isStatus, !m.deleted, SafeId.isDocId(r.id) else { continue }
             let id = r.id
             guard byId[id] == nil, !quotesChecked.contains(id) else { continue }
             // A reply to something of mine still sending: its document may not be written yet, and
@@ -893,8 +944,11 @@ final class ThreadRepository {
         // this stops matching, and the server message takes over — by which point the plaintext is
         // already in DiskImageCache under its URL, so the swap draws nothing new.
         let myPendingIds = Set(pending.compactMap { $0.clientId })
+        // And a send I cancelled: its half-written message is coming down, never drawn meanwhile
+        // (owner 2026-11-22, a cancelled playlist came back as a spinning "Document").
+        let cancelledIds = SendCancel.cancelledIds
         let visible = messages.filter { m in
-            !(m.uploading && (m.clientId.map(myPendingIds.contains) ?? false))
+            !(m.uploading && (m.clientId.map { myPendingIds.contains($0) || cancelledIds.contains($0) } ?? false))
         }
         let echoed = Set(visible.compactMap { $0.clientId })
         // Pending sends are MERGED by key, not appended: an uploading photo stays exactly where
@@ -1064,6 +1118,7 @@ final class ThreadRepository {
         }
         if visible.last?.id == id { LastGoodPreview.forget(cid) }
         HiddenMessages.hide(id); refreshItems()
+        MessageSearch.invalidateChat(cid)   // the kept search copy must not find it again (bug hunt J-33)
     }
 
     /// Optimistic "Delete for Everyone": the bubble becomes a tombstone HERE, the moment the user
@@ -1232,6 +1287,8 @@ final class ThreadRepository {
         refreshItems()
     }
     func markFailed(clientId: String) {
+        // A send I cancelled throws on its way out; it never comes back as a failed bubble.
+        if SendCancel.isCancelled(clientId) { removePending(clientId: clientId); return }
         if let i = pending.firstIndex(where: { $0.clientId == clientId }) {
             pending[i].sendState = .failed
         } else if var back = echoedPending.removeValue(forKey: clientId) {
@@ -1463,7 +1520,8 @@ final class ThreadRepository {
                 } else {
                     // Group: typing = ANY other member typing; "read" = the SLOWEST other reader
                     // (a message shows read only once everyone has read it, matching the list).
-                    let others = (d?["users"] as? [String] ?? []).filter { $0 != uid }
+                    // H-43: a repeated uid trapped the read-by map below; each member once.
+                    let others = SafeId.members(d?["users"] as? [String] ?? []).filter { $0 != uid }
                     let typingMap = d?["typing"] as? [String: Any] ?? [:]
                     let names = d?["names"] as? [String: String] ?? [:]
                     // 2026-10-19: a member I blocked never shows as typing or recording; their
@@ -1714,7 +1772,7 @@ final class ThreadRepository {
         }
         if let snap = try? await FirestoreHub.db.collection("conversations").document(cid).getDocument(),
            let users = snap.data()?["users"] as? [String] {
-            return users
+            return SafeId.members(users)   // H-44
         }
         return fallbackOther.isEmpty ? [] : [fallbackOther]
     }
@@ -2008,14 +2066,15 @@ final class ThreadRepository {
                 // Drop this batch if a NEWER snapshot already committed (out-of-order completion).
                 guard seq >= self.committedSeq else { return }
                 for (id, m) in built { Self.dropStaleClip(self.byId[id], m); self.byId[id] = m; self.rawReactions[id] = sigs[id] ?? "" }
-                self.commitSnapshot(docs, seq: seq, fromCache: fromCache, redecrypt: redecrypt)
+                self.commitSnapshot(docs, seq: seq, fromCache: fromCache, redecrypt: redecrypt, heldBefore: knownIds)
             }
         }
     }
 
     // Reconcile the window (deletes, paging cursor, first-load flag) and republish — runs
     // on the main thread AFTER the (off-main) decryption merges its results into the cache.
-    private func commitSnapshot(_ docs: [QueryDocumentSnapshot], seq: Int, fromCache: Bool, redecrypt: Bool = false) {
+    private func commitSnapshot(_ docs: [QueryDocumentSnapshot], seq: Int, fromCache: Bool, redecrypt: Bool = false,
+                                heldBefore: Set<String> = []) {
         guard seq >= committedSeq else { return }   // never let an older snapshot overwrite a newer one
         guard chMode != .synced else { return }     // the window was let go for the change counter
         committedSeq = seq
@@ -2103,6 +2162,7 @@ final class ThreadRepository {
             #endif
             if docs.count < pageSize { canLoadOlder = false }   // short first SERVER page => no history
         }
+        cutBelowGapIfNeeded(docs, fromCache: fromCache, heldBefore: heldBefore)
         trimWindowIfNeeded()
         noteSentSound()
         let rowsBefore = items.count
@@ -2248,6 +2308,34 @@ final class ThreadRepository {
     /// and a search step), and the first to finish cleared the flag while the second was still
     /// paging, so a live commit could trim away the pages the second had just loaded.
     private var jumpPagingDepth = 0
+
+    /// ⛔ A FULL SERVER WINDOW THAT TOUCHES NOTHING HELD IS A GAP (bug hunt H-27). After a reconnect,
+    /// or an open with 60+ new messages, the newest 60 hold none of the rows already here, so the
+    /// messages between the two were never read, and the old rows drawn above the window made it look
+    /// whole. The rows below the gap go, the way the trim drops old rows, and paging goes on from the
+    /// window's oldest, so scrolling up walks through the missed messages in order. Not while a jump
+    /// pages, and once the reader is up in the history only on the open's first server window, so
+    /// the rows under a reader are not pulled away.
+    private func cutBelowGapIfNeeded(_ docs: [QueryDocumentSnapshot], fromCache: Bool, heldBefore: Set<String>) {
+        guard !fromCache, docs.count >= pageSize, !heldBefore.isEmpty, !jumpPagingInFlight,
+              !Conversation.Right.isChannel(cid),
+              !readerAwayFromBottom || !serverGapChecked,
+              let oldest = docs.last, let cutoff = (oldest.data()["createdAt"] as? Timestamp)?.dateValue() else {
+            if !fromCache { serverGapChecked = true }
+            return
+        }
+        serverGapChecked = true
+        let windowIds = Set(docs.map { $0.documentID })
+        guard windowIds.isDisjoint(with: heldBefore) else { return }   // the window reaches what is held
+        let below = byId.values.filter { !windowIds.contains($0.id) && $0.createdAt < cutoff }
+        guard !below.isEmpty else { return }
+        for m in below { byId.removeValue(forKey: m.id); rawReactions.removeValue(forKey: m.id) }
+        DiagLog.add("GAP# cid=\(cid.suffix(5)) window=\(docs.count) cut=\(below.count)")
+        windowTrimmed = true   // loadOlder pages by value from the oldest row kept (the window's)
+        resumeOlderQuery = nil
+        cacheLooksWhole = false
+        canLoadOlder = true
+    }
 
     // LRU-drop the OLDEST messages once the window blows past the high-water mark (the standard 500-cap).
     // Runs only on live commits — never right after loadOlder, so paging isn't undone under the reader.

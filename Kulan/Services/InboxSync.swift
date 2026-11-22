@@ -197,6 +197,9 @@ final class InboxSync {
             }
             DeliveryCursor.write(cid: cid, me: me, ms: upTo)
         }
+        // A file held back (auto-download off on mobile data, say) is not read again every minute
+        // (bug hunt J-91): the chat waits for its next message or for being opened.
+        if heldOnMedia && !stoppedOnKeys { pulledAt[cid] = stamp }
         if stoppedOnKeys || heldOnMedia { return }
         if let from, docs.count == Self.pageSize, upTo > from {
             queue.append((conv: conv, from: upTo))   // more behind this page
@@ -211,8 +214,9 @@ final class InboxSync {
         Int64(ts.seconds) * 1000 + Int64(ts.nanoseconds / 1_000_000)
     }
 
+    /// H-46: a message dated before 1970 gave negative nanoseconds here, which Timestamp refuses.
     nonisolated private static func timestamp(_ ms: Int64) -> Timestamp {
-        Timestamp(seconds: ms / 1000, nanoseconds: Int32((ms % 1000) * 1_000_000))
+        SafeDate.timestamp(ms: ms)
     }
 }
 

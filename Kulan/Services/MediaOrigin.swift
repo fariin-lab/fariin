@@ -163,10 +163,11 @@ enum MediaOrigin {
     }
 
     static func videoSig(width: Double?, height: Double?, duration: Double?) -> String {
-        "\(Int((width ?? 0).rounded()))x\(Int((height ?? 0).rounded()))d\(Int((duration ?? 0).rounded()))"
+        // safeInt (H-45): a chat cached by an older build can still hold a 1e19 size.
+        "\((width ?? 0).rounded().safeInt)x\((height ?? 0).rounded().safeInt)d\((duration ?? 0).rounded().safeInt)"
     }
     static func imageSig(width: Double?, height: Double?) -> String {
-        "\(Int((width ?? 0).rounded()))x\(Int((height ?? 0).rounded()))"
+        "\((width ?? 0).rounded().safeInt)x\((height ?? 0).rounded().safeInt)"
     }
 
     // MARK: - Loading (off the main thread)

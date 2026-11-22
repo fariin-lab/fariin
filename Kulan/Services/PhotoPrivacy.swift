@@ -80,6 +80,8 @@ final class PhotoPrivacy {
     /// and nobody on the Hide From list.
     func publishesCover() async -> Bool {
         guard PrivacyPrefs.mine("photo") == .everyone else { return false }
+        // F-25: nor while I block anybody: a blocked account can read the user record too.
+        guard BlockList.shared.isLoaded, BlockList.shared.entries.isEmpty else { return false }
         if !loaded || loadedFor != Auth.auth().currentUser?.uid { await load() }
         return loaded && hidden.isEmpty
     }

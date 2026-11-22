@@ -290,10 +290,18 @@ enum SendQueue {
         // 2026-09-24 decision D-composer-2: a refused send is never re-driven automatically.
         let entries = allPending().filter { $0.cid != open && $0.refused != true }
         for e in entries {
+            // Cancelled or deleted while it waited (owner 2026-11-22): never sent.
+            if SendCancel.isCancelled(e.clientId) {
+                remove(clientId: e.clientId)
+                AudioRecorder.dropInFlight(clientId: e.clientId)
+                continue
+            }
             // The chat may have been opened since this loop started; its own drain then owns it.
             guard beginSending(e.clientId) else { continue }
             defer { endSending(e.clientId) }
-            if await alreadySent(cid: e.cid, clientId: e.clientId) { remove(clientId: e.clientId); continue }
+            let sent = await alreadySent(cid: e.cid, clientId: e.clientId)
+            if sent == true { remove(clientId: e.clientId); continue }
+            if sent == nil { continue }   // H-98: still in the SDK's queue
             let reply: ReplyRef? = e.replyId.map {
                 ReplyRef(id: $0, authorId: e.replyAuthor ?? "", text: e.replyText ?? "")
             }
@@ -342,10 +350,14 @@ enum SendQueue {
 
     /// True if a message with this clientId already exists on the server (the send DID land before the
     /// app died) — so we must NOT re-send it.
-    static func alreadySent(cid: String, clientId: String) async -> Bool {
+    /// ⛔ nil = only this phone's write queue has it (bug hunt H-98): the SDK is still sending it and
+    /// the server may yet refuse it, so the entry stays (dropping it lost the message with no Resend)
+    /// and nothing is sent again now (same `messages/{clientId}` address, see `textMessageRef`).
+    static func alreadySent(cid: String, clientId: String) async -> Bool? {
         let db = FirestoreHub.db
-        let snap = try? await db.collection("conversations").document(cid).collection("messages")
-            .whereField("clientId", isEqualTo: clientId).limit(to: 1).getDocuments()
-        return (snap?.documents.isEmpty == false)
+        guard let snap = try? await db.collection("conversations").document(cid).collection("messages")
+            .whereField("clientId", isEqualTo: clientId).limit(to: 1).getDocuments() else { return false }
+        if snap.documents.contains(where: { !$0.metadata.hasPendingWrites }) { return true }
+        return snap.documents.isEmpty ? false : nil
     }
 }

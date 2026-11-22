@@ -811,9 +811,10 @@ struct ThreadView: View {
             // A timed suspension ends by the clock: the chat comes back then (audit 2026-10-20).
             .task(id: conversation?.groupMod.untilMillis ?? 0) {
                 let until = conversation?.groupMod.untilMillis ?? 0
-                let wait = until / 1000 - Date().timeIntervalSince1970
+                // Capped (H-120): a far-future time trapped in UInt64. A longer wait just ticks again.
+                let wait = min(until / 1000 - Date().timeIntervalSince1970, 30 * 86_400)
                 guard until > 0, wait > 0 else { return }
-                try? await Task.sleep(nanoseconds: UInt64((wait + 0.5) * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: SafeNum.nanos(wait + 0.5))   // a far end trapped UInt64
                 guard !Task.isCancelled else { return }
                 muteLiftTick += 1
             }
@@ -2407,7 +2408,7 @@ struct ThreadView: View {
                             },
                             onPickedPhotos: { assets in
                                 attachFiles = false
-                                sendPhotosAsFiles(assets)
+                                if !slowRefusesBatch(assets.count) { sendPhotosAsFiles(assets) }
                             })
                 .modifier(EdgeSwipeBack { attachReopen = true; attachFiles = false })
                 .presentationDragIndicator(.visible)
@@ -2420,7 +2421,9 @@ struct ThreadView: View {
         // .ignoresSafeArea stretched the preview edge-to-edge, hiding the grabber and any Done chrome —
         // and since file content scrolls, swipe-down scrolled the text instead of dismissing ("can't
         // close it"). PDFs get the same sheet look instead of a bare full page.
-        .sheet(item: $filePreview) { FilePreviewSheet(url: $0.url, canShare: savingAllowed) }
+        .sheet(item: $filePreview) {
+            FilePreviewSheet(url: $0.url, canShare: savingAllowed).modifier(RestrictedCapture(cid: cid))
+        }
     }
 
     // Fifth slice of the picker chain (link/not-found/pdf/reaction/forward/group/info), erased boundary.
@@ -2461,7 +2464,10 @@ struct ThreadView: View {
         .alert("Sorry, this user doesn't seem to exist.", isPresented: $tappedUserNotFound) {
             Button("OK", role: .cancel) {}
         }
-        .fullScreenCover(item: $pdfDoc) { PDFViewerSheet(url: $0.url, title: $0.title) }
+        // Only opened in a No Saving chat (see `showDocument`): no Share, and No Screenshots holds (bug hunt J-9).
+        .fullScreenCover(item: $pdfDoc) {
+            PDFViewerSheet(url: $0.url, title: $0.title, canShare: savingAllowed).modifier(RestrictedCapture(cid: cid))
+        }
         // Customize screenshot (owner 2026-11-13): a sheet over the chat; a send reports back here.
         .sheet(item: $screenshotEditor) { ScreenshotEditorView(snapshot: $0, onSent: { showJumpToast($0) }) }
         // The song send sheet (owner 2026-11-21, design W3): any song picked waits here for Send.
@@ -3478,9 +3484,13 @@ struct ThreadView: View {
     private var muteLiftKey: Double { isGroup ? (conversation?.restrictedUntil[me] ?? 0) : 0 }
 
     private func waitForMuteLift() async {
-        let wait = muteLiftKey / 1000 - ServerClock.now.timeIntervalSince1970
+        // Capped (bug hunt H-120): an admin can set restrictedUntil far ahead, and the nanoseconds
+        // trapped in UInt64 on every group open. A longer restriction simply stays on.
+        let wait = min(muteLiftKey / 1000 - ServerClock.now.timeIntervalSince1970, 30 * 86_400)
         guard wait > 0 else { return }
-        try? await Task.sleep(nanoseconds: UInt64((wait + 0.5) * 1_000_000_000))
+        // H-120: an admin can write any restrictedUntil; a far one trapped UInt64. A wait past the
+        // 30-day cap just wakes early and redraws (still muted).
+        try? await Task.sleep(nanoseconds: SafeNum.nanos(wait + 0.5))
         guard !Task.isCancelled else { return }
         muteLiftTick += 1
     }
@@ -5174,7 +5184,8 @@ struct ThreadView: View {
         }
 
         // MEDIA STILL UPLOADING: not on the server yet — only Save / Cancel Sending / Select.
-        if m.sendState == .sending && (m.isImage || m.isVideo || m.isAlbum || m.isGif) {
+        // Files, songs, playlists and voice notes too (2026-11-22), the same Cancel as the X.
+        if m.sendState == .sending && (m.isImage || m.isVideo || m.isAlbum || m.isGif || m.isFile || m.isAudio) {
             if (m.isImage || m.isAlbum) && !m.viewOnce && savingAllowed {   // a one-time photo is never saved, even my own
                 out.append(CMAction(title: "Save Image", icon: "square.and.arrow.down", badge: "chatMenu.saveImage") {
                     Task { await saveImageToPhotos(m) }
@@ -7565,20 +7576,28 @@ struct ThreadView: View {
         }
     }
 
-    /// The matcher itself, unchanged: the corpus and the live window merged (the window wins
-    /// nothing: the first copy of an id is kept), token-prefix AND match, oldest first, newest 500.
+    /// The matcher itself: the corpus and the live window merged, token-prefix AND match, oldest
+    /// first, newest 500. The LIVE copy wins (bug hunt J-33): an edit, a delete for everyone or a
+    /// delete for me replaces or drops the corpus's old words. A message whose disappearing time is
+    /// up is dropped on every run (J-32), since the corpus is loaded once per search.
     nonisolated private static func searchMatching(corpus: [InChatMessage], live: [Message],
                                                    terms: [String]) -> [InChatMessage] {
+        let now = Date()
         var seen = Set<String>()
         var pool: [InChatMessage] = []
-        // A disappearing message past its end is never a hit, even if the corpus was loaded before
-        // it ran out (2026-11-22, shared with Android). Marked seen, so the window cannot add it back.
-        let now = Date()
-        for m in corpus where seen.insert(m.id).inserted && !m.expired(now) { pool.append(m) }
-        for m in live where !m.text.isEmpty && !m.viewOnce && !(m.expiresAt.map { now >= $0 } ?? false)
-            && seen.insert(m.id).inserted {
-            pool.append(InChatMessage(id: m.id, text: m.text, authorId: m.authorId,
-                                      date: m.createdAt, tokens: ChatSearch.tokens(m.text)))
+        for m in live {
+            let gone = m.deleted || HiddenMessages.isHidden(m.id) || (m.expiresAt.map { $0 <= now } ?? false)
+            // A live row with no words yet (still opening) leaves the corpus copy in place.
+            guard gone || !m.text.isEmpty, seen.insert(m.id).inserted else { continue }
+            if gone || m.viewOnce || m.text.isEmpty { continue }
+            let safe = quoteSafeLabel(m.text)   // a card's label, never its marker (as the corpus)
+            pool.append(InChatMessage(id: m.id, text: safe, authorId: m.authorId,
+                                      date: m.createdAt, tokens: ChatSearch.tokens(safe)))
+        }
+        for m in corpus where seen.insert(m.id).inserted {
+            if let e = m.expiresAt, e <= now { continue }
+            if HiddenMessages.isHidden(m.id) { continue }
+            pool.append(m)
         }
         let matched = pool
             .filter { ChatSearch.matches(tokens: $0.tokens, terms: terms) }
@@ -7810,6 +7829,16 @@ struct ThreadView: View {
         return true
     }
 
+    /// ⛔ ONE MESSAGE AT A TIME UNDER SLOW MODE (bug hunt H-29): the server keeps the first of sends
+    /// that come in a row and deletes the rest, after the sender saw them go out. A pick that would
+    /// become several messages (files, photos as files, songs) is refused, the way the "+" sheet
+    /// already refuses several videos (`slowHeldBackInSheet`), and the tip says why.
+    private func slowRefusesBatch(_ count: Int, keep: Int = 1) -> Bool {
+        guard count > keep, isGroup, let conv = conversation, conv.slowsMember(me) else { return false }
+        showSlowNotice("Slow mode is on. Send one message at a time.")
+        return true
+    }
+
     /// When I may send again under slow mode, or nil when I may send now.
     private func slowModeUntil() -> Date? {
         guard isGroup, let conv = conversation, conv.slowsMember(me),
@@ -7822,7 +7851,7 @@ struct ThreadView: View {
     private func slowModeWaitText() -> String? {
         guard let until = slowModeUntil() else { return nil }
         // m:ss over a minute, seconds under it (audit: 61 to 119 s read "2 min").
-        let n = Int(until.timeIntervalSinceNow.rounded(.up))
+        let n = until.timeIntervalSinceNow.rounded(.up).safeInt   // H-119
         let wait = n >= 60 ? String(format: "%d:%02d", n / 60, n % 60) : "\(n) second\(n == 1 ? "" : "s")"
         return "Slow mode is on. You can send again in \(wait)."
     }
@@ -8792,6 +8821,10 @@ struct ThreadView: View {
     /// song sheet waits for it to be gone before it presents.
     private func handlePickedFile(_ result: Result<[URL], Error>, closingSheet: Bool = false) {
         guard case .success(let urls) = result, !urls.isEmpty else { return }
+        // Songs picked together become one playlist message; anything more is several in a row.
+        let songCount = urls.filter { MusicFiles.isAudio(url: $0) }.count
+        let messageCount = (songCount > 0 ? 1 : 0) + (urls.count - songCount)
+        if slowRefusesBatch(messageCount) { return }
         // ⛔ SONGS GO THROUGH THE SEND SHEET — owner 2026-11-21 (design W3). Any song in the pick
         // opens the small sheet (cover, name, caption, Edit, Send) instead of going out at once: two
         // or more become one playlist message (up to `MusicFiles.maxTracks` songs each), one stays a
@@ -8866,6 +8899,10 @@ struct ThreadView: View {
     private func sendSongChoice(_ choice: PlaylistComposeSheet.Choice, folder: URL) {
         playlistUnsentFolder = nil   // the send owns the copies now; closing the sheet must not remove them
         let songs = choice.songs
+        // Over `MusicFiles.maxTracks` songs is several playlists in a row (H-29).
+        if slowRefusesBatch(songs.count, keep: MusicFiles.maxTracks) {
+            try? FileManager.default.removeItem(at: folder); return
+        }
         guard !songs.isEmpty else { try? FileManager.default.removeItem(at: folder); return }
         Task {
             var uploads: [() async -> Void] = []
@@ -8950,13 +8987,13 @@ struct ThreadView: View {
             pending.localImageData = cover
             repo.addPending(pending)
         }
+        // Registered, so the X and Cancel Sending stop the uploads (owner 2026-11-22: a cancelled
+        // playlist kept uploading and then appeared anyway).
         return {
-            do {
-                try await ChatService.sendPlaylist(cid: cid, songs: songs, title: listName, cover: cover,
-                                                   caption: caption,
-                                                   clientId: clientId, group: isGroup ? groupMembers : nil)
-            } catch {
-                await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't send the playlist. Try again." }
+            await runRegisteredSend(clientId, onFailure: { _ in sendError = "Couldn't send the playlist. Try again." }) {
+                _ = try await ChatService.sendPlaylist(cid: cid, songs: songs, title: listName, cover: cover,
+                                                       caption: caption,
+                                                       clientId: clientId, group: isGroup ? groupMembers : nil)
             }
         }
     }
@@ -9043,8 +9080,9 @@ struct ThreadView: View {
             pending.replyTo = reply
             repo.addPending(pending)
         }
+        // Registered, so the X and Cancel Sending stop the upload (owner 2026-11-22).
         return {
-            do {
+            await runRegisteredSend(clientId, onFailure: { _ in sendError = "Couldn't send the file. Try again." }) {
                 try await ChatService.sendFile(cid: cid, data: data, fileName: name, clientId: clientId, group: isGroup ? groupMembers : nil, audioArt: art,
                                                caption: caption, songTitle: songTitle, songArtist: songArtist, replyTo: reply)
                 // Kept, not deleted (owner 2026-10-15, "opening a file takes time"): the sender already
@@ -9054,7 +9092,6 @@ struct ThreadView: View {
                 try? FileManager.default.removeItem(at: sentURL)
                 try? FileManager.default.moveItem(at: retryURL, to: sentURL)
             }
-            catch { await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't send the file. Try again." } }
         }
     }
 
@@ -9858,13 +9895,14 @@ struct ThreadView: View {
         if m.sendState != nil {
             if let clientId = m.clientId {
                 SendQueue.remove(clientId: clientId)
-                MediaSend.shared.cancel(clientId)   // a media upload mid-flight dies with the bubble
                 // owner audit 2026-10-06 chat #23: and a TEXT send still alive in this process. The
                 // fix above covered the relaunch; an offline send suspended inside `sendText` still
                 // wrote the deleted message when the signal came back. (A no-op for media: only the
                 // text path ever reads this.)
                 ChatService.cancelTextSend(cid: cid, clientId: clientId)
-                repo.removePending(clientId: clientId)
+                // A media upload mid-flight dies with the bubble, and a message it already wrote
+                // comes down, the same as Cancel Sending (2026-11-22).
+                cancelMediaSend(m)
             }
             return
         }
@@ -10041,13 +10079,14 @@ struct ThreadView: View {
             // name in `text`.
             let name = m.listName ?? m.text, caption = m.listName != nil ? m.text : ""
             let cover = m.localImageData
+            // Every resend below is registered too, so Cancel stops a retried upload (2026-11-22).
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
-                do {
-                    try await ChatService.sendPlaylist(cid: cid, songs: songs, title: name, cover: cover,
-                                                       caption: caption,
-                                                       clientId: clientId, group: isGroup ? groupMembers : nil)
-                } catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+                await runRegisteredSend(clientId) {
+                    _ = try await ChatService.sendPlaylist(cid: cid, songs: songs, title: name, cover: cover,
+                                                           caption: caption,
+                                                           clientId: clientId, group: isGroup ? groupMembers : nil)
+                }
             }
         } else if m.isVideo {
             // Video retry needs the transcoded bytes we persisted to tmp. If that file is gone (OS
@@ -10071,13 +10110,13 @@ struct ThreadView: View {
             handedOff = mediaRetry
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
-                do {
+                await runRegisteredSend(clientId) {
                     try await ChatService.sendVideo(cid: cid, video: data, thumbnail: m.localImageData ?? Data(),
                                                     duration: m.duration ?? 0, width: m.width ?? 1, height: m.height ?? 1,
                                                     caption: m.text, clientId: clientId, group: isGroup ? groupMembers : nil,
                                                     quote: m.quoteId, replyTo: m.replyTo)
                     try? FileManager.default.removeItem(atPath: path)
-                } catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+                }
             }
         } else if m.isAudio, let data = m.localAudioData ?? m.clientId.flatMap({ AudioRecorder.inFlightData(clientId: $0) }) {
             // ⚠️ THE FALLBACK IS THE WHOLE POINT. After a relaunch `localAudioData` is nil — the bytes
@@ -10096,14 +10135,13 @@ struct ThreadView: View {
             handedOff = mediaRetry
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
-                do {
+                await runRegisteredSend(clientId) {
                     try await ChatService.sendAudio(cid: cid, data: data, duration: m.duration ?? 0,
                                                     waveform: once ? [] : m.waveform, replyTo: m.replyTo,
                                                     clientId: clientId, group: isGroup ? groupMembers : nil,
                                                     viewOnce: once)
                     AudioRecorder.dropInFlight(clientId: clientId)
                 }
-                catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
             }
         } else if m.isAlbum, !m.localAlbum.isEmpty {
             var again = Message(localAlbum: m.localAlbum, caption: m.text,
@@ -10138,13 +10176,13 @@ struct ThreadView: View {
             let caption = isSong ? m.text : "", songTitle = m.songTitle, songArtist = m.songArtist
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
-                do {
+                await runRegisteredSend(clientId) {
                     try await ChatService.sendFile(cid: cid, data: data, fileName: m.fileName ?? "Document",
                                                    clientId: clientId, group: isGroup ? groupMembers : nil,
                                                    audioArt: art, caption: caption,
                                                    songTitle: songTitle, songArtist: songArtist, replyTo: m.replyTo)
                     try? FileManager.default.removeItem(atPath: path)
-                } catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+                }
             }
         } else if let data = m.localImageData {
             // Plain photo — retry keeps the caption AND the view-once flag (both were stripped before).
@@ -10159,11 +10197,12 @@ struct ThreadView: View {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
                 // `prepared`: `localImageData` is the very JPEG `sendPhoto` made for the upload, so
                 // a retry sends it as it is instead of shrinking it again.
-                do { try await ChatService.sendImage(cid: cid, data: data, replyTo: m.replyTo, clientId: clientId,
-                                                     group: isGroup ? groupMembers : nil,
-                                                     viewOnce: m.viewOnce, caption: m.text, prepared: true,
-                                                     quote: m.quoteId) }
-                catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+                await runRegisteredSend(clientId) {
+                    try await ChatService.sendImage(cid: cid, data: data, replyTo: m.replyTo, clientId: clientId,
+                                                    group: isGroup ? groupMembers : nil,
+                                                    viewOnce: m.viewOnce, caption: m.text, prepared: true,
+                                                    quote: m.quoteId)
+                }
             }
         } else if m.isGif, let url = m.imageUrl, !url.isEmpty {
             // A GIF again as a GIF, with its caption, reply and quote (2026-11-21). It fell through to
@@ -10177,10 +10216,11 @@ struct ThreadView: View {
             handedOff = mediaRetry
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
-                do { try await ChatService.sendGif(cid: cid, url: url, width: m.width ?? 200, height: m.height ?? 200,
-                                                   replyTo: m.replyTo, clientId: clientId, group: isGroup ? groupMembers : nil,
-                                                   caption: m.text, quote: m.quoteId) }
-                catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+                await runRegisteredSend(clientId) {
+                    try await ChatService.sendGif(cid: cid, url: url, width: m.width ?? 200, height: m.height ?? 200,
+                                                  replyTo: m.replyTo, clientId: clientId, group: isGroup ? groupMembers : nil,
+                                                  caption: m.text, quote: m.quoteId)
+                }
             }
         } else if !m.text.isEmpty || m.quoteId != nil {
             // A quote with no words is still something to resend; the quote goes with it.
@@ -10297,7 +10337,8 @@ struct ThreadView: View {
             ?? (m.sendState == .sending && m.id != clientId ? m.id : nil)
             ?? (m.uploading && m.authorId == me && m.id != clientId ? m.id : nil)
         if let announced {
-            Task { await ChatService.cancelAnnounced(cid: cid, messageId: announced) }
+            // With its files: the songs, thumbnail or clip that already landed (2026-11-22).
+            Task { await ChatService.cancelAnnounced(cid: cid, messageId: announced, clientId: clientId) }
         }
         repo.removePending(clientId: clientId)
     }
@@ -10317,7 +10358,7 @@ struct ThreadView: View {
                 // document AFTER `cancelMediaSend` looked for it and found nothing. Take it down now,
                 // before `finish` forgets its id (2026-10-04 audit; same stuck blur as the 99% report).
                 if cancelled, let announced = MediaSend.shared.announcedId(clientId) {
-                    Task { await ChatService.cancelAnnounced(cid: cid, messageId: announced) }
+                    Task { await ChatService.cancelAnnounced(cid: cid, messageId: announced, clientId: clientId) }
                 }
                 MediaSend.shared.finish(clientId)
                 if cancelled {
@@ -10837,8 +10878,11 @@ struct ThreadView: View {
             // re-driven by the launch drain and by the failed-media retry on reconnect.
             if entry.audioDuration != nil { continue }
             // Already reconciled in this session's window? skip.
-            if repo.messages.contains(where: { $0.clientId == entry.clientId }) { SendQueue.remove(clientId: entry.clientId); continue }
-            if await SendQueue.alreadySent(cid: cid, clientId: entry.clientId) { SendQueue.remove(clientId: entry.clientId); continue }
+            // H-98: only a copy with the server's time; one still in the local write queue is not sent yet.
+            if repo.messages.contains(where: { $0.clientId == entry.clientId && $0.hasServerTime }) { SendQueue.remove(clientId: entry.clientId); continue }
+            let sent = await SendQueue.alreadySent(cid: cid, clientId: entry.clientId)
+            if sent == true { SendQueue.remove(clientId: entry.clientId); continue }
+            if sent == nil { continue }   // H-98: still in the SDK's queue
             let reply: ReplyRef? = entry.replyId.map { ReplyRef(id: $0, authorId: entry.replyAuthor ?? "", text: entry.replyText ?? "") }
             await MainActor.run {
                 // `pending` too (2026-09-24 audit): the repo restores this chat's pending bubbles
@@ -13418,7 +13462,10 @@ struct ThreadView: View {
             // Surface failures — the old try? made a failed send look like a dead tap.
             do { try await ChatService.sendGif(cid: cid, url: gif.url, width: gif.width, height: gif.height, replyTo: reply, clientId: clientId, group: isGroup ? groupMembers : nil,
                                                caption: caption, quote: quote) }
-            catch { repo.markFailed(clientId: clientId); sendError = "Couldn't send the GIF. Check your connection and try again." }
+            catch {
+                repo.markFailed(clientId: clientId)
+                if !SendCancel.isCancelled(clientId) { sendError = "Couldn't send the GIF. Check your connection and try again." }
+            }
         }
     }
 
@@ -13880,6 +13927,12 @@ struct ThreadView: View {
             AudioRecorder.dropInFlight(clientId: clientId)   // it landed; the spare copy has no job left
         }
         catch {
+            // Cancelled (Cancel Sending, or the bubble deleted): binned, never queued (2026-11-22).
+            if SendCancel.isCancelled(clientId) {
+                AudioRecorder.dropInFlight(clientId: clientId)
+                await MainActor.run { repo.removePending(clientId: clientId) }
+                return
+            }
             // ⛔ QUEUED, NOT JUST MARKED RED. A text that fails on weak signal resends itself on the
             // next launch; a voice note used to sit there waiting for somebody to notice a red mark
             // and tap it. The one that took effort to record was the one that needed the tap.
@@ -16788,13 +16841,27 @@ final class SingleFilePreviewController: QLPreviewController, QLPreviewControlle
         // system preview showed the raw "# | **" characters). Too big or unreadable: the preview.
         if MarkdownHTML.isMarkdown(url) || MarkdownHTML.isPlainText(url) {
             if top is InAppBrowserViewController { return }
-            if let page = MarkdownHTML.page(for: url) {
-                top.present(InAppBrowserViewController(document: url, html: page.html, title: page.title), animated: true)
-                return
+            // Built off the main thread (bug hunt H-123): a big file held the app while it was made.
+            guard buildingPages.insert(url.path).inserted else { return }
+            Task.detached(priority: .userInitiated) {
+                let page = MarkdownHTML.page(for: url)
+                await MainActor.run {
+                    SingleFilePreviewController.buildingPages.remove(url.path)
+                    guard let top = WebLink.topViewController(), !(top is SingleFilePreviewController),
+                          !(top is InAppBrowserViewController) else { return }
+                    if let page {
+                        top.present(InAppBrowserViewController(document: url, html: page.html, title: page.title), animated: true)
+                    } else {
+                        top.present(SingleFilePreviewController(url: url), animated: true)
+                    }
+                }
             }
+            return
         }
         top.present(SingleFilePreviewController(url: url), animated: true)
     }
+    /// Text pages being built (`present`), so a second tap does not open a second one.
+    @MainActor private static var buildingPages = Set<String>()
 }
 
 /// Which files are being fetched for opening right now (see `openFile`).

@@ -4008,6 +4008,7 @@ enum MessageRowLayout {
             return CGSize(width: 220, height: 220)
         }
         let aspect = CGFloat(w / h)
+        guard aspect.isFinite, aspect > 0 else { return CGSize(width: 220, height: 220) }   // H-45
         var dw = maxW, dh = dw / aspect
         if dh > maxH { dh = maxH; dw = dh * aspect }
         return CGSize(width: dw, height: dh)
@@ -4033,7 +4034,7 @@ enum MessageRowLayout {
     static func photoBox(_ m: BubbleBody.MediaBody, maxBubbleWidth: CGFloat) -> CGSize {
         let boxMax = min(maxBubbleWidth, 350)
         let aspect: CGFloat = {
-            guard let w = m.pixelWidth, let h = m.pixelHeight, w > 0, h > 0 else { return 1 }
+            guard let w = m.pixelWidth, let h = m.pixelHeight, w > 0, h > 0, (w / h).isFinite else { return 1 }   // H-45
             return min(max(CGFloat(w / h), 0.35), 2.857)
         }()
         // The caption floor is MEASURED AT 17, the size the caption actually renders at. It used to
@@ -4093,7 +4094,7 @@ enum MessageRowLayout {
             return mediaBox(m, maxBubbleWidth: width)
         }
         let aspect: CGFloat = {
-            guard let w = m.pixelWidth, let h = m.pixelHeight, w > 0, h > 0 else { return 1 }
+            guard let w = m.pixelWidth, let h = m.pixelHeight, w > 0, h > 0, (w / h).isFinite else { return 1 }   // H-45
             return min(max(CGFloat(w / h), 0.8), 2.5)
         }()
         // ⛔ CAPPED FOR A WIDE PANE (2026-11-17). An iPad's chat pane gave a portrait photo
@@ -4140,7 +4141,7 @@ enum MessageRowLayout {
     static let stickerSide: CGFloat = 160
     static func stickerBox(width: Double?, height: Double?) -> CGSize {
         let side = stickerSide
-        guard let w = width, let h = height, w > 0, h > 0 else { return CGSize(width: side, height: side) }
+        guard let w = width, let h = height, w > 0, h > 0, (w / h).isFinite else { return CGSize(width: side, height: side) }   // H-45
         let aspect = CGFloat(w / h)
         if aspect >= 1 { return CGSize(width: side, height: max(40, (side / aspect).rounded())) }
         return CGSize(width: max(40, (side * aspect).rounded()), height: side)

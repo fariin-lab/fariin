@@ -195,8 +195,9 @@ struct LiveMapPage: View {
         if spots.count == 1, let s = spots.first { focus(s); return }
         let lats = spots.map(\.lat), lons = spots.map(\.lon)
         let c = CLLocationCoordinate2D(latitude: (lats.min()! + lats.max()!) / 2, longitude: (lons.min()! + lons.max()!) / 2)
-        let span = MKCoordinateSpan(latitudeDelta: max(0.01, (lats.max()! - lats.min()!) * 1.6),
-                                    longitudeDelta: max(0.01, (lons.max()! - lons.min()!) * 1.6))
+        // H-153: sharers far apart gave a span past the whole world, which MapKit refuses.
+        let span = MKCoordinateSpan(latitudeDelta: min(180, max(0.01, (lats.max()! - lats.min()!) * 1.6)),
+                                    longitudeDelta: min(360, max(0.01, (lons.max()! - lons.min()!) * 1.6)))
         withAnimation { camera = .region(MKCoordinateRegion(center: c, span: span)) }
     }
 

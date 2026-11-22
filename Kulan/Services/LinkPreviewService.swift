@@ -324,7 +324,12 @@ actor LinkPreviewService {
             return LinkDraft(url: url, title: "Unavailable", desc: "", image: nil)
         }
         var photo: UIImage?
-        if let p = user.photoUrl, !p.isEmpty {
+        // The card goes to everyone in the chat, people the owner hid the photo from included, so it
+        // carries the photo only when it is open to everybody (bug hunt J-10). The cover in the
+        // record is published only then (`PhotoPrivacy.publishesCover`), so it is the sign.
+        let openToAll = (user.privacy["photo"] ?? "everyone") == "everyone"
+            && !(user.photoThumb ?? "").isEmpty
+        if openToAll, let p = user.photoUrl, !p.isEmpty {
             // `??` takes an autoclosure, which cannot carry an await — the two steps have to be
             // written out.
             if let warm = DiskImageCache.shared.memoryImage(p) {
@@ -512,7 +517,7 @@ actor LinkPreviewService {
             guard let u = URL(string: "https://\(host)\(path)") else { continue }
             var req = URLRequest(url: u, timeoutInterval: 5)
             req.setValue(Self.browserUA, forHTTPHeaderField: "User-Agent")
-            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+            guard let (data, resp) = try? await URLSession.shared.data(for: req, delegate: NoPrivateRedirects.shared),
                   (resp as? HTTPURLResponse)?.statusCode == 200,
                   data.count <= 512 * 1024,
                   let img = UIImage(data: data), img.size.width >= 16 else { continue }
@@ -534,8 +539,10 @@ actor LinkPreviewService {
         // at byte 10,262 (github 573KB / 32KB, bbc 390KB / 85KB, measured that day). The body is
         // streamed and the read stops at the end of <head>, where every tag used here lives, or at
         // the old 300KB cap.
-        guard let (bytes, resp) = try? await URLSession.shared.bytes(for: req),
+        // F-52: every redirect hop and the final address are judged as the first one was.
+        guard let (bytes, resp) = try? await URLSession.shared.bytes(for: req, delegate: NoPrivateRedirects.shared),
               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              http.url.map({ !isPrivateHost($0) }) ?? true,
               (http.mimeType ?? "").contains("html") else { return nil }
         var data = Data()
         data.reserveCapacity(64_000)
@@ -627,7 +634,7 @@ actor LinkPreviewService {
         req.setValue("image/*", forHTTPHeaderField: "Accept")
         // Some CDNs only serve the image to a request that looks like it came from the page.
         req.setValue(pageURL.absoluteString, forHTTPHeaderField: "Referer")
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+        guard let (data, resp) = try? await URLSession.shared.data(for: req, delegate: NoPrivateRedirects.shared),
               let http = resp as? HTTPURLResponse, http.statusCode == 200,
               data.count <= 3 * 1024 * 1024,
               let raw = UIImage(data: data) else { return nil }
@@ -692,5 +699,21 @@ actor LinkPreviewService {
             out = out.replacingOccurrences(of: e, with: c)
         }
         return out
+    }
+}
+
+/// F-52: a preview fetch follows a redirect only to another public https address. A public page
+/// answering with a redirect to a router or printer on this network would otherwise be fetched.
+/// A refused hop ends the fetch with the redirect itself, so no preview is made.
+private final class NoPrivateRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static let shared = NoPrivateRedirects()
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let u = request.url, u.scheme == "https", !LinkPreviewService.isPrivateHost(u) else {
+            completionHandler(nil); return
+        }
+        completionHandler(request)
     }
 }

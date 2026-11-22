@@ -725,10 +725,11 @@ enum ChatWallpapers {
         groupFetching.insert(link)
         let file = Self.libraryURL(id)
         Task.detached(priority: .utility) {
-            let data = try? await URLSession.shared.data(from: u).0
-            let ok = data.flatMap { UIImage(data: $0) } != nil
+            // Re-encoded small before it is kept: the photo comes from another person, and its
+            // header can claim any size.
+            let data = (try? await URLSession.shared.data(from: u).0).flatMap { WallpaperStore.boundedJPEG($0) }
             var saved = false
-            if let data, ok {
+            if let data {
                 try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                          withIntermediateDirectories: true)
                 saved = (try? data.write(to: file, options: .atomic)) != nil
@@ -805,14 +806,19 @@ enum ChatWallpapers {
     /// none any more.
     private func syncPairWallpapers(_ convs: [Conversation]) {
         var changed = false
-        for c in convs where !c.isGroup && SharedWallpaperService.isPairChat(c.id) && pairShared[c.id] != c.pairWallpaper {
+        // A message request never draws, or fetches, the stranger's shared wallpaper (bug hunt J-13).
+        // Accepting it makes the next snapshot take the wallpaper as usual.
+        func shared(_ c: Conversation) -> PairWallpaper? {
+            MessageRequests.stance(c) == .incoming ? nil : c.pairWallpaper
+        }
+        for c in convs where !c.isGroup && SharedWallpaperService.isPairChat(c.id) && pairShared[c.id] != shared(c) {
             // A shared photo replaced or removed: its opened copy does not stay on the phone.
-            if let old = pairShared[c.id], old.isPhoto, old.w != c.pairWallpaper?.w {
+            if let old = pairShared[c.id], old.isPhoto, old.w != shared(c)?.w {
                 let oldId = Self.pairPhotoId(c.id, old.w)
                 imageCache.removeObject(forKey: oldId as NSString)
                 try? FileManager.default.removeItem(at: Self.libraryURL(oldId))
             }
-            if let s = c.pairWallpaper {
+            if let s = shared(c) {
                 pairShared[c.id] = s
                 // A new photo that this phone will show: fetched now, before the chat is opened.
                 if s.isPhoto, pairOwn[c.id] != s.at,
@@ -976,12 +982,21 @@ enum ChatWallpapers {
         guard let meta = s.encMeta, let path = s.storagePath(cid), pairFetching.insert(id).inserted else { return }
         let file = Self.libraryURL(id)
         Task.detached(priority: .utility) {
+            // Re-encoded small before it is kept: the other person chose this photo.
             let plain = await SharedWallpaperService.fetchPhoto(path: path, cid: cid, meta: meta)
+                .flatMap { WallpaperStore.boundedJPEG($0) }
             var saved = false
-            if let plain, UIImage(data: plain) != nil {
+            if let plain {
                 try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                          withIntermediateDirectories: true)
                 saved = (try? plain.write(to: file, options: .atomic)) != nil
+                // The other person's photo, opened: never into an iCloud backup (bug hunt J-35).
+                if saved {
+                    var u = file
+                    var values = URLResourceValues()
+                    values.isExcludedFromBackup = true
+                    try? u.setResourceValues(values)
+                }
             }
             await MainActor.run {
                 let store = WallpaperStore.shared
@@ -1005,9 +1020,36 @@ enum ChatWallpapers {
 
     func libraryImage(_ id: String) -> UIImage? {
         if let c = imageCache.object(forKey: id as NSString) { return c }
-        guard let img = UIImage(contentsOfFile: Self.libraryURL(id).path) else { return nil }
+        guard let src = CGImageSourceCreateWithURL(Self.libraryURL(id) as CFURL, nil),
+              let img = Self.boundedDecode(src, maxPixel: 2000) else { return nil }
         imageCache.setObject(img, forKey: id as NSString, cost: Self.cost(img))
         return img
+    }
+
+    /// Decode a wallpaper photo no larger than `maxPixel` on its long side. Shared photos come
+    /// from other people, so a header claiming 30000x30000 must never reach a full decode: those
+    /// are refused, the rest are downsampled by ImageIO straight to screen size.
+    static func boundedDecode(_ src: CGImageSource, maxPixel: Int) -> UIImage? {
+        if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+            let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+            guard w > 0, h > 0, w * h <= 80_000_000 else { return nil }
+        }
+        let opts = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ] as CFDictionary
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts).map { UIImage(cgImage: $0) }
+    }
+
+    /// A fetched shared photo as a 1600 px JPEG (the size our own imports are kept at), or nil
+    /// when it is not a picture or claims a silly size.
+    static func boundedJPEG(_ data: Data) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let img = boundedDecode(src, maxPixel: 1600) else { return nil }
+        return img.jpegData(compressionQuality: 0.85)
     }
 
     private static func cost(_ img: UIImage) -> Int {

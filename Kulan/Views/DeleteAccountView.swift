@@ -195,6 +195,13 @@ struct DeleteAccountView: View {
                 line("calendar", "Your account will be deleted on \(dueText). Sign in before then to cancel.")
                 line("person.crop.circle.badge.xmark", "Your profile, photo and stories are removed.")
                 line("bubble.left.and.bubble.right", "Messages you sent stay with the people who got them.")
+                // Deleting the account does not stop the store charging (bug hunt J-23).
+                if let sub = PlusStore.shared.subscription, sub.autoRenew != false,
+                   (sub.until ?? .distantFuture) > Date() {
+                    line("creditcard", sub.source == "play"
+                         ? "Your Fariin Plus subscription keeps renewing. Cancel it in Google Play first."
+                         : "Your Fariin Plus subscription keeps renewing. Cancel it first in Settings > Apple Account > Subscriptions.")
+                }
             }
 
             Button { Task { await exportData() } } label: {

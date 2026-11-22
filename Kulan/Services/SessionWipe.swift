@@ -36,6 +36,8 @@ enum SessionWipe {
     /// while that same uid is still signed in (the steps check it again themselves via `onlyFor`).
     @MainActor static func cleanUpBeforeSignOut() async {
         let uid = Auth.auth().currentUser?.uid
+        // F-8: cleared only when the token removal lands; still set after the cap = delete the token.
+        if uid != nil { Push.markRetire() }
         let (finished, done) = AsyncStream.makeStream(of: Void.self)
         let steps = Task { @MainActor in
             defer { done.yield(); done.finish() }
@@ -51,7 +53,7 @@ enum SessionWipe {
             // none needs another's answer, so the wait is the slowest one, not the sum. Each step
             // still checks the uid itself (`onlyFor`).
             await withTaskGroup(of: Void.self) { group in
-                group.addTask { await Push.unregister(onlyFor: uid) }
+                group.addTask { if await Push.unregister(onlyFor: uid) { Push.clearRetire() } }
                 group.addTask { await DeviceRegistry.shared.removeThisDevice(onlyFor: uid) }
                 group.addTask { await PresenceService.set(online: false, onlyFor: uid) }
                 // audit M-015: before signOut the rules still allow the end write. It ends the
@@ -71,6 +73,7 @@ enum SessionWipe {
         }
         for await _ in finished { break }
         cap.cancel()
+        Push.finishRetire()
     }
 
     /// audit M-015, 2026-10-07: every sign-out path ran `Auth.signOut()` BEFORE the wipe ended the
@@ -125,6 +128,9 @@ enum SessionWipe {
         // knock still waiting at a link's door. The callers now run `endCallsBeforeSignOut()`
         // first, while the writes are still allowed; this stays as the net for any other path.
         endGroupCall()
+        // A live location share ends with its account (bug hunt J-37): the GPS and the blue pill
+        // kept running after a remote sign-out.
+        LiveLocationSharer.shared.stop(cid: nil)
         // The call screen's cached names and photos passed this account's privacy check
         // (audit M-079 follow-up, verifier V4): the next account must not see them.
         GroupCallStage.clearPeerProfiles()
@@ -260,6 +266,7 @@ enum SessionWipe {
         // and the resume-at-launch path would hand them to whoever signs in next, under their
         // credentials, retrying forever because a job that cannot finish is kept for the next launch.
         PendingUploadStore.removeAll()
+        SendCancel.removeAll()   // the cancelled-send list names this account's messages
         // Audit H9: the Add files page keeps plain copies of every file this account sent, and
         // opening, sending, retrying, sharing and exporting leave plain copies in tmp. None of them
         // is the only copy of anything, and none is the next account's.
@@ -323,10 +330,11 @@ enum SessionWipe {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory
         // Audit H9 check: also my own just-recorded voice note ("local-"), reposted story clips
-        // ("repost-"), picked media ("pick-") and story saves ("story-save-").
+        // ("repost-"), picked media ("pick-"), story saves ("story-save-") and a Recent file sent
+        // again ("recent-send").
         let prefixes = ["open-", "sent-file-", "pending-file-", "pending-video-", "share-",
                         "photo-files", "voice-once-", "FariinExport",
-                        "local-", "repost-", "pick-", "story-save-"]
+                        "local-", "repost-", "pick-", "story-save-", "recent-send"]
         for name in (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? []
         where prefixes.contains(where: { name.hasPrefix($0) }) {
             try? fm.removeItem(at: tmp.appendingPathComponent(name))
@@ -402,7 +410,9 @@ enum SessionWipe {
         ]
         for k in exact { d.removeObject(forKey: k) }
         HiddenMessages.clear()   // stored key + its in-memory mirror
+        HiddenLast.clear()       // the sealed "line before" of chats whose newest I deleted (J-34)
         LastGoodPreview.clear()   // each chat's last chat-list line (2026-11-15)
+        LocalLineMatch.clear()    // the server line each chat's newest was first seen with (H-31)
         // Per-chat sounds are keyed by cid, so they have to be swept by prefix.
         // Where each chat's history starts (ThreadRepository, 2026-11-08), per account.
         for k in d.dictionaryRepresentation().keys where k.hasPrefix("thread.wholeFrom.") { d.removeObject(forKey: k) }

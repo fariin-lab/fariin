@@ -1039,6 +1039,8 @@ enum MessageRowModelBuilder {
     /// I follow). Only on a card that names the channel (shown or Post deleted).
     static func sealOf(_ c: QuoteCard, verifiedFor: (String) -> Bool) -> Bool {
         guard c.state == .ok || c.state == .deleted else { return false }
+        // F-40: a copy the sender wrote, not yet answered by the server, never wears the seal.
+        if c.unconfirmed == true { return false }
         if let v = c.verified { return v }
         return !c.cid.isEmpty && verifiedFor(c.cid)
     }

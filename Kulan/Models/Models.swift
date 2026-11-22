@@ -3,6 +3,7 @@ import Observation
 import CryptoKit   // drafts are sealed at rest — see the note on `Drafts`
 import FirebaseFirestore
 import UIKit   // the inline thumbnail is decoded here, next to the field that carries it
+import ImageIO   // the inline thumbnail is downsampled, never decoded at the size its header claims
 
 // Domain models. Field names match the existing Firestore schema EXACTLY so the
 // native client reads the same data the RN app writes (see MIGRATION.md).
@@ -372,7 +373,7 @@ enum InlineThumbCache {
         // The thumbnail is part of the key: a media edit gives the same row a new picture.
         let key = "\(id)|\(base64.hashValue)" as NSString
         if let hit = cache.object(forKey: key) { return hit }
-        guard let data = Data(base64Encoded: base64), let raw = UIImage(data: data) else { return nil }
+        guard let data = Data(base64Encoded: base64), let raw = boundedDecode(data) else { return nil }
         // ⛔ FORCE THE BITMAP DECODE. `UIImage(data:)` is lazy: it parses the header and defers the
         // actual pixels until something draws it — which is the main thread, mid-scroll, in the
         // frame the row appears. `DiskImageCache.image(for:)` has done this for its own path for
@@ -384,6 +385,27 @@ enum InlineThumbCache {
         let img = raw.preparingForDisplay() ?? raw
         cache.setObject(img, forKey: key)
         return img
+    }
+
+    /// The thumb is written by the sender, so its header can claim any size: a tiny PNG that says
+    /// 15000x15000 would decode to ~900 MB. Refuse silly sizes, then let ImageIO decode straight to
+    /// a small box. A real inline thumb is a few dozen pixels, so nothing honest is lost.
+    private static let maxThumbPixels = 320
+    private static func boundedDecode(_ data: Data) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+            let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+            guard w > 0, h > 0, w <= 4096, h <= 4096 else { return nil }
+        }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxThumbPixels,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
     }
 
     /// ⛔ WARM IT OFF THE MAIN THREAD, BEFORE THE ROW IS ASKED FOR. Both this cache and
@@ -628,7 +650,10 @@ struct Message: Identifiable, Equatable, Codable {
     /// minutes for the sweep. The DELETING is the server's; this is only the drawing.
     var expiresAt: Date? = nil
 
-    var isImage: Bool { (type == "image" && (imageUrl?.isEmpty == false)) || (localImageData != nil && type != "video" && type != "sticker") }
+    /// A sending file keeps its preview tile in `localImageData` too (a PDF's page, a song's or a
+    /// playlist's cover), and is never a photo: it drew as a big photo bubble with an upload ring
+    /// until the server copy came back (owner 2026-11-22, a playlist with a cover).
+    var isImage: Bool { (type == "image" && (imageUrl?.isEmpty == false)) || (localImageData != nil && type != "video" && type != "sticker" && type != "file") }
     /// A sticker (see `stickerPack`). A pending one I made carries its PNG in `localImageData`,
     /// which is why `isImage` above leaves "sticker" out: it is never a photo for the gallery.
     var isSticker: Bool { type == "sticker" && stickerPack?.isEmpty == false && stickerId?.isEmpty == false }
@@ -1073,8 +1098,9 @@ struct Message: Identifiable, Equatable, Codable {
         self.duration = MediaDuration.clean((data["duration"] as? NSNumber)?.doubleValue)
         self.waveform = (data["waveform"] as? [Int])
             ?? (data["waveform"] as? [NSNumber])?.map { $0.intValue } ?? []
-        self.width = (data["width"] as? NSNumber)?.doubleValue
-        self.height = (data["height"] as? NSNumber)?.doubleValue
+        // H-45: the sender's numbers, so only a real size (0...100000) is kept.
+        self.width = SafeNum.double(data["width"], in: 0...100_000)
+        self.height = SafeNum.double(data["height"], in: 0...100_000)
         // Sealed exactly like the caption; sentinels (key not warm / tampered) render as no placeholder.
         if let bh = data["blurhash"] as? String, !bh.isEmpty {
             let clear = crypto.decrypt(bh, cid: cid, authorId: data["authorId"] as? String ?? "")
@@ -1097,7 +1123,9 @@ struct Message: Identifiable, Equatable, Codable {
                 return (clear == "…" || clear == "🔒") ? "" : clear
             }
             let lpUrl = open("url")
-            if !lpUrl.isEmpty {
+            // F-27: a card opens only a web address (never file:, javascript: or other schemes).
+            let lpScheme = URL(string: lpUrl)?.scheme?.lowercased() ?? ""
+            if !lpUrl.isEmpty, lpScheme == "https" || lpScheme == "http" {
                 self.linkPreview = LinkPreviewData(
                     url: lpUrl, title: open("title"), desc: open("desc"),
                     imageUrl: lp["imageUrl"] as? String,
@@ -1114,13 +1142,14 @@ struct Message: Identifiable, Equatable, Codable {
         self.isRestrictRequest = data["restrictRequest"] as? Bool ?? false
         self.edited = data["edited"] as? Bool ?? false
         // Straight into the stored optional: the computed setters may not run before init is done.
+        // H-42: counts a channel admin could fake are clamped, so sums and draws never overflow.
         let pc = PostCounts(
-            views: max(0, (data["views"] as? NSNumber)?.intValue ?? 0),
-            quoteCount: max(0, (data["quoteCount"] as? NSNumber)?.intValue ?? 0),
+            views: SafeNum.count(data["views"]) ?? 0,
+            quoteCount: SafeNum.count(data["quoteCount"]) ?? 0,
             quoteFaces: Array(((data["quoteFaces"] as? [Any]) ?? []).compactMap { $0 as? String }.prefix(3)),
             reactionCounts: ((data["reactionCounts"] as? [String: Any]) ?? [:])
-                .compactMapValues { ($0 as? NSNumber)?.intValue }.filter { $0.value > 0 },
-            replyCount: ((data["replyCount"] as? NSNumber)?.intValue).flatMap { $0 > 0 ? $0 : nil },
+                .compactMapValues { SafeNum.count($0) }.filter { $0.value > 0 },
+            replyCount: SafeNum.count(data["replyCount"]).flatMap { $0 > 0 ? $0 : nil },
             // Kept as written, false too: a post's own "on" beats the channel's "off" (owner 2026-11-07).
             repliesOff: data["repliesOff"] as? Bool,
             replyFaces: {
@@ -1128,7 +1157,7 @@ struct Message: Identifiable, Equatable, Codable {
                 return f.isEmpty ? nil : f
             }())
         self.countsStore = pc == PostCounts() ? nil : pc
-        self.postSeq = ((data["postSeq"] as? NSNumber)?.intValue).flatMap { $0 > 0 ? $0 : nil }
+        self.postSeq = SafeNum.count(data["postSeq"]).flatMap { $0 > 0 ? $0 : nil }
         self.deleted = data["deleted"] as? Bool ?? false
         self.deletedBy = data["deletedBy"] as? String   // 2026-09-24 feature-audit
         self.forwarded = data["forwarded"] as? Bool ?? false
@@ -1188,8 +1217,8 @@ struct Message: Identifiable, Equatable, Codable {
                   let enc = (d["enc"] as? [String: Any]).flatMap(EncMeta.init(map:)) else { return nil }
             let itemClaim = MediaOrigin.open(d["origin"], cid: cid, authorId: originAuthor, crypto: crypto)
             return AlbumItem(imageUrl: url, enc: enc,
-                             width: (d["width"] as? NSNumber)?.doubleValue ?? 1,
-                             height: (d["height"] as? NSNumber)?.doubleValue ?? 1,
+                             width: SafeNum.double(d["width"], in: 1...100_000) ?? 1,   // H-45
+                             height: SafeNum.double(d["height"], in: 1...100_000) ?? 1,
                              kind: d["kind"] as? String ?? "image",
                              videoUrl: d["videoUrl"] as? String,
                              videoEnc: (d["videoEnc"] as? [String: Any]).flatMap(EncMeta.init(map:)),
@@ -1296,7 +1325,8 @@ struct Message: Identifiable, Equatable, Codable {
         }
         // Written by the server, never by us — see the property's own note.
         if let ts = data["expiresAt"] as? Timestamp { self.expiresAt = ts.dateValue() }
-        if let ms = (data["clientTs"] as? NSNumber)?.doubleValue {
+        // H-48: the sender's clock, so only a finite time inside 2000...2100 is kept.
+        if let raw = (data["clientTs"] as? NSNumber)?.doubleValue, let ms = SafeDate.ms(raw) {
             self.clientTs = Date(timeIntervalSince1970: ms / 1000)
         }
         // Sealed for keys this phone does not hold (owner 2026-11-10, see `sealUnreadable`). The text
@@ -1857,7 +1887,8 @@ struct Conversation: Identifiable, Equatable, Hashable {
     /// (2026-11-11). Main-thread callers can leave it out.
     init(id: String, data: [String: Any], me signedIn: String? = AuthService.shared.uid) {
         self.id = id
-        self.users = data["users"] as? [String] ?? []
+        // H-43/H-44: each member once and uid-shaped, whatever another phone wrote into the list.
+        self.users = SafeId.members(data["users"] as? [String] ?? [])
         self.names = data["names"] as? [String: String] ?? [:]
         self.photos = data["photos"] as? [String: String] ?? [:]
         self.posters = data["posters"] as? [String: String] ?? [:]
@@ -1968,11 +1999,11 @@ struct Conversation: Identifiable, Equatable, Hashable {
             self.reactMode = (rs["mode"] as? String).flatMap { ["all", "some", "off"].contains($0) ? $0 : nil } ?? "all"
             self.reactList = (rs["list"] as? [String]) ?? []
         }
-        self.followerCount = max(0, (data["followerCount"] as? NSNumber)?.intValue ?? 0)
-        self.postCount = max(0, (data["postCount"] as? NSNumber)?.intValue ?? 0)
+        self.followerCount = SafeNum.count(data["followerCount"]) ?? 0
+        self.postCount = SafeNum.count(data["postCount"]) ?? 0
         self.deletedPostSeqs = (data["deletedPostSeqs"] as? [NSNumber])?.map(\.intValue) ?? []
         self.memberSend = data["memberSend"] as? [String: Bool] ?? [:]
-        self.slowModeSeconds = (data["slowMode"] as? NSNumber)?.intValue ?? 0
+        self.slowModeSeconds = SafeNum.count(data["slowMode"], cap: 86_400) ?? 0   // H-119: at most a day
         func ms(_ v: Any?) -> Double {
             if let t = v as? Timestamp { return t.dateValue().timeIntervalSince1970 * 1000 }
             return (v as? NSNumber)?.doubleValue ?? 0
@@ -2314,7 +2345,7 @@ struct Conversation: Identifiable, Equatable, Hashable {
     /// A follower's: the channel's posts past the ones they have read.
     func unread(_ me: String) -> Int {
         if isFollower(me) {
-            let read = followerRead ?? 0
+            let read = max(0, followerRead ?? 0)
             return max(0, postCount - read - deletedPostSeqs.filter { $0 > read }.count)
         }
         return max(0, unreadCount[me] ?? 0)
@@ -2702,13 +2733,15 @@ final class PlayedVoice {
 }
 
 // Firestore returns map values as Any (NSNumber-backed); convert safely.
+// Both maps are written by other members too (H-6): counts stay 0...99999, so a badge sum never
+// overflows, and a time that is NaN or Infinity is dropped (Int() on it trapped later).
 private func intMap(_ any: Any?) -> [String: Int] {
     guard let m = any as? [String: Any] else { return [:] }
-    return m.compactMapValues { ($0 as? NSNumber)?.intValue }
+    return m.compactMapValues { SafeNum.count($0, cap: 99_999) }
 }
 private func doubleMap(_ any: Any?) -> [String: Double] {
     guard let m = any as? [String: Any] else { return [:] }
-    return m.compactMapValues { ($0 as? NSNumber)?.doubleValue }
+    return m.compactMapValues { SafeNum.double($0, in: -1e15...1e15) }
 }
 private func boolMap(_ any: Any?) -> [String: Bool] {
     guard let m = any as? [String: Any] else { return [:] }
@@ -2737,8 +2770,8 @@ extension Message.AlbumItem {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         imageUrl = try c.decode(String.self, forKey: .imageUrl)
         enc = try c.decode(EncMeta.self, forKey: .enc)
-        width = try c.decode(Double.self, forKey: .width)
-        height = try c.decode(Double.self, forKey: .height)
+        width = SafeNum.clamp(try c.decode(Double.self, forKey: .width), 1...100_000) ?? 1   // H-45
+        height = SafeNum.clamp(try c.decode(Double.self, forKey: .height), 1...100_000) ?? 1
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "image"
         videoUrl = try c.decodeIfPresent(String.self, forKey: .videoUrl)
         videoEnc = try c.decodeIfPresent(EncMeta.self, forKey: .videoEnc)
@@ -2781,7 +2814,8 @@ extension Message {
         guard text.hasPrefix(Self.locationMarker) else { return nil }
         let parts = text.dropFirst(Self.locationMarker.count)
             .split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
-        guard parts.count >= 2, let lat = Double(parts[0]), let lon = Double(parts[1]) else { return nil }
+        guard parts.count >= 2, let lat = Double(parts[0]), let lon = Double(parts[1]),
+              lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 else { return nil }   // H-5: typed by anyone
         let label = parts.count == 3 && !parts[2].isEmpty ? String(parts[2]) : nil
         return SharedLocationCard(lat: lat, lon: lon, label: label)
     }
@@ -2809,6 +2843,9 @@ extension Message {
             .split(separator: "|", maxSplits: 3, omittingEmptySubsequences: false)
         guard parts.count >= 3, let lat = Double(parts[0]), let lon = Double(parts[1]),
               let ms = Double(parts[2]) else { return nil }
+        // Typed by anyone (H-5): a real spot on Earth and an end at most 48 h from now, as Android.
+        guard lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180, ms.isFinite, ms >= 0,
+              ms <= (Date().timeIntervalSince1970 + 48 * 3600) * 1000 else { return nil }
         let note = parts.count == 4 && !parts[3].isEmpty ? String(parts[3]) : nil
         return LiveLocationCard(lat: lat, lon: lon, until: Date(timeIntervalSince1970: ms / 1000), note: note)
     }
@@ -2876,7 +2913,9 @@ struct PollCard: Equatable {
               let opts = obj["opts"] as? [String], opts.count >= 2 else { return nil }
         let correct = ((obj["quiz"] as? [Any]) ?? []).compactMap { ($0 as? NSNumber)?.intValue }
             .filter { $0 >= 0 && $0 < opts.count }
-        let ends = (obj["ends"] as? NSNumber)?.doubleValue
+        // H-41: an end that is not a real date inside a year from now is dropped (Int() trapped on it).
+        let latestEnd = (Date().timeIntervalSince1970 + 366 * 86_400) * 1000
+        let ends = ((obj["ends"] as? NSNumber)?.doubleValue).flatMap { $0.isFinite && $0 <= latestEnd ? $0 : nil }
         // Pictures (2026-11-14): kept only when the array lines up with the options.
         var images: [PollImage?] = []
         if let raw = obj["imgs"] as? [Any], raw.count == opts.count {

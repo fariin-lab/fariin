@@ -640,8 +640,28 @@ final class BubbleFillView: UIView {
         gradient.mask = gradientMask
         gradient.isHidden = true
         layer.addSublayer(gradient)
+        // The flat fills are baked to CGColors, so a light/dark change re-resolves them here, from
+        // this view's own traits (the blur and its wash are dynamic and follow them by themselves).
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: BubbleFillView, _) in
+            self.resolveFlatFill()
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// ⚠️ `.cgColor` on a dynamic colour answers for `UITraitCollection.current`, which outside a
+    /// draw or layout pass is not this view's. Resolved against the view's own traits instead.
+    private func resolveFlatFill() {
+        let color: UIColor
+        switch current {
+        case .received?: color = BubblePalette.receivedFill
+        case .background?: color = BubblePalette.background
+        default: return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shape.fillColor = color.resolvedColor(with: traitCollection).cgColor
+        CATransaction.commit()
+    }
 
     func apply(_ fill: BubbleFill, path p: UIBezierPath, bounds b: CGRect) {
         current = fill
@@ -689,9 +709,9 @@ final class BubbleFillView: UIView {
             gradient.endPoint = CGPoint(x: 1, y: 1)
             gradient.isHidden = false
         case .received:
-            shape.fillColor = BubblePalette.receivedFill.cgColor
+            shape.fillColor = BubblePalette.receivedFill.resolvedColor(with: traitCollection).cgColor
         case .background:
-            shape.fillColor = BubblePalette.background.cgColor
+            shape.fillColor = BubblePalette.background.resolvedColor(with: traitCollection).cgColor
         case .clear:
             shape.fillColor = UIColor.clear.cgColor
         case .material:

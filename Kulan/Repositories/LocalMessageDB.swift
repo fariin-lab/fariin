@@ -63,11 +63,18 @@ final class LocalMessageDB {
     private var db: OpaquePointer?
     private var openUid: String?
 
+    // ⛔ NON-FINITE NUMBERS (bug hunt H-94): a sender can put NaN or Infinity in any number field,
+    // and JSONEncoder throws on those by default, so one such message failed the whole write and the
+    // chat's sync mark and ticks stopped for good. They are written as strings and read back.
     private static let encoder: JSONEncoder = {
-        let e = JSONEncoder(); e.dateEncodingStrategy = .millisecondsSince1970; return e
+        let e = JSONEncoder(); e.dateEncodingStrategy = .millisecondsSince1970
+        e.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        return e
     }()
     private static let decoder: JSONDecoder = {
-        let d = JSONDecoder(); d.dateDecodingStrategy = .millisecondsSince1970; return d
+        let d = JSONDecoder(); d.dateDecodingStrategy = .millisecondsSince1970
+        d.nonConformingFloatDecodingStrategy = .convertFromString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        return d
     }()
 
     // MARK: - Writing
@@ -148,6 +155,22 @@ final class LocalMessageDB {
             // D5 (owner 2026-11-12): the chats losing a message get their list row worked out again.
             let touched = self.cids(db, "SELECT DISTINCT cid FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?", now)
             guard !touched.isEmpty else { return }
+            // Their opened files go too (bug hunt J-31): a timer that ended in a closed chat left the
+            // decrypted photo, voice note or document in the caches with nothing pointing at it.
+            var gone: [(cid: String, m: Message)] = []
+            var sel: OpaquePointer?
+            if sqlite3_prepare_v2(db, "SELECT cid, body FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?",
+                                  -1, &sel, nil) == SQLITE_OK {
+                sqlite3_bind_int64(sel, 1, now)
+                while sqlite3_step(sel) == SQLITE_ROW {
+                    guard let c = sqlite3_column_text(sel, 0), let b = sqlite3_column_text(sel, 1) else { continue }
+                    let body = String(cString: b)
+                    guard body != "{}", let data = body.data(using: .utf8),
+                          let m = try? Self.decoder.decode(Message.self, from: data) else { continue }
+                    gone.append((String(cString: c), m))
+                }
+            }
+            sqlite3_finalize(sel)
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, "DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?",
                                      -1, &stmt, nil) == SQLITE_OK else { return }
@@ -156,6 +179,9 @@ final class LocalMessageDB {
             sqlite3_finalize(stmt)
             for cid in touched { self.refreshSummary(db, cid: cid, uid: uid) }
             Self.announceSummaries()
+            if !gone.isEmpty {
+                Task { @MainActor in for g in gone { ChatService.forgetLocalCopies(of: g.m, cid: g.cid) } }
+            }
         }
     }
 
@@ -421,7 +447,7 @@ final class LocalMessageDB {
         return dir.appendingPathComponent("fariin-local-\(uid).db")
     }
 
-    private static func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
+    private static func ms(_ d: Date) -> Int64 { (d.timeIntervalSince1970 * 1000).rounded().safeInt64 }   // H-48: never traps
 
     /// SQLITE_TRANSIENT: SQLite copies the text before the Swift string goes away.
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -486,12 +512,16 @@ extension LocalMessageDB {
         let cols = Self.messageColumns.joined(separator: ", ")
         let limit = Int64(max(1, pageSize))
         var after: (at: Int64, cid: String, id: String)?
+        // A disappearing message whose time is up never goes into a backup or a transfer, even from
+        // a chat that was not opened since (bug hunt J-30).
+        let now = Self.ms(Date())
+        let live = "(expires_at IS NULL OR expires_at > ?5)"
         while true {
             let read: [RawRow]? = queue.sync {
                 guard let db = self.handle(uid) else { return nil }
                 let sql = after == nil
-                    ? "SELECT \(cols) FROM messages ORDER BY created_at, cid, id LIMIT ?1"
-                    : "SELECT \(cols) FROM messages WHERE created_at > ?2 OR (created_at = ?2 AND (cid > ?3 OR (cid = ?3 AND id > ?4))) ORDER BY created_at, cid, id LIMIT ?1"
+                    ? "SELECT \(cols) FROM messages WHERE \(live) ORDER BY created_at, cid, id LIMIT ?1"
+                    : "SELECT \(cols) FROM messages WHERE \(live) AND (created_at > ?2 OR (created_at = ?2 AND (cid > ?3 OR (cid = ?3 AND id > ?4)))) ORDER BY created_at, cid, id LIMIT ?1"
                 var stmt: OpaquePointer?
                 guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
                     sqlite3_finalize(stmt)
@@ -499,6 +529,7 @@ extension LocalMessageDB {
                 }
                 defer { sqlite3_finalize(stmt) }
                 sqlite3_bind_int64(stmt, 1, limit)
+                sqlite3_bind_int64(stmt, 5, now)
                 if let a = after {
                     sqlite3_bind_int64(stmt, 2, a.at)
                     Self.bind(stmt, 3, a.cid)

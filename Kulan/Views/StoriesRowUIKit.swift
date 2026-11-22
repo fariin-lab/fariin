@@ -938,7 +938,11 @@ final class StoryCardUIView: UIControl {
         // view may have been my own card a moment ago — see `avatarAddsStory`.
         avatarAddsStory = false
         nameLabel.text = group.name.isEmpty ? "User" : group.name
-        applyCover(group.stories.last?.previewUrl,
+        // A one-time or screenshot-protected story is never shown on the card (bug hunt J-46): it
+        // could be seen and captured there with nothing used up. The card draws the face instead.
+        let newest = group.stories.last
+        let guarded = newest.map { $0.oneTime || $0.captureProtected } ?? false
+        applyCover(guarded ? nil : newest?.previewUrl,
                    name: group.name.isEmpty ? "User" : group.name,
                    avatar: group.photoUrl,
                    emptyAvatarScale: 0.62,
@@ -1881,7 +1885,8 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
         // item instead (the one the card's cover comes from) would warm the wrong end of the ring.
         let items: [StoryPrefetcher.Item] = ordered.compactMap { g in
             let s = g.stories.first(where: { !StoryPrefs.isStorySeen($0.id) }) ?? g.stories.first
-            guard let s, !s.mediaUrl.isEmpty else { return nil }
+            // Not the guarded ones (J-46): their picture is fetched only when the story is opened.
+            guard let s, !s.mediaUrl.isEmpty, !s.oneTime, !s.captureProtected else { return nil }
             return StoryPrefetcher.Item(media: s.mediaUrl, poster: s.previewUrl, isVideo: s.isVideo, leading: true)
         }
         StoryPrefetcher.prefetchFirsts(items)

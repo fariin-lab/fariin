@@ -368,7 +368,7 @@ struct NewChannelView: View {
     }
 
     private static func describe(_ cid: String, _ text: String) async {
-        if !text.isEmpty { try? await ChatService.setGroupDescription(cid: cid, text: text, isChannel: true) }
+        if !text.isEmpty { try? await ChatService.setGroupDescription(cid: cid, text: text, channel: true) }
     }
 
     private static func makeLink(_ cid: String) async {

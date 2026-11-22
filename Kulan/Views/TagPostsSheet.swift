@@ -311,8 +311,20 @@ struct TagPostsSheet: View {
     /// The box the sheet's wallpaper fills, so the band's copy of it lines up.
     @State private var sheetSize: CGSize = .zero
     private var plus: PlusStore { PlusStore.shared }
-    /// How far below the header the band reaches.
-    private static let bandTail: CGFloat = 24
+    /// How far below the header the band reaches, and the height its soft fade runs over.
+    private static let bandTail: CGFloat = 36
+    private static let bandEdge: CGFloat = 64
+
+    /// How strong the band's copy of the sheet's background is: the chat header's numbers
+    /// (`ChatHeaderBlurView`), a little lighter over a moving wallpaper.
+    private var bandTintAlpha: Double {
+        switch WallpaperStore.shared.wallpaper(for: hostCid) {
+        case .none, .color: return Double(ChatHeaderBlurView.colorAlpha)
+        case .photo: return Double(ChatHeaderBlurView.photoAlpha)
+        case .animated: return 0.6
+        default: return Double(ChatHeaderBlurView.gradientAlpha)
+        }
+    }
 
     init(tag: String, hostCid: String, startTab: Int, onClose: @escaping () -> Void,
          onOpen: @escaping (ForwardSource) -> Void, onTag: @escaping (String) -> Void) {
@@ -401,13 +413,30 @@ struct TagPostsSheet: View {
             // header blur (`HeaderBlurBand`), over the cards and behind the X, the title and the
             // tabs, from the top of the sheet to `bandTail` below the tabs, once the page on screen
             // is scrolled past its top. The pages' system edge is off (`TagResultsList`).
+            //
+            // ⛔ ITS TINT IS THE SHEET'S OWN BACKGROUND (owner 2026-11-22, screenshot: a light
+            // grey-blue page under a dark band, the title dark on dark). The band no longer paints a
+            // tint of its own here: the blur goes under a live copy of the very view the sheet's
+            // background is (`ChatWallpaperBackground`, same chat, same light or dark), laid at the
+            // sheet's size from the sheet's top so it lines up, eased out over the bottom
+            // `bandEdge` points on the soft curve. The title reads on it as it does on the page.
             .background(alignment: .top) {
-                HeaderBlurBand(shown: tab == 1 ? followingScrolled : allScrolled,
-                               cid: hostCid, pictureSize: sheetSize)
-                    .frame(height: headerH + Self.bandTail)
-                    .ignoresSafeArea(.container, edges: .top)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                let shown = tab == 1 ? followingScrolled : allScrolled
+                let height = headerH + Self.bandTail
+                ZStack(alignment: .top) {
+                    HeaderBlurBand(shown: shown, edgeSize: Self.bandEdge, tinted: false)
+                    ChatWallpaperBackground(cid: hostCid)
+                        .frame(width: max(1, sheetSize.width), height: max(1, sheetSize.height))
+                        .frame(height: height, alignment: .top)
+                        .clipped()
+                        .mask { HeaderBlurBand.fadeMask(height: height, edge: Self.bandEdge) }
+                        .opacity(shown ? bandTintAlpha : 0)
+                        .animation(.easeOut(duration: 0.15), value: shown)
+                }
+                .frame(height: height)
+                .ignoresSafeArea(.container, edges: .top)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
                 if abs(h - headerH) > 0.5 { headerH = h }

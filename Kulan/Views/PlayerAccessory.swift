@@ -12,7 +12,7 @@ import Observation
 // ⛔ M2 REPLACED — owner 2026-11-21, with a screenshot: "keep the bottom bar visible, make only the
 // music bar shrink to a button when I scroll Chats". The tab bar never shrinks now. Scrolling the
 // chat list DOWN folds the player into one round glass button above the tab bar's trailing end
-// (`PlayerMiniButton`: the cover faintly behind, play/pause); scrolling UP, or reaching the top,
+// (`PlayerFoldView`: the cover faintly behind, play/pause); scrolling UP, or reaching the top,
 // brings the full bar back. The system accessory cannot become a circle, so while folded it is
 // switched off and our own button stands in (`PlayerBarGate.collapsed`, fed by `ChatListTable`).
 //
@@ -38,12 +38,28 @@ final class PlayerBarGate {
     static let shared = PlayerBarGate()
 
     private(set) var visible = false
-    /// The Chats list was scrolled down: the bar is folded into the round button (`PlayerMiniButton`).
-    /// Only ever true while `visible`; the list sets it (`ChatListTableController.trackPlayerFold`).
+    /// The Chats list was scrolled down: the bar is folded into the round button. Only ever true
+    /// while `visible`; the list sets it (`ChatListTableController.trackPlayerFold`). It is the
+    /// shape's target: `PlayerFoldView` springs between the bar's frame and the circle on it.
     private(set) var collapsed = false
+    /// The system accessory is switched off: folded, or our drawn copy is still between the two.
+    private(set) var accessoryOff = false
+    /// Our drawn copy of the bar (`PlayerFoldView`) is on screen. It is the round button while
+    /// folded and the one shape that shrinks and grows between bar and button, so the eye follows
+    /// one thing instead of a bar vanishing and a circle popping in (owner 2026-11-22: "smooth").
+    private(set) var ghost = false
+    /// Where the system bar last stood, in window points (`PlayerAccessory` reports it). Not
+    /// observed: it is read when the fold starts, never redrawn on its own.
+    @ObservationIgnored var barFrame: CGRect = .zero
 
     @ObservationIgnored private var roots: Set<UUID> = []
+    /// Roots that came on screen under a finger-driven Back swipe: they count once the pop lands.
+    @ObservationIgnored private var held: Set<UUID> = []
     @ObservationIgnored private var watch: AnyCancellable?
+    /// What the list last asked for, and a counter that lets a newer ask cancel an older one's
+    /// delayed steps.
+    @ObservationIgnored private var foldTarget = false
+    @ObservationIgnored private var foldStep = 0
 
     private init() {
         // `objectWillChange` fires BEFORE the value moves, so the read waits one main-queue turn
@@ -55,35 +71,134 @@ final class PlayerBarGate {
     }
 
     /// A tab's root page came on screen (`on`) or left it.
+    ///
+    /// ⛔ NOT UNDER A BACK SWIPE (owner 2026-11-22, two screenshots): the root appears as the swipe
+    /// starts, but the tab bar comes back only when the pop lands (the Chats stack hides it while
+    /// its path is not empty), so the bar floated alone at the bottom with no tab bar under it. A
+    /// root revealed by a finger-driven pop is held until the pop finishes and both arrive together;
+    /// a cancelled swipe takes the root away again, so the chat keeps both hidden.
     func rootShown(_ id: UUID, _ on: Bool) {
-        if on { roots.insert(id) } else { roots.remove(id) }
+        if on {
+            roots.insert(id)
+            if let pop = Self.interactiveTransition() {
+                held.insert(id)
+                _ = pop.animate(alongsideTransition: nil) { ctx in
+                    let cancelled = ctx.isCancelled
+                    MainActor.assumeIsolated {
+                        let gate = PlayerBarGate.shared
+                        gate.held.remove(id)
+                        // Swiped back into the chat: this root is off screen again.
+                        if cancelled { gate.roots.remove(id) }
+                        gate.refresh()
+                    }
+                }
+            }
+        } else {
+            roots.remove(id)
+            held.remove(id)
+        }
         refresh()
     }
 
     func refresh() {
-        let v = !roots.isEmpty && VoiceNotePlayer.shared.barVisible
+        let v = !roots.subtracting(held).isEmpty && VoiceNotePlayer.shared.barVisible
         guard v != visible else { return }
+        // Gone and back means the full bar again, not the button.
+        if !v { resetFold() }
         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
             visible = v
-            // Gone and back means the full bar again, not the button.
-            if !v { collapsed = false }
         }
     }
 
     /// The Chats list's scroll direction: down folds the bar into the round button, up (or the top)
-    /// opens it. Called on every scroll frame; acts only when the answer changes.
+    /// opens it. Acts only when the answer changes.
+    ///
+    /// Fold: our copy takes the bar's exact frame in the same frame the system bar goes, then
+    /// springs into the circle at the bar's trailing end. Unfold: the circle springs back to the
+    /// bar's frame, the system bar comes back under it, and the copy fades off it. Reduce Motion:
+    /// a cross-fade only.
     func listScrolled(collapse: Bool) {
         guard VoiceNoteBar.usesTabAccessory else { return }
         let c = collapse && visible
-        guard c != collapsed else { return }
-        withAnimation(Self.foldAnimation) { collapsed = c }
+        guard c != foldTarget else { return }
+        foldTarget = c
+        foldStep &+= 1
+        let step = foldStep
+        if UIAccessibility.isReduceMotionEnabled {
+            withAnimation(.easeOut(duration: 0.2)) {
+                collapsed = c
+                accessoryOff = c
+                ghost = c
+            }
+            return
+        }
+        if c {
+            Self.instantly {
+                ghost = true
+                accessoryOff = true
+            }
+            // One frame at the bar's size first, so the spring starts from the bar, not the circle.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(20))
+                let gate = PlayerBarGate.shared
+                guard gate.foldStep == step else { return }
+                withAnimation(Self.foldSpring) { gate.collapsed = true }
+            }
+        } else {
+            withAnimation(Self.foldSpring) { collapsed = false }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(Self.foldMillis))
+                let gate = PlayerBarGate.shared
+                guard gate.foldStep == step else { return }
+                Self.instantly { gate.accessoryOff = false }
+                // The system bar lands under the copy; the copy leaves once it is drawn.
+                try? await Task.sleep(for: .milliseconds(220))
+                guard gate.foldStep == step else { return }
+                withAnimation(.easeOut(duration: 0.15)) { gate.ghost = false }
+            }
+        }
     }
 
-    /// About 0.3 s of spring; a short fade with Reduce Motion.
-    static var foldAnimation: Animation {
-        UIAccessibility.isReduceMotionEnabled
-            ? .easeOut(duration: 0.2)
-            : .spring(response: 0.3, dampingFraction: 0.86)
+    /// Back to the plain bar at once, with no motion: the player went away, or the user left Chats
+    /// (every other tab, and the way back, starts with the full bar).
+    func resetFold() {
+        foldStep &+= 1
+        foldTarget = false
+        guard collapsed || accessoryOff || ghost else { return }
+        Self.instantly {
+            collapsed = false
+            accessoryOff = false
+            ghost = false
+        }
+    }
+
+    /// About 0.4 s, critically damped: no bounce past the target.
+    static let foldSpring = Animation.spring(response: 0.4, dampingFraction: 1)
+    /// How long `foldSpring` takes to settle, near enough.
+    static let foldMillis = 400
+
+    private static func instantly(_ change: () -> Void) {
+        var t = Transaction(animation: nil)
+        t.disablesAnimations = true
+        withTransaction(t, change)
+    }
+
+    /// The finger-driven Back swipe in progress, if any, on any navigation stack in the key window.
+    private static func interactiveTransition() -> UIViewControllerTransitionCoordinator? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let root = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController else {
+            return nil
+        }
+        func find(_ vc: UIViewController) -> UIViewControllerTransitionCoordinator? {
+            if let nav = vc as? UINavigationController, let c = nav.transitionCoordinator, c.isInteractive {
+                return c
+            }
+            for child in vc.children {
+                if let c = find(child) { return c }
+            }
+            return nil
+        }
+        return find(root)
     }
 
     /// `barVisible` also reads which chat is open, and a paused note publishes nothing when you walk
@@ -136,16 +251,17 @@ struct PlayerTabAccessory: ViewModifier {
         if #available(iOS 26.2, *) {
             let gate = PlayerBarGate.shared
             let on = gate.visible
-            let folded = on && foldOnScroll && gate.collapsed && sizeClass == .compact
+            let folded = on && foldOnScroll && gate.accessoryOff && sizeClass == .compact
             content
                 // ⛔ THE TAB BAR NEVER SHRINKS (owner 2026-11-21). With nothing playing it never did
                 // (`.never` was already the answer then); with the player up only the player folds.
                 .tabBarMinimizeBehavior(.never)
-                // Folded: the bar steps aside and `PlayerMiniButtonSlot` shows the round button.
+                // Folded (or between bar and button): the system bar steps aside and our copy in
+                // `PlayerMiniButtonSlot` stands exactly where it was.
                 .tabViewBottomAccessory(isEnabled: on && !folded) { PlayerAccessory() }
-                // Leaving Chats opens the bar again, so every tab (and the way back) starts full.
+                // Leaving Chats opens the bar again at once, so every tab (and the way back) starts full.
                 .onChange(of: foldOnScroll) { _, chats in
-                    if !chats { gate.listScrolled(collapse: false) }
+                    if !chats { gate.resetFold() }
                 }
         } else {
             content
@@ -156,51 +272,89 @@ struct PlayerTabAccessory: ViewModifier {
     #endif
 }
 
-/// The round button the bar folds into on the Chats tab (owner 2026-11-21). Laid over the Chats tab's
-/// content, so its bottom safe area ends at the tab bar's top: the button sits just above the bar's
-/// trailing end with a small gap, at the bar's own side inset.
+/// The folded player on the Chats tab (owner 2026-11-21), and the motion between bar and button
+/// (owner 2026-11-22: "add good animation making smooth"). Laid over the Chats tab's whole page.
+///
+/// The system bar cannot become a circle, so while it is off our own copy (`PlayerFoldView`) stands
+/// on its exact frame (measured in window points, `PlayerBarGate.barFrame`) and springs into a 56 pt
+/// circle at the bar's trailing end, bottom edges level; the reverse on the way back. If the bar was
+/// never measured (or the screen turned since), the circle sits at the old place and only grows in.
 @available(iOS 26.0, *)
 struct PlayerMiniButtonSlot: ViewModifier {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The tab page's frame in window points, to place the copy on the bar's window frame.
+    @State private var page: CGRect = .zero
 
     #if compiler(>=6.2.3)
     func body(content: Content) -> some View {
-        content.overlay(alignment: .bottomTrailing) {
+        content.overlay {
             if #available(iOS 26.2, *) {
-                miniButton
+                fold
             }
         }
     }
 
     @available(iOS 26.2, *)
-    private var miniButton: some View {
+    private var fold: some View {
         let gate = PlayerBarGate.shared
-        return ZStack(alignment: .bottomTrailing) {
-            if gate.visible && gate.collapsed && sizeClass == .compact {
-                PlayerMiniButton()
-                    .padding(.trailing, PlayerMiniButton.sideInset)
-                    .padding(.bottom, PlayerMiniButton.gap)
-                    // Shrinks toward the trailing end; only fades with Reduce Motion.
-                    .transition(reduceMotion
-                                ? AnyTransition.opacity
-                                : AnyTransition.scale(scale: 0.4, anchor: .bottomTrailing).combined(with: .opacity))
+        let on = gate.visible && gate.ghost && sizeClass == .compact
+        let bar = Self.localBar(gate.barFrame, in: page)
+        return ZStack {
+            if on, let bar {
+                PlayerFoldView(bar: bar, folded: gate.collapsed)
+                    .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-        // Never ride up on the keyboard (search); the tab bar does not either.
-        .ignoresSafeArea(.keyboard)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            WindowFrameProbe { f in if f != page { page = f } }
+        }
+        // The whole page, so its corner is the page's window corner (and never moved by the keyboard).
+        .ignoresSafeArea()
+        .overlay(alignment: .bottomTrailing) {
+            // No measured bar: the old placement, just above the tab bar's trailing end.
+            ZStack {
+                if on, bar == nil, gate.collapsed {
+                    PlayerFoldView(bar: nil, folded: true)
+                        .padding(.trailing, PlayerFoldView.sideInset)
+                        .padding(.bottom, PlayerFoldView.gap)
+                        .transition(reduceMotion
+                                    ? AnyTransition.opacity
+                                    : AnyTransition.scale(scale: 0.4, anchor: .bottomTrailing).combined(with: .opacity))
+                }
+            }
+            .ignoresSafeArea(.keyboard)
+        }
+    }
+
+    /// The bar's window frame in the page's own points, or nil when it does not fit this page now.
+    static func localBar(_ f: CGRect, in page: CGRect) -> CGRect? {
+        guard page.width > 0, f.width > 100, f.height > 20, f.height < 90 else { return nil }
+        let r = f.offsetBy(dx: -page.minX, dy: -page.minY)
+        guard r.minX >= -1, r.maxX <= page.width + 1, r.maxY <= page.height + 1,
+              r.minY > page.height / 2 else { return nil }
+        return r
     }
     #else
     func body(content: Content) -> some View { content }
     #endif
 }
 
-/// The folded player: a round liquid-glass button, the song's cover faint behind a play/pause glyph.
-/// A tap plays or pauses, as the bar's own button does; scrolling up brings the bar back.
+/// One glass shape that is the bar at `bar`'s frame and the round button when `folded`: the frame
+/// springs from one to the other anchored on the bar's trailing bottom corner, the bar's own face
+/// fading out as the button's (cover faint behind play/pause) fades in. A tap plays or pauses,
+/// only while it is the button; scrolling up brings the bar back. `bar` nil: just the button.
 @available(iOS 26.0, *)
-struct PlayerMiniButton: View {
+struct PlayerFoldView: View {
+    let bar: CGRect?
+    let folded: Bool
     @ObservedObject private var engine = VoiceNotePlayer.shared
+
+    init(bar: CGRect?, folded: Bool) {
+        self.bar = bar
+        self.folded = folded
+    }
 
     static let size: CGFloat = 56
     /// The tab bar's (and the accessory's) side inset on iPhone.
@@ -209,39 +363,117 @@ struct PlayerMiniButton: View {
     static let gap: CGFloat = 8
 
     var body: some View {
+        if let bar {
+            let w = folded ? Self.size : bar.width
+            let h = folded ? Self.size : bar.height
+            button {
+                ZStack(alignment: .trailing) {
+                    // The bar's own face, at the bar's size, cropped from the left as the glass shrinks.
+                    PlayerAccessory(reportsFrame: false)
+                        .frame(width: bar.width, height: bar.height)
+                        .opacity(folded ? 0 : 1)
+                        .allowsHitTesting(false)
+                    face.opacity(folded ? 1 : 0)
+                }
+                .frame(width: w, height: h, alignment: .trailing)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+            }
+            .allowsHitTesting(folded)
+            .position(x: bar.maxX - w / 2, y: bar.maxY - h / 2)
+        } else {
+            button {
+                face.contentShape(Circle())
+            }
+        }
+    }
+
+    private func button<Label: View>(@ViewBuilder _ label: () -> Label) -> some View {
         Button {
             engine.playing ? engine.pause() : engine.resume()
         } label: {
-            ZStack {
-                if engine.isMusic, let art = engine.musicCover {
-                    Image(uiImage: art)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: Self.size, height: Self.size)
-                        .clipShape(Circle())
-                        .opacity(0.3)
-                        .id(ObjectIdentifier(art))
-                        .transition(.opacity)
-                }
-                Image(systemName: engine.playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(.primary)
-                    .contentTransition(.symbolEffect(.replace))
-            }
-            .frame(width: Self.size, height: Self.size)
-            .animation(.easeOut(duration: 0.2), value: engine.musicCover)
-            .contentShape(Circle())
+            label()
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
+        .glassEffect(.regular.interactive(), in: Capsule())
         .accessibilityLabel(engine.playing ? "Pause" : "Play")
+    }
+
+    /// The button's face: the song's cover faint behind a play/pause glyph.
+    private var face: some View {
+        ZStack {
+            if engine.isMusic, let art = engine.musicCover {
+                Image(uiImage: art)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: Self.size, height: Self.size)
+                    .clipShape(Circle())
+                    .opacity(0.3)
+                    .id(ObjectIdentifier(art))
+                    .transition(.opacity)
+            }
+            Image(systemName: engine.playing ? "pause.fill" : "play.fill")
+                .font(.system(size: 20, weight: .regular))
+                .foregroundStyle(.primary)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .frame(width: Self.size, height: Self.size)
+        .animation(.easeOut(duration: 0.2), value: engine.musicCover)
+    }
+}
+
+/// Reports a view's frame in its window's points. SwiftUI's `.global` is per hosting view, and the
+/// tab bar's accessory and the tab page are hosted apart, so the two are compared in UIKit's terms.
+/// Takes no touches. Reports after layout, on the next main-queue turn, only when it changed.
+struct WindowFrameProbe: UIViewRepresentable {
+    let onChange: (CGRect) -> Void
+
+    func makeUIView(context: Context) -> ProbeView {
+        let v = ProbeView()
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    func updateUIView(_ view: ProbeView, context: Context) {
+        view.onChange = onChange
+        view.report()
+    }
+
+    final class ProbeView: UIView {
+        var onChange: ((CGRect) -> Void)?
+        private var last = CGRect.null
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            report()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            report()
+        }
+
+        func report() {
+            guard let window else { return }
+            let f = convert(bounds, to: window)
+            guard f != last else { return }
+            last = f
+            let send = onChange
+            DispatchQueue.main.async { send?(f) }
+        }
     }
 }
 
 /// What sits inside the accessory's glass. The glass itself is the system's, so nothing here draws one.
 @available(iOS 26.0, *)
 struct PlayerAccessory: View {
+    /// False for the drawn copy in `PlayerFoldView`: only the real bar says where the bar stands.
+    private let reportsFrame: Bool
     @ObservedObject private var engine = VoiceNotePlayer.shared
+
+    init(reportsFrame: Bool = true) {
+        self.reportsFrame = reportsFrame
+    }
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -270,6 +502,12 @@ struct PlayerAccessory: View {
         .padding(.leading, inline ? 8 : 10)
         .padding(.trailing, inline ? 2 : 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Where the bar stands on screen, for the fold's copy to start from (`PlayerBarGate.barFrame`).
+        .background {
+            if reportsFrame {
+                WindowFrameProbe { f in PlayerBarGate.shared.barFrame = f }
+            }
+        }
         // A thin line along the bottom edge, as the old bar had, so the place in the note shows.
         .overlay(alignment: .bottom) { if !inline { progressLine } }
         .clipShape(Capsule())

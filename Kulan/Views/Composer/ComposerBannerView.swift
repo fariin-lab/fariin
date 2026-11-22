@@ -90,8 +90,26 @@ final class ComposerBannerView: UIView, UIGestureRecognizerDelegate {
         onTap()
     }
 
-    // The X keeps its own tap.
+    /// The X's finger area (owner 2026-11-22: "x button touch area is so small, sometimes it opens
+    /// the quote sheet"). The 24pt circle alone was easy to miss, and a miss landed on the bar's
+    /// open-the-card tap. Now the whole trailing strip from just left of the X to the edge, full
+    /// height, belongs to the X: at least 44pt wide.
+    private var closeZone: CGRect {
+        guard !close.isHidden, close.alpha > 0.01 else { return .null }
+        var minX = min(close.frame.minX - 6, bounds.maxX - 44)
+        // The chevron beside it still opens the card: the X's strip stops at its right edge.
+        if !chevron.isHidden { minX = max(minX, chevron.frame.maxX) }
+        return CGRect(x: minX, y: bounds.minY, width: bounds.maxX - minX, height: bounds.height)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if isUserInteractionEnabled, !isHidden, closeZone.contains(point) { return close }
+        return super.hitTest(point, with: event)
+    }
+
+    // The X keeps its own tap, and so does the strip around it.
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if closeZone.contains(touch.location(in: self)) { return false }
         guard let v = touch.view else { return true }
         return !v.isDescendant(of: close)
     }

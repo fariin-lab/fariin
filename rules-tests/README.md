@@ -1,3 +1,5 @@
+> Live rules snapshots live in `rules-live/`. The root `firestore.rules` and `storage.rules` are the deploy source. Before any deploy, diff the root files against a fresh live fetch (`node fetch-live.js`).
+
 # Firestore rules tests
 
 Real assertions against `firestore.rules`, run through Firebase's own rules test engine

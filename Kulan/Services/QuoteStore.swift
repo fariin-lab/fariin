@@ -32,6 +32,9 @@ struct QuoteCard: Equatable, Codable {
     /// of verified VE3 showed no seal). nil = not said (an older server, a card saved by an older
     /// build, a copy without it): the row then asks what this phone knows of the channel.
     var verified: Bool? = nil
+    /// F-40: true for the copy a message carries (`init(embedded:)`). Anyone can write that copy, so
+    /// it never shows the blue seal; only the server's answer does. Optional so older caches decode.
+    var unconfirmed: Bool? = nil
     // ⛔ A QUOTED SONG OR PLAYLIST (owner 2026-11-21, design "QA": a playlist's quote read "Album").
     // `kind == "music"`: the cover is `image` (the post's preview picture), then the name over its
     // line, "Playlist · N songs" or "<artist> · 3:07" ("Song" until this phone knows the tags), and
@@ -286,7 +289,9 @@ struct QuoteCard: Equatable, Codable {
         images = pics.isEmpty ? nil : Array(pics.prefix(4))
         locked = nil
         duration = kind == "video" ? Self.cleanDuration(d["dur"]) : nil
-        verified = d["verified"] as? Bool
+        // F-40: the sender's word on the seal is not kept (see `unconfirmed`).
+        verified = nil
+        unconfirmed = true
         readMusic(d, url: url)
         readVideo(d)
         guard !title.isEmpty || !text.isEmpty || !image.isEmpty || kind == "music" else { return nil }

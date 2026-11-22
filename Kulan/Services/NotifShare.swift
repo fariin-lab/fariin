@@ -23,6 +23,7 @@ enum NotifShare {
         queue.async {
             NotifShared.storeSecretKey(secretKeyB64, uid: uid)
             NotifShared.defaults?.set(uid, forKey: NotifShared.uidKey)
+            NotifShared.defaults?.removeObject(forKey: NotifShared.signedOutKey)
         }
     }
 

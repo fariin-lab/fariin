@@ -375,6 +375,9 @@ struct RootView: View {
         .onChange(of: AppRouter.shared.pendingUserHandle) { _, handle in
             if handle != nil, phase == .main { openPendingUserLink() }
         }
+        // Bug hunt J-41 and J-19, in their own modifier: one more chained call made this body too
+        // big for the compiler to type-check in time.
+        .modifier(RoundThreeHooks(locked: locked, phase: $phase))
         .onAppear {
             if lockEnabled { locked = true; authenticate() }
             applyShield(shieldMode)   // audit M-098: a launch straight into the background (a call push)
@@ -388,7 +391,7 @@ struct RootView: View {
             let newPhone = DeviceRegistry.shared.replacedByNewPhone
             lostOnSignOut = SessionWipe.unsentSummary()
             Task {
-                await DeviceRegistry.shared.performRevokedSignOut()
+                await DeviceRegistry.shared.performRevokedSignOut(wipeHistory: !overLimit && !newPhone)
                 await route()
                 endedBySuspension = false
                 endedByDeviceLimit = overLimit
@@ -418,9 +421,10 @@ struct RootView: View {
         // the front door, instead of a signed-in-looking app that can do nothing.
         .onReceive(NotificationCenter.default.publisher(for: SessionRecovery.sessionEnded)) { note in
             let suspended = SessionRecovery.endedBySuspension(note)
+            let forGood = SessionRecovery.endedForGood(note)
             lostOnSignOut = SessionWipe.unsentSummary()
             Task {
-                await DeviceRegistry.shared.performRevokedSignOut()
+                await DeviceRegistry.shared.performRevokedSignOut(wipeHistory: forGood)
                 await route()
                 endedBySuspension = suspended
                 endedByDeviceLimit = false
@@ -471,6 +475,7 @@ struct RootView: View {
                 let cameFromBackground = backgroundedAt != nil
                 backgroundedAt = nil
                 if locked, cameFromBackground { authenticate() }
+                SiriCalls.appLocked = locked   // a held Siri or Recents call starts now if unlocked (J-41)
             }
         }
     }
@@ -630,6 +635,7 @@ struct RootView: View {
                 }
                 await ProfileStore.shared.loadMine()
                 await Crypto.shared.publishPublicKey()
+                await AuthService.shared.retryEmailReconcileIfPending()   // bug hunt J-17
                 // Send anything an app kill left queued, whatever chat it belongs to — the queue's
                 // own contract. Until now it only re-drove when that exact chat was reopened.
                 await SendQueue.drainAll()
@@ -1619,5 +1625,22 @@ struct OnboardingView: View {
             self.error = msg.contains("username") || msg.contains("Username") ? msg : "Could not save: \(msg)"
         }
         saving = false
+    }
+}
+
+/// Two root hooks kept out of RootView.body so the compiler can type-check it in time.
+/// J-41: a held Siri or Recents call waits for App Lock. J-19: a deletion scheduled on another
+/// device takes this phone out of the app to Restore.
+private struct RoundThreeHooks: ViewModifier {
+    let locked: Bool
+    @Binding var phase: RootView.Phase
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: locked) { _, now in SiriCalls.appLocked = now }
+            .onReceive(NotificationCenter.default.publisher(for: ProfileStore.deletionScheduledElsewhere)) { note in
+                guard phase == .main || phase == .notifications, let due = note.object as? Date else { return }
+                phase = .restore(handle: ProfileStore.shared.me?.handle ?? "", due: due)
+            }
     }
 }
