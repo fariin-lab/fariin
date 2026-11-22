@@ -53,7 +53,13 @@ enum OfficialStoryViews {
         let d = UserDefaults.standard
         // id -> expiry, so the set drops stories that have gone and never grows without end.
         var seen = (d.dictionary(forKey: seenKey(uid)) as? [String: Double]) ?? [:]
-        guard seen[raw] == nil else { return }
+        // Seen before on this phone: a REPEAT view (owner 2026-11-22, rewatch chips on the official
+        // viewers list). views/{viewId} is never written again (its `at` is the first view, which
+        // welcomeSeenAt reads); a repeat is its own row, officialStories/{id}/rewatch/{autoId}
+        // {uid, at}, counted by the server (functions-admin officialRewatchCount, at most once a
+        // minute). Only with receipts on: the rules take a row only from a viewer whose first view
+        // was named, so a viewer with receipts off never sends their uid.
+        guard seen[raw] == nil else { recordRepeat(raw: raw, uid: uid); return }
         let now = Date().timeIntervalSince1970
         seen = seen.filter { $0.value > now - 86_400 }
         seen[raw] = story.expiresAt.timeIntervalSince1970
@@ -68,6 +74,23 @@ enum OfficialStoryViews {
             }
         // My own view moves the count an admin is looking at.
         OfficialStoryViewsModel.shared.forget(raw)
+    }
+
+    /// Official story id -> when this run last sent a repeat for it. The server counts at most one a
+    /// minute per viewer, so nothing is sent more often than that.
+    @MainActor private static var lastRepeat: [String: Date] = [:]
+
+    @MainActor
+    private static func recordRepeat(raw: String, uid: String) {
+        guard StoryReceiptPrefs.isOn else { return }
+        let now = Date()
+        if let last = lastRepeat[raw], now.timeIntervalSince(last) < 60 { return }
+        lastRepeat[raw] = now
+        FirestoreHub.db.collection("officialStories").document(raw)
+            .collection("rewatch").addDocument(data: ["uid": uid, "at": FieldValue.serverTimestamp()]) { err in
+                // Refused when my first view of it was unnamed: the right answer, nothing to do.
+                if let err { debugLog("official story repeat view not written:", err.localizedDescription) }
+            }
     }
 
     // MARK: - Reading, for admins
@@ -361,6 +384,8 @@ final class OfficialViewersPanelController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.addSubview(panel)
+        // The rewatch chips (owner 2026-11-22), set before any viewers go in.
+        panel.officialRawId = rawId
         // A normal story's tab name (owner 2026-10-27: "exactly like a normal story").
         panel.audience = ("All Viewers", false)
         panel.onOpenProfile = { [weak self] v in
