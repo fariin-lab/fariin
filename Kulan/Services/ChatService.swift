@@ -4830,7 +4830,7 @@ enum ChatService {
     /// now skips deleted messages in a group. Best effort.
     static func repairGroupDeletedPreview(cid: String) async {
         guard !cid.contains("_") else { return }
-        if serverOwnsPreview(cid) { return }
+        if serverOwnsPreview(cid) || serverOwnsDeletePreview(cid) { return }
         let convRef = db.collection("conversations").document(cid)
         await rewriteSummaryGuarded(convRef) { await summaryOfNewest(convRef) }
     }
@@ -4842,8 +4842,14 @@ enum ChatService {
         !cid.contains("_") && Conversation.Right.isChannel(cid)
     }
 
+    /// H-74: a plain member could rewrite a group's preview in anyone's name through this rewrite.
+    /// With `serverGroupSummary` on, the server redoes a group's preview on every delete instead.
+    private static func serverOwnsDeletePreview(_ cid: String) -> Bool {
+        !cid.contains("_") && ConfigClient.bool(ConfigClient.K.serverGroupSummary)
+    }
+
     private static func clearSummaryIfNewest(cid: String, deletedId: String) async {
-        if serverOwnsPreview(cid) { return }
+        if serverOwnsPreview(cid) || serverOwnsDeletePreview(cid) { return }
         let convRef = db.collection("conversations").document(cid)
         // 2026-09-24 audit: through `rewriteSummaryGuarded`, so a message sent while this was
         // reading is not overwritten by the summary of the one before it.

@@ -368,6 +368,9 @@ struct GroupSettingsView: View {
     /// The short link, no https://, or "Off" when the group has none.
     private var inviteValue: String {
         let code = shareCode ?? conv?.inviteCode ?? ""
+        // H-66: the server may stop copying the code onto the group; until getShareLink answers,
+        // `inviteOn` says whether there is one.
+        if code.isEmpty, shareCode == nil, conv?.hasInviteLink == true { return "On" }
         guard !code.isEmpty else { return "Off" }
         return KulanApp.groupLink(code: code).replacingOccurrences(of: "https://", with: "")
     }

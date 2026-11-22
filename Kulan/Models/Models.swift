@@ -1805,6 +1805,11 @@ struct Conversation: Identifiable, Equatable, Hashable {
     // Per-flag admin rights (the reference app model): uid → granted right slugs. An admin with NO entry
     // has ALL rights (legacy behaviour); the owner (createdBy) always has all. See Conversation.Right.
     var inviteCode: String             // group's current primary invite-link code ("" = none)
+    /// H-66: the server's word on whether the group has a primary link, without the code itself
+    /// (the code comes from getShareLink). nil from a server that does not write it yet.
+    var inviteOn: Bool? = nil
+    /// The group has a primary invite link: `inviteOn`, else the old copied code.
+    var hasInviteLink: Bool { inviteOn ?? !inviteCode.isEmpty }
     var adminRights: [String: [String]]
     // owner 2026-10-18: admin uid → the admin who promoted them. Only that admin (or the owner) may
     // change their rights or demote them. Missing = the owner's appointment (or from before this).
@@ -2028,6 +2033,7 @@ struct Conversation: Identifiable, Equatable, Hashable {
         self.isPublic = !pubName.isEmpty && (data["isPublic"] as? Bool ?? false)
         self.publicName = self.isPublic ? pubName : ""
         self.inviteCode = data["inviteCode"] as? String ?? ""
+        self.inviteOn = data["inviteOn"] as? Bool
         self.adminRights = stringArrayMap(data["adminRights"])
         self.adminBy = (data["adminBy"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
         self.startedBy = data["startedBy"] as? String ?? ""

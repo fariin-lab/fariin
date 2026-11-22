@@ -83,6 +83,8 @@ final class ConfigClient {
         // Server hand-offs (cross-stack plan 2026-11-22): off until the server side is live.
         /// H-6: the server counts group unread for messages marked `sc: 1`, so the phone stops.
         static let serverUnread = BoolKey(name: "serverUnread", def: false)
+        /// H-74: the server rewrites a group's chat-list preview after a delete, so the phone stops.
+        static let serverGroupSummary = BoolKey(name: "serverGroupSummary", def: false)
     }
 
     /// The old switches (config/features keys) that apply on the NEXT launch. The rest of the
