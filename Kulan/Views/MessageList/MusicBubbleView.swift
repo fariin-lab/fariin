@@ -154,7 +154,9 @@ final class MusicPlayButton: UIView {
 
     private func refreshRing() {
         guard !ringResetting else { return }
-        let show = busy || fraction != nil
+        // ⛔ NO ROUND RING ON A SQUARE COVER (owner 2026-11-22: "album badge is square and you are
+        // using circle loading"). A playlist's square shows no ring; the bubble's clock says sending.
+        let show = !square && (busy || fraction != nil)
         guard show else {
             // The file arrived: the ring fades out (0.2 s) instead of vanishing, then stops turning.
             // Off screen (a recycle), or already hidden or fading: at once / nothing to do.
@@ -712,7 +714,7 @@ final class MusicBubbleView: UIView {
         if mu.isPlaylist && mu.expanded {
             button.busy = uploading
             button.fraction = nil
-            button.setDark(st.playing || uploading, animated: animated)
+            button.setDark(st.playing || (uploading && !button.square), animated: animated)
             if st.playing {
                 button.symbol = "waveform"
             } else if button.hasCover || !st.current.isEmpty || st.progress > 0 {
@@ -723,7 +725,7 @@ final class MusicBubbleView: UIView {
         } else {
             button.busy = uploading || st.loading == mainId
             button.fraction = (st.loading == mainId) ? mainDownload?.fraction : nil
-            button.setDark(st.playing || button.busy || button.fraction != nil, animated: animated)
+            button.setDark(st.playing || (!button.square && (button.busy || button.fraction != nil)), animated: animated)
             if !st.failed.isEmpty, st.failed == mainId, !button.busy {
                 button.symbol = "exclamationmark.triangle"
             } else if st.playing {
