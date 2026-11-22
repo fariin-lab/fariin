@@ -157,7 +157,7 @@ struct ChatsSettingsView: View {
                 // Delete Account — and this is the most destructive of the lot. Saying it only
                 // inside the confirm means the first time you learn what the button does is after
                 // you have already pressed it.
-                Text("Deletes every message, photo, video and call from all your devices. It cannot be undone.")
+                Text("Deletes every message, photo, video and call in your chats from all your devices. Channels you follow and the Fariin chat are kept. It cannot be undone.")
             }
         }
         .navigationTitle("Chats")
@@ -198,7 +198,7 @@ struct ChatsSettingsView: View {
         // followed channel, so Clear Chat History unfollowed every channel without saying so, while
         // the question only talks about messages. There is no per-follower clear mark to set instead.
         let ids = ConversationsRepository.shared.conversations.map(\.id)
-            .filter { ChatService.followedChannelPosts($0) == nil }
+            .filter { ChatService.followedChannelPosts($0) == nil && !OfficialChannel.isOfficial($0) }   // the Fariin chat is kept too
         await withTaskGroup(of: Void.self) { g in
             for id in ids { g.addTask { await ChatService.deleteForMe(id) } }
         }
