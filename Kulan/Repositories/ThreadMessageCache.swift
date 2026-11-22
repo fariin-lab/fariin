@@ -87,7 +87,7 @@ final class ThreadMessageCache {
                                                                       includingPropertiesForKeys: nil)) ?? []
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .secondsSince1970
-            decoder.nonConformingFloatDecodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")   // H-94
+            decoder.nonConformingFloatDecodingStrategy = .convertFromString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")   // H-94
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .secondsSince1970
             encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")   // H-94
@@ -320,7 +320,7 @@ final class ThreadMessageCache {
         guard let data = try? Data(contentsOf: Self.fileURL(cid)) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
-        decoder.nonConformingFloatDecodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")   // H-94
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")   // H-94
         // Any failure means "no cache", never a crash and never a half-built conversation: a format
         // this build no longer understands is simply a cold open, exactly as before this existed.
         guard let msgs = try? decoder.decode([Message].self, from: data) else { return nil }

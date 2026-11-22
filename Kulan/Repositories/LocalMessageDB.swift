@@ -73,7 +73,7 @@ final class LocalMessageDB {
     }()
     private static let decoder: JSONDecoder = {
         let d = JSONDecoder(); d.dateDecodingStrategy = .millisecondsSince1970
-        d.nonConformingFloatDecodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        d.nonConformingFloatDecodingStrategy = .convertFromString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
         return d
     }()
 
