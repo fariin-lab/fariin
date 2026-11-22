@@ -2164,6 +2164,9 @@ final class ThreadRepository {
         }
         cutBelowGapIfNeeded(docs, fromCache: fromCache, heldBefore: heldBefore)
         trimWindowIfNeeded()
+        if !fromCache, let cutoff = (docs.last?.data()["createdAt"] as? Timestamp)?.dateValue() {
+            recheckRowsBelowWindow(cutoff: cutoff)   // H-86: rows below the window hear deletes too
+        }
         noteSentSound()
         let rowsBefore = items.count
         rebuild(reason: reason)
@@ -2335,6 +2338,62 @@ final class ThreadRepository {
         resumeOlderQuery = nil
         cacheLooksWhole = false
         canLoadOlder = true
+    }
+
+    /// Bug hunt H-86: rows held below the live window (the warm cache seed, older pages) never hear
+    /// a delete or an edit, so a photo deleted for everyone stayed on screen and came back from the
+    /// cache on every open. Once per open, after the server's first window, the newest of them are
+    /// read again by id (at most 3 reads of 30; never for a warm-up). Gone on the server: dropped.
+    /// Changed: replaced.
+    private var belowWindowChecked = false
+    private func recheckRowsBelowWindow(cutoff: Date) {
+        guard !belowWindowChecked, !warmOnly, !Conversation.Right.isChannel(cid) else { return }
+        belowWindowChecked = true
+        let ids = byId.values.filter { $0.createdAt < cutoff && SafeId.isDocId($0.id) }
+            .sorted { $0.createdAt > $1.createdAt }.prefix(90).map(\.id)
+        guard !ids.isEmpty else { return }
+        let col = db.collection("conversations").document(cid).collection("messages")
+        let cidLocal = cid
+        for lo in stride(from: 0, to: ids.count, by: 30) {
+            let chunk = Array(ids[lo..<min(lo + 30, ids.count)])
+            let sigsBefore = rawReactions
+            col.whereField(FieldPath.documentID(), in: chunk).getDocuments { [weak self] snap, _ in
+                // Only the server can say a message is gone.
+                guard let snap, !snap.metadata.isFromCache else { return }
+                let docs = snap.documents
+                Task.detached(priority: .utility) { [weak self] in
+                    let built: [(String, String, Message)] = docs.map { doc in
+                        (doc.documentID, Self.changeSig(doc.data()),
+                         Message(id: doc.documentID, data: doc.data(), cid: cidLocal, crypto: Crypto.shared))
+                    }
+                    await MainActor.run {
+                        guard let self else { return }
+                        // The live window is the authority for what it covers, and a row that changed
+                        // while this read was out keeps the newer state (as in loadOlder, #70).
+                        let liveIds = Set(self.lastDocs.map(\.documentID))
+                        let present = Set(docs.map(\.documentID))
+                        var changed = false
+                        for id in chunk where !present.contains(id) && !liveIds.contains(id)
+                            && self.byId[id] != nil && self.rawReactions[id] == sigsBefore[id] {
+                            self.byId.removeValue(forKey: id); self.rawReactions.removeValue(forKey: id)
+                            changed = true
+                        }
+                        for (id, sig, m) in built where !liveIds.contains(id) && self.rawReactions[id] == sigsBefore[id] {
+                            guard let old = self.byId[id] else { continue }
+                            // A seeded row has no signature yet: replaced only when it visibly differs.
+                            let differs = sigsBefore[id].map { $0 != sig }
+                                ?? (old.deleted != m.deleted || old.text != m.text || old.edited != m.edited)
+                            // A copy this phone cannot open yet never replaces one it could read.
+                            guard differs, m.deleted || m.sealUnreadable != true else { continue }
+                            Self.dropStaleClip(old, m)
+                            self.byId[id] = m; self.rawReactions[id] = sig
+                            changed = true
+                        }
+                        if changed { self.rebuild(reason: .live) }
+                    }
+                }
+            }
+        }
     }
 
     // LRU-drop the OLDEST messages once the window blows past the high-water mark (the standard 500-cap).

@@ -2113,7 +2113,9 @@ struct ChatsView: View {
         // first, and `searchUsers` falls back to that lookup itself when the server fails. A query
         // with no match paid for both round trips, one after the other.
         let found = await ChatService.searchUsers(prefix: q)
-        peopleCache[key] = found
+        // J-89: an empty answer may be a failure, a timeout or the rate limit (searchUsers
+        // returns [] for all of them), so only people found are kept for the session.
+        if !found.isEmpty && !Task.isCancelled { peopleCache[key] = found }
         guard chatSearch.trimmingCharacters(in: .whitespaces) == q else { return }
         userHits = found
         searchingUsers = false

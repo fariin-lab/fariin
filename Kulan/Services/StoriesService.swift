@@ -4254,6 +4254,9 @@ final class StoriesRepository {
     @MainActor private var channelStoriesGen = 0
     /// When the server was last asked for the ids. Reset by `stop`, so a new account asks at once.
     @ObservationIgnored @MainActor private var channelStoriesAskedAt = Date.distantPast
+    /// Bug hunt J-55: when each kept channel story was last read. An admin's edit keeps the story
+    /// id, so a kept story is read again after 15 minutes to pick up a new photo or caption.
+    @ObservationIgnored @MainActor private var channelStoryReadAt: [String: Date] = [:]
     /// Release audit L28: a Cloud Function call every five minutes for a tray nobody can see (calls
     /// and background audio keep the app running) cost calls and radio wake-ups. Only while the app
     /// is active, and not again within four minutes of the last ask (a follow asks too), so the
@@ -4281,19 +4284,27 @@ final class StoriesRepository {
             var found: [Story] = []
             for (cid, ids) in map {
                 for id in ids.prefix(50) where !id.contains("/") {
-                    if let s = known[id] {
+                    if let s = known[id], let at = self.channelStoryReadAt[id], Date().timeIntervalSince(at) < 900 {
                         if s.groupId == cid, s.expiresAt > ServerClock.now { found.append(s) }
                         continue
                     }
                     guard !Task.isCancelled else { return }
-                    guard let snap = try? await db.collection("stories").document(id).getDocument(),
-                          let data = snap.data(),
+                    let snap = try? await db.collection("stories").document(id).getDocument()
+                    // A failed re-read keeps the copy already shown.
+                    if snap == nil, let s = known[id] {
+                        if s.groupId == cid, s.expiresAt > ServerClock.now { found.append(s) }
+                        continue
+                    }
+                    guard let snap, let data = snap.data(),
                           let s = parse(id: snap.documentID, data: data, me: me),
                           s.groupId == cid, s.expiresAt > ServerClock.now else { continue }
+                    self.channelStoryReadAt[id] = Date()
                     found.append(s)
                 }
             }
             guard !Task.isCancelled, self.listeningUid == me, self.channelStoriesGen == gen else { return }
+            let keep = Set(found.map(\.id))
+            self.channelStoryReadAt = self.channelStoryReadAt.filter { keep.contains($0.key) }
             self.channelStories = found
             await self.rebuild()
         }
