@@ -169,7 +169,7 @@ service firebase.storage {
       allow write: if chatMediaUser()
         && request.resource.size < 102 * 1024 * 1024
         && request.resource.contentType == 'application/octet-stream'
-        && file.matches('[A-Za-z0-9_-]{1,128}([.][a-z0-9]{1,12})?[.]enc')
+        && file.matches('[A-Za-z0-9_-]{1,128}([.][a-z0-9]{1,12}){0,2}[.]enc')
         && (resource == null || sameBytesRetry())   // 2026-09-24 fix-all: a lost-answer retry
         && chatMember(cid);
 
