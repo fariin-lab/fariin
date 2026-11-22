@@ -942,6 +942,8 @@ struct CallView: View {
                         .accessibilitySortPriority(-1)
                 }
 
+                if call.noAnswerHold { noAnswerTitle }
+
                 VStack(spacing: 0) {
                     topBar(safeTop: winInsets.top)
                         // The No answer page has only its own card (owner, 2026-10-14; card 2026-10-30).
@@ -987,7 +989,7 @@ struct CallView: View {
                     }
                     if call.noAnswerHold {
                         noAnswerBar
-                            .padding(.bottom, winInsets.bottom + 8)   // a sheet sits near the edge
+                            .padding(.bottom, winInsets.bottom + 34)
                     } else {
                         controlBar
                             .frame(maxWidth: .infinity)        // centered control pill
@@ -1262,84 +1264,70 @@ struct CallView: View {
     /// ONE glass surface only. The old card nested interactive glass buttons inside a glass card,
     /// which on iOS 26 made taps lag or miss (owner: "when you tap it, it didn't work properly").
     /// The rows are plain buttons with a press tint (`NoAnswerRowStyle`).
+    /// ⛔ NO ANSWER, ROUND BUTTONS — owner 2026-11-22 ("our ui looks ugly", with the reference app's
+    /// screen to copy). Replaces the 2026-11-09 sheet. The big photo stays centred; under it the name
+    /// and why (`endedText`), and at the bottom three round buttons with their words below: Cancel
+    /// (white), Voice message (dark), Call again (green; Try again after a failed connect). Same on
+    /// Android. Plain buttons, no glass nested in glass (taps lagged on iOS 26 that way).
     private var noAnswerBar: some View {
         let failed = call.endReason == .failed
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 12) {
-                AvatarView(name: call.otherName, photoUrl: call.otherPhotoUrl, size: 48)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(call.otherName).font(.system(size: 17, weight: .semibold)).lineLimit(1)
-                    Text("\(endedText) · \(call.isVideoCall ? "video call" : "voice call")")
-                        .font(.system(size: 13)).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Button { call.closeNoAnswer() } label: {
-                    Image(systemName: "xmark").font(.system(size: 14, weight: .bold))
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(.white.opacity(0.14)))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(NoAnswerRowStyle(shape: Circle()))
-                .accessibilityLabel("Close")
+        return HStack(alignment: .top, spacing: 0) {
+            noAnswerButton("xmark", "Cancel", fill: .white, ink: .black) { call.closeNoAnswer() }
+            noAnswerButton("mic.fill", "Voice message", fill: Color(white: 0.11), ink: .white) {
+                recordVoiceNoteAfterNoAnswer()
             }
-            .padding(.horizontal, 6)
-            .padding(.bottom, 10)
-            noAnswerRow(call.isVideoCall ? "video.fill" : "phone.fill",
-                        failed ? "Try again" : "Call again", primary: true) { callAgainAfterNoAnswer() }
-            noAnswerRow("mic.fill", "Record voice message") { recordVoiceNoteAfterNoAnswer() }
-            noAnswerRow("bubble.left.fill", "Send a message") { openChatAfterNoAnswer() }
-            noAnswerRow(call.isVideoCall ? "phone.fill" : "video.fill",
-                        call.isVideoCall ? "Voice call instead" : "Video call instead") { switchKindAfterNoAnswer() }
+            noAnswerButton(call.isVideoCall ? "video.fill" : "phone.fill", failed ? "Try again" : "Call again",
+                           fill: Color(red: 0.19, green: 0.66, blue: 0.25), ink: .white) { callAgainAfterNoAnswer() }
         }
-        .foregroundStyle(.white)
-        .padding(14)
-        .glassEffect(.regular.tint(.black.opacity(0.35)), in: RoundedRectangle(cornerRadius: 34, style: .continuous))
-        .padding(.horizontal, 8)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .padding(.horizontal, 24)
+        .transition(.opacity)
         // Nobody is looking at it once the app has gone; it closes the way the old tail did.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
             call.closeNoAnswer()
         }
     }
 
-    /// One row: an icon in a small rounded square, then the words. The main row is white with dark
-    /// text; the others are plain until pressed.
-    private func noAnswerRow(_ icon: String, _ label: String, primary: Bool = false,
-                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: icon).font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 34, height: 34)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(primary ? Color.black : Color.white.opacity(0.14)))
-                Text(label).font(.system(size: 16, weight: primary ? .semibold : .medium))
-                    .foregroundStyle(primary ? Color.black : Color.white)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 54)
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(primary ? Color.white : Color.clear))
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    /// The name and why, under the centred photo (180 pt, its own layer), on the No answer page.
+    private var noAnswerTitle: some View {
+        VStack(spacing: 6) {
+            Text(call.otherName)
+                .font(.system(size: 30, weight: .bold))
+                .lineLimit(1).minimumScaleFactor(0.6)
+            Text(endedText)
+                .font(.system(size: 18))
+                .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(1)
         }
-        .buttonStyle(NoAnswerRowStyle(shape: RoundedRectangle(cornerRadius: 18, style: .continuous)))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 24)
+        .offset(y: 90 + 22 + 34)   // half the photo, a gap, then half this block
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .transition(.opacity)
     }
 
-    /// The chat opens, nothing else (the voice row also starts the recorder).
-    private func openChatAfterNoAnswer() {
-        guard let me = AuthService.shared.uid, !call.otherUid.isEmpty else { call.closeNoAnswer(); return }
-        let cid = ChatService.convId(me, call.otherUid)
-        let router = AppRouter.shared
-        router.pendingChatName = call.otherName
-        router.pendingChatPhoto = call.otherPhotoUrl
-        call.closeNoAnswer()
-        router.pendingChatId = cid
-    }
-
-    /// Same person, the other kind of call. `startCall` closes the No answer page itself.
-    private func switchKindAfterNoAnswer() {
-        call.startCall(to: call.otherUid, name: call.otherName, photo: call.otherPhotoUrl, video: !call.isVideoCall)
+    /// One round button with its words under it.
+    private func noAnswerButton(_ icon: String, _ label: String, fill: Color, ink: Color,
+                                action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .frame(width: 72, height: 72)
+                    .background(Circle().fill(fill))
+                Text(label)
+                    .font(.system(size: 15))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(NoAnswerRowStyle(shape: Circle()))
+        .accessibilityLabel(label)
     }
 
     /// Same person, same kind of call. `startCall` closes the No answer page itself.

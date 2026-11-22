@@ -2591,6 +2591,7 @@ final class ThreadRepository {
         // to a live timer per expiring row.
         if byId.values.contains(where: { $0.expiresAt != nil }) { expiryTick &+= 1 }
         guard byId.values.contains(where: { ($0.expiresAt.map { now >= $0 }) == true }) else { return }
+        MessageSearch.invalidateChat(cid)   // the cached search corpus is rebuilt without them (2026-11-22)
         burnDue()
     }
 
