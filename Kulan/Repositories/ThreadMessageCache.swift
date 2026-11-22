@@ -87,8 +87,10 @@ final class ThreadMessageCache {
                                                                       includingPropertiesForKeys: nil)) ?? []
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .secondsSince1970
+            decoder.nonConformingFloatDecodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")   // H-94
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .secondsSince1970
+            encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")   // H-94
             let now = Date()
             var gone: [Message] = []
             for url in files {
@@ -318,6 +320,7 @@ final class ThreadMessageCache {
         guard let data = try? Data(contentsOf: Self.fileURL(cid)) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
+        decoder.nonConformingFloatDecodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")   // H-94
         // Any failure means "no cache", never a crash and never a half-built conversation: a format
         // this build no longer understands is simply a cold open, exactly as before this existed.
         guard let msgs = try? decoder.decode([Message].self, from: data) else { return nil }
@@ -357,6 +360,8 @@ final class ThreadMessageCache {
             guard let self, self.generation == gen else { return }
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .secondsSince1970
+            // H-94: NaN or Infinity on one message (a sender's choice) made the whole save throw.
+            encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
             guard let data = try? encoder.encode(slice) else { return }
             // #22: a sign-out deleted the folder; re-create it WITH the backup exclusion, never bare.
             if !FileManager.default.fileExists(atPath: Self.directory.path) {

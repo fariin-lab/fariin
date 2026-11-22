@@ -1,5 +1,6 @@
 import Foundation
 import FirebaseFunctions
+import CryptoKit   // checks a file already at the upload path is ours (H-25)
 
 /// Chat media on Cloudflare R2 (agreed iOS + Android 2026-11-12; server `mediaSign`).
 ///
@@ -90,7 +91,10 @@ enum R2Media {
                                            "contentType": contentType])
         } catch let e as NSError where e.domain == FunctionsErrorDomain
                     && e.code == FunctionsErrorCode.alreadyExists.rawValue {
-            // A retry whose first try landed (create-only, like Storage's same-bytes retry).
+            // A retry whose first try landed (create-only, like Storage's same-bytes retry). Only
+            // when the file there is these very bytes (bug hunt H-25): another member could have put
+            // their own file at this path first, and it would then play under my name.
+            guard try await storedBytesMatch(bytes, path: path) else { throw Failure.http(409) }
             return "r2:" + path
         }
         guard let d = res.data as? [String: Any], let s = d["url"] as? String, let u = URL(string: s) else {
@@ -104,6 +108,17 @@ enum R2Media {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else { throw Failure.http(code) }
         return "r2:" + path
+    }
+}
+
+extension R2Media {
+    /// The file already at `path` is exactly `bytes` (same length and SHA-256).
+    fileprivate static func storedBytesMatch(_ bytes: Data, path: String) async throws -> Bool {
+        let link = try await downloadURL("r2:" + path)
+        let (data, response) = try await URLSession.shared.data(from: link)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else { throw Failure.http(code) }
+        return data.count == bytes.count && SHA256.hash(data: data) == SHA256.hash(data: bytes)
     }
 }
 

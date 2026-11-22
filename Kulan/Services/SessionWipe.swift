@@ -406,6 +406,7 @@ enum SessionWipe {
         for k in exact { d.removeObject(forKey: k) }
         HiddenMessages.clear()   // stored key + its in-memory mirror
         LastGoodPreview.clear()   // each chat's last chat-list line (2026-11-15)
+        LocalLineMatch.clear()    // the server line each chat's newest was first seen with (H-31)
         // Per-chat sounds are keyed by cid, so they have to be swept by prefix.
         // Where each chat's history starts (ThreadRepository, 2026-11-08), per account.
         for k in d.dictionaryRepresentation().keys where k.hasPrefix("thread.wholeFrom.") { d.removeObject(forKey: k) }

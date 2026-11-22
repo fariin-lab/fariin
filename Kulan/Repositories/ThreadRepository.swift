@@ -206,6 +206,7 @@ final class ThreadRepository {
     private let windowCap = 500
     private let windowHighWater = 800
     private var windowTrimmed = false   // oldestDoc cursor no longer matches the kept window → cursor by value
+    private var serverGapChecked = false   // H-27: the first server window of this open was checked for a gap
 
     var messages: [Message] = []           // confirmed server messages (ascending)
     /// The channel's "created" line is among the oldest loaded rows, so nothing older exists. A
@@ -2001,14 +2002,15 @@ final class ThreadRepository {
                 // Drop this batch if a NEWER snapshot already committed (out-of-order completion).
                 guard seq >= self.committedSeq else { return }
                 for (id, m) in built { Self.dropStaleClip(self.byId[id], m); self.byId[id] = m; self.rawReactions[id] = sigs[id] ?? "" }
-                self.commitSnapshot(docs, seq: seq, fromCache: fromCache, redecrypt: redecrypt)
+                self.commitSnapshot(docs, seq: seq, fromCache: fromCache, redecrypt: redecrypt, heldBefore: knownIds)
             }
         }
     }
 
     // Reconcile the window (deletes, paging cursor, first-load flag) and republish — runs
     // on the main thread AFTER the (off-main) decryption merges its results into the cache.
-    private func commitSnapshot(_ docs: [QueryDocumentSnapshot], seq: Int, fromCache: Bool, redecrypt: Bool = false) {
+    private func commitSnapshot(_ docs: [QueryDocumentSnapshot], seq: Int, fromCache: Bool, redecrypt: Bool = false,
+                                heldBefore: Set<String> = []) {
         guard seq >= committedSeq else { return }   // never let an older snapshot overwrite a newer one
         guard chMode != .synced else { return }     // the window was let go for the change counter
         committedSeq = seq
@@ -2096,6 +2098,7 @@ final class ThreadRepository {
             #endif
             if docs.count < pageSize { canLoadOlder = false }   // short first SERVER page => no history
         }
+        cutBelowGapIfNeeded(docs, fromCache: fromCache, heldBefore: heldBefore)
         trimWindowIfNeeded()
         noteSentSound()
         let rowsBefore = items.count
@@ -2241,6 +2244,34 @@ final class ThreadRepository {
     /// and a search step), and the first to finish cleared the flag while the second was still
     /// paging, so a live commit could trim away the pages the second had just loaded.
     private var jumpPagingDepth = 0
+
+    /// ⛔ A FULL SERVER WINDOW THAT TOUCHES NOTHING HELD IS A GAP (bug hunt H-27). After a reconnect,
+    /// or an open with 60+ new messages, the newest 60 hold none of the rows already here, so the
+    /// messages between the two were never read, and the old rows drawn above the window made it look
+    /// whole. The rows below the gap go, the way the trim drops old rows, and paging goes on from the
+    /// window's oldest, so scrolling up walks through the missed messages in order. Not while a jump
+    /// pages, and once the reader is up in the history only on the open's first server window, so
+    /// the rows under a reader are not pulled away.
+    private func cutBelowGapIfNeeded(_ docs: [QueryDocumentSnapshot], fromCache: Bool, heldBefore: Set<String>) {
+        guard !fromCache, docs.count >= pageSize, !heldBefore.isEmpty, !jumpPagingInFlight,
+              !Conversation.Right.isChannel(cid),
+              !readerAwayFromBottom || !serverGapChecked,
+              let oldest = docs.last, let cutoff = (oldest.data()["createdAt"] as? Timestamp)?.dateValue() else {
+            if !fromCache { serverGapChecked = true }
+            return
+        }
+        serverGapChecked = true
+        let windowIds = Set(docs.map { $0.documentID })
+        guard windowIds.isDisjoint(with: heldBefore) else { return }   // the window reaches what is held
+        let below = byId.values.filter { !windowIds.contains($0.id) && $0.createdAt < cutoff }
+        guard !below.isEmpty else { return }
+        for m in below { byId.removeValue(forKey: m.id); rawReactions.removeValue(forKey: m.id) }
+        DiagLog.add("GAP# cid=\(cid.suffix(5)) window=\(docs.count) cut=\(below.count)")
+        windowTrimmed = true   // loadOlder pages by value from the oldest row kept (the window's)
+        resumeOlderQuery = nil
+        cacheLooksWhole = false
+        canLoadOlder = true
+    }
 
     // LRU-drop the OLDEST messages once the window blows past the high-water mark (the standard 500-cap).
     // Runs only on live commits — never right after loadOlder, so paging isn't undone under the reader.
