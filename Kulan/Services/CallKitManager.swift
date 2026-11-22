@@ -881,6 +881,8 @@ extension CallKitManager: CXProviderDelegate {
         // coming back (didDeactivate / didActivate below) is what stops and restarts its sound.
         if let group = groupUUID, group == action.callUUID {
             GCLog.event("ck_held", room: nil, ["to": action.isOnHold ? "on" : "off"])
+            // Bug hunt K-24: on hold, my shared screen and camera stop.
+            if action.isOnHold { Task { @MainActor in GroupCallService.shared.phoneCallTookOver() } }
             action.fulfill()
             return
         }

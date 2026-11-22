@@ -1412,6 +1412,7 @@ final class GroupCallService: ObservableObject {
     private func audioInterrupted(_ raw: UInt?) {
         guard isActive, let raw, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         GCLog.event("audio_interrupt", room: logRoom, ["step": type == .began ? "began" : "ended"])
+        if type == .began { phoneCallTookOver(); return }
         guard type == .ended else { return }
         let gen = joinGeneration
         // A beat for the SDK (and the system) to bring the audio back on their own first.
@@ -1812,6 +1813,18 @@ final class GroupCallService: ObservableObject {
             }
             // Begins the share now; the session's 10 s first-frame wait is the net.
             session.adoptRunningBroadcast()
+        }
+    }
+
+    /// Bug hunt K-24: a phone call put this call on hold or took its audio. My share ends (everyone
+    /// would see the phone app, the caller's name and number) and my camera goes off, as the 1:1
+    /// call does on hold. Turning them on again is the person's own choice.
+    func phoneCallTookOver() {
+        guard isActive else { return }
+        if screenSharing || shareAsked { stopScreenShare() }
+        if cameraOn {
+            cameraOn = false
+            syncCamera()
         }
     }
 
