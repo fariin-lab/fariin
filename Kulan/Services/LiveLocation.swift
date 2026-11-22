@@ -62,7 +62,9 @@ enum LiveDocs {
             lat = (m["lat"] as? NSNumber)?.doubleValue
             lon = (m["lon"] as? NSNumber)?.doubleValue
         } else if let sealed = data["pos"] as? String {
-            let plain = cid.contains("_") ? Crypto.shared.decrypt(sealed, cid: cid) : sealed
+            // A group that is still end-to-end encrypted seals it for its members (F-47).
+            let plain = cid.contains("_") ? Crypto.shared.decrypt(sealed, cid: cid)
+                : Crypto.shared.decryptGroup(sealed, authorId: d.documentID, cid: cid)
             if let obj = try? JSONSerialization.jsonObject(with: Data(plain.utf8)) as? [String: Any] {
                 lat = (obj["lat"] as? NSNumber)?.doubleValue
                 lon = (obj["lon"] as? NSNumber)?.doubleValue
@@ -191,8 +193,17 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
                   let sealed = try? await Crypto.shared.encryptForConversation(cid, String(decoding: json, as: UTF8.self))
             else { return }
             pos = sealed
-        } else {
+        } else if !GroupCrypto.sealNewMessages, await ChatService.groupIsPlain(cid) {
             pos = posMap
+        } else {
+            // F-47: a group still end-to-end encrypted gets its spot sealed for its members, like
+            // its messages. Over the rules' 2,048 characters (a big group) it goes as before.
+            guard let members = await ChatService.freshGroupMembers(cid, nil),
+                  let json = try? JSONSerialization.data(withJSONObject: posMap),
+                  let sealed = try? await Crypto.shared.sealForGroup(String(decoding: json, as: UTF8.self),
+                                                                     members: members, cid: cid)
+            else { return }
+            pos = sealed.hasPrefix("encg1:") && sealed.utf8.count <= 2048 ? sealed : posMap
         }
         try? await LiveDocs.ref(cid: cid, uid: uid).setData([
             "msgId": s.msgId, "until": Timestamp(date: s.until), "ended": false,
