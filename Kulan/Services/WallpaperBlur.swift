@@ -36,14 +36,17 @@ import UIKit
     /// The picture this state shows (wallpaper, theme, size): the per-chat state is reused while
     /// this still matches, so the identity the rows key on only moves when the picture does.
     let key: String
+    /// The appearance this picture was washed for (dark 80% black, light 40% white).
+    let dark: Bool
 
     private static var counter: UInt = 0
 
-    fileprivate init(image: UIImage, frame: CGRect, cid: String, key: String) {
+    fileprivate init(image: UIImage, frame: CGRect, cid: String, key: String, dark: Bool) {
         self.image = image
         self.frame = frame
         self.cid = cid
         self.key = key
+        self.dark = dark
         Self.counter &+= 1
         self.id = Self.counter
     }
@@ -445,7 +448,7 @@ struct WallpaperImageLRU {
             prepareBlur(cid: cid, wallpaper: wallpaper, dark: dark, size: frame.size, key: key)
             return nil
         }
-        let state = WallpaperBlurState(image: image, frame: frame, cid: cid, key: key)
+        let state = WallpaperBlurState(image: image, frame: frame, cid: cid, key: key, dark: dark)
         // States are light (the image is shared through `blurImages`); a handful of chats.
         if states.count >= 16 { states.removeAll() }
         states[cid] = state
@@ -465,6 +468,21 @@ struct WallpaperImageLRU {
         // object through `updateUIView` anyway, so the two paths cannot disagree.
         WallpaperBlurSliceView.adopt(state)
         return state
+    }
+
+    /// The picture a slice shows, for the appearance the SLICE is in. Nil while that picture is
+    /// still being made (it is started here; `WallpaperBlurSliceView.showPictures` runs when it lands).
+    /// See `WallpaperBlurSliceView.showPicture` for why the state's own picture is not enough.
+    static func picture(for s: WallpaperBlurState, dark: Bool) -> UIImage? {
+        if s.dark == dark { return s.image }
+        let store = WallpaperStore.shared
+        guard !UIAccessibility.isReduceTransparencyEnabled, store.hasWallpaper(for: s.cid),
+              !store.wallpaper(for: s.cid).isAnimated else { return nil }
+        let wallpaper = store.wallpaper(for: s.cid)
+        let key = pictureKey("b", wallpaper, dark: dark, size: s.frame.size)
+        if let image = blurImages.get(key) { return image }
+        prepareBlur(cid: s.cid, wallpaper: wallpaper, dark: dark, size: s.frame.size, key: key)
+        return nil
     }
 
     // MARK: - The anchor
@@ -617,6 +635,7 @@ struct WallpaperImageLRU {
             guard let image else { return }
             blurImages.put(image, for: key)
             ready.tick &+= 1
+            WallpaperBlurSliceView.showPictures()   // a slice waiting for this appearance takes it
         }
         WallpaperBlurRender.run {
             if let disk = WallpaperPictureWork.load(key) {
@@ -753,6 +772,11 @@ extension WallpaperPictureWork {
         for v in live.allObjects { v.reposition() }
     }
 
+    /// A picture landed: every slice asks again which one it should show.
+    static func showPictures() {
+        for v in live.allObjects { v.showPicture() }
+    }
+
     /// The send glide is played by Core Animation, not scroll ticks (`NativeMessageList.startSendGlide`),
     /// so a slice is placed for where the list will be. This gives every slice inside `root` the
     /// glide's own keyframes (additive `position.y`, the same values as the list's), which keep the
@@ -811,7 +835,7 @@ extension WallpaperPictureWork {
     var state: WallpaperBlurState? {
         didSet {
             guard state !== oldValue else { return }
-            imageView.image = state?.image
+            showPicture()
             // With no picture there is nothing to rim either: the bubble is a flat colour now and
             // the surface underneath it will say so on the next rebuild.
             strokeShape.isHidden = state == nil || maskPath == nil
@@ -840,10 +864,34 @@ extension WallpaperPictureWork {
         // The rim colour is baked to a CGColor, so a light↔dark switch has to re-resolve it by hand.
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: WallpaperBlurSliceView, _) in
             self.applyStrokeColor()
+            self.showPicture()
         }
         Self.live.add(self)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// ⛔ THE SLICE'S OWN TRAITS PICK ITS PICTURE (owner 2026-11-22, VE3 in dark mode: incoming
+    /// bubbles turned near white while their words stayed white). The words are a dynamic colour,
+    /// so they follow this cell's traits. The picture came from somewhere else: the `dark` of the
+    /// SwiftUI pass that built the row model, handed to every slice of the chat by `adopt`, and put
+    /// back from the cell's stored model on each light/dark change. When the phone goes to the
+    /// background, iOS draws the app once in the other appearance for the app switcher; that pass
+    /// broadcast the light picture, and a cell that re-applied a model from that pass kept it after
+    /// the flip back. Now the state only says which chat and where; the appearance comes from here.
+    /// No picture for this appearance yet: the flat incoming colour, never the other one's picture.
+    private func showPicture() {
+        guard let state else {
+            imageView.image = nil
+            backgroundColor = .clear
+            return
+        }
+        let style = traitCollection.userInterfaceStyle
+        // Off a window the traits are not the chat's yet; `didMoveToWindow` asks again.
+        let picture = (window == nil || style == .unspecified)
+            ? state.image : WallpaperBlur.picture(for: state, dark: style == .dark)
+        if imageView.image !== picture { imageView.image = picture }
+        backgroundColor = picture == nil ? BubblePalette.receivedFill : .clear
+    }
 
     private func applyStrokeColor() {
         let dark = traitCollection.userInterfaceStyle == .dark
@@ -858,6 +906,7 @@ extension WallpaperPictureWork {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        showPicture()
         reposition()
     }
 
