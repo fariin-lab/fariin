@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import FirebaseAuth
 import FirebaseFirestore
+import FirebaseFunctions
 
 // One row in the call history. Direction is derived by the viewer (callerUid == me).
 struct CallEntry: Identifiable, Hashable {
@@ -401,7 +402,8 @@ final class CallsRepository {
             // audit M-090: what could not be read this time stays as it was, instead of vanishing.
             if !failed.isEmpty { merged += self.calls.filter { $0.adhoc == nil && failed.contains($0.cid) } }
             if adhocFailed { merged += self.calls.filter { $0.adhoc != nil } }
-            merged.removeAll { HiddenCalls.isHidden($0.id) }   // locally deleted entries stay gone
+            // Locally deleted entries stay gone, and so does everything up to Clear Chat History (K-51).
+            merged.removeAll { HiddenCalls.isHidden($0.id) || CallsCleared.covers($0.date) }
             merged.sort { $0.date > $1.date }
             self.calls = merged; self.loading = false; self.hasLoaded = true; self.loadFailed = false
             self.chatCache = newCache   // chats gone from my list drop out with it
@@ -488,7 +490,7 @@ final class CallsRepository {
             guard !self.loading else { self.reloadRequested = true; return }
             // Full audit 05-calls F5: HiddenCalls is a plain Set a swipe-delete changes on main; this
             // runs from ChatService.recordCall off main, so it is read here, on main, not before.
-            let shown = fresh.filter { !HiddenCalls.isHidden($0.id) }
+            let shown = fresh.filter { !HiddenCalls.isHidden($0.id) && !CallsCleared.covers($0.date) }
             var merged = self.calls.filter { !($0.cid == cid && $0.adhoc == nil) } + shown
             merged.sort { $0.date > $1.date }
             self.calls = merged
@@ -640,5 +642,47 @@ enum HiddenCalls {
     static func clear() {
         cache.removeAll()
         UserDefaults.standard.removeObject(forKey: key)
+    }
+}
+
+/// K-51: Clear Chat History clears the call history on every device (owner). The server keeps one
+/// stamp, `users/{uid}.callsClearedAt`, written by `clearCallHistory`; every phone drops call rows
+/// at or before it, multi-person rows included. Kept per account on this phone so the list hides
+/// them before the profile arrives. A server without the callable: this phone only, as before.
+enum CallsCleared {
+    private static func key(_ uid: String) -> String { "callsClearedAt.\(uid)" }
+
+    /// Milliseconds; 0 = never cleared.
+    static var ms: Double {
+        guard let uid = Auth.auth().currentUser?.uid else { return 0 }
+        return UserDefaults.standard.double(forKey: key(uid))
+    }
+
+    static func covers(_ date: Date) -> Bool {
+        let stamp = ms
+        return stamp > 0 && date.timeIntervalSince1970 * 1000 <= stamp
+    }
+
+    /// The stamp from my profile, or this phone's own tap. Only ever moves forward.
+    static func record(_ stamp: Double, uid: String) {
+        guard stamp > 0, uid == Auth.auth().currentUser?.uid,
+              stamp > UserDefaults.standard.double(forKey: key(uid)) else { return }
+        UserDefaults.standard.set(stamp, forKey: key(uid))
+        Task { @MainActor in CallsRepository.shared.calls.removeAll { covers($0.date) } }
+    }
+
+    /// Clear Chat History: mark it here at once, then ask the server for the stamp every phone reads.
+    static func clearEverywhere() async {
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        record(Date().timeIntervalSince1970 * 1000, uid: uid)
+        do {
+            let res = try await Functions.functions(region: "me-central1")
+                .httpsCallable("clearCallHistory").call()
+            if let at = (res.data as? [String: Any])?["callsClearedAt"] as? NSNumber {
+                record(at.doubleValue, uid: uid)
+            }
+        } catch {
+            debugLog("[calls] clearCallHistory failed: \(error.localizedDescription)")
+        }
     }
 }

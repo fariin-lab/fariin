@@ -184,6 +184,11 @@ final class ProfileStore {
                     NotificationCenter.default.post(name: Self.deletionScheduledElsewhere, object: due)
                 }
             }
+            // Clear Chat History on another device takes the call history here too (K-51).
+            if let snap, snap.exists, Auth.auth().currentUser?.uid == uid,
+               let ts = snap.data()?["callsClearedAt"] as? Timestamp {
+                CallsCleared.record(ts.dateValue().timeIntervalSince1970 * 1000, uid: uid)
+            }
             // Fariin Plus animatedAvatar: my own video, set or turned off by the server, shows at once.
             if let snap, snap.exists, Auth.auth().currentUser?.uid == uid {
                 AvatarVideoIndex.record(uid: uid, raw: snap.data()?["avatarVideo"])

@@ -228,7 +228,9 @@ targets:
         # into the disk cache). iOS shows the Settings row only for an app that declares it.
         # Live location (2026-11-13): keeps sharing while Fariin is closed. When-In-Use only; iOS
         # shows the blue location pill while it runs (showsBackgroundLocationIndicator).
-        UIBackgroundModes: [voip, audio, fetch, location]
+        # remote-notification (J-28, K-77): silent pushes take a deleted message's banner off the lock
+        # screen and post the delivered tick for a muted chat (AppDelegate didReceiveRemoteNotification).
+        UIBackgroundModes: [voip, audio, fetch, location, remote-notification]
         # ⛔ READABLE BANNERS — owner 2026-10-18: the notification extension turns message banners
         # into Communication Notifications (sender photo + app badge) with an INSendMessageIntent.
         # iOS only accepts that intent from an app that declares it here AND carries the

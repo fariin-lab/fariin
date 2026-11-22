@@ -335,10 +335,14 @@ enum BackupArchive {
               let uid = obj["uid"] as? String,
               let chunks = obj["chunks"] as? [String] else { throw Failure.damaged }
         // Only names of the agreed shape: a changed manifest must not ask for other files.
+        let named = chunks.filter(isChunkName)
+        // K-48: a manifest that lists chunks none of which have that shape (a phone that wrote its
+        // own digits) would restore as an empty backup without a word. Say it cannot be opened.
+        if !chunks.isEmpty && named.isEmpty { throw Failure.damaged }
         let mediaKey = unb64(obj["mediaKey"]).flatMap { $0.count == keyBytes ? $0 : nil }
         let media = mediaKey == nil ? [] : ((obj["media"] as? [[String: Any]]) ?? []).compactMap(BackupMedia.Entry.init)
         return Manifest(uid: uid, count: (obj["count"] as? NSNumber)?.intValue ?? 0,
-                        chunks: chunks.filter(isChunkName),
+                        chunks: named,
                         made: (obj["made"] as? NSNumber)?.int64Value ?? 0,
                         media: media, mediaKey: mediaKey)
     }

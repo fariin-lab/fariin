@@ -275,6 +275,38 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         debugLog("push: APNs registration failed:", error)
     }
 
+    /// Silent pushes (content-available, no banner), sent to iOS tokens only:
+    /// · `type: "remove"` + `mid` (J-28): a message was deleted for everyone, so its banner goes
+    ///   from the lock screen, words and all.
+    /// · `type: "ack"` + `cid`, `ackUid`, `ack` (K-77): a muted 1:1 chat sends no banner, so the
+    ///   notification extension never runs; this posts the same signed "it reached my phone" the
+    ///   extension does, or the sender keeps one tick and reads it as a block.
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        switch userInfo["type"] as? String {
+        case "remove":
+            if let mid = userInfo["mid"] as? String, !mid.isEmpty { NotificationCleaner.remove(messageId: mid) }
+            completionHandler(.noData)
+        case "ack":
+            guard let cid = userInfo["cid"] as? String,
+                  let uid = userInfo["ackUid"] as? String,
+                  let ack = userInfo["ack"] as? String,
+                  uid == Auth.auth().currentUser?.uid,
+                  let body = try? JSONSerialization.data(withJSONObject: ["cid": cid, "uid": uid, "ack": ack]),
+                  let url = URL(string: "https://me-central1-kulan-2ef85.cloudfunctions.net/ackDelivered")
+            else { completionHandler(.noData); return }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+            req.timeoutInterval = 8
+            URLSession.shared.dataTask(with: req) { _, _, _ in completionHandler(.newData) }.resume()
+        default:
+            completionHandler(.noData)
+        }
+    }
+
     /// iOS finished carrying an upload while the app was not running and has woken it only to say
     /// so. The handler MUST be called once the session has delivered its events, or the watchdog
     /// kills the app — `BackgroundUploader` calls it from `urlSessionDidFinishEvents`.

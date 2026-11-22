@@ -203,9 +203,10 @@ struct ChatsSettingsView: View {
             for id in ids { g.addTask { await ChatService.deleteForMe(id) } }
         }
         // The call history the alert names: every row on the Calls tab, hidden the way its own
-        // Delete hides one.
+        // Delete hides one, and the server's stamp so my other devices drop them too (K-51).
         let calls = Set(CallsRepository.shared.calls.map(\.id))
         if !calls.isEmpty { await CallsRepository.shared.delete(ids: calls) }
+        await CallsCleared.clearEverywhere()
         clearing = false
     }
 }
