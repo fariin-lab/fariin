@@ -33,7 +33,11 @@ enum PresenceService {
         let legacyShare = UserDefaults.standard.object(forKey: "shareLastSeen") as? Bool ?? true
         let share = PrivacyPrefs.mine("lastSeen") != .nobody && legacyShare
         var data: [String: Any] = ["online": share ? online : false]
-        if share { data["lastActive"] = FieldValue.serverTimestamp() }
+        // And the time already stored goes (2026-11-22, shared with Android): leaving it out of
+        // new writes still left the last one on the server for anyone allowed to read the doc.
+        // The write below runs once per change of state (`lastWritten`), so switching to Nobody
+        // deletes it once.
+        data["lastActive"] = share ? FieldValue.serverTimestamp() : FieldValue.delete()
 
         let key = "\(uid)|\(share ? online : false)|\(share)"
         let isNew = lastWritten.withLock { last -> Bool in
