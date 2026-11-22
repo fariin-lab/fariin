@@ -7015,11 +7015,13 @@ struct ThreadView: View {
         return c.isOwner(me) || !c.isOwner(m.authorId)
     }
 
-    /// A group notice an admin holding "Delete messages" may remove for everyone. Not a member's own
-    /// "joined" or "left" line: those are about the room, and only its admins clear them.
+    /// A group notice an admin holding "Delete messages" may remove for everyone, and a pin note
+    /// the one who pinned may remove (2026-11-14). Not a member's own "joined" or "left" line: those
+    /// are about the room, and only its admins clear them (2026-11-22, shared with Android: the
+    /// pin-note exception had let any author delete their own joined line).
     private func canDeleteNotice(_ m: Message) -> Bool {
         guard m.isSystem || m.pinNotice != nil, let c = conversation, c.isGroup,
-              c.adminCan(me, .deleteMessages) || m.authorId == me else { return false }
+              c.adminCan(me, .deleteMessages) || (m.pinNotice != nil && m.authorId == me) else { return false }
         return canDeleteForEveryone(m)
     }
 
