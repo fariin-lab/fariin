@@ -26,6 +26,11 @@ final class HeaderBlurBandView: UIView {
         get { blur.edgeSize }
         set { blur.edgeSize = newValue }
     }
+    /// False: the progressive blur only, for a page that lays its own tint over it.
+    var tinted: Bool {
+        get { blur.showsTint }
+        set { blur.showsTint = newValue }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -35,6 +40,8 @@ final class HeaderBlurBandView: UIView {
         isHidden = true
         blur.frame = bounds
         blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // The soft curve, flat at both ends, so the band's bottom shows no line (owner 2026-11-22).
+        blur.softFade = true
         addSubview(blur)
     }
 
@@ -97,13 +104,37 @@ struct HeaderBlurBand: UIViewRepresentable {
     var cid: String = ""
     /// The box the page's wallpaper fills (see `HeaderBlurBandView`); zero = the window's size.
     var pictureSize: CGSize = .zero
-    var edgeSize: CGFloat = 40
+    var edgeSize: CGFloat = 64
+    /// False: the blur only; the page lays its own tint over it (see `fadeMask`).
+    var tinted: Bool = true
 
     func makeUIView(context: Context) -> HeaderBlurBandView { HeaderBlurBandView() }
 
     func updateUIView(_ view: HeaderBlurBandView, context: Context) {
         view.edgeSize = edgeSize
+        view.tinted = tinted
         view.configure(cid: cid, pictureSize: pictureSize)
         view.setShown(shown, animated: true)
+    }
+
+    /// The band's soft bottom as a SwiftUI mask, for a tint the page draws itself: solid, then the
+    /// last `edge` points ease to nothing on `HeaderSoftFade`'s curve, the same as the blur's.
+    static func fadeMask(height: CGFloat, edge: CGFloat) -> LinearGradient {
+        let e = min(edge, height)
+        let start = height > 0 ? Double(max(0, (height - e) / height)) : 0
+        let stops: [Gradient.Stop] = zip(HeaderSoftFade.locations, HeaderSoftFade.alphas).map { l, a in
+            Gradient.Stop(color: Color.black.opacity(Double(a)), location: CGFloat(start + (1 - start) * l))
+        }
+        return LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
+    }
+}
+
+/// The header bands' fade curve: smootherstep from solid to clear, 33 stops. Flat at the top, so the
+/// fade has no visible start, and flat at the bottom, so it has no visible end.
+enum HeaderSoftFade {
+    static let locations: [Double] = (0...32).map { Double($0) / 32 }
+    static let alphas: [CGFloat] = HeaderSoftFade.locations.map { (t: Double) -> CGFloat in
+        let eased: Double = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+        return CGFloat(1.0 - eased)
     }
 }
