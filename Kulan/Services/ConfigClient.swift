@@ -85,6 +85,9 @@ final class ConfigClient {
         static let serverUnread = BoolKey(name: "serverUnread", def: false)
         /// H-74: the server rewrites a group's chat-list preview after a delete, so the phone stops.
         static let serverGroupSummary = BoolKey(name: "serverGroupSummary", def: false)
+        /// H-24: the server counts a "hide who voted" group poll (marked `pollAnon`) into
+        /// `pollCounts` on the post, so the phone reads the numbers there, not everyone's votes.
+        static let serverPollAnon = BoolKey(name: "serverPollAnon", def: false)
     }
 
     /// The old switches (config/features keys) that apply on the NEXT launch. The rest of the

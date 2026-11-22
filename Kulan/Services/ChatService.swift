@@ -1754,6 +1754,9 @@ enum ChatService {
         if let clientId { msg["clientId"] = clientId }
         if let replyEnc { msg["replyTo"] = replyEnc }
         if !mentions.isEmpty { msg["mentions"] = mentions }
+        // H-24: a "hide who voted" poll says so in the clear, so the server can count it and the
+        // rules can keep each member to their own vote. The poll itself stays sealed.
+        if PollCard.parse(t)?.hideVoters == true { msg["pollAnon"] = true }
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }

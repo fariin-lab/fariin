@@ -40,9 +40,14 @@ enum PollService {
 
     /// Live map of uid → chosen option indices. Shared per poll (PollVotesHub); call on the main thread.
     /// `channel`: the caller's own answer (the row knows); nil asks the chat list and known channels.
-    static func listen(cid: String, messageId: String, channel: Bool? = nil,
+    /// `anon`: a "hide who voted" poll. With `serverPollAnon` on it is read the channel way, the
+    /// server's numbers plus my own vote (H-24); off, as on an older server, every vote as before.
+    static func listen(cid: String, messageId: String, channel: Bool? = nil, anon: Bool = false,
                        _ cb: @escaping ([String: [Int]]) -> Void) -> ListenerRegistration {
         if channel ?? Conversation.Right.isChannel(cid) { return listenChannel(cid: cid, messageId: messageId, cb) }
+        if anon, ConfigClient.bool(ConfigClient.K.serverPollAnon), !DemoMode.isDemoConversation(cid) {
+            return listenChannel(cid: cid, messageId: messageId, cb)
+        }
         // A demo chat's poll: its votes are local (DemoMode), nothing to listen to.
         if DemoMode.isDemoConversation(cid) {
             cb(DemoMode.pollVotes(messageId))
@@ -303,7 +308,7 @@ struct PollBubbleContent: View {
         }
         .onAppear {
             guard listener == nil else { return }
-            listener = PollService.listen(cid: cid, messageId: messageId) { votes = $0 }
+            listener = PollService.listen(cid: cid, messageId: messageId, anon: poll.hideVoters) { votes = $0 }
         }
         .onDisappear { listener?.remove(); listener = nil }
     }
@@ -899,7 +904,7 @@ struct PollResultsSheet: View {
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
             .onAppear {
                 guard listener == nil else { return }
-                listener = PollService.listen(cid: cid, messageId: messageId) { votes = $0 }
+                listener = PollService.listen(cid: cid, messageId: messageId, anon: poll.hideVoters) { votes = $0 }
             }
             .onDisappear { listener?.remove(); listener = nil }
             .alert("Stop this poll?", isPresented: $confirmStop) {
