@@ -2326,8 +2326,17 @@ enum ChatService {
 
     /// Send 2+ photos as ONE album message (grid + one caption), as standard messengers do. Each photo is
     /// E2EE'd + uploaded separately; a single message doc carries the array of {imageUrl, enc, w, h}.
+    /// The `replyTo` map a text writes (`id`, `authorId`, the quote words sealed like the chat), for
+    /// any media send (2026-11-22, shared with Android: albums, videos and files lost their reply).
+    static func sealedReply(_ r: ReplyRef, cid: String, members: [String]?) async throws -> [String: Any] {
+        let rc: Any
+        if let members { rc = try await Crypto.shared.sealForGroup(r.text, members: members, cid: cid) }
+        else { rc = try await Crypto.shared.encryptForConversation(cid, r.text) }
+        return ["id": r.id, "authorId": r.authorId, "text": rc]
+    }
+
     static func sendAlbum(cid: String, images: [Data], caption: String, clientId: String? = nil, group: [String]? = nil,
-                          quality: PhotoQuality = .default, quote: String? = nil) async throws {
+                          quality: PhotoQuality = .default, quote: String? = nil, replyTo: ReplyRef? = nil) async throws {
         let upTok = UploadActivity.begin(cid, .photo); defer { UploadActivity.end(cid, upTok) }   // "sending a photo…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the uploads
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
@@ -2461,6 +2470,7 @@ enum ChatService {
             if let sealed, !sealed.isEmpty { msg["thumb"] = sealed }
         }
         if let clientId { msg["clientId"] = clientId }
+        if let replyTo { msg["replyTo"] = try await sealedReply(replyTo, cid: cid, members: members) }   // a reply rides any media (2026-11-22)
         // The LAST moment Cancel can win. Without this, a Cancel that lands while the caption is
         // being sealed still commits, and the album he cancelled appears a minute later anyway.
         try Task.checkCancellation()
@@ -2515,7 +2525,7 @@ enum ChatService {
 
     static func sendMixedAlbum(cid: String, items: [AlbumSendItem], caption: String,
                                clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
-                               quality: PhotoQuality = .default, quote: String? = nil) async throws {
+                               quality: PhotoQuality = .default, quote: String? = nil, replyTo: ReplyRef? = nil) async throws {
         let upKind: UploadActivity.Kind = items.contains { if case .video = $0 { return true }; return false } ? .video : .photo
         let upTok = UploadActivity.begin(cid, upKind); defer { UploadActivity.end(cid, upTok) }   // "sending a video/photo…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the uploads
@@ -2680,6 +2690,7 @@ enum ChatService {
             if let sealed, !sealed.isEmpty { msg["thumb"] = sealed }
         }
         if let clientId { msg["clientId"] = clientId }
+        if let replyTo { msg["replyTo"] = try await sealedReply(replyTo, cid: cid, members: members) }   // a reply rides any media (2026-11-22)
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
@@ -2834,7 +2845,7 @@ enum ChatService {
     /// must call `cancelAnnounced`, or the recipient is left with a bubble that never fills.
     static func announceVideo(cid: String, poster: Data, duration: Double, width: Double, height: Double,
                               caption: String = "", clientId: String? = nil, group: [String]? = nil,
-                              forwarded: Bool = false, quote: String? = nil) async throws -> String {
+                              forwarded: Bool = false, quote: String? = nil, replyTo: ReplyRef? = nil) async throws -> String {
         let clientTs = Date().timeIntervalSince1970 * 1000   // when SEND was tapped, not when it landed
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
@@ -2888,6 +2899,7 @@ enum ChatService {
             if let sealed, !sealed.isEmpty { msg["thumb"] = sealed }
         }
         if let clientId { msg["clientId"] = clientId }
+        if let replyTo { msg["replyTo"] = try await sealedReply(replyTo, cid: cid, members: members) }   // a reply rides any media (2026-11-22)
         if let o = await sealedOrigin(forwardOriginNow, cid: cid, members: members) { msg["origin"] = o }   // sealed in a sealed chat (bug 3)
         if forwarded {
             msg["forwarded"] = true
@@ -3036,7 +3048,7 @@ enum ChatService {
 
     static func sendVideo(cid: String, video: Data, thumbnail: Data, duration: Double,
                           width: Double, height: Double, caption: String = "", clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
-                          quote: String? = nil) async throws {
+                          quote: String? = nil, replyTo: ReplyRef? = nil) async throws {
         let upTok = UploadActivity.begin(cid, .video); defer { UploadActivity.end(cid, upTok) }   // "sending a video…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
@@ -3128,6 +3140,7 @@ enum ChatService {
             if let sealed, !sealed.isEmpty { msg["thumb"] = sealed }
         }
         if let clientId { msg["clientId"] = clientId }
+        if let replyTo { msg["replyTo"] = try await sealedReply(replyTo, cid: cid, members: members) }   // a reply rides any media (2026-11-22)
         if let o = await sealedOrigin(forwardOriginNow, cid: cid, members: members) { msg["origin"] = o }   // sealed in a sealed chat (bug 3)
         if forwarded {
             msg["forwarded"] = true
@@ -3173,7 +3186,7 @@ enum ChatService {
     /// `album` of `kind: "audio"`, sealed the same way, so no new top-level key reaches the rules
     /// (every reader of photo albums drops an item with no `imageUrl`; a playlist needs two items).
     static func sendFile(cid: String, data rawData: Data, fileName: String, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false, audioArt: Data? = nil,
-                         caption: String = "", songTitle: String? = nil, songArtist: String? = nil) async throws {
+                         caption: String = "", songTitle: String? = nil, songArtist: String? = nil, replyTo: ReplyRef? = nil) async throws {
         let upTok = UploadActivity.begin(cid, .file); defer { UploadActivity.end(cid, upTok) }   // "sending a file…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
@@ -3261,6 +3274,7 @@ enum ChatService {
         if let sealedName { msg["fileNameEnc"] = sealedName }
         for (k, v) in thumbFields { msg[k] = v }
         if let clientId { msg["clientId"] = clientId }
+        if let replyTo { msg["replyTo"] = try await sealedReply(replyTo, cid: cid, members: members) }   // a reply rides any media (2026-11-22)
         if let o = await sealedOrigin(forwardOriginNow, cid: cid, members: members) { msg["origin"] = o }   // sealed in a sealed chat (bug 3)
         if forwarded {
             msg["forwarded"] = true

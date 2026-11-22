@@ -1054,6 +1054,13 @@ final class ThreadRepository {
         refreshItems()
     }
 
+    /// A reply going with media whose bubble the attach sheet already posted (2026-11-22).
+    func setPendingReply(clientId: String, _ reply: ReplyRef) {
+        guard let i = pending.firstIndex(where: { $0.clientId == clientId }) else { return }
+        pending[i].replyTo = reply
+        refreshItems()
+    }
+
     /// That pending copy's quote sent with its text hidden (2026-11-21, `quote.mediaOnly`).
     func setPendingQuoteHidden(clientId: String, _ hidden: Bool?) {
         guard let i = pending.firstIndex(where: { $0.clientId == clientId }),
