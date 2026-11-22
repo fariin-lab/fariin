@@ -147,7 +147,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         // to CallKit first, as every push must be, then the ring for that room stops.
         if d["kind"] as? String == "groupringcancel" {
             // Group call audit 2026-10-23 (H1): with Recents off, so a cancel never leaves a call entry.
-            CallKitManager.shared.reportGroupDiscard(completion: completion)
+            // Bug hunt K-58: under the room's own ring UUID when that ring is still here, else a live
+            // 1:1's. iOS answers "already exists" and shows nothing; a fresh UUID flashed a second
+            // "Call" screen over the ring. A fresh one only when no call is up at all.
+            var uuid = UUID()
+            if Thread.isMainThread {
+                let roomId = d["roomId"] as? String ?? ""
+                if let ring = MainActor.assumeIsolated({ GroupCallRinging.shared.ringUUID(roomId: roomId) }) {
+                    uuid = ring
+                } else if let live = CallKitManager.shared.activeUUID {
+                    uuid = live
+                }
+            }
+            CallKitManager.shared.reportGroupDiscard(uuid: uuid, completion: completion)
             if Thread.isMainThread {
                 MainActor.assumeIsolated { GroupCallRinging.shared.handleCancelPush(d) }
             }

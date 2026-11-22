@@ -229,6 +229,7 @@ enum SessionWipe {
         StickerStore.shared.wipe() // 2026-10-17: my made stickers + recents belong to the account
         ProfileStore.shared.me = nil
         ProfileStore.shared.stopPrivacySync()   // 2026-09-24 decision D11: stop mirroring this account's privacy
+        ProfileStore.shared.cancelPhotoJobs()   // bug hunt K-39: a queued photo change never runs as the next account
         BlockList.shared.stop()                 // 2026-09-24 decision D8: the account's block list goes with it
         // The name Apple handed over at the last sign-up (audit 2026-09-24). Nothing cleared it, so
         // an account that signed up with Apple and left before onboarding had its real name prefilled

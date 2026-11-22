@@ -201,6 +201,16 @@ final class ProfileStore {
         }
     }
 
+    /// Sign-out (bug hunt K-39): queued photo changes belong to the account that made them. The
+    /// jobs still waiting also check the uid before they run.
+    @MainActor
+    func cancelPhotoJobs() {
+        photoChain?.cancel()
+        photoChain = nil
+        photoJobs = 0
+        photoUploading = false
+    }
+
     /// 2026-09-24 decision D11: sign-out stops the listener (SessionWipe).
     func stopPrivacySync() {
         privacyListener?.remove()
@@ -462,6 +472,11 @@ final class ProfileStore {
         photoChain = Task { [weak self] in
             await prior?.value
             guard let self else { return }
+            // Queued by an account that has since signed out (bug hunt K-39): never run as the next one.
+            guard Auth.auth().currentUser?.uid == uid else {
+                await MainActor.run { self.photoJobs = max(0, self.photoJobs - 1); self.photoUploading = self.photoJobs > 0 }
+                return
+            }
             // 2026-09-24 fix-all #136: kept on disk until the upload lands, so a kill mid-upload is
             // resumed by the next launch's `loadMine` instead of silently losing the change.
             await Task.detached(priority: .utility) {
@@ -484,7 +499,7 @@ final class ProfileStore {
                     self.photoError = "Your photo could not be uploaded. \(error.localizedDescription)"
                 }
             }
-            await MainActor.run { self.photoJobs -= 1; self.photoUploading = self.photoJobs > 0 }
+            await MainActor.run { self.photoJobs = max(0, self.photoJobs - 1); self.photoUploading = self.photoJobs > 0 }
         }
     }
 
@@ -510,6 +525,11 @@ final class ProfileStore {
         photoChain = Task { [weak self] in
             await prior?.value
             guard let self else { return }
+            // Queued by an account that has since signed out (bug hunt K-39): never run as the next one.
+            guard Auth.auth().currentUser?.uid == uid else {
+                await MainActor.run { self.photoJobs = max(0, self.photoJobs - 1); self.photoUploading = self.photoJobs > 0 }
+                return
+            }
             do { try await self.removePhoto() }
             catch {
                 await MainActor.run {
@@ -522,7 +542,7 @@ final class ProfileStore {
                     self.photoError = "Your photo could not be removed. \(error.localizedDescription)"
                 }
             }
-            await MainActor.run { self.photoJobs -= 1; self.photoUploading = self.photoJobs > 0 }
+            await MainActor.run { self.photoJobs = max(0, self.photoJobs - 1); self.photoUploading = self.photoJobs > 0 }
         }
     }
 
