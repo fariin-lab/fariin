@@ -66,6 +66,7 @@ enum R2Media {
         guard let d = res.data as? [String: Any], let s = d["url"] as? String, let u = URL(string: s) else {
             throw Failure.badReply
         }
+        MediaHosts.trust(u)   // H-61: a host our server signed for
         await links.put(key, u)
         return u
     }
