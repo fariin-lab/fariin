@@ -62,6 +62,19 @@ enum FileRecents {
 
     static func url(_ r: RecentFile) -> URL { dir.appendingPathComponent(r.file) }
 
+    /// The copy to send again, under the name it was sent with. On disk it is "<id>-<name>", and the
+    /// send names the message after the file, so a Recent tap went out as a file called
+    /// "47C02515-967C-…" (owner 2026-11-22). Falls back to the copy itself if it cannot be copied.
+    static func sendable(_ r: RecentFile) -> URL {
+        let src = url(r)
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("recent-send/\(UUID().uuidString)", isDirectory: true)
+        let dest = folder.appendingPathComponent(r.name.replacingOccurrences(of: "/", with: "_"))
+        guard (try? fm.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
+              (try? fm.copyItem(at: src, to: dest)) != nil else { return src }
+        return dest
+    }
+
     static func all() -> [RecentFile] {
         guard let data = UserDefaults.standard.data(forKey: key),
               let list = try? JSONDecoder().decode([RecentFile].self, from: data) else { return [] }
@@ -176,7 +189,7 @@ struct AttachFilesPage: View {
                 } else if layout == "grid" {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3), spacing: 16) {
                         ForEach(recents) { r in
-                            Button { onSendRecent(FileRecents.url(r)) } label: { gridCell(r) }
+                            Button { onSendRecent(FileRecents.sendable(r)) } label: { gridCell(r) }
                                 .buttonStyle(.plain)
                         }
                     }
@@ -184,7 +197,7 @@ struct AttachFilesPage: View {
                 } else {
                     VStack(spacing: 0) {
                         ForEach(recents) { r in
-                            Button { onSendRecent(FileRecents.url(r)) } label: { row(r) }
+                            Button { onSendRecent(FileRecents.sendable(r)) } label: { row(r) }
                                 .buttonStyle(.plain)
                             if r.id != recents.last?.id { Divider().padding(.leading, 80) }
                         }

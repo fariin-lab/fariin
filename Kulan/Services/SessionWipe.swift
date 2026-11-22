@@ -326,10 +326,11 @@ enum SessionWipe {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory
         // Audit H9 check: also my own just-recorded voice note ("local-"), reposted story clips
-        // ("repost-"), picked media ("pick-") and story saves ("story-save-").
+        // ("repost-"), picked media ("pick-"), story saves ("story-save-") and a Recent file sent
+        // again ("recent-send").
         let prefixes = ["open-", "sent-file-", "pending-file-", "pending-video-", "share-",
                         "photo-files", "voice-once-", "FariinExport",
-                        "local-", "repost-", "pick-", "story-save-"]
+                        "local-", "repost-", "pick-", "story-save-", "recent-send"]
         for name in (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? []
         where prefixes.contains(where: { name.hasPrefix($0) }) {
             try? fm.removeItem(at: tmp.appendingPathComponent(name))

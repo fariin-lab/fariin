@@ -650,7 +650,10 @@ struct Message: Identifiable, Equatable, Codable {
     /// minutes for the sweep. The DELETING is the server's; this is only the drawing.
     var expiresAt: Date? = nil
 
-    var isImage: Bool { (type == "image" && (imageUrl?.isEmpty == false)) || (localImageData != nil && type != "video" && type != "sticker") }
+    /// A sending file keeps its preview tile in `localImageData` too (a PDF's page, a song's or a
+    /// playlist's cover), and is never a photo: it drew as a big photo bubble with an upload ring
+    /// until the server copy came back (owner 2026-11-22, a playlist with a cover).
+    var isImage: Bool { (type == "image" && (imageUrl?.isEmpty == false)) || (localImageData != nil && type != "video" && type != "sticker" && type != "file") }
     /// A sticker (see `stickerPack`). A pending one I made carries its PNG in `localImageData`,
     /// which is why `isImage` above leaves "sticker" out: it is never a photo for the gallery.
     var isSticker: Bool { type == "sticker" && stickerPack?.isEmpty == false && stickerId?.isEmpty == false }
