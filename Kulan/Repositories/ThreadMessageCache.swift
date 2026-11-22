@@ -94,8 +94,13 @@ final class ThreadMessageCache {
             let now = Date()
             var gone: [Message] = []
             for url in files {
-                guard let data = try? Data(contentsOf: url),
-                      let all = try? decoder.decode([Message].self, from: data) else { continue }
+                guard let data = try? Data(contentsOf: url) else { continue }
+                // A file an older build wrote that no longer decodes (bug hunt K-33) can still hold
+                // expired disappearing text: it goes, and the chat opens cold from the server.
+                guard let all = try? decoder.decode([Message].self, from: data) else {
+                    try? FileManager.default.removeItem(at: url)
+                    continue
+                }
                 let kept = all.filter { m in m.expiresAt.map { now < $0 } ?? true }
                 guard kept.count != all.count, let out = try? encoder.encode(kept) else { continue }
                 try? out.write(to: url, options: [.atomic])
@@ -323,7 +328,11 @@ final class ThreadMessageCache {
         decoder.nonConformingFloatDecodingStrategy = .convertFromString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")   // H-94
         // Any failure means "no cache", never a crash and never a half-built conversation: a format
         // this build no longer understands is simply a cold open, exactly as before this existed.
-        guard let msgs = try? decoder.decode([Message].self, from: data) else { return nil }
+        // The unreadable file is removed, so its decrypted text does not sit there (bug hunt K-33).
+        guard let msgs = try? decoder.decode([Message].self, from: data) else {
+            try? FileManager.default.removeItem(at: Self.fileURL(cid))
+            return nil
+        }
         // A cold open paints from here before the live snapshot: the media slots must be known too,
         // or a forward of a clip already on this phone would start downloading (`MediaOrigin`).
         for m in msgs { MediaOrigin.note(m) }

@@ -551,7 +551,8 @@ final class ProfileStore {
                        finishInBackground: Bool = false) async throws {
         guard let uid = Auth.auth().currentUser?.uid else { return }
         let h = handle.trimmingCharacters(in: .whitespaces)
-        let n = name.trimmingCharacters(in: .whitespaces)
+        // No direction marks in a name (bug hunt K-5): one could draw "niiraF" as "Fariin".
+        let n = BidiControls.strip(name).trimmingCharacters(in: .whitespaces)
         if finishInBackground {
             var claimedBG = false
             if h != (me?.handle ?? ""), !h.isEmpty {

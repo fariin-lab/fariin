@@ -1941,6 +1941,7 @@ struct ChatsView: View {
                       && (Flags.groupsEnabled || !$0.isGroup)   // the clause the badge has; see above
                       && $0.hasUnreadMark(me) }   // clears a manual mark too — that is what "read all" means
             .map(\.id)
+        for id in ids { NotificationCleaner.clear(cid: id) }   // their banners go, as one row's Read does (K-75)
         Task { await withTaskGroup(of: Void.self) { g in for id in ids { g.addTask { await ChatService.resetUnread(id); await ChatService.markRead(id) } } } }
     }
 
@@ -2866,6 +2867,7 @@ struct ChatsView: View {
     private func markReadTargets() {
         let ids = readTargets
         guard !ids.isEmpty else { return }
+        for id in ids { NotificationCleaner.clear(cid: id) }   // bug hunt K-75
         Task { await withTaskGroup(of: Void.self) { g in for id in ids { g.addTask { await ChatService.resetUnread(id); await ChatService.markRead(id) } } } }
         exitSelect()
     }
@@ -5078,6 +5080,7 @@ struct ArchivedChatsView: View {
     private func markReadTargets() {
         let ids = readTargets
         guard !ids.isEmpty else { return }
+        for id in ids { NotificationCleaner.clear(cid: id) }   // bug hunt K-75
         Task { await withTaskGroup(of: Void.self) { g in for id in ids { g.addTask { await ChatService.resetUnread(id); await ChatService.markRead(id) } } } }
         exitSelect()
     }

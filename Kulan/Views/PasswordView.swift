@@ -525,7 +525,7 @@ struct PasswordResetCodeView: View {
                         CodeBoxes(code: $code, length: 6, focused: $codeFocused,
                                   invalid: error != nil && code.isEmpty)
                             .onChange(of: code) { _, v in
-                                let digits = String(v.filter(\.isNumber).prefix(6))
+                                let digits = String(AsciiDigits.only(v).prefix(6))   // K-50
                                 if digits != v { code = digits; return }
                                 if !digits.isEmpty { error = nil }
                                 // Six digits in: check, without making them find a button.

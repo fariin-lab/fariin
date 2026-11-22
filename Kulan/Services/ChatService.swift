@@ -980,6 +980,7 @@ enum ChatService {
         await MainActor.run {
             GroupDirectory.noteLeft(cid: cid)
             GroupLinkDoor.noteLeft(cid: cid)
+            NotificationCleaner.clear(cid: cid)   // its banners go with it (bug hunt K-31)
         }
     }
 
@@ -5556,10 +5557,20 @@ enum ChatService {
         }
     }
 
+    /// The highest mark this phone sent per account and chat this session.
+    private static var playedSent: [String: Double] = [:]
+
     @MainActor
     private static func flushVoicePlayed(_ cid: String) {
         guard let ms = playedPending.removeValue(forKey: cid), ms > 0 else { return }
         let me = uid
+        // Never lower the mark (bug hunt K-79): an older note played more than 2 s after a newer
+        // one wrote a smaller value, so the newer note read as unheard again. Checks what this
+        // phone sent and what the chat already holds (another device of mine).
+        let stored = ConversationsRepository.shared.conversations.first { $0.id == cid }?.lastPlayedVoice[me] ?? 0
+        let key = me + "|" + cid   // per account: the next one on this phone starts fresh
+        guard ms > max(playedSent[key] ?? 0, stored) else { return }
+        playedSent[key] = ms
         Task {
             try? await db.collection("conversations").document(cid)
                 .setData(["lastPlayedVoice": [me: ms]], merge: true)
@@ -5902,7 +5913,10 @@ enum ChatService {
         let me = uid
         let other = cid.contains("_") ? (cid.split(separator: "_").map(String.init).first { $0 != me } ?? "") : ""
         guard !other.isEmpty else { return false }
-        return await BlockList.shared.setBlocked(other, value)
+        let done = await BlockList.shared.setBlocked(other, value)
+        // A block takes their banners, words and all, off this phone (bug hunt K-31).
+        if done && value { await MainActor.run { NotificationCleaner.clear(cid: cid) } }
+        return done
     }
 
     /// The chat list's multi-select Delete. A group I am in is LEFT, as the single Delete does
@@ -5949,8 +5963,10 @@ enum ChatService {
         if OfficialChannel.isOfficial(cid) { OfficialChannelStore.shared.clearHistory(); return }
         // Deleting a channel I follow from my chats is leaving it (2026-10-28).
         if followedChannelPosts(cid) != nil {
-            do { try await ChannelService.unfollow(cid: cid) }
-            catch { await MainActor.run { ToastNotice.show("Couldn't leave the channel. Try again.") } }
+            do {
+                try await ChannelService.unfollow(cid: cid)
+                await MainActor.run { NotificationCleaner.clear(cid: cid) }   // bug hunt K-31
+            } catch { await MainActor.run { ToastNotice.show("Couldn't leave the channel. Try again.") } }
             return
         }
         // SERVER time, not the phone's: the watermark is compared with server stamps (`updatedAt`,
@@ -5986,6 +6002,8 @@ enum ChatService {
         GalleryCache.store[cid] = nil
         GalleryDiskCache.shared.store(cid, [])
         MessageSearch.invalidateChat(cid)
+        // The cleared messages' banners, with their words, go too (bug hunt K-31).
+        NotificationCleaner.clear(cid: cid)
     }
 
     // MARK: - Discovery

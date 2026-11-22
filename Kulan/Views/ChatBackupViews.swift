@@ -892,7 +892,7 @@ struct ChatRestoreView: View {
                 .background(RoundedRectangle(cornerRadius: 14).fill(Color(.secondarySystemFill)))
                 .focused($focused)
                 .id(useKey)
-                .onChange(of: secret) { _, v in if useKey { secret = String(v.filter(\.isNumber).prefix(64)) } }
+                .onChange(of: secret) { _, v in if useKey { secret = String(AsciiDigits.only(v).prefix(64)) } }
                 .disabled(stage == .working)
             Button(useKey ? "Use a password instead" : "Use a 64-digit key instead") {
                 useKey.toggle(); secret = ""; problem = nil

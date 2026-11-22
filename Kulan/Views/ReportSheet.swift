@@ -588,6 +588,8 @@ struct ReportSheet: View {
     /// The existing block path (BlockList), then the screen's own update.
     @MainActor private func doBlock() async {
         let ok = await BlockList.shared.setBlocked(target.personUid, true)
+        // A 1:1 block takes that chat's banners off this phone (bug hunt K-31).
+        if ok, target.cid.contains("_"), target.cid.contains(target.personUid) { NotificationCleaner.clear(cid: target.cid) }
         if ok { blockedNow = true; target.onBlocked?() } else { failure = "Couldn't block. Try again." }
     }
 

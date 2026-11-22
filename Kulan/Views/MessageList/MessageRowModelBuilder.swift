@@ -1140,7 +1140,8 @@ enum MessageRowModelBuilder {
             return "\(b) B"
         }()
         var body = BubbleBody.FileBody(
-            name: m.fileName ?? "Document", sizeLabel: size,
+            // A direction mark in the name would fake its type (bug hunt K-41).
+            name: BidiControls.strip(m.fileName ?? "Document"), sizeLabel: size,
             previewUrl: m.thumbUrl, previewEnc: m.thumbEnc, localPreview: m.localImageData,
             uploading: m.sendState == .sending)
         body.music = musicBody(m, isMe: isMe, ctx: ctx)

@@ -139,6 +139,9 @@ enum AutoSaveToPhotos {
         // the window, so turning it on (or opening an old chat) never pours history into the roll.
         guard m.createdAt >= max(since(cid: cid), Date().addingTimeInterval(-window)) else { return }
         guard claim(m.id) else { return }
+        // A disappearing photo or video never goes into the roll, where it would outlive its timer
+        // (bug hunt K-26). Claimed, so turning the timer off later does not save it either.
+        guard m.expiresAt == nil else { return }
         Task.detached(priority: .utility) {
             // DISABLE SHARING › NO SAVING (owner, 2026-10-03; the reference's "can't save media from
             // this chat to their device gallery automatically"). The id stays claimed, so switching
@@ -146,9 +149,14 @@ enum AutoSaveToPhotos {
             // Audit L24: nor from a message request nobody has accepted. A stranger's pictures do
             // not go into the roll before the chat is accepted; claimed, so accepting later does not
             // pour them in either.
+            // Not in my chat list = a public group or channel seen as a guest or preview (bug hunt
+            // K-27): its No Saving / Protect Content cannot be read here, so nothing is saved. The id
+            // is given back, so joining later still saves it.
+            let listed = await MainActor.run { ConversationsRepository.shared.conversations.contains { $0.id == cid } }
+            guard listed else { release(m.id); return }
             let skip = await MainActor.run(body: { () -> Bool in
                 if ChatRestrictions.isOn(.noSaving, cid: cid) { return true }
-                guard let c = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) else { return false }
+                guard let c = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) else { return true }
                 return MessageRequests.isUnansweredRequest(c)
             })
             if skip { return }

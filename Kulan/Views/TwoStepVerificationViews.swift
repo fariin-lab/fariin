@@ -309,7 +309,7 @@ struct DisableAdditionalPasswordView: View {
                     TextField("6-digit code", text: $recoveryCode)
                         .keyboardType(.numberPad)
                         .onChange(of: recoveryCode) { _, new in
-                            let digits = String(new.filter(\.isNumber).prefix(6))
+                            let digits = String(AsciiDigits.only(new).prefix(6))   // K-50
                             if digits != new { recoveryCode = digits }
                         }
                     Button("Turn Off With Code") { Task { await finishRecovery() } }
@@ -583,7 +583,7 @@ struct TwoStepSignInView: View {
                     TextField("6-digit code", text: $recoveryCode)
                         .keyboardType(.numberPad)
                         .onChange(of: recoveryCode) { _, new in
-                            let digits = String(new.filter(\.isNumber).prefix(6))
+                            let digits = String(AsciiDigits.only(new).prefix(6))   // K-50
                             if digits != new { recoveryCode = digits }
                         }
                     Button("Turn Off With Code") { Task { await finishRecovery() } }

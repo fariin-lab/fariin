@@ -72,7 +72,8 @@ struct NotificationsSettingsView: View {
                         if let me = AuthService.shared.uid {
                             FirestoreHub.db.collection("users").document(me).setData(["notifPush": on], merge: true)
                         }
-                        if on { Push.register(askIfUndecided: true) } else { Task { await Push.unregister() } }   // unregister is now async
+                        // On again also puts back the ring token unregister took (bug hunt K-64).
+                        if on { Push.register(askIfUndecided: true); Push.saveVoipToken() } else { Task { await Push.unregister() } }   // unregister is now async
                     }
             } footer: {
                 // EVERYTHING BELOW HANGS OFF THIS SWITCH, and the page never said so. Turning it off

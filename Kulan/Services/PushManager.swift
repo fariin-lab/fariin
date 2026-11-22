@@ -848,6 +848,8 @@ enum Push {
 
     /// Persist the VoIP token once we're signed in (PushKit can fire before login).
     static func saveVoipToken() {
+        // Show Notifications off (bug hunt K-64): every launch re-saved the ring token, so calls rang anyway.
+        guard UserDefaults.standard.object(forKey: "notif.push") as? Bool ?? true else { return }
         guard let token = latestVoipToken, let uid = Auth.auth().currentUser?.uid else { return }
         saveToken(field: "voipTokens", token: token, uid: uid)
         // owner, 2026-10-06: the same token again under `groupRingTokens`. That field tells the

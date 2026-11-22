@@ -3014,6 +3014,37 @@ extension Message {
     }
 }
 
+/// Direction and invisible marks that make text read as something it is not (bug hunt K-5, K-7,
+/// K-41): U+202A-202E, U+2066-2069, U+200E, U+200F and U+061C. "niiraF" after a right-to-left
+/// override draws as "Fariin"; "x<U+202E>fdp.html" reads as a PDF.
+enum BidiControls {
+    static let set = CharacterSet(charactersIn:
+        "\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}\u{200E}\u{200F}\u{061C}")
+
+    static func strip(_ s: String) -> String {
+        guard s.rangeOfCharacter(from: set) != nil else { return s }
+        return String(String.UnicodeScalarView(s.unicodeScalars.filter { !set.contains($0) }))
+    }
+}
+
+/// Digits from any number pad as 0-9 (bug hunt K-47, K-50). An Arabic or Persian pad types
+/// U+0660-0669 or U+06F0-06F9; codes and PINs are checked and hashed as ASCII.
+enum AsciiDigits {
+    /// Every Unicode decimal digit mapped to 0-9; everything else as it was.
+    static func fold(_ s: String) -> String {
+        String(String.UnicodeScalarView(s.unicodeScalars.map { u -> Unicode.Scalar in
+            guard u.properties.numericType == .decimal, let v = u.properties.numericValue,
+                  v >= 0, v <= 9, !(0x30...0x39).contains(u.value) else { return u }
+            return Unicode.Scalar(UInt8(48 + Int(v)))
+        }))
+    }
+
+    /// Only the digits, as 0-9: what a code or PIN box keeps.
+    static func only(_ s: String) -> String {
+        fold(s).filter { $0.isASCII && $0.isNumber }
+    }
+}
+
 /// Words that open an address (Format > Link, owner 2026-11-16). UTF-16 range of the text.
 struct TextLink: Codable, Equatable, Hashable {
     var location: Int
@@ -3028,6 +3059,8 @@ struct TextLink: Codable, Equatable, Hashable {
         guard !s.isEmpty, s.count <= 2048, s.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
         // Invisible characters hide what an address really is (2026-11-19 review).
         guard s.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}\u{202E}")) == nil else { return nil }
+        // And every other direction mark (bug hunt K-7): the link would read as another site.
+        guard s.rangeOfCharacter(from: BidiControls.set) == nil else { return nil }
         // ⛔ A SCHEME IS "letters:" AT THE START, NOT ANY COLON (2026-11-19 review): "site.com:8080",
         // "localhost:3000" and "fariin.com/a?t=1:30" were read as having a scheme and refused. A bare
         // e-mail address becomes mailto:, the way the reference app treats one (it opened as a website).
