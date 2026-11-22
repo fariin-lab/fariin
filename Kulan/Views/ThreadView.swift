@@ -9006,6 +9006,8 @@ struct ThreadView: View {
         FileRecents.note(name: name, data: data, chat: title)
         // Optimistic bubble FIRST (instant feedback) — the encrypt+upload then runs in the background and
         // the server echo reconciles it by clientId. Was: awaited the whole upload before anything showed.
+        // Several files picked at once: the reply rides the first, the bar is closed after it.
+        let reply = await takeReplyForMedia()
         let clientId = UUID().uuidString
         // Persist the document bytes keyed by clientId so a failed send can actually retry (the old
         // retry path had nothing to re-send for files).
@@ -9034,12 +9036,13 @@ struct ThreadView: View {
             // tile the echo will carry. Without it the bubble was a 26pt spinner while sending and a
             // 44x58 page tile once it landed, so it visibly resized mid-send (owner report).
             pending.localImageData = art ?? ChatService.documentPreviewJPEG(fileName: name, data: data)
+            pending.replyTo = reply
             repo.addPending(pending)
         }
         return {
             do {
                 try await ChatService.sendFile(cid: cid, data: data, fileName: name, clientId: clientId, group: isGroup ? groupMembers : nil, audioArt: art,
-                                               caption: caption, songTitle: songTitle, songArtist: songArtist)
+                                               caption: caption, songTitle: songTitle, songArtist: songArtist, replyTo: reply)
                 // Kept, not deleted (owner 2026-10-15, "opening a file takes time"): the sender already
                 // has these bytes, so `openFile` opens them from here instead of downloading and
                 // decrypting its own upload. Temporary storage; the system clears it when it needs room.
@@ -9299,6 +9302,16 @@ struct ThreadView: View {
     /// media send path writes `quote.mediaOnly` (`QuoteStore.wire`), and readers draw the quote's
     /// card under the attached media without the post's words (`MessageRowModelBuilder.quoteBody`).
     /// The caller marks its pending bubble with `quoteHiddenFlag`.
+    /// The reply bar's message as the reply an album, video or file carries, and the bar closed at
+    /// the moment the send starts, as a photo does (2026-11-22, shared with Android: those sends went
+    /// out with no reply, the bar stayed up, and the next text quietly became the reply).
+    @MainActor private func takeReplyForMedia() -> ReplyRef? {
+        guard let r = replyingTo else { return nil }
+        let ref = ReplyRef(id: r.id, authorId: r.authorId, text: replyQuoteText(r))
+        withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
+        return ref
+    }
+
     @MainActor private func takeQuoteForMedia() async -> String? {
         guard let q = quoting, editingMessage == nil, !DemoMode.isDemoConversation(cid) else { return nil }
         withAnimation(.easeInOut(duration: 0.2)) { quoting = nil }
@@ -10058,7 +10071,7 @@ struct ThreadView: View {
                     try await ChatService.sendVideo(cid: cid, video: data, thumbnail: m.localImageData ?? Data(),
                                                     duration: m.duration ?? 0, width: m.width ?? 1, height: m.height ?? 1,
                                                     caption: m.text, clientId: clientId, group: isGroup ? groupMembers : nil,
-                                                    quote: m.quoteId)
+                                                    quote: m.quoteId, replyTo: m.replyTo)
                     try? FileManager.default.removeItem(atPath: path)
                 } catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
             }
@@ -10101,7 +10114,7 @@ struct ThreadView: View {
                 await runRegisteredSend(clientId) {
                     try await ChatService.sendAlbum(cid: cid, images: album, caption: text,
                                                     clientId: clientId, group: isGroup ? groupMembers : nil,
-                                                    quote: quote)
+                                                    quote: quote, replyTo: m.replyTo)
                 }
             }
         } else if m.isFile, let path = m.localMediaURL,
@@ -10125,7 +10138,7 @@ struct ThreadView: View {
                     try await ChatService.sendFile(cid: cid, data: data, fileName: m.fileName ?? "Document",
                                                    clientId: clientId, group: isGroup ? groupMembers : nil,
                                                    audioArt: art, caption: caption,
-                                                   songTitle: songTitle, songArtist: songArtist)
+                                                   songTitle: songTitle, songArtist: songArtist, replyTo: m.replyTo)
                     try? FileManager.default.removeItem(atPath: path)
                 } catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
             }
@@ -10208,15 +10221,17 @@ struct ThreadView: View {
         let datas = images.compactMap { $0.jpegData(compressionQuality: hd ? 0.95 : 0.85) }
         guard !datas.isEmpty else { return }
         let quote = await takeQuoteForMedia()   // rides the first album, like the caption
+        let reply = await takeReplyForMedia()   // and so does the reply
         for (i, chunk) in stride(from: 0, to: datas.count, by: Limits.albumMaxItems)
             .map({ Array(datas[$0 ..< min($0 + Limits.albumMaxItems, datas.count)]) })
             .enumerated() {
             await sendOneAlbum(chunk, caption: i == 0 ? caption : "", quality: PhotoQuality(hd: hd),
-                               quote: i == 0 ? quote : nil)
+                               quote: i == 0 ? quote : nil, reply: i == 0 ? reply : nil)
         }
     }
 
-    private func sendOneAlbum(_ datas: [Data], caption: String, quality: PhotoQuality, quote: String? = nil) async {
+    private func sendOneAlbum(_ datas: [Data], caption: String, quality: PhotoQuality, quote: String? = nil,
+                              reply: ReplyRef? = nil) async {
         // Demo: as sendPhoto — no local representation for media, so no-op (audit).
         if DemoMode.isDemoConversation(cid) { return }
         let previews = datas.map { ChatService.downscaledJPEG($0) }
@@ -10226,12 +10241,13 @@ struct ThreadView: View {
                                   clientId: clientId, sendState: .sending)
             pending.quoteId = quote
             pending.quoteMediaOnly = quoteHiddenFlag(quote)
+            pending.replyTo = reply
             repo.addPending(pending)
         }
         await runRegisteredSend(clientId) {
             try await ChatService.sendAlbum(cid: cid, images: datas, caption: caption,
                                             clientId: clientId, group: isGroup ? groupMembers : nil,
-                                            quality: quality, quote: quote)
+                                            quality: quality, quote: quote, replyTo: reply)
         }
     }
 
@@ -10348,6 +10364,7 @@ struct ThreadView: View {
             return
         }
         let quote = await takeQuoteForMedia()
+        let reply = await takeReplyForMedia()
 
         // Optimistic grouped bubble: thumbnails in order + which are videos (play badge). Build BOTH
         // arrays in ONE pass so their indices ALWAYS align (a compactMap'd previews vs a map'd flags
@@ -10378,6 +10395,7 @@ struct ThreadView: View {
             }
         }
 
+        if let reply { await MainActor.run { repo.setPendingReply(clientId: clientId, reply) } }
         if let quote {
             await MainActor.run {
                 repo.setPendingQuote(clientId: clientId, qid: quote)
@@ -10435,7 +10453,7 @@ struct ThreadView: View {
         }) {
             try await ChatService.sendMixedAlbum(cid: cid, items: items, caption: caption,
                                                  clientId: clientId, group: isGroup ? groupMembers : nil,
-                                                 quality: PhotoQuality(hd: hd), quote: quote)
+                                                 quality: PhotoQuality(hd: hd), quote: quote, replyTo: reply)
         }
     }
 
@@ -11599,6 +11617,7 @@ struct ThreadView: View {
             await MainActor.run { sendError = "Couldn't process this video. Try a shorter clip or a different video." }
             return
         }
+        let reply = await takeReplyForMedia()
         let clientId = UUID().uuidString
         await MainActor.run {
             var pending = Message(localVideoThumb: poster.jpeg, duration: poster.duration,
@@ -11607,6 +11626,7 @@ struct ThreadView: View {
             pending.text = caption
             pending.quoteId = quote
             pending.quoteMediaOnly = quoteHiddenFlag(quote)
+            pending.replyTo = reply
             repo.addPending(pending)
         }
 
@@ -11634,7 +11654,7 @@ struct ThreadView: View {
             announcedId = try await ChatService.announceVideo(
                 cid: cid, poster: poster.jpeg, duration: poster.duration,
                 width: poster.width, height: poster.height, caption: caption,
-                clientId: clientId, group: isGroup ? groupMembers : nil, quote: quote)
+                clientId: clientId, group: isGroup ? groupMembers : nil, quote: quote, replyTo: reply)
         } catch {
             // The announcement itself failing is a dead send: nothing was written, so there is
             // nothing to clean up, and the transcode below would only be wasted work.
