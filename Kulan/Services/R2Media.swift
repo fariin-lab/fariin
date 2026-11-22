@@ -100,6 +100,7 @@ enum R2Media {
         guard let d = res.data as? [String: Any], let s = d["url"] as? String, let u = URL(string: s) else {
             throw Failure.badReply
         }
+        try Task.checkCancellation()   // cancelled while the link was signed: no bytes go
         var req = URLRequest(url: u)
         req.httpMethod = "PUT"
         req.setValue(contentType, forHTTPHeaderField: "Content-Type")

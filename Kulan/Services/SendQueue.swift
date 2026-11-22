@@ -290,6 +290,12 @@ enum SendQueue {
         // 2026-09-24 decision D-composer-2: a refused send is never re-driven automatically.
         let entries = allPending().filter { $0.cid != open && $0.refused != true }
         for e in entries {
+            // Cancelled or deleted while it waited (owner 2026-11-22): never sent.
+            if SendCancel.isCancelled(e.clientId) {
+                remove(clientId: e.clientId)
+                AudioRecorder.dropInFlight(clientId: e.clientId)
+                continue
+            }
             // The chat may have been opened since this loop started; its own drain then owns it.
             guard beginSending(e.clientId) else { continue }
             defer { endSending(e.clientId) }

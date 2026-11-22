@@ -5184,7 +5184,8 @@ struct ThreadView: View {
         }
 
         // MEDIA STILL UPLOADING: not on the server yet — only Save / Cancel Sending / Select.
-        if m.sendState == .sending && (m.isImage || m.isVideo || m.isAlbum || m.isGif) {
+        // Files, songs, playlists and voice notes too (2026-11-22), the same Cancel as the X.
+        if m.sendState == .sending && (m.isImage || m.isVideo || m.isAlbum || m.isGif || m.isFile || m.isAudio) {
             if (m.isImage || m.isAlbum) && !m.viewOnce && savingAllowed {   // a one-time photo is never saved, even my own
                 out.append(CMAction(title: "Save Image", icon: "square.and.arrow.down", badge: "chatMenu.saveImage") {
                     Task { await saveImageToPhotos(m) }
@@ -8986,13 +8987,13 @@ struct ThreadView: View {
             pending.localImageData = cover
             repo.addPending(pending)
         }
+        // Registered, so the X and Cancel Sending stop the uploads (owner 2026-11-22: a cancelled
+        // playlist kept uploading and then appeared anyway).
         return {
-            do {
-                try await ChatService.sendPlaylist(cid: cid, songs: songs, title: listName, cover: cover,
-                                                   caption: caption,
-                                                   clientId: clientId, group: isGroup ? groupMembers : nil)
-            } catch {
-                await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't send the playlist. Try again." }
+            await runRegisteredSend(clientId, onFailure: { _ in sendError = "Couldn't send the playlist. Try again." }) {
+                _ = try await ChatService.sendPlaylist(cid: cid, songs: songs, title: listName, cover: cover,
+                                                       caption: caption,
+                                                       clientId: clientId, group: isGroup ? groupMembers : nil)
             }
         }
     }
@@ -9076,8 +9077,9 @@ struct ThreadView: View {
             pending.localImageData = art ?? ChatService.documentPreviewJPEG(fileName: name, data: data)
             repo.addPending(pending)
         }
+        // Registered, so the X and Cancel Sending stop the upload (owner 2026-11-22).
         return {
-            do {
+            await runRegisteredSend(clientId, onFailure: { _ in sendError = "Couldn't send the file. Try again." }) {
                 try await ChatService.sendFile(cid: cid, data: data, fileName: name, clientId: clientId, group: isGroup ? groupMembers : nil, audioArt: art,
                                                caption: caption, songTitle: songTitle, songArtist: songArtist)
                 // Kept, not deleted (owner 2026-10-15, "opening a file takes time"): the sender already
@@ -9087,7 +9089,6 @@ struct ThreadView: View {
                 try? FileManager.default.removeItem(at: sentURL)
                 try? FileManager.default.moveItem(at: retryURL, to: sentURL)
             }
-            catch { await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't send the file. Try again." } }
         }
     }
 
@@ -9881,13 +9882,14 @@ struct ThreadView: View {
         if m.sendState != nil {
             if let clientId = m.clientId {
                 SendQueue.remove(clientId: clientId)
-                MediaSend.shared.cancel(clientId)   // a media upload mid-flight dies with the bubble
                 // owner audit 2026-10-06 chat #23: and a TEXT send still alive in this process. The
                 // fix above covered the relaunch; an offline send suspended inside `sendText` still
                 // wrote the deleted message when the signal came back. (A no-op for media: only the
                 // text path ever reads this.)
                 ChatService.cancelTextSend(cid: cid, clientId: clientId)
-                repo.removePending(clientId: clientId)
+                // A media upload mid-flight dies with the bubble, and a message it already wrote
+                // comes down, the same as Cancel Sending (2026-11-22).
+                cancelMediaSend(m)
             }
             return
         }
@@ -10064,13 +10066,14 @@ struct ThreadView: View {
             // name in `text`.
             let name = m.listName ?? m.text, caption = m.listName != nil ? m.text : ""
             let cover = m.localImageData
+            // Every resend below is registered too, so Cancel stops a retried upload (2026-11-22).
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
-                do {
-                    try await ChatService.sendPlaylist(cid: cid, songs: songs, title: name, cover: cover,
-                                                       caption: caption,
-                                                       clientId: clientId, group: isGroup ? groupMembers : nil)
-                } catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+                await runRegisteredSend(clientId) {
+                    _ = try await ChatService.sendPlaylist(cid: cid, songs: songs, title: name, cover: cover,
+                                                           caption: caption,
+                                                           clientId: clientId, group: isGroup ? groupMembers : nil)
+                }
             }
         } else if m.isVideo {
             // Video retry needs the transcoded bytes we persisted to tmp. If that file is gone (OS
@@ -10094,13 +10097,13 @@ struct ThreadView: View {
             handedOff = mediaRetry
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
-                do {
+                await runRegisteredSend(clientId) {
                     try await ChatService.sendVideo(cid: cid, video: data, thumbnail: m.localImageData ?? Data(),
                                                     duration: m.duration ?? 0, width: m.width ?? 1, height: m.height ?? 1,
                                                     caption: m.text, clientId: clientId, group: isGroup ? groupMembers : nil,
                                                     quote: m.quoteId)
                     try? FileManager.default.removeItem(atPath: path)
-                } catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+                }
             }
         } else if m.isAudio, let data = m.localAudioData ?? m.clientId.flatMap({ AudioRecorder.inFlightData(clientId: $0) }) {
             // ⚠️ THE FALLBACK IS THE WHOLE POINT. After a relaunch `localAudioData` is nil — the bytes
@@ -10119,14 +10122,13 @@ struct ThreadView: View {
             handedOff = mediaRetry
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
-                do {
+                await runRegisteredSend(clientId) {
                     try await ChatService.sendAudio(cid: cid, data: data, duration: m.duration ?? 0,
                                                     waveform: once ? [] : m.waveform, replyTo: m.replyTo,
                                                     clientId: clientId, group: isGroup ? groupMembers : nil,
                                                     viewOnce: once)
                     AudioRecorder.dropInFlight(clientId: clientId)
                 }
-                catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
             }
         } else if m.isAlbum, !m.localAlbum.isEmpty {
             var again = Message(localAlbum: m.localAlbum, caption: m.text,
@@ -10161,13 +10163,13 @@ struct ThreadView: View {
             let caption = isSong ? m.text : "", songTitle = m.songTitle, songArtist = m.songArtist
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
-                do {
+                await runRegisteredSend(clientId) {
                     try await ChatService.sendFile(cid: cid, data: data, fileName: m.fileName ?? "Document",
                                                    clientId: clientId, group: isGroup ? groupMembers : nil,
                                                    audioArt: art, caption: caption,
                                                    songTitle: songTitle, songArtist: songArtist)
                     try? FileManager.default.removeItem(atPath: path)
-                } catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+                }
             }
         } else if let data = m.localImageData {
             // Plain photo — retry keeps the caption AND the view-once flag (both were stripped before).
@@ -10182,11 +10184,12 @@ struct ThreadView: View {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
                 // `prepared`: `localImageData` is the very JPEG `sendPhoto` made for the upload, so
                 // a retry sends it as it is instead of shrinking it again.
-                do { try await ChatService.sendImage(cid: cid, data: data, replyTo: m.replyTo, clientId: clientId,
-                                                     group: isGroup ? groupMembers : nil,
-                                                     viewOnce: m.viewOnce, caption: m.text, prepared: true,
-                                                     quote: m.quoteId) }
-                catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+                await runRegisteredSend(clientId) {
+                    try await ChatService.sendImage(cid: cid, data: data, replyTo: m.replyTo, clientId: clientId,
+                                                    group: isGroup ? groupMembers : nil,
+                                                    viewOnce: m.viewOnce, caption: m.text, prepared: true,
+                                                    quote: m.quoteId)
+                }
             }
         } else if m.isGif, let url = m.imageUrl, !url.isEmpty {
             // A GIF again as a GIF, with its caption, reply and quote (2026-11-21). It fell through to
@@ -10200,10 +10203,11 @@ struct ThreadView: View {
             handedOff = mediaRetry
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
-                do { try await ChatService.sendGif(cid: cid, url: url, width: m.width ?? 200, height: m.height ?? 200,
-                                                   replyTo: m.replyTo, clientId: clientId, group: isGroup ? groupMembers : nil,
-                                                   caption: m.text, quote: m.quoteId) }
-                catch { await MainActor.run { repo.markFailed(clientId: clientId) } }
+                await runRegisteredSend(clientId) {
+                    try await ChatService.sendGif(cid: cid, url: url, width: m.width ?? 200, height: m.height ?? 200,
+                                                  replyTo: m.replyTo, clientId: clientId, group: isGroup ? groupMembers : nil,
+                                                  caption: m.text, quote: m.quoteId)
+                }
             }
         } else if !m.text.isEmpty || m.quoteId != nil {
             // A quote with no words is still something to resend; the quote goes with it.
@@ -10317,7 +10321,8 @@ struct ThreadView: View {
             ?? (m.sendState == .sending && m.id != clientId ? m.id : nil)
             ?? (m.uploading && m.authorId == me && m.id != clientId ? m.id : nil)
         if let announced {
-            Task { await ChatService.cancelAnnounced(cid: cid, messageId: announced) }
+            // With its files: the songs, thumbnail or clip that already landed (2026-11-22).
+            Task { await ChatService.cancelAnnounced(cid: cid, messageId: announced, clientId: clientId) }
         }
         repo.removePending(clientId: clientId)
     }
@@ -10337,7 +10342,7 @@ struct ThreadView: View {
                 // document AFTER `cancelMediaSend` looked for it and found nothing. Take it down now,
                 // before `finish` forgets its id (2026-10-04 audit; same stuck blur as the 99% report).
                 if cancelled, let announced = MediaSend.shared.announcedId(clientId) {
-                    Task { await ChatService.cancelAnnounced(cid: cid, messageId: announced) }
+                    Task { await ChatService.cancelAnnounced(cid: cid, messageId: announced, clientId: clientId) }
                 }
                 MediaSend.shared.finish(clientId)
                 if cancelled {
@@ -13437,7 +13442,10 @@ struct ThreadView: View {
             // Surface failures — the old try? made a failed send look like a dead tap.
             do { try await ChatService.sendGif(cid: cid, url: gif.url, width: gif.width, height: gif.height, replyTo: reply, clientId: clientId, group: isGroup ? groupMembers : nil,
                                                caption: caption, quote: quote) }
-            catch { repo.markFailed(clientId: clientId); sendError = "Couldn't send the GIF. Check your connection and try again." }
+            catch {
+                repo.markFailed(clientId: clientId)
+                if !SendCancel.isCancelled(clientId) { sendError = "Couldn't send the GIF. Check your connection and try again." }
+            }
         }
     }
 
@@ -13899,6 +13907,12 @@ struct ThreadView: View {
             AudioRecorder.dropInFlight(clientId: clientId)   // it landed; the spare copy has no job left
         }
         catch {
+            // Cancelled (Cancel Sending, or the bubble deleted): binned, never queued (2026-11-22).
+            if SendCancel.isCancelled(clientId) {
+                AudioRecorder.dropInFlight(clientId: clientId)
+                await MainActor.run { repo.removePending(clientId: clientId) }
+                return
+            }
             // ⛔ QUEUED, NOT JUST MARKED RED. A text that fails on weak signal resends itself on the
             // next launch; a voice note used to sit there waiting for somebody to notice a red mark
             // and tap it. The one that took effort to record was the one that needed the tap.

@@ -396,7 +396,9 @@ enum ChatService {
                     // waiting on a finger. Six tries reach roughly two minutes, which covers a lift,
                     // a tunnel or a cell handover — and `autoRetryFailedMedia` picks up whatever is
                     // still failing after that, the moment the signal is genuinely back.
-                    guard attempt < 6, !Task.isCancelled, isRetryableUpload(error) else {
+                    // A send cancelled by hand does not try again, registered task or not.
+                    guard attempt < 6, !Task.isCancelled, !SendCancel.isCancelled(progressId),
+                          isRetryableUpload(error) else {
                         if !Task.isCancelled { Telemetry.event(.error, component: "media", code: "upload_" + Telemetry.code(error), detail: ["attempt": String(attempt)]) }   // owner 2026-10-21
                         throw error
                     }
@@ -521,6 +523,12 @@ enum ChatService {
     /// deleted, unless its staged file is gone, in which case there is nothing left to send and the
     /// message takes the ordinary failed-and-retry path it would have taken anyway.
     static func resumePendingUploads() async {
+        // A cancelled send's upload is not finished (owner 2026-11-22), and its message comes down.
+        for job in PendingUploadStore.all() where SendCancel.isCancelledMessage(job.messageId) {
+            PendingUploadStore.remove(job.id)
+            try? FileManager.default.removeItem(atPath: job.filePath)
+        }
+        Task { await takeDownCancelledSends() }
         for job in PendingUploadStore.all() {
             guard FileManager.default.fileExists(atPath: job.filePath) else {
                 PendingUploadStore.remove(job.id)
@@ -2098,6 +2106,7 @@ enum ChatService {
         var last = first
         for wait in [3, 10, 30, 60, 120] as [UInt64] {
             try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+            try Task.checkCancellation()   // a cancelled send does not start its bytes again
             do { return try await uploadEncrypted(bytes, to: path) } catch { last = error }
         }
         DiagLog.add("UPLOAD# gave up after retries: \(path.suffix(24))")
@@ -2117,13 +2126,19 @@ enum ChatService {
     private static func attachMedia(_ fields: [String: Any],
                                     to msgRef: DocumentReference,
                                     conv: [String: Any]? = nil,
-                                    convRef: DocumentReference? = nil) async throws {
+                                    convRef: DocumentReference? = nil,
+                                    cid: String? = nil, clientId: String? = nil) async throws {
+        // A send cancelled while its bytes went up attaches nothing: its files and message go.
+        let landed = mediaStorageURLs(in: fields)
+        if let cid { try await takeDownIfCancelled(cid: cid, messageId: msgRef.documentID, clientId: clientId, landed: landed) }
         var payload = fields
         payload["uploading"] = FieldValue.delete()
         let batch = db.batch()
         batch.updateData(payload, forDocument: msgRef)
         if let conv, let convRef, !conv.isEmpty { batch.updateData(conv, forDocument: convRef) }
         try await batch.commit()
+        if let cid { try await takeDownIfCancelled(cid: cid, messageId: msgRef.documentID, clientId: clientId, landed: landed) }
+        if let clientId { SendCancel.delivered(clientId) }
     }
 
     /// `prepared`: `rawData` already went through `sendJPEG` (the thread does it once and shows the
@@ -2297,7 +2312,7 @@ enum ChatService {
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
         batch.updateData(convUpdate, forDocument: convRef)
-        try await batch.commit()
+        try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: true)
 
         // Hidden diagnostic (owner, 2026-10-17): ms since the send tap for each step. Sizes and
         // times only. -1 means the step was not seen (the background uploader reports no bytes).
@@ -2468,7 +2483,7 @@ enum ChatService {
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
         batch.updateData(convUpdate, forDocument: convRef)
-        try await batch.commit()
+        try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: true)
     }
 
     // One item to send inside a MIXED album (photos + videos in ONE message group).
@@ -2702,7 +2717,7 @@ enum ChatService {
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
         batch.updateData(convUpdate, forDocument: convRef)
-        try await batch.commit()
+        try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: true)
     }
 
     /// Encrypt + send a voice note. Same E2EE pipeline as photos: the m4a bytes
@@ -2791,7 +2806,7 @@ enum ChatService {
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
         batch.updateData(convUpdate, forDocument: convRef)
-        try await batch.commit()
+        try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: true)
     }
 
     /// Encrypt + send a VIDEO message. Same E2EE pipeline as photos: the transcoded mp4
@@ -2896,7 +2911,7 @@ enum ChatService {
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
         batch.updateData(convUpdate, forDocument: convRef)
-        try await batch.commit()
+        try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: false)
         return msgRef.documentID
     }
 
@@ -2927,6 +2942,8 @@ enum ChatService {
             (cipher, meta) = try await Crypto.shared.encryptBytes(cid, video)
         }
         let tSealed = Date()
+        // Cancelled while it compressed: the clip never goes up (the message comes down).
+        try await takeDownIfCancelled(cid: cid, messageId: messageId, clientId: clientId)
         let url = try await uploadEncrypted(cipher, to: "chat/\(cid)/\(messageId).mp4.enc",
                                             progressId: clientId,
                                             // ⚠️ `enc` RIDES ALONG HERE and nowhere else: a video's
@@ -2942,7 +2959,7 @@ enum ChatService {
         // `enc` rides along because phase one had no clip to seal. The rules' finish-an-upload branch
         // names both fields.
         let tUploaded = Date()
-        try await attachMedia(["videoUrl": url, "enc": meta.asDict], to: msgRef)
+        try await attachMedia(["videoUrl": url, "enc": meta.asDict], to: msgRef, cid: cid, clientId: clientId)
         let m = trace.snapshot
         let steps = ["members": ms(tMembers), "stored": ms(tStored), "sealed": ms(tSealed),
                      "bytes100": ms(m.bytes100), "putOK": ms(m.putOK), "url": ms(tUploaded),
@@ -2957,10 +2974,64 @@ enum ChatService {
     /// upload died. Without this the recipient keeps a bubble that spins for ever. Hard delete, which
     /// the rules allow the author of a message to do. The server takes it off the unread counts
     /// (`uncountRemovedMessage`); the row is put back here, or the other person keeps a dead "Video".
-    static func cancelAnnounced(cid: String, messageId: String) async {
-        try? await db.collection("conversations").document(cid)
-            .collection("messages").document(messageId).delete()
+    /// Its files go first (owner 2026-11-22, cancel of an uploading playlist): the ones the message
+    /// names, `landed`, and what this send (`clientId`) already put up. Before the message, because
+    /// the Storage rule and `mediaSign` both read it to see that I wrote it. Best-effort.
+    static func cancelAnnounced(cid: String, messageId: String, clientId: String? = nil,
+                                landed: [String] = []) async {
+        let ref = db.collection("conversations").document(cid).collection("messages").document(messageId)
+        var files = landed
+        if let snap = try? await ref.getDocument() { files += mediaStorageURLs(in: snap.data()) }
+        if let clientId { files += SendCancel.landed(clientId) }
+        await withTaskGroup(of: Void.self) { group in
+            for u in Set(files) {
+                group.addTask {
+                    if R2Media.isRef(u) { try? await R2Media.delete(u) }
+                    else { try? await Storage.storage().safeReference(forURL: u)?.delete() }
+                }
+            }
+        }
+        try? await ref.delete()
         await clearSummaryIfNewest(cid: cid, deletedId: messageId)
+    }
+
+    /// True when the person cancelled this send: nothing more of it may be written.
+    static func stopIfCancelled(_ clientId: String?) throws {
+        if SendCancel.isCancelled(clientId) { throw CancellationError() }
+    }
+
+    /// After a write or an upload: a send cancelled meanwhile takes its message down and stops.
+    static func takeDownIfCancelled(cid: String, messageId: String, clientId: String?,
+                                    landed: [String] = []) async throws {
+        guard let clientId, SendCancel.isCancelled(clientId) else { return }
+        await cancelAnnounced(cid: cid, messageId: messageId, clientId: clientId, landed: landed)
+        SendCancel.takenDown(clientId)
+        throw CancellationError()
+    }
+
+    /// Every media message is written through here (owner 2026-11-22). A cancelled send writes
+    /// nothing. The id is filed BEFORE the write, so Cancel can take the message down at once and a
+    /// relaunch still can; a Cancel that lands during the write takes it down right after.
+    /// `whole`: the message already carries its media (photo, album, voice, GIF), so it is done.
+    static func commitMediaMessage(_ batch: WriteBatch, cid: String, msgRef: DocumentReference,
+                                   clientId: String?, whole: Bool) async throws {
+        try stopIfCancelled(clientId)
+        if let clientId {
+            SendCancel.noteMessage(clientId, cid: cid, messageId: msgRef.documentID)
+            await MediaSend.shared.noteAnnounced(clientId, messageId: msgRef.documentID)
+        }
+        try await batch.commit()
+        try await takeDownIfCancelled(cid: cid, messageId: msgRef.documentID, clientId: clientId)
+        if whole, let clientId { SendCancel.delivered(clientId) }
+    }
+
+    /// Launch: messages cancelled sends had written just before the app died (see `SendCancel`).
+    /// The delete waits in Firestore's own queue behind the write it undoes, so order holds.
+    static func takeDownCancelledSends() async {
+        for s in SendCancel.writtenByCancelled() {
+            await cancelAnnounced(cid: s.cid, messageId: s.mid)
+            SendCancel.takenDown(s.clientId)
+        }
     }
 
     static func sendVideo(cid: String, video: Data, thumbnail: Data, duration: Double,
@@ -3083,16 +3154,14 @@ enum ChatService {
         // the message is announced, and the send stops if it did not land: a full disk used to let
         // the clip go out with no copy here, and the recipient's pickup then deleted the only other.
         guard VideoCache.store(video, for: msgRef.documentID) else { throw VideoCache.NoRoomError() }
-        try await batch.commit()
-        // Same as the photo path: from here Cancel has a document to delete, and only this side
-        // knows its id.
-        if let clientId { await MediaSend.shared.noteAnnounced(clientId, messageId: msgRef.documentID) }
+        // From here Cancel has a document to delete, and only this side knows its id.
+        try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: false)
         // And the clip itself, whenever it finishes.
         let videoUrl = try await videoUp
         // The clip has landed — the ring comes off here rather than when the message commits. Same
         // reasoning as the photo path above, written out there.
         if let clientId { await MediaSend.shared.markItemDone(clientId) }
-        try await attachMedia(["videoUrl": videoUrl], to: msgRef)
+        try await attachMedia(["videoUrl": videoUrl], to: msgRef, cid: cid, clientId: clientId)
     }
 
     /// Encrypt + send a document/file. Contents are E2EE (same pipeline as photos); the file
@@ -3208,12 +3277,15 @@ enum ChatService {
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
         batch.updateData(convUpdate, forDocument: convRef)
-        try await batch.commit()
+        try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: false)
 
         let url: String
         do { url = try await uploadedURL }
-        catch { url = try await retryUpload(cipher, to: "chat/\(cid)/\(msgRef.documentID).file.enc", after: error) }
-        try await attachMedia(["fileUrl": url], to: msgRef)
+        catch {
+            try await takeDownIfCancelled(cid: cid, messageId: msgRef.documentID, clientId: clientId)
+            url = try await retryUpload(cipher, to: "chat/\(cid)/\(msgRef.documentID).file.enc", after: error)
+        }
+        try await attachMedia(["fileUrl": url], to: msgRef, cid: cid, clientId: clientId)
     }
 
     /// One song of a playlist send: its bytes and the name it was picked under.
@@ -3366,18 +3438,25 @@ enum ChatService {
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
         batch.updateData(convUpdate, forDocument: convRef)
-        try await batch.commit()
+        try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: false)
 
         // One after another, so a ten-song pick does not hold ten uploads open at once.
+        // Each landed song is noted, so a Cancel takes it down with the message.
         var urls: [String] = []
         for (i, s) in songsSealed.enumerated() {
+            try await takeDownIfCancelled(cid: cid, messageId: mid, clientId: clientId, landed: urls)
             let url: String
             do { url = try await uploadEncrypted(s.cipher, to: path(i)) }
-            catch { url = try await retryUpload(s.cipher, to: path(i), after: error) }
+            catch {
+                try await takeDownIfCancelled(cid: cid, messageId: mid, clientId: clientId, landed: urls)
+                url = try await retryUpload(s.cipher, to: path(i), after: error)
+            }
+            if let clientId { SendCancel.noteLanded(clientId, url) }
             urls.append(url)
         }
         try await attachMedia(["fileUrl": urls[0],
-                               "album": songsSealed.indices.map { item($0, url: urls[$0]) }], to: msgRef)
+                               "album": songsSealed.indices.map { item($0, url: urls[$0]) }], to: msgRef,
+                              cid: cid, clientId: clientId)
         return mid
     }
 
@@ -3473,7 +3552,7 @@ enum ChatService {
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
         batch.updateData(convUpdate, forDocument: convRef)
-        try await batch.commit()
+        try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: true)
     }
 
     /// Forward an existing message into another conversation. Because every chat is
@@ -4698,7 +4777,7 @@ enum ChatService {
         }
         if let album = d["album"] as? [[String: Any]] {
             for it in album {
-                for key in ["imageUrl", "videoUrl"] {
+                for key in ["imageUrl", "videoUrl", "fileUrl"] {   // fileUrl: a playlist's songs
                     if let s = it[key] as? String, s.hasPrefix("http") || R2Media.isRef(s) { out.append(s) }
                 }
             }

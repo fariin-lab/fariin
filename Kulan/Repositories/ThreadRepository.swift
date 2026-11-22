@@ -944,8 +944,11 @@ final class ThreadRepository {
         // this stops matching, and the server message takes over — by which point the plaintext is
         // already in DiskImageCache under its URL, so the swap draws nothing new.
         let myPendingIds = Set(pending.compactMap { $0.clientId })
+        // And a send I cancelled: its half-written message is coming down, never drawn meanwhile
+        // (owner 2026-11-22, a cancelled playlist came back as a spinning "Document").
+        let cancelledIds = SendCancel.cancelledIds
         let visible = messages.filter { m in
-            !(m.uploading && (m.clientId.map(myPendingIds.contains) ?? false))
+            !(m.uploading && (m.clientId.map { myPendingIds.contains($0) || cancelledIds.contains($0) } ?? false))
         }
         let echoed = Set(visible.compactMap { $0.clientId })
         // Pending sends are MERGED by key, not appended: an uploading photo stays exactly where
@@ -1277,6 +1280,8 @@ final class ThreadRepository {
         refreshItems()
     }
     func markFailed(clientId: String) {
+        // A send I cancelled throws on its way out; it never comes back as a failed bubble.
+        if SendCancel.isCancelled(clientId) { removePending(clientId: clientId); return }
         if let i = pending.firstIndex(where: { $0.clientId == clientId }) {
             pending[i].sendState = .failed
         } else if var back = echoedPending.removeValue(forKey: clientId) {

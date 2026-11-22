@@ -266,6 +266,7 @@ enum SessionWipe {
         // and the resume-at-launch path would hand them to whoever signs in next, under their
         // credentials, retrying forever because a job that cannot finish is kept for the next launch.
         PendingUploadStore.removeAll()
+        SendCancel.removeAll()   // the cancelled-send list names this account's messages
         // Audit H9: the Add files page keeps plain copies of every file this account sent, and
         // opening, sending, retrying, sharing and exporting leave plain copies in tmp. None of them
         // is the only copy of anything, and none is the next account's.

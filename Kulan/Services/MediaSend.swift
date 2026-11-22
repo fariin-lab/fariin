@@ -85,6 +85,11 @@ final class MediaSend: ObservableObject {
     /// running (an unstructured Task does not inherit its awaiter's cancellation).
     func cancel(_ clientId: String) {
         cancelledSends.insert(clientId)
+        // On disk too, so every send path, the queue and the next launch honour it (`SendCancel`).
+        SendCancel.cancel(clientId)
+        // A voice note waiting in the queue is not sent later either.
+        SendQueue.remove(clientId: clientId)
+        AudioRecorder.dropInFlight(clientId: clientId)
         sendTasks[clientId]?.cancel()
         for (key, t) in itemTasks where key.hasPrefix("\(clientId)#") { t.cancel() }
     }
@@ -138,4 +143,126 @@ final class MediaSend: ObservableObject {
     }
 
     func isItemCancelled(_ key: String) -> Bool { cancelledItems.contains(key) }
+}
+
+/// ⛔ A CANCELLED SEND STAYS CANCELLED, on every path and after a relaunch (owner 2026-11-22: he
+/// cancelled a playlist while it uploaded, the bubble went, and when the upload finished the
+/// message showed up anyway as a "Document" with a spinner). Nothing held that send's task, and
+/// nothing after the upload asked whether it had been cancelled.
+///
+/// One list, kept on disk. Every media send asks it before it writes its message, between its
+/// uploads and before it attaches the media (`ChatService.stopIfCancelled`, `commitMediaMessage`,
+/// `attachMedia`); so do the voice queue's drain, the launch resume of a killed upload and the
+/// chat, which never draws a cancelled send's unfinished message. Each send also files the id of
+/// the message it is about to write, so a message written just as Cancel was pressed is still
+/// taken down, on the next launch if the app died first (`ChatService.takeDownCancelledSends`).
+/// Not main-actor bound: the send paths ask it from wherever they run.
+enum SendCancel {
+    private struct Entry: Codable {
+        var at: Double
+        var cancelled = false
+        var cid: String?
+        var mid: String?
+    }
+
+    private static let key = "sendCancel.v1"
+    private static let lock = NSLock()
+    /// Kept three days: far past any send still running or any write still waiting in the queue.
+    private static var entries: [String: Entry] = {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let saved = try? JSONDecoder().decode([String: Entry].self, from: data) else { return [:] }
+        let cutoff = Date().timeIntervalSince1970 - 3 * 86400
+        return saved.filter { $0.value.at > cutoff }
+    }()
+    /// Files of a send that already landed. Memory only: after a relaunch no send is left to
+    /// clean up after, and the message's own fields name what it got.
+    private static var landedFiles: [String: [String]] = [:]
+
+    /// Under the lock.
+    private static func save() {
+        if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: key) }
+    }
+
+    static func cancel(_ clientId: String) {
+        lock.lock(); defer { lock.unlock() }
+        var e = entries[clientId] ?? Entry(at: Date().timeIntervalSince1970)
+        e.cancelled = true
+        e.at = Date().timeIntervalSince1970
+        entries[clientId] = e
+        save()
+    }
+
+    static func isCancelled(_ clientId: String?) -> Bool {
+        guard let clientId else { return false }
+        lock.lock(); defer { lock.unlock() }
+        return entries[clientId]?.cancelled == true
+    }
+
+    /// Every cancelled send, for the chat's filter.
+    static var cancelledIds: Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        return Set(entries.compactMap { $0.value.cancelled ? $0.key : nil })
+    }
+
+    /// A message a cancelled send had written (the launch resume skips its upload).
+    static func isCancelledMessage(_ messageId: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return entries.values.contains { $0.cancelled && $0.mid == messageId }
+    }
+
+    /// The send is about to write message `messageId` in `cid`.
+    static func noteMessage(_ clientId: String, cid: String, messageId: String) {
+        lock.lock(); defer { lock.unlock() }
+        var e = entries[clientId] ?? Entry(at: Date().timeIntervalSince1970)
+        e.cid = cid
+        e.mid = messageId
+        entries[clientId] = e
+        save()
+    }
+
+    /// The message is whole and not cancelled: nothing left to take down.
+    static func delivered(_ clientId: String) {
+        lock.lock(); defer { lock.unlock() }
+        landedFiles[clientId] = nil
+        guard let e = entries[clientId], !e.cancelled else { return }
+        entries[clientId] = nil
+        save()
+    }
+
+    static func noteLanded(_ clientId: String, _ url: String) {
+        lock.lock(); defer { lock.unlock() }
+        landedFiles[clientId, default: []].append(url)
+    }
+
+    static func landed(_ clientId: String) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return landedFiles[clientId] ?? []
+    }
+
+    /// Messages cancelled sends had written that may still be on the server.
+    static func writtenByCancelled() -> [(clientId: String, cid: String, mid: String)] {
+        lock.lock(); defer { lock.unlock() }
+        var out: [(clientId: String, cid: String, mid: String)] = []
+        for (k, e) in entries where e.cancelled {
+            if let cid = e.cid, let mid = e.mid { out.append((clientId: k, cid: cid, mid: mid)) }
+        }
+        return out
+    }
+
+    /// Its message was taken down. Stays cancelled.
+    static func takenDown(_ clientId: String) {
+        lock.lock(); defer { lock.unlock() }
+        landedFiles[clientId] = nil
+        guard entries[clientId]?.mid != nil else { return }
+        entries[clientId]?.mid = nil
+        save()
+    }
+
+    /// Sign-out: the next account starts with none.
+    static func removeAll() {
+        lock.lock(); defer { lock.unlock() }
+        entries = [:]
+        landedFiles = [:]
+        UserDefaults.standard.removeObject(forKey: key)
+    }
 }
