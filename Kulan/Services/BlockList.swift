@@ -312,10 +312,16 @@ final class BlockList {
                 await MainActor.run {
                     let call = CallService.shared
                     if call.isLive, call.otherUid == other { call.endLocally() }
+                    // F-3: and my live location in our 1:1 stops (ended, no position left).
+                    let live = LiveLocationSharer.shared
+                    if live.shares[cid] != nil { live.stop(cid: cid) }
                 }
                 // REVOKE MY ACTIVE STORIES FROM THEM (audit). The audience is frozen into
                 // recipientUids at post time, so blocking has to reach back into live stories.
                 await StoriesRepository.shared.revokeAudience(for: other)
+                // F-25: and the blurred photo cover in my user record, which they can read too.
+                // It comes back with the next photo publish once nobody is blocked.
+                try? await meRef.setData(["photoThumb": ""], merge: true)
             } else {
                 // The block that is ending goes to my history in the SAME write that lifts it, so
                 // there is never a moment where what they sent meanwhile is neither blocked nor

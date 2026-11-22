@@ -18,7 +18,8 @@ import UIKit
 /// drifted. Nothing on the server bounds either field, so the two only ever had each other to agree
 /// with. One constant now, so they cannot part again.
 enum StoryText {
-    static let charLimit = 720
+    /// F-44: storyCaptionChars from config (200), the same cap Android uses, for every story.
+    static var charLimit: Int { Limits.storyCaptionChars }
 
     /// ⛔ THE POSTED PICTURE SHOWS A SHORT ADDRESS, NOT THE ONE THAT WAS TYPED — owner, 2026-08-23:
     /// "don't show all the link, also don't show https://, just show like this
@@ -415,7 +416,7 @@ struct StoryTextCard: View {
         max(0, cardMaxY - keyboard.topOnScreen)
     }
 
-    /// 720, his 2026-08-16 number, up from 700. The words shrink to fit now, so the limit is no
+    /// storyCaptionChars (F-44, was 720). The words shrink to fit now, so the limit is no
     /// longer standing in for "past this it stops looking like a status" — it is only a ceiling.
     private let charLimit = StoryText.charLimit
     private var style: TextStoryStyle { TextStoryStyles.style(styleIndex) }

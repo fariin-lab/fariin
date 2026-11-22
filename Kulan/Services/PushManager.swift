@@ -281,6 +281,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         // delegate fires on every launch and token rotation and put them straight back, so pushes
         // resumed at the next cold start while the switch still read OFF.
         guard UserDefaults.standard.object(forKey: "notif.push") as? Bool ?? true else { return }
+        // F-8: a signed-out account may still list this token; it is deleted first, never reused.
+        guard !Push.retirePending else { Push.finishRetire(); return }
         Push.saveToken(field: "fcmTokens", token: token, uid: uid)
         // Also on this device's own row, so signing it out from another phone can strip
         // exactly this token and leave the other devices' tokens alone.
@@ -854,6 +856,7 @@ enum Push {
     /// themselves: that screen's Continue, and the Show Notifications switch in Settings. A phone
     /// that already answered is unaffected either way: iOS answers without showing anything.
     static func register(askIfUndecided: Bool = false) {
+        finishRetire()   // F-8: a sign-out whose token removal never landed
         // Show Notifications off survives a log out or a new phone: the wipe clears the local switch,
         // so a sign-in with none asks the account (`users.notifPush`).
         if UserDefaults.standard.object(forKey: "notif.push") == nil, let me = Auth.auth().currentUser?.uid {
@@ -879,7 +882,7 @@ enum Push {
         // signed in. Sign out (which strips the token) and sign in again, or into another account,
         // in the same run, and the token is unchanged, so the delegate never fires and the new
         // account got no pushes until the next cold launch. Same write as the delegate's.
-        if let token = Messaging.messaging().fcmToken, let uid = Auth.auth().currentUser?.uid {
+        if !retirePending, let token = Messaging.messaging().fcmToken, let uid = Auth.auth().currentUser?.uid {
             saveToken(field: "fcmTokens", token: token, uid: uid)
             Task { @MainActor in DeviceRegistry.shared.recordFCMToken(token) }
         }
@@ -926,21 +929,23 @@ enum Push {
     /// pushes for an account that isn't signed in here anymore (ghost rings).
     // Async so sign-out can AWAIT the removals — fire-and-forget writes raced signOut
     // and lost auth mid-flight, leaving stale tokens (ghost pushes after logout).
-    static func unregister(onlyFor expected: String? = nil) async {
+    /// true when the tokens are off the account (or there was nothing to remove).
+    @discardableResult
+    static func unregister(onlyFor expected: String? = nil) async -> Bool {
         // Sign-out passes its own uid: if another account is signed in by now, its topics and
         // tokens are not ours to drop.
-        if let expected, Auth.auth().currentUser?.uid != expected { return }
+        if let expected, Auth.auth().currentUser?.uid != expected { return true }
         // BEFORE the uid guard. Dropping the tokens is an account-scoped job and rightly gives up
         // without one, but a topic subscription belongs to the handset: it would survive the
         // sign-out and keep announcing to whoever picks the phone up next.
         OfficialPushTopics.leaveAll()
-        guard let uid = Auth.auth().currentUser?.uid else { return }
+        guard let uid = Auth.auth().currentUser?.uid else { return false }
         let db = FirestoreHub.db
         let doc = db.collection("users").document(uid)
         var updates: [String: Any] = [:]
         if let token = Messaging.messaging().fcmToken { updates["fcmTokens"] = FieldValue.arrayRemove([token]) }
         if let voip = latestVoipToken { updates["voipTokens"] = FieldValue.arrayRemove([voip]) }
-        guard !updates.isEmpty else { return }
+        guard !updates.isEmpty else { return true }
         // ONE atomic batch, RETRIED. The old code swallowed failures (try?), so a transient blip at sign-out
         // left this phone's tokens under the signed-out account → calls to it kept ringing this phone after
         // switching accounts (ghost calls). Retry so the removal actually lands. (CallService.watchRingingCancel
@@ -950,7 +955,7 @@ enum Push {
         // account that never saw this build the doc doesn't exist, and a NOT_FOUND would sink
         // the whole batch, old-field removals included.
         for attempt in 0..<3 {
-            if let expected, Auth.auth().currentUser?.uid != expected { return }
+            if let expected, Auth.auth().currentUser?.uid != expected { return false }
             let batch = db.batch()
             batch.updateData(updates, forDocument: doc)
             // owner, 2026-10-06: the group ring token leaves with the VoIP token. Push doc only:
@@ -962,11 +967,34 @@ enum Push {
                 pushUpdates["voipNamelessTokens"] = FieldValue.arrayRemove([voip])   // 1:1 audit r3 F6
             }
             batch.setData(pushUpdates, forDocument: doc.collection("push").document("tokens"), merge: true)
-            do { try await batch.commit(); return }
+            do { try await batch.commit(); return true }
             catch {
-                if attempt == 2 { return }
+                if attempt == 2 { return false }
                 try? await Task.sleep(nanoseconds: 400_000_000)
             }
+        }
+        return false
+    }
+
+    // MARK: F-8, a sign-out whose token removal did not land
+
+    /// Set by a sign-out before it removes the tokens, cleared when the removal lands. Still set
+    /// afterwards: the FCM token itself is deleted with FCM, so the old account's pushes stop here
+    /// even though its list still names the token (the server drops tokens FCM calls unregistered).
+    /// No token is saved for anyone until that delete lands; every launch tries again.
+    private static let retireKey = "push.retireFCM.v1"
+    static var retirePending: Bool { UserDefaults.standard.bool(forKey: retireKey) }
+    static func markRetire() { UserDefaults.standard.set(true, forKey: retireKey) }
+    static func clearRetire() { UserDefaults.standard.removeObject(forKey: retireKey) }
+
+    /// Deletes the FCM token when a retire is pending, then asks for a fresh one (the delegate
+    /// saves it for whoever is signed in by then, `register` at the next sign-in otherwise).
+    static func finishRetire() {
+        guard retirePending else { return }
+        Messaging.messaging().deleteToken { error in
+            guard error == nil else { return }
+            clearRetire()
+            Messaging.messaging().token { _, _ in }
         }
     }
 }

@@ -36,11 +36,16 @@ final class NotificationService: UNNotificationServiceExtension {
     override func didReceive(_ request: UNNotificationRequest,
                              withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
         let sharing = Self.screenShareLive()
+        // F-8: this phone signed out. A push still sent to the old account shows no name, no words,
+        // no thread, and no ack is sent for it.
+        let signedOut = NotifShared.defaults?.bool(forKey: NotifShared.signedOutKey) == true
         lock.lock()
         handler = contentHandler
-        content = sharing ? Self.hidingText(request.content) : request.content
+        content = signedOut ? Self.signedOutText(request.content)
+            : sharing ? Self.hidingText(request.content) : request.content
         pending = 2
         lock.unlock()
+        if signedOut { finish(); return }
 
         sendAck(request.content.userInfo)
 
@@ -108,7 +113,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // server sends the post's picture as `thumb` (and mutable-content) only then. These pushes
         // carry no sender keys (`aid` there is the answer's id), so nothing else here applies.
         if let kind = info["kind"] as? String, ["replyAnswer", "replyReact", "postReplies", "postQuote", "postMention"].contains(kind) {
-            guard let raw = info["thumb"] as? String, let url = URL(string: raw), url.scheme == "https",
+            guard let raw = info["thumb"] as? String, let url = URL(string: raw), mediaHostAllowed(url),
                   let out = original.mutableCopy() as? UNMutableNotificationContent else { completion(nil); return }
             attachPreview(url, to: out) { completion($0) }
             return
@@ -208,10 +213,24 @@ final class NotificationService: UNNotificationServiceExtension {
             let done = updated ?? copy
             // The story's own picture at the banner's right edge (owner 2026-11-02). The server sends
             // `pv` only with Message Preview on, and a failed download leaves the plain banner.
-            guard isStory, let raw = info["pv"] as? String, let url = URL(string: raw), url.scheme == "https",
+            guard isStory, let raw = info["pv"] as? String, let url = URL(string: raw), mediaHostAllowed(url),
                   let out = done.mutableCopy() as? UNMutableNotificationContent else { completion(done); return }
             attachPreview(url, to: out) { completion($0) }
         }
+    }
+
+    /// F-9: the only place this extension downloads from is our own Firebase Storage bucket (as
+    /// Android's photoHostAllowed). A member can set their photo to any https link; fetching it
+    /// would give that server this phone's IP and the time of every message. r2: links never get here.
+    private static let ownBuckets = ["kulan-2ef85.firebasestorage.app", "kulan-2ef85.appspot.com"]
+    static func mediaHostAllowed(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", url.user == nil, url.port == nil || url.port == 443,
+              let host = url.host?.lowercased() else { return false }
+        if ownBuckets.contains(host) { return true }
+        let path = url.path
+        if host == "firebasestorage.googleapis.com" { return ownBuckets.contains { path.hasPrefix("/v0/b/\($0)/") } }
+        if host == "storage.googleapis.com" { return ownBuckets.contains { path.hasPrefix("/\($0)/") } }
+        return false
     }
 
     static func cardWord(_ t: String) -> String {
@@ -355,7 +374,8 @@ final class NotificationService: UNNotificationServiceExtension {
                 // First the copy the app left (the only way to a `fariin-photo://` face, which this
                 // extension cannot open itself; see `NotifShared.saveAvatar`), then a plain download.
                 if let file, let d = try? Data(contentsOf: file), !d.isEmpty { slots.set(i, d); continue }
-                guard s.hasPrefix("https://"), let url = URL(string: s) else { continue }
+                guard s.hasPrefix("https://"), let url = URL(string: s),
+                      NotificationService.mediaHostAllowed(url) else { continue }
                 group.enter()
                 var req = URLRequest(url: url)
                 req.timeoutInterval = timeout
@@ -404,6 +424,19 @@ final class NotificationService: UNNotificationServiceExtension {
         let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)   // the same clock the extension stamps with
         // 1:1 audit check, 2026-10-08: a stamp from before a reboot (clock restarted below it) is stale.
         return now >= stamp && now - stamp <= keepaliveTimeoutNs
+    }
+
+    /// F-8: the banner for a push that reached this phone after its account signed out.
+    private static func signedOutText(_ content: UNNotificationContent) -> UNNotificationContent {
+        guard let copy = content.mutableCopy() as? UNMutableNotificationContent else { return content }
+        copy.title = "Fariin"
+        copy.subtitle = ""
+        copy.body = "New message"
+        copy.threadIdentifier = ""
+        copy.categoryIdentifier = ""
+        copy.attachments = []
+        copy.userInfo = [:]
+        return copy
     }
 
     private static func hidingText(_ content: UNNotificationContent) -> UNNotificationContent {

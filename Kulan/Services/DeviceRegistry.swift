@@ -378,7 +378,9 @@ final class DeviceRegistry: ObservableObject {
     func performRevokedSignOut() async {
         stopWatching()
         if let uid { UserDefaults.standard.removeObject(forKey: Self.registeredKey(uid)) }
-        await Push.unregister()          // needs auth, so before signOut
+        Push.markRetire()                // F-8: kept if the removal fails, then the token is deleted
+        if await Push.unregister() { Push.clearRetire() }   // needs auth, so before signOut
+        Push.finishRetire()
         await SessionWipe.endCallsBeforeSignOut()   // audit M-015, 2026-10-07: same reason
         try? Auth.auth().signOut()
         SessionWipe.wipeAccountData()
@@ -478,6 +480,12 @@ final class DeviceRegistry: ObservableObject {
                 // cancel push goes to (the app adds the same token there on registration). Left
                 // behind, a signed-out phone kept getting cancel pushes for this account.
                 pushRemovals["voipCancelTokens"] = FieldValue.arrayRemove([voip])
+                pushRemovals["voipNamelessTokens"] = FieldValue.arrayRemove([voip])
+            }
+            // F-6: an Android phone lists its token again under `androidFcmTokens`, the list call
+            // rings go to. Left there, a removed Android phone kept ringing. Push doc only.
+            if let fcm = data["fcmToken"] as? String {
+                pushRemovals["androidFcmTokens"] = FieldValue.arrayRemove([fcm])
             }
             batch.setData(pushRemovals, forDocument: user.collection("push").document("tokens"), merge: true)
         }

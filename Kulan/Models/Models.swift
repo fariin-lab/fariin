@@ -1097,7 +1097,9 @@ struct Message: Identifiable, Equatable, Codable {
                 return (clear == "…" || clear == "🔒") ? "" : clear
             }
             let lpUrl = open("url")
-            if !lpUrl.isEmpty {
+            // F-27: a card opens only a web address (never file:, javascript: or other schemes).
+            let lpScheme = URL(string: lpUrl)?.scheme?.lowercased() ?? ""
+            if !lpUrl.isEmpty, lpScheme == "https" || lpScheme == "http" {
                 self.linkPreview = LinkPreviewData(
                     url: lpUrl, title: open("title"), desc: open("desc"),
                     imageUrl: lp["imageUrl"] as? String,

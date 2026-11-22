@@ -36,6 +36,8 @@ enum SessionWipe {
     /// while that same uid is still signed in (the steps check it again themselves via `onlyFor`).
     @MainActor static func cleanUpBeforeSignOut() async {
         let uid = Auth.auth().currentUser?.uid
+        // F-8: cleared only when the token removal lands; still set after the cap = delete the token.
+        if uid != nil { Push.markRetire() }
         let (finished, done) = AsyncStream.makeStream(of: Void.self)
         let steps = Task { @MainActor in
             defer { done.yield(); done.finish() }
@@ -51,7 +53,7 @@ enum SessionWipe {
             // none needs another's answer, so the wait is the slowest one, not the sum. Each step
             // still checks the uid itself (`onlyFor`).
             await withTaskGroup(of: Void.self) { group in
-                group.addTask { await Push.unregister(onlyFor: uid) }
+                group.addTask { if await Push.unregister(onlyFor: uid) { Push.clearRetire() } }
                 group.addTask { await DeviceRegistry.shared.removeThisDevice(onlyFor: uid) }
                 group.addTask { await PresenceService.set(online: false, onlyFor: uid) }
                 // audit M-015: before signOut the rules still allow the end write. It ends the
@@ -71,6 +73,7 @@ enum SessionWipe {
         }
         for await _ in finished { break }
         cap.cancel()
+        Push.finishRetire()
     }
 
     /// audit M-015, 2026-10-07: every sign-out path ran `Auth.signOut()` BEFORE the wipe ended the
