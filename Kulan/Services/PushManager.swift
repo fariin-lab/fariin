@@ -383,8 +383,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
                 guard let c = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) else { return true }
                 return MessageRequests.stance(c, myUid: me) == .incoming
             }
-            let body = (notMessage || request) ? content.body
-                : (await InAppBannerCenter.previewBody(cid: cid, from: from) ?? content.body)
+            var line: String?
+            if !notMessage, !request { line = await InAppBannerCenter.previewBody(cid: cid, from: from) }
+            let body = line ?? content.body   // a let: the main-actor closure below reads it
             await MainActor.run {
                 InAppBannerCenter.shared.show(cid: cid, title: content.title, body: body)
             }
