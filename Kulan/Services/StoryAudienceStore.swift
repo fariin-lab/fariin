@@ -490,11 +490,12 @@ final class StoryAudienceStore {
     /// a list you then build by hand. See `StoryAudience.appliesGlobalHide`.
     func setHidden(_ uid: String, _ hidden: Bool) {
         guard !uid.isEmpty else { return }
+        let before = Array(hiddenFrom)
         if hidden { hiddenFrom.insert(uid) } else { hiddenFrom.remove(uid) }
         saveMirror()
         write(StoryAudience(id: StoryAudience.hiddenId, kind: .hidden, name: "",
                             mode: .except, members: Array(hiddenFrom), allowReplies: true,
-                            createdAt: StoryAudience.sortsFirst))
+                            createdAt: StoryAudience.sortsFirst), previous: before)
         // ⚠️ AND THE STORIES THAT ARE ALREADY UP, which this did not touch.
         //
         // The hidden list was applied at POST time only (`resolveAudience`), so adding somebody here
@@ -530,17 +531,21 @@ final class StoryAudienceStore {
     }
 
     func update(_ a: StoryAudience) {
+        let before: [String]
         if a.id == StoryAudience.myFriendsId {
+            before = myFriends.members
             myFriends = a
         } else if a.id == StoryAudience.glowersId {
+            before = glowers.members
             glowers = a
         } else if let i = custom.firstIndex(where: { $0.id == a.id }) {
+            before = custom[i].members
             custom[i] = a
         } else {
             return
         }
         saveMirror()
-        write(a)
+        write(a, previous: before)
     }
 
     func delete(_ a: StoryAudience) {
@@ -552,22 +557,36 @@ final class StoryAudienceStore {
         db.collection("users").document(loadedFor).collection("storyLists").document(a.id).delete()
     }
 
-    private func write(_ a: StoryAudience) {
+    /// `previous`: the members this phone had before the edit. Then only the change is written
+    /// (bug hunt K-40): the whole array from a stale phone undid the other device's Hide From.
+    private func write(_ a: StoryAudience, previous: [String]? = nil) {
         guard !loadedFor.isEmpty else { return }
-        db.collection("users").document(loadedFor).collection("storyLists").document(a.id)
-            .setData([
-                "kind": a.kind.rawValue,
-                "name": a.name,
-                "mode": a.mode.rawValue,
-                "members": a.members,
-                "allowReplies": a.allowReplies,
-                "emoji": a.emoji ?? "",
-                // CLAMPED, not trusted. Firestore raises rather than returning an error for a date
-                // outside 0001-01-01 … 9999-12-31, and a raise from a background write is a crash
-                // with no catch anywhere near it. This date comes from a decode, a disk mirror and
-                // two constants, so it is exactly the kind of value that only has to be wrong once.
-                "createdAt": Timestamp(date: Self.firestoreSafe(a.createdAt)),
-            ], merge: true)
+        let doc = db.collection("users").document(loadedFor).collection("storyLists").document(a.id)
+        var fields: [String: Any] = [
+            "kind": a.kind.rawValue,
+            "name": a.name,
+            "mode": a.mode.rawValue,
+            "allowReplies": a.allowReplies,
+            "emoji": a.emoji ?? "",
+            // CLAMPED, not trusted. Firestore raises rather than returning an error for a date
+            // outside 0001-01-01 … 9999-12-31, and a raise from a background write is a crash
+            // with no catch anywhere near it. This date comes from a decode, a disk mirror and
+            // two constants, so it is exactly the kind of value that only has to be wrong once.
+            "createdAt": Timestamp(date: Self.firestoreSafe(a.createdAt)),
+        ]
+        var removed: [String] = []
+        if let previous {
+            let added = a.members.filter { !previous.contains($0) }
+            if !added.isEmpty { fields["members"] = FieldValue.arrayUnion(added) }
+            removed = previous.filter { !a.members.contains($0) }
+        } else {
+            fields["members"] = a.members
+        }
+        doc.setData(fields, merge: true)
+        // One array operation per field per write: the removal is its own write, sent after.
+        if !removed.isEmpty {
+            doc.setData(["members": FieldValue.arrayRemove(removed)], merge: true)
+        }
     }
 
     /// Firestore accepts 0001-01-01 through 9999-12-31 and RAISES outside it. Kept a decade inside
