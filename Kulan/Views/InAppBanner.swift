@@ -129,10 +129,12 @@ final class InAppBannerCenter {
     /// push can land before the list's listener delivers the new message, and the list would then
     /// hand us the previous one. Nil = keep the push's own body (a marker we do not name, a key not
     /// ready, or no network).
-    static func previewBody(cid: String) async -> String? {
+    /// `from`: the push's sender. The last line is shown only when it is theirs (bug hunt K-30).
+    static func previewBody(cid: String, from: String?) async -> String? {
         guard let snap = try? await FirestoreHub.db.collection("conversations").document(cid)
                 .getDocument(source: .server),
               let d = snap.data(), let marked = d["lastMessage"] as? String, !marked.isEmpty else { return nil }
+        guard let from, !from.isEmpty, (d["lastSender"] as? String) == from else { return nil }
         let raw = Conversation.stripForwardMark(marked) ?? marked   // a forward's clear mark (2026-11-14)
         if raw.hasPrefix("📷") { return "Photo" }
         if raw.hasPrefix("🎥") || raw.hasPrefix("🎬") { return "Video" }

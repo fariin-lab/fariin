@@ -374,7 +374,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         let wantSound = d.object(forKey: "notif.inAppSound") as? Bool ?? true
         let wantVibrate = d.object(forKey: "notif.inAppVibrate") as? Bool ?? true
         if wantPreview {
-            let body = await InAppBannerCenter.previewBody(cid: cid) ?? content.body
+            // Bug hunt K-30: the chat's last line only for a message push from the person who
+            // wrote that line. A reaction, a reply alert or a message request keeps the push's own
+            // words (a request holds its text back on purpose).
+            let kind = content.userInfo["kind"] as? String ?? ""
+            let notMessage = Self.isReplyAlert(content.userInfo) || ["react", "reaction", "request"].contains(kind)
+            let request = await MainActor.run { () -> Bool in
+                guard let c = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) else { return true }
+                return MessageRequests.stance(c, myUid: me) == .incoming
+            }
+            let body = (notMessage || request) ? content.body
+                : (await InAppBannerCenter.previewBody(cid: cid, from: from) ?? content.body)
             await MainActor.run {
                 InAppBannerCenter.shared.show(cid: cid, title: content.title, body: body)
             }

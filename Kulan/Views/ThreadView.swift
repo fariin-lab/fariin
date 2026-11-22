@@ -11429,7 +11429,9 @@ struct ThreadView: View {
     /// owner audit 2026-10-06 chat #13: something was presented over the chat after it appeared, so
     /// the newest rows are not what the reader is looking at. Sheets fire no onDisappear, which is
     /// why the receipt paths could not tell before.
-    private var chatCovered: Bool { Self.presentationDepth() > baseCoverDepth }
+    /// Bug hunt K-28: the App Lock screen is its own window, so it counts here too; no read ticks
+    /// while "Fariin is locked" is up.
+    private var chatCovered: Bool { Self.presentationDepth() > baseCoverDepth || SiriCalls.appLocked }
 
     /// owner audit 2026-10-06 chat #13: an arrival at the bottom while covered still owes its receipt
     /// once the cover closes. Checked twice a second, only while one is owed and this chat is still
