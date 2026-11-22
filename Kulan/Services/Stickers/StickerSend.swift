@@ -217,12 +217,12 @@ enum StickerSend {
         // Deleting the sending bubble cancels it (owner 2026-11-22, `SendCancel`).
         try ChatService.stopIfCancelled(clientId)
         let batch = db.batch()
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": label(emoji: s.emoji), "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))

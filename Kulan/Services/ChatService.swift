@@ -1788,7 +1788,7 @@ enum ChatService {
            let lp = await sealLinkPreview(preview, cid: cid, members: members, msgId: msgRef.documentID) {
             msg["linkPreview"] = lp
         }
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: true), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": summary,
             "lastSender": uid,
@@ -1796,9 +1796,7 @@ enum ChatService {
         ]
         // 2026-10-19 groups v2: words in the clear say they are a member's (Conversation.lastPlainTag).
         if !summary.hasPrefix("enc") { convUpdate["lastPlainTag"] = Conversation.plainTag(summary) }
-        for m in members where m != uid {
-            convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1))
-        }
+        ServerUnread.bump(&convUpdate, members: members, me: uid)   // H-6
         batch.updateData(convUpdate, forDocument: convRef)
         try await commitTextInTurn(batch, turn: turn, clientId: clientId)
     }
@@ -2297,7 +2295,7 @@ enum ChatService {
         if let blurSealed, !blurSealed.isEmpty { imgMsg["blurhash"] = blurSealed }
         if let thumbSealed, !thumbSealed.isEmpty { imgMsg["thumb"] = thumbSealed }
         if let quote, QuoteStore.isQid(quote) { imgMsg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
-        batch.setData(imgMsg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(imgMsg, group: !cid.contains("_")), forDocument: msgRef)
         // A VIEW-ONCE photo publishes NO thumbnail to the conversation doc (audit): lastImageUrl +
         // lastImageEnc are a decryptable copy both sides keep forever.
         var convUpdate: [String: Any] = [
@@ -2307,7 +2305,7 @@ enum ChatService {
         ]
         if !viewOnce { convUpdate["lastImageUrl"] = url; convUpdate["lastImageEnc"] = meta.asDict }
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -2476,7 +2474,7 @@ enum ChatService {
         // being sealed still commits, and the album he cancelled appears a minute later anyway.
         try Task.checkCancellation()
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": items.count == 1 ? "📷 Photo" : "📷 \(items.count) Photos", "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
@@ -2488,7 +2486,7 @@ enum ChatService {
         if items.count > 1 {
             convUpdate["lastImages"] = items.prefix(3).map { ["imageUrl": $0["imageUrl"] as Any, "enc": $0["enc"] as Any] }
         }
-        if let members { for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) } }
+        if let members { ServerUnread.bump(&convUpdate, members: members, me: uid) }
         else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -2699,7 +2697,7 @@ enum ChatService {
         // The LAST moment Cancel can win — same line, same reason as sendAlbum's.
         try Task.checkCancellation()
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         // Chat-list preview: describe the mix (counts reflect what actually shipped, X'd tiles out).
         let preview: String = {
             if videoCount > 0 && photoCount > 0 { return "🎬 \(out.count) Media" }
@@ -2723,7 +2721,7 @@ enum ChatService {
                 return ["imageUrl": tu, "enc": te]
             }
         }
-        if let members { for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) } }
+        if let members { ServerUnread.bump(&convUpdate, members: members, me: uid) }
         else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -2802,7 +2800,7 @@ enum ChatService {
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
         }
         if viewOnce { msg["viewOnce"] = true }           // one-time voice (same field the photo uses)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             // Length rides inside the marker ("🎤 Voice message · 0:53") so the chat list
             // can show it without a schema change; old plain markers still parse (prefix match).
@@ -2812,7 +2810,7 @@ enum ChatService {
             "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -2909,7 +2907,7 @@ enum ChatService {
 
         let batch = db.batch()
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
             "lastImageUrl": thumbUrl,
@@ -2918,7 +2916,7 @@ enum ChatService {
             "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -3148,7 +3146,7 @@ enum ChatService {
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
         }
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
             "lastImageUrl": thumbUrl,       // chat list shows the real thumbnail (photo parity)
@@ -3157,7 +3155,7 @@ enum ChatService {
             "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -3281,12 +3279,12 @@ enum ChatService {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
         }
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + (MusicFiles.isAudio(fileName: fileName) ? "🎵 Song" : "📄 File"), "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -3441,13 +3439,13 @@ enum ChatService {
         if let n = first.sealedName { msg["fileNameEnc"] = n }
         for (k, v) in thumbFields { msg[k] = v }
         if let clientId { msg["clientId"] = clientId }
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": "🎵 \(songsSealed.count) songs", "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -3556,12 +3554,12 @@ enum ChatService {
         }
         if let replyEnc { msg["replyTo"] = replyEnc }
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post, as on a photo (2026-11-21)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + "GIF", "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -4172,7 +4170,7 @@ enum ChatService {
                 if let line = convUpdate["lastMessage"] as? String { convUpdate["lastMessage"] = Conversation.forwardMark + line }
             }
             if let sealMembers {
-                for u in sealMembers where u != uid { convUpdate["unreadCount.\(u)"] = FieldValue.increment(Int64(1)) }
+                ServerUnread.bump(&convUpdate, members: sealMembers, me: uid)
             } else {
                 let other = targetCid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
                 convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -4195,7 +4193,7 @@ enum ChatService {
             try await ensureConv?.value
             try Task.checkCancellation()
             let batch = db.batch()
-            batch.setData(msg, forDocument: msgRef)
+            batch.setData(ServerUnread.mark(msg, group: !targetCid.contains("_")), forDocument: msgRef)
             batch.updateData(convUpdate, forDocument: convRef)
             try await batch.commit()
             if let clientId, m.isImage || m.isVideo { await MediaSend.shared.markItemDone(clientId) }
