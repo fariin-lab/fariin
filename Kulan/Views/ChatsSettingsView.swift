@@ -194,7 +194,11 @@ struct ChatsSettingsView: View {
     /// one chat does. Nothing here can touch someone else's device.
     private func clearEverything() async {
         clearing = true
+        // A channel I follow is skipped (2026-11-22, shared with Android): `deleteForMe` leaves a
+        // followed channel, so Clear Chat History unfollowed every channel without saying so, while
+        // the question only talks about messages. There is no per-follower clear mark to set instead.
         let ids = ConversationsRepository.shared.conversations.map(\.id)
+            .filter { ChatService.followedChannelPosts($0) == nil }
         await withTaskGroup(of: Void.self) { g in
             for id in ids { g.addTask { await ChatService.deleteForMe(id) } }
         }
