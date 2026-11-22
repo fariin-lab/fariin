@@ -120,7 +120,8 @@ final class HistoryPull {
                 hold = h
             }
         }
-        let base = FirestoreHub.db.collection("conversations").document(cid).collection("messages")
+        // F-2: never below my join in a group that hides its history from me.
+        let base = HistoryCut.bound(FirestoreHub.db.collection("conversations").document(cid).collection("messages"), cid: cid)
         // A resume reads its oldest filed millisecond again (`< oldest + 1`): a message sharing that
         // millisecond is read twice rather than skipped. Filing twice is harmless (upsert).
         let ordered: Query = oldest.map {

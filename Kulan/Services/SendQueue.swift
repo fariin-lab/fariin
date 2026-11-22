@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import FirebaseAuth
 import FirebaseFirestore
 
 // Durable outgoing-TEXT queue (a durable job queue, minimal form). A text send is
@@ -355,8 +356,13 @@ enum SendQueue {
     /// and nothing is sent again now (same `messages/{clientId}` address, see `textMessageRef`).
     static func alreadySent(cid: String, clientId: String) async -> Bool? {
         let db = FirestoreHub.db
-        guard let snap = try? await db.collection("conversations").document(cid).collection("messages")
-            .whereField("clientId", isEqualTo: clientId).limit(to: 1).getDocuments() else { return false }
+        var q: Query = db.collection("conversations").document(cid).collection("messages")
+            .whereField("clientId", isEqualTo: clientId)
+        // F-2: in a group that hides its history from me the read must say it asks for my own rows.
+        if HistoryCut.start(cid) != nil, let me = Auth.auth().currentUser?.uid {
+            q = q.whereField("authorId", isEqualTo: me)
+        }
+        guard let snap = try? await q.limit(to: 1).getDocuments() else { return false }
         if snap.documents.contains(where: { !$0.metadata.hasPendingWrites }) { return true }
         return snap.documents.isEmpty ? false : nil
     }

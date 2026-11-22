@@ -188,6 +188,44 @@ enum MessageListUpdateReason: Equatable {
     case redecrypt      // the same window decrypted again once the keys arrived
 }
 
+/// F-2: in a group that hides its history from new members, every read of its messages starts at
+/// my join (`Conversation.historyStart`), so the rules can later refuse anything older. A list read
+/// that could return one refused doc fails whole, which is why every query carries the bound, not
+/// only the screen. Fed by the chat list and by the open chat (`ThreadRepository.setCuts`).
+enum HistoryCut {
+    nonisolated(unsafe) private static var starts: [String: Date] = [:]
+    private static let lock = NSLock()
+
+    static func note(_ convs: [Conversation], me: String) {
+        var next: [String: Date] = [:]
+        for c in convs where c.isGroup && c.hideHistoryAt > 0 {
+            if let s = c.historyStart(for: me) { next[c.id] = s }
+        }
+        lock.lock(); starts = next; lock.unlock()
+    }
+
+    static func start(_ cid: String) -> Date? {
+        if let s = ThreadRepository.cuts(cid).start { return s }
+        lock.lock(); defer { lock.unlock() }
+        return starts[cid]
+    }
+
+    /// The join time rounded UP to the millisecond, never below the server's own stamp.
+    static func stamp(_ cid: String) -> Timestamp? {
+        guard let s = start(cid) else { return nil }
+        let ms = (s.timeIntervalSince1970 * 1000).rounded(.up)
+        let secs = (ms / 1000).rounded(.down)
+        return Timestamp(seconds: Int64(secs), nanoseconds: Int32((ms - secs * 1000) * 1_000_000))
+    }
+
+    /// `q` with `createdAt >= my join` when this chat hides its history from me. Only for a query
+    /// ordered by `createdAt` first (or not ordered), as Firestore requires for the range.
+    static func bound(_ q: Query, cid: String) -> Query {
+        guard let t = stamp(cid) else { return q }
+        return q.whereField("createdAt", isGreaterThanOrEqualTo: t)
+    }
+}
+
 /// Live messages for one conversation. Loads a bounded WINDOW (most-recent page)
 /// with a live listener, pages OLDER messages in on scroll-to-top, and reuses
 /// already-decrypted messages so each snapshot only decrypts new/changed docs.
@@ -235,8 +273,16 @@ final class ThreadRepository {
     static func clearCuts() {
         cutLock.lock(); historyStartStore = [:]; joinedAtStore = [:]; cutLock.unlock()
     }
-    /// The cut-off changed while the chat is open: draw the list again with it.
-    func reapplyCuts() { refreshItems() }
+    /// The cut-off changed while the chat is open: draw the list again with it. A window listener
+    /// attached before the join time was known reads again from it (F-2).
+    func reapplyCuts() {
+        if listener != nil, chMode == .off, !cid.contains("_"), HistoryCut.stamp(cid) != windowBound {
+            attachWindowListener()
+        }
+        refreshItems()
+    }
+    /// The join time the window listener was attached with (F-2, `HistoryCut`).
+    @ObservationIgnored private var windowBound: Timestamp?
 
     /// 60, which is the reference messenger's own page size for exactly this job. 40 was a smaller
     /// bite than anybody else takes: on a fast flick the reader clears a page before the next one
@@ -1725,8 +1771,9 @@ final class ThreadRepository {
     /// channel still probing for `chg` can attach it after its store has loaded).
     private func attachWindowListener() {
         listener?.remove()
-        listener = db.collection("conversations").document(cid).collection("messages")
-            .order(by: "createdAt", descending: true)
+        windowBound = HistoryCut.stamp(cid)
+        listener = HistoryCut.bound(db.collection("conversations").document(cid).collection("messages")
+            .order(by: "createdAt", descending: true), cid: cid)
             .limit(to: pageSize)
             .addSnapshotListener { [weak self] snap, error in
                 guard let self else { return }
@@ -2349,7 +2396,11 @@ final class ThreadRepository {
     private func recheckRowsBelowWindow(cutoff: Date) {
         guard !belowWindowChecked, !warmOnly, !Conversation.Right.isChannel(cid) else { return }
         belowWindowChecked = true
-        let ids = byId.values.filter { $0.createdAt < cutoff && SafeId.isDocId($0.id) }
+        // F-2: never ask for a row from before my join in a chat that hides its history from me.
+        let floor = HistoryCut.start(cid)
+        let ids = byId.values.filter { m in
+            m.createdAt < cutoff && SafeId.isDocId(m.id) && (floor.map { m.createdAt >= $0 } ?? true)
+        }
             .sorted { $0.createdAt > $1.createdAt }.prefix(90).map(\.id)
         guard !ids.isEmpty else { return }
         let col = db.collection("conversations").document(cid).collection("messages")
@@ -2949,8 +3000,8 @@ final class ThreadRepository {
         // caller also restored its anchor before the list had changed. It now waits for the page in
         // flight and runs when that page lands. Still only one fetch at a time.
         if loadingOlder { olderWaiters.append(completion); return }
-        let base = db.collection("conversations").document(cid).collection("messages")
-            .order(by: "createdAt", descending: true)
+        let base = HistoryCut.bound(db.collection("conversations").document(cid).collection("messages")
+            .order(by: "createdAt", descending: true), cid: cid)
         // After a window trim the doc-snapshot cursor points BELOW the dropped range, so cursor by the
         // oldest KEPT message's value instead — dropped history pages back in seamlessly.
         // `messages` is sorted for DISPLAY (`sortedOneTimeline`'s sticky keys), which the C15 clamp

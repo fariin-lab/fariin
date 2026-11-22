@@ -429,7 +429,8 @@ final class CallsRepository {
     private static func callRows(_ conv: DocumentReference) async throws -> QuerySnapshot {
         let base = conv.collection("messages").whereField("type", isEqualTo: "call")
         do {
-            return try await base.order(by: "createdAt", descending: true).limit(to: callRowsLimit).getDocuments()
+            return try await HistoryCut.bound(base.order(by: "createdAt", descending: true), cid: conv.documentID)
+                .limit(to: callRowsLimit).getDocuments()
         } catch let e as NSError where e.domain == FirestoreErrorDomain
                                     && e.code == FirestoreErrorCode.failedPrecondition.rawValue {
             return try await base.getDocuments()

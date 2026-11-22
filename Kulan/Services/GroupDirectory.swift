@@ -556,8 +556,8 @@ enum GroupNameCheck: Equatable {
         guard KulanApp.safeSegment(cid) else { return false }
         guard let uid = AuthService.shared.uid, !uid.isEmpty else { return nil }
         do {
-            _ = try await FirestoreHub.db.collection("conversations").document(cid).collection("messages")
-                .order(by: "createdAt", descending: true).limit(to: 1)
+            _ = try await HistoryCut.bound(FirestoreHub.db.collection("conversations").document(cid).collection("messages")
+                .order(by: "createdAt", descending: true), cid: cid).limit(to: 1)
                 .getDocuments(source: .server)
             await MainActor.run { peeks[cid] = true }
             return true

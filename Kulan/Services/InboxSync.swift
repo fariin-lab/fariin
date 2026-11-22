@@ -109,7 +109,8 @@ final class InboxSync {
         // key is here decrypts as "…", and that is never filed (below).
         try? await Crypto.shared.ensureReady()
         _ = await Crypto.shared.preloadKeys(conv.users.filter { $0 != me })
-        let base = FirestoreHub.db.collection("conversations").document(cid).collection("messages")
+        // F-2: never below my join in a group that hides its history from me.
+        let base = HistoryCut.bound(FirestoreHub.db.collection("conversations").document(cid).collection("messages"), cid: cid)
         let query: Query
         if let from {
             // safety review 2026-11-12, the same-millisecond boundary on the read side: from the

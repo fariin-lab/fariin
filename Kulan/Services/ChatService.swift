@@ -4263,8 +4263,8 @@ enum ChatService {
             // photos showed an empty All Media section simply because they had been pushed out of the
             // window. (The proper form is a query on a media flag, which needs a composite index; this
             // is the honest interim, and the local pass in the profile covers the common case for free.)
-            let snap = try await db.collection("conversations").document(cid).collection("messages")
-                .order(by: "createdAt", descending: true)
+            let snap = try await HistoryCut.bound(db.collection("conversations").document(cid).collection("messages")
+                .order(by: "createdAt", descending: true), cid: cid)
                 .limit(to: 200).getDocuments()
             let clearedMs = await clearedAtMillis(cid)
             // Albums COUNT as media (user report: a single photo showed here, a multi-photo album never
@@ -4297,8 +4297,8 @@ enum ChatService {
     /// a composite index and fail silently without one. Idempotent: cached ids are skipped, and
     /// one-time notes are never cached anywhere, this path included.
     static func prefetchNewestVoice(cid: String, tries: Int = 4) async {
-        guard let snap = try? await db.collection("conversations").document(cid).collection("messages")
-            .order(by: "createdAt", descending: true)
+        guard let snap = try? await HistoryCut.bound(db.collection("conversations").document(cid).collection("messages")
+            .order(by: "createdAt", descending: true), cid: cid)
             .limit(to: 8).getDocuments(source: .server) else { return }
         // The bubble comes before its file (`sendAudio`). A note still uploading has nothing to fetch
         // yet, so look again shortly (owner 2026-11-01): a note that arrived while I was on the
@@ -4327,8 +4327,8 @@ enum ChatService {
     static func galleryContent(_ cid: String, limit: Int = 400) async -> [Message]? {
         guard !cid.isEmpty else { return nil }   // an empty id throws an NSException — see `sharedMedia`
         do {
-            let snap = try await db.collection("conversations").document(cid).collection("messages")
-                .order(by: "createdAt", descending: true)
+            let snap = try await HistoryCut.bound(db.collection("conversations").document(cid).collection("messages")
+                .order(by: "createdAt", descending: true), cid: cid)
                 .limit(to: limit).getDocuments()
             let clearedMs = await clearedAtMillis(cid)
             return snap.documents
@@ -4865,8 +4865,8 @@ enum ChatService {
         // read was `try?` with the default source, so an error, or an offline answer from a cache
         // holding none of this chat's messages, looked exactly like "nothing left at all" and the
         // summary was wiped. Only the server's answer may say the chat is empty.
-        guard let newest = try? await convRef.collection("messages")
-            .order(by: "createdAt", descending: true).limit(to: group ? 25 : 1)
+        guard let newest = try? await HistoryCut.bound(convRef.collection("messages")
+            .order(by: "createdAt", descending: true), cid: convRef.documentID).limit(to: group ? 25 : 1)
             .getDocuments(source: .server) else { return nil }
         // A channel also skips an admin's wallpaper line (owner 2026-11-07: deleting the newest post
         // left that hidden line as the preview, so the chat list showed a blank row).
@@ -5217,8 +5217,8 @@ enum ChatService {
         // phones until something else arrives (audit) — re-point the summary at the new wording.
         // 2026-09-24 audit: guarded, so a message that arrives mid-edit keeps its own summary.
         await rewriteSummaryGuarded(convRef) {
-            let newest = try? await convRef.collection("messages")
-                .order(by: "createdAt", descending: true).limit(to: 1).getDocuments()
+            let newest = try? await HistoryCut.bound(convRef.collection("messages")
+                .order(by: "createdAt", descending: true), cid: convRef.documentID).limit(to: 1).getDocuments()
             guard newest?.documents.first?.documentID == messageId else { return nil }
             // 2026-10-19 groups v2: an edit in the clear keeps its sender's name in the list.
             if !cid.contains("_"), !cipher.hasPrefix("enc") {
@@ -5362,8 +5362,8 @@ enum ChatService {
         // The chat list: rebuilt from the message when it is the newest (a channel's is the server's).
         if serverOwnsPreview(cid) { return newUrl }
         await rewriteSummaryGuarded(convRef) {
-            let newest = try? await convRef.collection("messages")
-                .order(by: "createdAt", descending: true).limit(to: 1).getDocuments()
+            let newest = try? await HistoryCut.bound(convRef.collection("messages")
+                .order(by: "createdAt", descending: true), cid: convRef.documentID).limit(to: 1).getDocuments()
             guard newest?.documents.first?.documentID == messageId else { return nil }
             return await summaryOfNewest(convRef)
         }
