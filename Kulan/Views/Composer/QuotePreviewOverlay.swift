@@ -59,6 +59,8 @@ final class QuotePreviewOverlay: UIView {
         static let done: CGFloat = 50
         static let doneInset: CGFloat = 24
         static let edge: CGFloat = 12
+        /// Under the card on a phone with no home-indicator strip (the composer pill is 8pt up there).
+        static let flatBottom: CGFloat = 6
         static var chrome: CGFloat { pad + topRow + gap + gap + done + padBottom }
     }
 
@@ -442,13 +444,18 @@ final class QuotePreviewOverlay: UIView {
             rebuildRow()
         }
         // The whole screen, keyboard or not: the card is over the keys (owner 2026-11-21, it was
-        // squeezed into the strip above the keyboard), and it rests at the BOTTOM, `M.edge` above the
-        // safe area, right over the bar it grew from (owner 2026-11-21: centred, it left an empty band
+        // squeezed into the strip above the keyboard), and it rests at the BOTTOM, right over the bar
+        // it grew from (owner 2026-11-21: centred, it left an empty band
         // under it with the composer showing through). Too tall for the room: the post scrolls inside.
+        // ⛔ DOWN OVER THE COMPOSER (owner 2026-11-22: "put up to bottom composer, use safe area").
+        // At rest the composer pill sinks 5pt into the home-indicator strip (`composerRestDip`), so a
+        // card ending `M.edge` above the safe area left the field, + and send showing under it. The
+        // card now goes into that strip and keeps the same gap to the screen's bottom as to its sides.
+        // A home-button phone has no strip and its pill sits 8pt off the bottom: the card goes lower.
         let topInset = max(safeAreaInsets.top, appInsets.top)
         let bottomInset = max(safeAreaInsets.bottom, appInsets.bottom)
         let top = topInset + M.edge
-        let bottom = bounds.height - bottomInset - M.edge
+        let bottom = bounds.height - (bottomInset > 0 ? M.side : M.flatBottom)
         let room = max(80, bottom - top - M.chrome)
         let previewH = min(rowHeight, room)
         let cardH = M.chrome + previewH
