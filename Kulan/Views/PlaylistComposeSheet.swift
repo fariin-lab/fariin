@@ -371,10 +371,15 @@ struct PlaylistEditSheet: View {
     @State private var renameArtist = ""
     @State private var renameOpen = false
     /// How far the keys reach up over the bottom of the list, in the list's points (0 = no keys).
-    /// The list draws under the keys (it ignores the keyboard safe area) and gets this much extra
-    /// scroll room instead, so the last song can always be scrolled up above the keys. Measured by
-    /// hand because the system's own keyboard inset did not reach this sheet's list on device.
+    /// The list draws under the keys (it ignores the keyboard safe area) and gets a clear row this
+    /// tall at its end instead, so every row can be scrolled up above the keys. Measured by hand
+    /// because the system's own keyboard inset did not reach this sheet's list on device.
     @State private var keyboardRoom: CGFloat = 0
+    /// The name or caption field being typed in.
+    @FocusState private var focus: Field?
+    private enum Field: Hashable { case name, caption }
+    /// Scroll target for the name row.
+    private static let nameRow = "playlist-name-row"
     @Environment(\.dismiss) private var dismiss
     let onDone: (Edits) -> Void
 
@@ -424,9 +429,12 @@ struct PlaylistEditSheet: View {
                         .font(.system(size: 17, weight: .semibold))
                         .textInputAutocapitalization(.words)
                         .submitLabel(.next)
+                        .focused($focus, equals: .name)
+                        .id(Self.nameRow)
                     TextField("Add a caption…", text: $caption, axis: .vertical)
                         .font(.system(size: 15))
                         .lineLimit(1...5)
+                        .focused($focus, equals: .caption)
                         .onChange(of: caption) { _, v in
                             if v.count > Limits.captionMaxChars { caption = String(v.prefix(Limits.captionMaxChars)) }
                         }
@@ -466,12 +474,29 @@ struct PlaylistEditSheet: View {
                 } footer: {
                     if let addNote { Text(addNote) }
                 }
+
+                // Room under the last row as tall as the keys. A real row, not contentMargins: with
+                // contentMargins the page did not scroll on device (build 1255).
+                if keyboardRoom > 0 {
+                    Section {
+                        Color.clear
+                            .frame(height: keyboardRoom)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets())
+                            .accessibilityHidden(true)
+                    }
+                }
             }
             .listStyle(.insetGrouped)
             .scrollDismissesKeyboard(.interactively)
             .ignoresSafeArea(.keyboard, edges: .bottom)
-            .contentMargins(.bottom, keyboardRoom, for: .scrollContent)
             .background { KeyboardOverlapProbe(overlap: $keyboardRoom) }
+            // Name or caption: move the name row to the top so the field and the songs under it
+            // sit above the keys. Once now (the keys may already be up), again when they land.
+            .onChange(of: focus) { _, f in
+                guard f != nil else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showFocused(proxy) }
+            }
             // Rename: bring that song into view once the alert's keys are up. Once now (the keys
             // may already be up from the caption, so no frame change comes), again when they move.
             .onChange(of: renameId) { _, id in
@@ -479,8 +504,10 @@ struct PlaylistEditSheet: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showRenamed(proxy) }
             }
             .onChange(of: keyboardRoom) { _, _ in
-                guard renameId != nil else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { showRenamed(proxy) }
+                // After the room row is laid out, so the scroll can reach it.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    if renameId != nil { showRenamed(proxy) } else { showFocused(proxy) }
+                }
             }
             .navigationTitle(isPlaylist ? "Edit Playlist" : "Edit Song")
             .navigationBarTitleDisplayMode(.inline)
@@ -594,6 +621,12 @@ struct PlaylistEditSheet: View {
     private func showRenamed(_ proxy: ScrollViewProxy) {
         guard let id = renameId else { return }
         withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) }
+    }
+
+    /// The name row moved to just under the bar: the caption and the songs follow it, above the keys.
+    private func showFocused(_ proxy: ScrollViewProxy) {
+        guard focus != nil else { return }
+        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(Self.nameRow, anchor: .top) }
     }
 
     private var renameHighlight: some View {
