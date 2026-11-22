@@ -5987,9 +5987,19 @@ enum ChatService {
         // ⛔ The phone's own database too (owner 2026-11-12, phase 1). First, so the open chat
         // files whatever it still shows again after it.
         let me = uid
-        if !me.isEmpty { LocalMessageDB.shared.removeChat(cid: cid, uid: me) }
+        if !me.isEmpty {
+            // Bug hunt K-34: the decrypted media of every cleared message, not only those in memory.
+            // Read on the database's own queue before the delete below, so the rows are still there.
+            LocalMessageDB.shared.newest(cid: cid, uid: me, limit: 5000) { rows in
+                for m in rows where m.createdAt.timeIntervalSince1970 * 1000 <= ms {
+                    ChatService.forgetLocalCopies(of: m, cid: cid)
+                }
+            }
+            LocalMessageDB.shared.removeChat(cid: cid, uid: me)
+        }
         ThreadRepository.clearedForMe(cid, atMillis: ms)
-        let all = ThreadMessageCache.shared.memoryMessages(for: cid) ?? []
+        // The disk copy too when the chat is not in memory (K-34), so its file is rewritten.
+        let all = ThreadMessageCache.shared.messages(for: cid) ?? []
         let gone = all.filter { $0.sendState == nil && $0.hasServerTime && $0.createdAt.timeIntervalSince1970 * 1000 <= ms }
         for m in gone { forgetLocalCopies(of: m, cid: cid) }
         if !gone.isEmpty {

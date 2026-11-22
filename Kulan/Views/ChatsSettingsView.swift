@@ -194,10 +194,17 @@ struct ChatsSettingsView: View {
     /// one chat does. Nothing here can touch someone else's device.
     private func clearEverything() async {
         clearing = true
+        // Bug hunt K-51: never a followed channel. Its Delete is an unfollow, so this left every
+        // channel on all devices with no word about it; channel posts are not my chat history.
         let ids = ConversationsRepository.shared.conversations.map(\.id)
+            .filter { ChatService.followedChannelPosts($0) == nil }
         await withTaskGroup(of: Void.self) { g in
             for id in ids { g.addTask { await ChatService.deleteForMe(id) } }
         }
+        // The call history the alert names: every row on the Calls tab, hidden the way its own
+        // Delete hides one.
+        let calls = Set(CallsRepository.shared.calls.map(\.id))
+        if !calls.isEmpty { await CallsRepository.shared.delete(ids: calls) }
         clearing = false
     }
 }
