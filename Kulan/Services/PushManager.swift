@@ -783,7 +783,10 @@ enum NotificationCleaner {
                 for item in items {
                     guard let d = try? await FirestoreHub.db.collection("conversations").document(item.cid)
                         .collection("messages").document(item.mid).getDocument(source: .server) else { continue }
-                    if !d.exists || d.get("deleted") as? Bool == true { ids.append(item.id) }
+                    // A 1:1 message doc can be gone only because it was delivered (deleteDelivered,
+                    // bug hunt K-53): there only a delete mark means deleted.
+                    let oneToOne = item.cid.contains("_")
+                    if (!d.exists && !oneToOne) || d.get("deleted") as? Bool == true { ids.append(item.id) }
                 }
                 for s in stories {
                     do {
