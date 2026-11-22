@@ -549,6 +549,12 @@ enum SessionRecovery {
         (note.userInfo?["code"] as? Int) == AuthErrorCode.userDisabled.rawValue
     }
 
+    /// Suspended, or the account no longer exists: this phone's history goes too (bug hunt J-21).
+    static func endedForGood(_ note: Notification) -> Bool {
+        let code = note.userInfo?["code"] as? Int
+        return code == AuthErrorCode.userDisabled.rawValue || code == AuthErrorCode.userNotFound.rawValue
+    }
+
     @MainActor private static func endSessionIfOver(_ error: Error) -> Bool {
         let code = (error as NSError).code
         let over = [AuthErrorCode.userTokenExpired, .userDisabled, .userNotFound, .invalidUserToken]

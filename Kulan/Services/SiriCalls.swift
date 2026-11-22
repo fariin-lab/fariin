@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import Intents
 import FirebaseAuth
 
@@ -16,6 +17,20 @@ enum SiriCalls {
         "INStartAudioCallIntent",
         "INStartVideoCallIntent",
     ]
+
+    /// ⛔ APP LOCK HOLDS A CALL TOO (bug hunt J-41): a Siri or Recents call rang from the owner's
+    /// account with no Face ID. RootView sets this whenever its lock goes up or down and when the
+    /// app comes to the front; a call asked for meanwhile waits and starts after the unlock.
+    /// Starts as the switch, so a cold launch is locked before RootView has drawn.
+    @MainActor static var appLocked = UserDefaults.standard.bool(forKey: "appLockEnabled") {
+        didSet {
+            guard !appLocked, let held = heldCall else { return }
+            heldCall = nil
+            guard Date().timeIntervalSince(held.at) < 60 else { return }   // a stale ask is dropped
+            CallService.shared.startCall(to: held.uid, name: held.name, video: held.video)
+        }
+    }
+    @MainActor private static var heldCall: (uid: String, name: String, video: Bool, at: Date)?
 
     static func person(uid: String, name: String) -> INPerson {
         let comps = PersonNameComponentsFormatter().personNameComponents(from: name) ?? PersonNameComponents()
@@ -44,7 +59,9 @@ enum SiriCalls {
         let said = fold(spoken)
         guard !said.isEmpty else { return [] }
         var exact: [INPerson] = [], partial: [INPerson] = []
-        for c in ConversationsRepository.shared.conversations where !c.isGroup && !c.isChannel {
+        // Never a message request (bug hunt J-42): a stranger with a friend's name must not get the call.
+        for c in ConversationsRepository.shared.conversations
+        where !c.isGroup && !c.isChannel && MessageRequests.stance(c, myUid: me) != .incoming {
             let uid = c.otherUid(me)
             guard !uid.isEmpty else { continue }
             let name = c.name(for: me)
@@ -100,11 +117,20 @@ enum SiriCalls {
         // 1:1 chats' people is looked up by name instead.
         if !isKnownUid(uid) {
             let handle = contact.personHandle?.value ?? ""
-            let found = matches(name).first ?? matches(handle).first
+            // Only when exactly one chat has that name (bug hunt J-42): two people called "Ahmed"
+            // must not mean the one who wrote last gets the call.
+            let byName = matches(name), byHandle = matches(handle)
+            let found = byName.count == 1 ? byName.first
+                : (byName.isEmpty && byHandle.count == 1 ? byHandle.first : nil)
             uid = found?.customIdentifier ?? ""
             name = found?.displayName ?? name
         }
         guard !uid.isEmpty else { return false }
+        let lockOn = UserDefaults.standard.bool(forKey: "appLockEnabled")
+        if lockOn && (appLocked || UIApplication.shared.applicationState != .active) {
+            heldCall = (uid, name, video, Date())
+            return true
+        }
         CallService.shared.startCall(to: uid, name: name, video: video)
         return true
     }

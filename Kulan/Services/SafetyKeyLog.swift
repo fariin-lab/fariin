@@ -57,6 +57,27 @@ enum SafetyKeyLog {
         return true
     }
 
+    /// Earlier keys read from a person's `publicKeyHistory` (bug hunt J-4). The server list can be
+    /// added to by anyone holding that person's session, and a key in it opens messages as from them.
+    /// So a history key this phone never held for them counts as a key change, once we already know
+    /// the person. The first sighting stays quiet, as in `note`. Returns true when the notice was raised.
+    @discardableResult
+    static func noteHistory(uid: String, keys b64s: [String], known: Set<String>) -> Bool {
+        guard !uid.isEmpty else { return false }
+        let seen = (UserDefaults.standard.dictionary(forKey: seenDefaultsKey) as? [String: String]) ?? [:]
+        guard let current = seen[uid] else { return false }   // first time we see this person
+        let fresh = b64s.filter { !$0.isEmpty && $0 != current && !known.contains($0) }
+        guard !fresh.isEmpty else { return false }
+        let now = Date().timeIntervalSince1970
+        var changed = (UserDefaults.standard.dictionary(forKey: changedDefaultsKey) as? [String: Double]) ?? [:]
+        changed[uid] = now
+        UserDefaults.standard.set(changed, forKey: changedDefaultsKey)
+        var lastChanged = (UserDefaults.standard.dictionary(forKey: lastChangedDefaultsKey) as? [String: Double]) ?? [:]
+        lastChanged[uid] = now
+        UserDefaults.standard.set(lastChanged, forKey: lastChangedDefaultsKey)
+        return true
+    }
+
     /// When this person's key last changed, whether or not the notice was dismissed. Survives
     /// `acknowledge` on purpose — this is the answer to "did this ever happen", which the bar alone
     /// could not give once it had been tapped away. Cleared only by signing out.
@@ -89,10 +110,19 @@ enum SafetyKeyLog {
         UserDefaults.standard.set(changed, forKey: changedDefaultsKey)
     }
 
-    /// Signing out clears the record with everything else: the next person on this phone must not
-    /// inherit a stranger's key history, and their own first fetch has to count as a first sighting.
+    /// Signing out clears the notices with everything else: the next person on this phone must not
+    /// inherit a stranger's key history.
+    ///
+    /// The "seen" record is started again from the peer key cache, which signing out keeps (see
+    /// `Crypto.wipeIdentity`). Clearing it made every key that changed while signed out a quiet
+    /// first sighting (bug hunt J-24). Public keys are the same fact for whoever signs in.
     static func wipe() {
-        UserDefaults.standard.removeObject(forKey: seenDefaultsKey)
+        let kept = (UserDefaults.standard.dictionary(forKey: "crypto.pubKeys.v1") as? [String: String]) ?? [:]
+        if kept.isEmpty {
+            UserDefaults.standard.removeObject(forKey: seenDefaultsKey)
+        } else {
+            UserDefaults.standard.set(kept, forKey: seenDefaultsKey)
+        }
         UserDefaults.standard.removeObject(forKey: changedDefaultsKey)
         UserDefaults.standard.removeObject(forKey: lastChangedDefaultsKey)
     }

@@ -86,6 +86,9 @@ struct MediaGalleryView: View {
     /// The file being downloaded to open (owner 2026-11-13: a tap opens the file, not the chat).
     @State private var openingFile: String?
     @State private var fileOpenFailed = false
+    /// No Saving on: the file opens in our own pages with Share hidden, never Apple's preview (bug hunt J-9).
+    @State private var restrictedFile: PreviewFile?
+    @State private var restrictedPDF: PDFDocWrap?
     /// Photos of senders who are not in the group's own `photos` map (left the group, or I am a
     /// visitor), read once per open through `ProfileStore`. uid -> url; "" = read, no photo to show.
     @State private var outsiderPhotos: [String: String] = [:]
@@ -470,6 +473,12 @@ struct MediaGalleryView: View {
                             cid: cid,
                             clipProvider: { gridFrame == .zero ? nil : gridFrame },
                             rectScope: .gallery)
+        }
+        .sheet(item: $restrictedFile) {
+            FilePreviewSheet(url: $0.url, canShare: false).modifier(RestrictedCapture(cid: cid))
+        }
+        .fullScreenCover(item: $restrictedPDF) {
+            PDFViewerSheet(url: $0.url, title: $0.title, canShare: false).modifier(RestrictedCapture(cid: cid))
         }
         .fullScreenCover(item: $viewerVideo) { msg in
             VideoPlayerScreen(message: msg, cid: cid,
@@ -1215,7 +1224,14 @@ struct MediaGalleryView: View {
             }
             await MainActor.run {
                 openingFile = nil
-                if let url { SingleFilePreviewController.present(url) } else { fileOpenFailed = true }
+                guard let url else { fileOpenFailed = true; return }
+                if !ChatRestrictions.isOn(.noSaving, cid: cid) {
+                    SingleFilePreviewController.present(url)
+                } else if url.pathExtension.lowercased() == "pdf" {
+                    restrictedPDF = PDFDocWrap(url: url, title: m.fileName ?? url.lastPathComponent)
+                } else {
+                    restrictedFile = PreviewFile(url: DocumentPrefetch.previewURL(for: url))
+                }
             }
         }
     }

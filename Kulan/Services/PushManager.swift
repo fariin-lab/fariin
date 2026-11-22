@@ -705,7 +705,10 @@ enum NotificationCleaner {
         let center = UNUserNotificationCenter.current()
         let now = Date().timeIntervalSince1970 * 1000
         center.getDeliveredNotifications { notes in
+            let dayAgo = Date().addingTimeInterval(-86_400)
             let ids = notes.filter { note in
+                // A story lives a day, and its banner carries its picture (bug hunt J-52).
+                if (note.request.content.userInfo["kind"] as? String) == "story" { return note.date < dayAgo }
                 guard let raw = note.request.content.userInfo["expiresAt"],
                       let ms = Double("\(raw)") else { return false }
                 return ms <= now
@@ -739,13 +742,32 @@ enum NotificationCleaner {
                 guard let cid = info["cid"] as? String, let mid = info["mid"] as? String else { return nil }
                 return (note.request.identifier, cid, mid)
             }
-            guard !items.isEmpty else { return }
+            // Story banners too (bug hunt J-52): a story deleted, removed or no longer mine to see takes
+            // its picture off the lock screen. The rules refuse a story only when I may not open it.
+            let stories = notes.prefix(20).compactMap { note -> (id: String, sid: String)? in
+                let info = note.request.content.userInfo
+                guard (info["kind"] as? String) == "story", let sid = info["storyId"] as? String,
+                      !sid.isEmpty else { return nil }
+                return (note.request.identifier, sid)
+            }
+            guard !items.isEmpty || !stories.isEmpty else { return }
             Task {
                 var ids: [String] = []
                 for item in items {
                     guard let d = try? await FirestoreHub.db.collection("conversations").document(item.cid)
                         .collection("messages").document(item.mid).getDocument(source: .server) else { continue }
                     if !d.exists || d.get("deleted") as? Bool == true { ids.append(item.id) }
+                }
+                for s in stories {
+                    do {
+                        let d = try await FirestoreHub.db.collection("stories").document(s.sid).getDocument(source: .server)
+                        if !d.exists { ids.append(s.id) }
+                    } catch {
+                        let ns = error as NSError
+                        if ns.domain == FirestoreErrorDomain, ns.code == FirestoreErrorCode.permissionDenied.rawValue {
+                            ids.append(s.id)
+                        }
+                    }
                 }
                 if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
             }

@@ -119,6 +119,18 @@ final class Crypto {
         NotifShare.mirrorRing(ring)   // owner 2026-10-18 readable banners, see persistPubKey
     }
 
+    /// Keys from `publicKeyHistory` that are new to this phone go through the change log, so a key
+    /// added there opens messages only after the "safety number changed" notice (bug hunt J-4).
+    private func noteHistoryKeys(_ uid: String, _ b64s: [String]) {
+        guard !uid.isEmpty, !b64s.isEmpty else { return }
+        let ring = UserDefaults.standard.dictionary(forKey: Self.pubRingDefaultsKey) as? [String: [String]] ?? [:]
+        let cached = (UserDefaults.standard.dictionary(forKey: Self.pubKeysDefaultsKey) as? [String: String])?[uid]
+        let known = Set((ring[uid] ?? []) + [cached].compactMap { $0 })
+        if SafetyKeyLog.noteHistory(uid: uid, keys: b64s, known: known) {
+            NotificationCenter.default.post(name: .peerKeyChanged, object: uid)
+        }
+    }
+
     /// box.open against `uid`'s current key, then their earlier ones (see `pubRingDefaultsKey`).
     private func openFrom(_ uid: String, current: Bytes, box: Bytes, nonce: Bytes, sk: Bytes) -> Bytes? {
         if let o = sodium.box.open(authenticatedCipherText: box, senderPublicKey: current,
@@ -322,7 +334,9 @@ final class Crypto {
 
     private static func publishKeyIfChanged(db: Firestore, uid: String, b64: String) async {
         do {
-            let snap = try await db.collection("users").document(uid).getDocument()
+            // The server's copy only (bug hunt J-26): a stale local copy could make an old phone on a
+            // bad line think its key was never replaced. Offline throws, and the next launch tries again.
+            let snap = try await db.collection("users").document(uid).getDocument(source: .server)
             let published = snap.data()?["publicKey"] as? String
             if published != b64 {
                 // ⛔ NOT FROM A PHONE A NEWER SIGN-IN REPLACED (owner 2026-10-30, one phone per
@@ -330,12 +344,11 @@ final class Crypto {
                 // before DeviceRegistry notices its record is gone, and would take the account's key
                 // back from the phone now in use. This install registered before (the marker) and
                 // its record is gone on the server: it is on its way out, so it publishes nothing.
+                // A read that failed is not "still mine" either (J-26): nothing is published then.
                 let device = DeviceRegistry.thisDeviceId
-                if !device.isEmpty, UserDefaults.standard.bool(forKey: "device.registered.\(uid)"),
-                   let rec = try? await db.collection("users").document(uid).collection("devices")
-                       .document(device).getDocument(source: .server),
-                   !rec.exists {
-                    return
+                if !device.isEmpty, UserDefaults.standard.bool(forKey: "device.registered.\(uid)") {
+                    guard let rec = try? await db.collection("users").document(uid).collection("devices")
+                        .document(device).getDocument(source: .server), rec.exists else { return }
                 }
                 // The key it replaces goes into `publicKeyHistory`, with this one, so a phone that
                 // never saw the old key can still open messages sealed with it (`pubRingDefaultsKey`).
@@ -731,7 +744,13 @@ final class Crypto {
     private func fetchKeyResult(_ uid: String, source: FirestoreSource = .default) async -> KeyFetch {
         do {
             let snap = try await db.collection("users").document(uid).getDocument(source: source)
-            if let history = snap.data()?["publicKeyHistory"] as? [String] { rememberKeys(uid, history.reversed()) }
+            if let history = snap.data()?["publicKeyHistory"] as? [String] {
+                // A history key this phone never held raises the safety notice first (bug hunt J-4).
+                // The current key is left to `adoptKey`, which notices its own change.
+                let current = snap.data()?["publicKey"] as? String
+                noteHistoryKeys(uid, history.filter { $0 != current })
+                rememberKeys(uid, history.reversed())
+            }
             if let b64 = snap.data()?["publicKey"] as? String,
                let data = Data(base64Encoded: b64) {
                 return .key(adoptKey(uid, data))

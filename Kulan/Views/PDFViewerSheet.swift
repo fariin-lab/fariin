@@ -6,6 +6,8 @@ import PDFKit
 struct PDFViewerSheet: View {
     let url: URL
     let title: String
+    /// Off in a Restricted chat (No Saving): no Share button (bug hunt J-9).
+    var canShare: Bool = true
     @Environment(\.dismiss) private var dismiss
 
     @State private var page = 1
@@ -33,7 +35,7 @@ struct PDFViewerSheet: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { topBar }
         .safeAreaInset(edge: .bottom, spacing: 0) { if pageCount > 1 { pageBar } }
-        .sheet(isPresented: $showShare) { ActivityView(items: [url]) }
+        .sheet(isPresented: $showShare) { if canShare { ActivityView(items: [url]) } }
         // 2026-09-24 fix-all #213: the unlock prompt, again after a wrong password.
         .onChange(of: locked) { _, isLocked in if isLocked { showUnlock = true } }
         .onChange(of: wrongPassword) { _, wrong in
@@ -63,12 +65,16 @@ struct PDFViewerSheet: View {
                 .padding(.horizontal, 16).frame(height: 40)
                 .liquidGlass(Capsule(), interactive: false)
             Spacer(minLength: 8)
-            Button { showShare = true } label: {
-                Image("ic_link_share").renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22).foregroundStyle(.primary)
-                    .frame(width: 44, height: 44).liquidGlass(Circle(), interactive: true).contentShape(Circle())
+            if canShare {
+                Button { showShare = true } label: {
+                    Image("ic_link_share").renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22).foregroundStyle(.primary)
+                        .frame(width: 44, height: 44).liquidGlass(Circle(), interactive: true).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Share")
+            } else {
+                Color.clear.frame(width: 44, height: 44)   // keeps the title centred
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Share")
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
     }

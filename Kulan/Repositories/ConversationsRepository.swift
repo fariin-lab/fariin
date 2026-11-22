@@ -1095,6 +1095,8 @@ final class ConversationsRepository {
     private static func clearWhatWentAway() {
         NotificationCleaner.pruneDeleted()
         ThreadMessageCache.shared.sweepExpired()
+        // The phone's history too, for chats not opened since (bug hunt J-31).
+        if let me = Auth.auth().currentUser?.uid { LocalMessageDB.shared.purgeExpired(uid: me) }
     }
 
     /// The "Demo chats" switch was flipped. Redraw the list from what is already in memory rather

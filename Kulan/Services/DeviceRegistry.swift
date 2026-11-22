@@ -375,7 +375,11 @@ final class DeviceRegistry: ObservableObject {
     }
 
     /// Sign this device out because another device said so. Same teardown as tapping Sign Out.
-    func performRevokedSignOut() async {
+    /// `wipeHistory`: logged out by the owner elsewhere, suspended, or the account is gone. The
+    /// decrypted history and this account's key leave the phone too (bug hunt J-21). A new phone
+    /// taking over and the device limit keep them, as a plain Log Out does.
+    func performRevokedSignOut(wipeHistory: Bool = false) async {
+        let leaving = uid
         stopWatching()
         if let uid { UserDefaults.standard.removeObject(forKey: Self.registeredKey(uid)) }
         Push.markRetire()                // F-8: kept if the removal fails, then the token is deleted
@@ -384,6 +388,7 @@ final class DeviceRegistry: ObservableObject {
         await SessionWipe.endCallsBeforeSignOut()   // audit M-015, 2026-10-07: same reason
         try? Auth.auth().signOut()
         SessionWipe.wipeAccountData()
+        if wipeHistory, let leaving { Crypto.shared.destroyIdentity(uid: leaving) }
         revoked = false
         refusedForLimit = false
         replacedByNewPhone = false

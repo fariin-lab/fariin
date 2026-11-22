@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import CryptoKit   // HiddenLast is sealed at rest
 import FirebaseAuth
 import FirebaseFirestore
 import FirebaseFunctions
@@ -96,13 +97,60 @@ extension Notification.Name {
 
 /// What the chat list shows after my newest message there was deleted for me: the line before it,
 /// tied to the conversation's `updatedAtMillis` at that moment, so any newer message replaces it.
+///
+/// Those are a message's words, so they are sealed with a device-only key, as `Drafts` are (bug hunt
+/// J-34: they sat in the clear in the preferences file and its backups). Cleared on sign-out.
 enum HiddenLast {
-    private static let key = "hiddenLastPreview"
-    private static var cache: [String: [String: Any]] =
-        (UserDefaults.standard.dictionary(forKey: key) as? [String: [String: Any]]) ?? [:]
+    private static let key = "hiddenLastPreview.sealed"
+    private static let legacyKey = "hiddenLastPreview"
+    private static let keychainKey = "hiddenLastKey"
+    private static var cache: [String: [String: Any]] = {
+        let d = UserDefaults.standard
+        var out: [String: [String: Any]] = [:]
+        if let blob = d.data(forKey: HiddenLast.key), let k = HiddenLast.sealingKey(),
+           let box = try? AES.GCM.SealedBox(combined: blob),
+           let json = try? AES.GCM.open(box, using: k),
+           let map = try? JSONSerialization.jsonObject(with: json) as? [String: [String: Any]] {
+            out = map
+        }
+        // The old plain copy moves into the sealed one once, then goes.
+        if let plain = d.dictionary(forKey: HiddenLast.legacyKey) as? [String: [String: Any]] {
+            for (cid, e) in plain where out[cid] == nil { out[cid] = e }
+            d.removeObject(forKey: HiddenLast.legacyKey)
+            HiddenLast.save(out)
+        }
+        return out
+    }()
     static func set(cid: String, at: Double, text: String) {
         cache[cid] = ["at": at, "text": text]
-        UserDefaults.standard.set(cache, forKey: key)
+        save(cache)
+    }
+
+    /// Sign-out: the next account starts with none of these lines.
+    static func clear() {
+        cache = [:]
+        UserDefaults.standard.removeObject(forKey: key)
+        UserDefaults.standard.removeObject(forKey: legacyKey)
+        Keychain.delete(keychainKey)
+    }
+
+    private static func sealingKey() -> SymmetricKey? {
+        if let stored = Keychain.get(keychainKey), let raw = Data(base64Encoded: stored) {
+            return SymmetricKey(data: raw)
+        }
+        let fresh = SymmetricKey(size: .bits256)
+        let raw = fresh.withUnsafeBytes { Data($0) }
+        return Keychain.set(keychainKey, raw.base64EncodedString()) ? fresh : nil
+    }
+
+    /// Never written in the clear: a line that cannot be sealed is not kept.
+    private static func save(_ map: [String: [String: Any]]) {
+        guard !map.isEmpty, let json = try? JSONSerialization.data(withJSONObject: map),
+              let k = sealingKey(), let sealed = try? AES.GCM.seal(json, using: k).combined else {
+            UserDefaults.standard.removeObject(forKey: key)
+            return
+        }
+        UserDefaults.standard.set(sealed, forKey: key)
     }
     /// The line to show instead, while the conversation has not moved on.
     static func text(cid: String, at: Double) -> String? {
@@ -1060,6 +1108,7 @@ final class ThreadRepository {
         }
         if visible.last?.id == id { LastGoodPreview.forget(cid) }
         HiddenMessages.hide(id); refreshItems()
+        MessageSearch.invalidateChat(cid)   // the kept search copy must not find it again (bug hunt J-33)
     }
 
     /// Optimistic "Delete for Everyone": the bubble becomes a tombstone HERE, the moment the user

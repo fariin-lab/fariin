@@ -324,7 +324,12 @@ actor LinkPreviewService {
             return LinkDraft(url: url, title: "Unavailable", desc: "", image: nil)
         }
         var photo: UIImage?
-        if let p = user.photoUrl, !p.isEmpty {
+        // The card goes to everyone in the chat, people the owner hid the photo from included, so it
+        // carries the photo only when it is open to everybody (bug hunt J-10). The cover in the
+        // record is published only then (`PhotoPrivacy.publishesCover`), so it is the sign.
+        let openToAll = (user.privacy["photo"] ?? "everyone") == "everyone"
+            && !(user.photoThumb ?? "").isEmpty
+        if openToAll, let p = user.photoUrl, !p.isEmpty {
             // `??` takes an autoclosure, which cannot carry an await — the two steps have to be
             // written out.
             if let warm = DiskImageCache.shared.memoryImage(p) {

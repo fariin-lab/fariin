@@ -590,6 +590,7 @@ final class AudioRecorder {
     static func parkInFlight(_ data: Data, clientId: String) -> String? {
         let dir = inFlightDir()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        voiceKeepOutOfBackup(dir)
         let url = dir.appendingPathComponent("\(clientId).m4a")
         do { try data.write(to: url, options: .atomic); return url.path } catch { return nil }
     }
@@ -686,6 +687,7 @@ final class AudioRecorder {
         let staging = dir.deletingLastPathComponent().appendingPathComponent(cid + ".staging", isDirectory: true)
         try? fm.removeItem(at: staging)
         try? fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        voiceKeepOutOfBackup(staging.deletingLastPathComponent())   // the whole VoiceDrafts folder
         var files: [String] = [], durations: [Double] = []
         for (i, seg) in segments.enumerated() {
             let name = "seg\(i).\(seg.url.pathExtension)"
@@ -809,4 +811,13 @@ final class AudioRecorder {
         }
         prepare()   // re-build the recorder so the NEXT hold-to-record is quick too
     }
+}
+
+/// Unsent voice notes are plain audio, so they stay out of iCloud and computer backups (bug hunt
+/// J-35), the same as the message database and media caches.
+fileprivate func voiceKeepOutOfBackup(_ dir: URL) {
+    var u = dir
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? u.setResourceValues(values)
 }
