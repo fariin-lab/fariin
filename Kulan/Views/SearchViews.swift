@@ -501,6 +501,9 @@ struct InChatMessage: Identifiable {
     let authorId: String
     let date: Date
     var tokens: [String] = []   // normalized search tokens, computed ONCE at corpus build (not per keystroke)
+    /// A disappearing message's end (2026-11-22, shared with Android): past it, the row is never a hit.
+    var expiresAt: Date? = nil
+    func expired(_ now: Date = Date()) -> Bool { expiresAt.map { now >= $0 } ?? false }
 }
 
 extension MessageSearch {
@@ -569,12 +572,17 @@ extension MessageSearch {
             // A tombstone has no content left to find; matching one would be matching the words of
             // a message both sides were told was destroyed.
             if data["deleted"] as? Bool == true { return nil }
+            // ⛔ A DISAPPEARING MESSAGE WHOSE TIME RAN OUT IS GONE FROM SEARCH TOO (2026-11-22,
+            // shared with Android). The burn may not have reached the server yet (the app was
+            // closed), so the document can still be here: its end decides, not its existence.
+            let expiresAt = (data["expiresAt"] as? Timestamp)?.dateValue()
+            if let expiresAt, Date() >= expiresAt { return nil }
             let date = (data["createdAt"] as? Timestamp)?.dateValue() ?? Date()
             if date.timeIntervalSince1970 * 1000 <= clearedMs { return nil }
             // Same raw-marker guard as the global corpus: index/display the safe label.
             let safe = quoteSafeLabel(text)
             return InChatMessage(id: doc.documentID, text: safe, authorId: author, date: date,
-                                 tokens: ChatSearch.tokens(safe))
+                                 tokens: ChatSearch.tokens(safe), expiresAt: expiresAt)
         }
         corpusCache[cid] = (Date(), out)
         return out

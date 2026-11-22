@@ -7571,8 +7571,12 @@ struct ThreadView: View {
                                                    terms: [String]) -> [InChatMessage] {
         var seen = Set<String>()
         var pool: [InChatMessage] = []
-        for m in corpus where seen.insert(m.id).inserted { pool.append(m) }
-        for m in live where !m.text.isEmpty && !m.viewOnce && seen.insert(m.id).inserted {
+        // A disappearing message past its end is never a hit, even if the corpus was loaded before
+        // it ran out (2026-11-22, shared with Android). Marked seen, so the window cannot add it back.
+        let now = Date()
+        for m in corpus where seen.insert(m.id).inserted && !m.expired(now) { pool.append(m) }
+        for m in live where !m.text.isEmpty && !m.viewOnce && !(m.expiresAt.map { now >= $0 } ?? false)
+            && seen.insert(m.id).inserted {
             pool.append(InChatMessage(id: m.id, text: m.text, authorId: m.authorId,
                                       date: m.createdAt, tokens: ChatSearch.tokens(m.text)))
         }
