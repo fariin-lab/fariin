@@ -375,7 +375,9 @@ struct RootView: View {
         .onChange(of: AppRouter.shared.pendingUserHandle) { _, handle in
             if handle != nil, phase == .main { openPendingUserLink() }
         }
-        .onChange(of: locked) { _, now in SiriCalls.appLocked = now }   // J-41
+        // Bug hunt J-41 and J-19, in their own modifier: one more chained call made this body too
+        // big for the compiler to type-check in time.
+        .modifier(RoundThreeHooks(locked: locked, phase: $phase))
         .onAppear {
             if lockEnabled { locked = true; authenticate() }
             applyShield(shieldMode)   // audit M-098: a launch straight into the background (a call push)
@@ -414,11 +416,6 @@ struct RootView: View {
             }
         }
         .task { TwoStepGate.startPendingRenewWatch() }   // once; the watch guards itself
-        // Deletion scheduled on another device (bug hunt J-19): out of the app now, to Restore.
-        .onReceive(NotificationCenter.default.publisher(for: ProfileStore.deletionScheduledElsewhere)) { note in
-            guard phase == .main || phase == .notifications, let due = note.object as? Date else { return }
-            phase = .restore(handle: ProfileStore.shared.me?.handle ?? "", due: due)
-        }
         // …and when there is no session left at all (Firebase signs out by itself when it was
         // revoked or the account disabled): the teardown of a sign-out from another device, then
         // the front door, instead of a signed-in-looking app that can do nothing.
@@ -1628,5 +1625,22 @@ struct OnboardingView: View {
             self.error = msg.contains("username") || msg.contains("Username") ? msg : "Could not save: \(msg)"
         }
         saving = false
+    }
+}
+
+/// Two root hooks kept out of RootView.body so the compiler can type-check it in time.
+/// J-41: a held Siri or Recents call waits for App Lock. J-19: a deletion scheduled on another
+/// device takes this phone out of the app to Restore.
+private struct RoundThreeHooks: ViewModifier {
+    let locked: Bool
+    @Binding var phase: RootView.Phase
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: locked) { _, now in SiriCalls.appLocked = now }
+            .onReceive(NotificationCenter.default.publisher(for: ProfileStore.deletionScheduledElsewhere)) { note in
+                guard phase == .main || phase == .notifications, let due = note.object as? Date else { return }
+                phase = .restore(handle: ProfileStore.shared.me?.handle ?? "", due: due)
+            }
     }
 }
