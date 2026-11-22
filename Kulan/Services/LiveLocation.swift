@@ -68,7 +68,8 @@ enum LiveDocs {
                 lon = (obj["lon"] as? NSNumber)?.doubleValue
             }
         }
-        guard let lat, let lon else { return nil }
+        // Written by the sharer's phone (H-5): only a real spot on Earth reaches the map.
+        guard let lat, let lon, lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 else { return nil }
         let at = (data["updatedAt"] as? Timestamp)?.dateValue() ?? Date()
         return LiveSpot(uid: d.documentID, lat: lat, lon: lon, updatedAt: at, until: until)
     }

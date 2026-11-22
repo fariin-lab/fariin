@@ -1634,7 +1634,7 @@ enum ChatService {
                 throw NSError(domain: FirestoreErrorDomain, code: FirestoreErrorCode.permissionDenied.rawValue,
                               userInfo: [NSLocalizedDescriptionKey: "This group is no longer available."])
             }
-            return snap.data()?["users"] as? [String]
+            return (snap.data()?["users"] as? [String]).map(SafeId.members)   // H-44
         } catch let e as NSError where e.domain == FirestoreErrorDomain
                     && e.code == FirestoreErrorCode.permissionDenied.rawValue {
             throw e
@@ -1650,7 +1650,7 @@ enum ChatService {
             return hit.users
         }
         guard let snap = try? await db.collection("conversations").document(cid).getDocument(source: .server),
-              let users = snap.data()?["users"] as? [String] else { return cached }
+              let users = (snap.data()?["users"] as? [String]).map(SafeId.members) else { return cached }   // H-44
         let plain = (snap.data()?["e2ee"] as? Bool) == false
         sealMembersLock.withLock {
             sealMembersConfirmed[cid] = (users, Date())

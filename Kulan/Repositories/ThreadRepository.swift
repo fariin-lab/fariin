@@ -525,6 +525,7 @@ final class ThreadRepository {
         defer { persistPins() }
         for id in ids where pinnedPreviews[id] == nil && !pinnedFetching.contains(id) {
             if let inWindow = byId[id] { keepPinned(inWindow); continue }
+            guard SafeId.isDocId(id) else { continue }   // written by members: "a/b" crashed document()
             pinnedFetching.insert(id)
             db.collection("conversations").document(cid).collection("messages").document(id)
                 .getDocument { [weak self] snap, _ in
@@ -595,7 +596,8 @@ final class ThreadRepository {
         // it for free. A warm-only repository draws nothing, so it asks nothing.
         guard !warmOnly, sawServerWindow else { return }
         for m in items {
-            guard let r = m.replyTo, !r.isStatus, !m.deleted, !r.id.isEmpty else { continue }
+            // The id is the sender's: one with a "/" crashed document() for every member.
+            guard let r = m.replyTo, !r.isStatus, !m.deleted, SafeId.isDocId(r.id) else { continue }
             let id = r.id
             guard byId[id] == nil, !quotesChecked.contains(id) else { continue }
             // A reply to something of mine still sending: its document may not be written yet, and
@@ -1456,7 +1458,8 @@ final class ThreadRepository {
                 } else {
                     // Group: typing = ANY other member typing; "read" = the SLOWEST other reader
                     // (a message shows read only once everyone has read it, matching the list).
-                    let others = (d?["users"] as? [String] ?? []).filter { $0 != uid }
+                    // H-43: a repeated uid trapped the read-by map below; each member once.
+                    let others = SafeId.members(d?["users"] as? [String] ?? []).filter { $0 != uid }
                     let typingMap = d?["typing"] as? [String: Any] ?? [:]
                     let names = d?["names"] as? [String: String] ?? [:]
                     // 2026-10-19: a member I blocked never shows as typing or recording; their
@@ -1707,7 +1710,7 @@ final class ThreadRepository {
         }
         if let snap = try? await FirestoreHub.db.collection("conversations").document(cid).getDocument(),
            let users = snap.data()?["users"] as? [String] {
-            return users
+            return SafeId.members(users)   // H-44
         }
         return fallbackOther.isEmpty ? [] : [fallbackOther]
     }

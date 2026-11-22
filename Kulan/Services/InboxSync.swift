@@ -211,8 +211,9 @@ final class InboxSync {
         Int64(ts.seconds) * 1000 + Int64(ts.nanoseconds / 1_000_000)
     }
 
+    /// H-46: a message dated before 1970 gave negative nanoseconds here, which Timestamp refuses.
     nonisolated private static func timestamp(_ ms: Int64) -> Timestamp {
-        Timestamp(seconds: ms / 1000, nanoseconds: Int32((ms % 1000) * 1_000_000))
+        SafeDate.timestamp(ms: ms)
     }
 }
 

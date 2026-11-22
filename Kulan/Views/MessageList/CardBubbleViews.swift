@@ -1325,11 +1325,11 @@ final class PollBubbleView: UIView {
         guard let ends = body.endsAt else { return nil }
         let left = ends / 1000 - Date().timeIntervalSince1970
         if left <= 0 { return "Ended" }
-        let days = Int(left / 86_400)
+        let days = (left / 86_400).safeInt   // H-41: never traps on a far end
         if days >= 1 { return "\(days) day\(days == 1 ? "" : "s") left" }
-        let hours = Int(left / 3_600)
+        let hours = (left / 3_600).safeInt
         if hours >= 1 { return "\(hours) h left" }
-        return "\(max(1, Int(left / 60))) min left"
+        return "\(max(1, (left / 60).safeInt)) min left"
     }
 
     /// The footer ("N votes · Results ›"), for the tap that opens the results page. In the card look

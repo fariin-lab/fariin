@@ -2045,7 +2045,7 @@ final class GroupCallService: ObservableObject {
         let newest = rung.compactMap { inviteStart(for: $0.uid) }.max() ?? now
         let left = Self.ringWindow - now.timeIntervalSince(newest)
         ringbackTimeout = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(1, left + 0.5) * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: SafeNum.nanos(max(1, left + 0.5)))   // H-122: never traps
             guard !Task.isCancelled else { return }
             self?.updateRingback()
         }
@@ -3310,7 +3310,8 @@ final class GroupCallService: ObservableObject {
         var s = (adhocDoc?.roomId == roomId ? adhocDoc : nil) ?? AdhocDocState(roomId: roomId)
         var stamps: [String: Date] = [:]
         for (uid, v) in d["invitedAt"] as? [String: Any] ?? [:] {
-            if let t = (v as? Timestamp)?.dateValue() { stamps[uid] = t }
+            // H-122: any member writes these; a time in the future counts as now.
+            if let t = (v as? Timestamp)?.dateValue() { stamps[uid] = min(t, Date()) }
         }
         // This phone's own add stands until the server copy is there.
         for (uid, at) in s.invitedAt where stamps[uid] == nil && uids.contains(uid) { stamps[uid] = at }
@@ -3538,7 +3539,7 @@ final class GroupCallService: ObservableObject {
         guard let next else { return }
         let wait = max(1, Self.requestFreshness - now.timeIntervalSince(next) + 0.5)
         requestExpiry = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: SafeNum.nanos(wait))
             guard !Task.isCancelled, let self, self.requestsListener != nil else { return }
             self.refreshPendingRequests()
         }

@@ -421,7 +421,7 @@ final class LocalMessageDB {
         return dir.appendingPathComponent("fariin-local-\(uid).db")
     }
 
-    private static func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
+    private static func ms(_ d: Date) -> Int64 { (d.timeIntervalSince1970 * 1000).rounded().safeInt64 }   // H-48: never traps
 
     /// SQLITE_TRANSIENT: SQLite copies the text before the Swift string goes away.
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)

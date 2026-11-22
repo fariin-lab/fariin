@@ -261,7 +261,8 @@ enum WireBody {
     // MARK: - Time
 
     /// Whole milliseconds since 1970, the wire's time unit.
-    static func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
+    /// safeInt64 (H-48): a clientTs saved by an older build can be past what Int64 holds.
+    static func ms(_ d: Date) -> Int64 { (d.timeIntervalSince1970 * 1000).rounded().safeInt64 }
 
     private static func date(_ v: Any?) -> Date? {
         guard let n = v as? NSNumber else { return nil }

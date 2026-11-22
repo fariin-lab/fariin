@@ -126,7 +126,7 @@ enum ChatBackupText {
         return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
-    static func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
+    static func ms(_ date: Date) -> Int64 { (date.timeIntervalSince1970 * 1000).rounded().safeInt64 }   // H-48
 
     /// "Today, 3:40 AM", "Yesterday, 9:02 PM", else "Nov 3, 2026, 8:15 AM".
     static func when(_ date: Date) -> String {

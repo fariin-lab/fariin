@@ -3728,10 +3728,11 @@ enum PublicStoriesRemote {
             data.removeValue(forKey: "id")
             data.removeValue(forKey: "createdAtMs")
             data.removeValue(forKey: "expiresAtMs")
-            if let ms = (row["createdAtMs"] as? NSNumber)?.doubleValue {
+            // A NaN or Infinity time made Timestamp throw; only a real date goes through.
+            if let raw = (row["createdAtMs"] as? NSNumber)?.doubleValue, let ms = SafeDate.ms(raw) {
                 data["createdAt"] = Timestamp(date: Date(timeIntervalSince1970: ms / 1000))
             }
-            if let ms = (row["expiresAtMs"] as? NSNumber)?.doubleValue {
+            if let raw = (row["expiresAtMs"] as? NSNumber)?.doubleValue, let ms = SafeDate.ms(raw) {
                 data["expiresAt"] = Timestamp(date: Date(timeIntervalSince1970: ms / 1000))
             }
             return Item(id: id, data: data)

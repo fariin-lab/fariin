@@ -87,7 +87,7 @@ struct IncomingGroupCallLayer: View {
             guard let invite = service.incomingInvite else { return }
             while !Task.isCancelled, service.incomingInvite?.roomId == invite.roomId {
                 let left = GroupCallService.ringWindow + 0.5 - Date().timeIntervalSince(invite.startedAt)
-                try? await Task.sleep(nanoseconds: UInt64(max(left, 5) * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: SafeNum.nanos(max(left, 5)))   // a future start trapped UInt64
                 guard !Task.isCancelled else { return }
                 service.reevaluateInvites()
             }

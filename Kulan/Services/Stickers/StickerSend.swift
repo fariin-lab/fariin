@@ -141,7 +141,7 @@ enum StickerSend {
         var found = await ChatService.freshGroupMembers(cid, group)
         if found == nil, !cid.contains("_") {
             let snap = try? await db.collection("conversations").document(cid).getDocument()
-            found = snap?.data()?["users"] as? [String]
+            found = (snap?.data()?["users"] as? [String]).map(SafeId.members)   // H-44
         }
         let members = found
         trace?.mark("members")

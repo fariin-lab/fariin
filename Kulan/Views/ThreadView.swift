@@ -813,7 +813,7 @@ struct ThreadView: View {
                 let until = conversation?.groupMod.untilMillis ?? 0
                 let wait = until / 1000 - Date().timeIntervalSince1970
                 guard until > 0, wait > 0 else { return }
-                try? await Task.sleep(nanoseconds: UInt64((wait + 0.5) * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: SafeNum.nanos(wait + 0.5))   // a far end trapped UInt64
                 guard !Task.isCancelled else { return }
                 muteLiftTick += 1
             }
@@ -3480,7 +3480,9 @@ struct ThreadView: View {
     private func waitForMuteLift() async {
         let wait = muteLiftKey / 1000 - ServerClock.now.timeIntervalSince1970
         guard wait > 0 else { return }
-        try? await Task.sleep(nanoseconds: UInt64((wait + 0.5) * 1_000_000_000))
+        // H-120: an admin can write any restrictedUntil; a far one trapped UInt64. A wait past the
+        // 30-day cap just wakes early and redraws (still muted).
+        try? await Task.sleep(nanoseconds: SafeNum.nanos(wait + 0.5))
         guard !Task.isCancelled else { return }
         muteLiftTick += 1
     }
@@ -7818,7 +7820,7 @@ struct ThreadView: View {
     private func slowModeWaitText() -> String? {
         guard let until = slowModeUntil() else { return nil }
         // m:ss over a minute, seconds under it (audit: 61 to 119 s read "2 min").
-        let n = Int(until.timeIntervalSinceNow.rounded(.up))
+        let n = until.timeIntervalSinceNow.rounded(.up).safeInt   // H-119
         let wait = n >= 60 ? String(format: "%d:%02d", n / 60, n % 60) : "\(n) second\(n == 1 ? "" : "s")"
         return "Slow mode is on. You can send again in \(wait)."
     }

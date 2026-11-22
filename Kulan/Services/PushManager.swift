@@ -786,7 +786,7 @@ enum NotificationCleaner {
             .filter { $0.id != cid && !$0.isCleared(me) && !$0.isArchived(me) && !$0.isBlockedByMe(me)
                       && (Flags.groupsEnabled || !$0.isGroup)
                       && MessageRequests.stance($0, myUid: me) != .incoming }   // as the Chats tab
-            .reduce(0) { $0 + $1.unread(me) }
+            .reduce(0) { min($0 + $1.unread(me), SafeNum.countCap) }   // H-6: never overflows
         return max(0, total)
     }
 

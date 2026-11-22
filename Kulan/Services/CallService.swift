@@ -7291,9 +7291,10 @@ final class CallService: NSObject {
                     c = inner
                 }
                 guard let sdp = c["candidate"] as? String else { return }
+                // H-47: the caller writes this number; 0...64 before Int32, which trapped on a huge one.
                 let candidate = RTCIceCandidate(
                     sdp: sdp,
-                    sdpMLineIndex: Int32((c["sdpMLineIndex"] as? NSNumber)?.intValue ?? 0),
+                    sdpMLineIndex: Int32(SafeNum.count(c["sdpMLineIndex"], cap: 64) ?? 0),
                     sdpMid: c["sdpMid"] as? String
                 )
                 // ⭐ THE MEASUREMENT THAT SETTLES WHERE THE SECONDS GO. Two phones cannot begin
@@ -7333,7 +7334,7 @@ final class CallService: NSObject {
             }
             guard let sdp = c["candidate"] as? String else { return }
             self.addOrBuffer(RTCIceCandidate(sdp: sdp,
-                                             sdpMLineIndex: Int32((c["sdpMLineIndex"] as? NSNumber)?.intValue ?? 0),
+                                             sdpMLineIndex: Int32(SafeNum.count(c["sdpMLineIndex"], cap: 64) ?? 0),
                                              sdpMid: c["sdpMid"] as? String))
         }
     }
