@@ -764,10 +764,13 @@ enum NotificationCleaner {
         lastDeletedCheck = Date()
         let center = UNUserNotificationCenter.current()
         center.getDeliveredNotifications { notes in
-            let items = notes.prefix(20).compactMap { note -> (id: String, cid: String, mid: String)? in
+            let nowMs = Date().timeIntervalSince1970 * 1000
+            let items = notes.prefix(20).compactMap { note -> (id: String, cid: String, mid: String, expired: Bool)? in
                 let info = note.request.content.userInfo
                 guard let cid = info["cid"] as? String, let mid = info["mid"] as? String else { return nil }
-                return (note.request.identifier, cid, mid)
+                // The push carries a disappearing message's due time as `expiresAt` (ms, as text).
+                let expired = info["expiresAt"].flatMap { Double("\($0)") }.map { $0 <= nowMs } ?? false
+                return (note.request.identifier, cid, mid, expired)
             }
             // Story banners too (bug hunt J-52): a story deleted, removed or no longer mine to see takes
             // its picture off the lock screen. The rules refuse a story only when I may not open it.
@@ -784,9 +787,12 @@ enum NotificationCleaner {
                     guard let d = try? await FirestoreHub.db.collection("conversations").document(item.cid)
                         .collection("messages").document(item.mid).getDocument(source: .server) else { continue }
                     // A 1:1 message doc can be gone only because it was delivered (deleteDelivered,
-                    // bug hunt K-53): there only a delete mark means deleted.
+                    // bug hunt K-53): there only a delete mark means deleted, or a disappearing
+                    // message whose time has run out (its banner must not outlive it).
                     let oneToOne = item.cid.contains("_")
-                    if (!d.exists && !oneToOne) || d.get("deleted") as? Bool == true { ids.append(item.id) }
+                    if (!d.exists && (!oneToOne || item.expired)) || d.get("deleted") as? Bool == true {
+                        ids.append(item.id)
+                    }
                 }
                 for s in stories {
                     do {

@@ -208,7 +208,7 @@ struct RootView: View {
                                 Button("Log Out") {
                                     Task {
                                         // A sign-out, not the deletion: keeps the media. Single-flight (K-8).
-                                        await SessionWipe.gateSignOut { await AuthService.shared.abandonSession() }
+                                        guard await SessionWipe.gateSignOut({ await AuthService.shared.abandonSession() }) else { return }
                                         await route()
                                     }
                                 }
@@ -229,7 +229,7 @@ struct RootView: View {
                                         // A full sign-out: this page can open with the app already
                                         // running, so pushes and on-phone data must go as well.
                                         // Single-flight (K-8).
-                                        await SessionWipe.gateSignOut { await AuthService.shared.abandonSession() }
+                                        guard await SessionWipe.gateSignOut({ await AuthService.shared.abandonSession() }) else { return }
                                         await route()
                                     }
                                 }

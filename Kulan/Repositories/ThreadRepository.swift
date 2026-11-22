@@ -2372,13 +2372,23 @@ final class ThreadRepository {
                         // while this read was out keeps the newer state (as in loadOlder, #70).
                         let liveIds = Set(self.lastDocs.map(\.documentID))
                         let present = Set(docs.map(\.documentID))
+                        // ⛔ A 1:1 DOC IS DELETED ON DELIVERY: the server removes a delivered 1:1
+                        // message, so a missing 1:1 doc is a delivered message, not a deleted one.
+                        // In a 1:1 only a doc that is there with deleted == true changes a row, and
+                        // a missing one goes only when its disappearing timer has run out.
+                        let oneToOne = cidLocal.contains("_")
+                        let now = Date()
                         var changed = false
                         for id in chunk where !present.contains(id) && !liveIds.contains(id)
                             && self.byId[id] != nil && self.rawReactions[id] == sigsBefore[id] {
+                            if oneToOne {
+                                guard let exp = self.byId[id]?.expiresAt, exp <= now else { continue }
+                            }
                             self.byId.removeValue(forKey: id); self.rawReactions.removeValue(forKey: id)
                             changed = true
                         }
                         for (id, sig, m) in built where !liveIds.contains(id) && self.rawReactions[id] == sigsBefore[id] {
+                            if oneToOne && !m.deleted { continue }
                             guard let old = self.byId[id] else { continue }
                             // A seeded row has no signature yet: replaced only when it visibly differs.
                             let differs = sigsBefore[id].map { $0 != sig }

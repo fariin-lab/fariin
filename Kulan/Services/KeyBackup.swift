@@ -172,16 +172,9 @@ enum KeyBackup {
     }
 
     /// Opens the backup with `pin` and makes its key this phone's key. Throws `Failure`.
-    /// Digits from another number pad are tried as 0-9 first, the way new PINs are saved (bug hunt
-    /// K-47); a PIN saved before that, as typed, still opens with one more try.
+    /// ⛔ EXACTLY ONE SERVER TRY, WITH THE PIN AS TYPED: the server counts every try and locks,
+    /// then deletes, the backup after too many. A second guess on one tap spends the user's tries.
     static func restore(pin: String, status: Status) async throws {
-        let ascii = AsciiDigits.fold(pin)
-        guard ascii != pin else { return try await restoreOnce(pin: pin, status: status) }
-        do { try await restoreOnce(pin: ascii, status: status) }
-        catch Failure.wrong(_) { try await restoreOnce(pin: pin, status: status) }
-    }
-
-    private static func restoreOnce(pin: String, status: Status) async throws {
         guard status.salt.count == 16,
               let keys = await derive(pin: pin, salt: status.salt, ops: status.ops, mem: status.mem) else {
             throw Failure.damaged

@@ -3027,7 +3027,7 @@ enum BidiControls {
     }
 }
 
-/// Digits from any number pad as 0-9 (bug hunt K-47, K-50). An Arabic or Persian pad types
+/// Digits from any number pad as 0-9 (bug hunt K-50). An Arabic or Persian pad types
 /// U+0660-0669 or U+06F0-06F9; codes and PINs are checked and hashed as ASCII.
 enum AsciiDigits {
     /// Every Unicode decimal digit mapped to 0-9; everything else as it was.
@@ -3055,7 +3055,10 @@ struct TextLink: Codable, Equatable, Hashable {
     /// The address as it is stored and opened, or nil when it is not one we open. A bare
     /// "fariin.com" gets https; only web, mail, phone and our own links (never javascript: or file:).
     static func cleanURL(_ raw: String) -> String? {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A URL copied from right-to-left text often brings a direction mark at its ends
+        // (U+200E, U+200F, U+061C): those are trimmed; one inside the address is still refused below.
+        let edgeMarks = CharacterSet(charactersIn: "\u{200E}\u{200F}\u{061C}").union(.whitespacesAndNewlines)
+        var s = raw.trimmingCharacters(in: edgeMarks)
         guard !s.isEmpty, s.count <= 2048, s.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
         // Invisible characters hide what an address really is (2026-11-19 review).
         guard s.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}\u{202E}")) == nil else { return nil }

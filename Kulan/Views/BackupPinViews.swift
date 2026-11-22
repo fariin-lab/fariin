@@ -164,7 +164,7 @@ struct NewBackupPinPage: View {
     }
 
     private func clean(_ v: String) -> String {
-        String((usePassword ? v : AsciiDigits.only(v)).prefix(64))   // a new PIN is 0-9 (K-47)
+        String((usePassword ? v : v.filter(\.isNumber)).prefix(64))
     }
 
     private func save() {

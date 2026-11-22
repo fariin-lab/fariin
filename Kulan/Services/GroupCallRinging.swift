@@ -759,8 +759,13 @@ final class GroupCallRinging {
 /// started or joined inside the app never comes here and keeps the SDK's defaults.
 /// Not actor-bound: CallKit's delegate calls these.
 enum GroupCallKitAudio {
+    /// False until the call's first didActivate. CallKit calls `prepare` and `activated` from its
+    /// own serial delegate queue.
+    private nonisolated(unsafe) static var activatedOnce = false
+
     /// Before connecting to the room.
     static func prepare() {
+        activatedOnce = false
         AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
         try? AudioManager.shared.setEngineAvailability(.none)
     }
@@ -772,8 +777,11 @@ enum GroupCallKitAudio {
 
     static func activated(_ session: AVAudioSession, speaker wanted: Bool) {
         // Bug hunt K-59: AirPods, a headset, a car or AirPlay take the call. The loudspeaker only
-        // when none is there, and the speaker button then says off.
-        let speaker = wanted && !externalRoute(session)
+        // when none is there, and the speaker button then says off. Only on the call's first
+        // activation: a return from hold activates again, and the user's own Speaker tap stands.
+        let first = !activatedOnce
+        activatedOnce = true
+        let speaker = wanted && !(first && externalRoute(session))
         try? session.setCategory(.playAndRecord, mode: speaker ? .videoChat : .voiceChat,
                                  options: options)
         try? AudioManager.shared.setEngineAvailability(.default)
@@ -790,11 +798,10 @@ enum GroupCallKitAudio {
         }
     }
 
-    /// Anything that is not the phone's own speaker, earpiece or mic, in use or connected (the
-    /// same test the 1:1 call uses, `CallService.externalOutputAround`).
+    /// Sound is going out through something that is not the phone's own speaker or earpiece. The
+    /// outputs in use only: a connected headset mic the call does not play through is not a route.
     private static func externalRoute(_ session: AVAudioSession) -> Bool {
         session.currentRoute.outputs.contains { $0.portType != .builtInSpeaker && $0.portType != .builtInReceiver }
-            || (session.availableInputs ?? []).contains { $0.portType != .builtInMic }
     }
 
     static func deactivated() {

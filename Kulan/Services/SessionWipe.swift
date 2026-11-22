@@ -82,17 +82,26 @@ enum SessionWipe {
     /// The plain Log Out of the gate screens, one at a time (bug hunt K-8). Nothing changes on
     /// screen during the cleanup, so people tap again, and the second run read uid = nil after the
     /// first had signed out and wiped the kept 1:1 media, the only copy. Now the uid is read once
-    /// before any await, a second tap is ignored, and a run with nobody signed in wipes nothing.
-    static func gateSignOut(_ signOut: @MainActor () async -> Void) async {
-        guard !gateSignOutRunning else { return }
+    /// before any await and a second tap is ignored. With Auth already empty the uid captured at
+    /// sign-in is used; with no uid at all the caches and settings still go (no media is kept), so
+    /// nothing reaches the next account. Returns false only for an ignored second tap.
+    @discardableResult
+    static func gateSignOut(_ signOut: @MainActor () async -> Void) async -> Bool {
+        guard !gateSignOutRunning else { return false }
         gateSignOutRunning = true
         defer { gateSignOutRunning = false }
-        guard let leaving = Auth.auth().currentUser?.uid else { await signOut(); return }
+        let known = Auth.auth().currentUser?.uid ?? AuthService.shared.uid
+        guard let leaving = known, !leaving.isEmpty else {
+            await signOut()
+            wipeAccountData()
+            return true
+        }
         LiveLocationSharer.shared.stop(cid: nil)
         await cleanUpBeforeSignOut()
         await signOut()
         // A sign-out, not a deletion: keep the media for their return.
         wipeAccountData(keepingMediaFor: leaving)
+        return true
     }
 
     /// audit M-015, 2026-10-07: every sign-out path ran `Auth.signOut()` BEFORE the wipe ended the
