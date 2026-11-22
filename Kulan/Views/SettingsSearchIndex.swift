@@ -109,9 +109,8 @@ enum SettingsIndex {
             card("Verification", "checkmark.seal", system: true, "verification verified badge admin") { VerificationAdminView() }
         }
         action("Invite Friends", "ic_invite_friends", "invite friends share app link tell") { InviteShare.present() }
-        action("Safety", "checkmark.shield", system: true, "safety tips help abuse") {
-            if let u = URL(string: "https://fariin.com/safety") { WebLink.open(u) }
-        }
+        // No "Safety" here (2026-11-22, shared with Android): Settings replaced it with Fariin News on
+        // 2026-11-19, so the search found a row that was no longer on the page.
         card(help, "questionmark.circle", system: true, "help about version support faq") { AboutView() }
 
         // ── Account ─────────────────────────────────────────────────────────────────────────
