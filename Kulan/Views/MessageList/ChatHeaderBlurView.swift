@@ -30,10 +30,24 @@ final class ChatHeaderBlurView: UIView {
     static let minHeight: CGFloat = 100
     static let maxEdgeSize: CGFloat = 80
     /// How far up from the bottom the fade starts. The chat keeps `maxEdgeSize`; the chat list's own
-    /// header band (`ChatListTableController.headerBand`) fades over a shorter edge so the band stays
-    /// solid behind the folder tabs.
+    /// header band (`ChatListTableController.headerBand`) sets its own edge (`headerBandEdge`).
     var edgeSize: CGFloat = ChatHeaderBlurView.maxEdgeSize {
         didSet { if edgeSize != oldValue { setNeedsLayout() } }
+    }
+    /// The page header bands (`HeaderBlurBandView`) fade on `HeaderSoftFade`'s curve, flat at both
+    /// ends, instead of the 90 stops below, whose last points drop steeply and read as a line over
+    /// busy rows (owner 2026-11-22: "chatlist top header blur is soo hard"). The chat keeps its own.
+    var softFade = false {
+        didSet {
+            guard softFade != oldValue else { return }
+            fadeMask.colors = Self.fadeColors(soft: softFade)
+            setNeedsLayout()
+        }
+    }
+    /// False: only the progressive blur, no tint over it (the page draws its own tint, see
+    /// `TagPostsSheet.pages`).
+    var showsTint = true {
+        didSet { content.isHidden = !showsTint }
     }
     /// Alpha by background kind: photo, single colour (and the plain page), gradient.
     static let photoAlpha: CGFloat = 0.7
@@ -72,7 +86,7 @@ final class ChatHeaderBlurView: UIView {
         content.addSubview(picture)
         addSubview(blur)      // behind
         addSubview(content)   // the faded background over it
-        fadeMask.colors = Self.fadeAlphas.map { UIColor(white: 0, alpha: $0).cgColor }
+        fadeMask.colors = Self.fadeColors(soft: false)
         readyObserver = NotificationCenter.default.addObserver(forName: .headerPictureReady, object: nil,
                                                                queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -163,6 +177,11 @@ final class ChatHeaderBlurView: UIView {
         }
     }
 
+    /// The mask's colours: the reference's 90 stops, or the soft curve's.
+    private static func fadeColors(soft: Bool) -> [CGColor] {
+        (soft ? HeaderSoftFade.alphas : fadeAlphas).map { UIColor(white: 0, alpha: $0).cgColor }
+    }
+
     /// How much of the alpha a dark wallpaper edge keeps (0.7 → 0.5 for a photo).
     static let darkScale: CGFloat = 0.72
     /// Average brightness of the top `topHeight` points under this, below which it counts as dark.
@@ -192,8 +211,9 @@ final class ChatHeaderBlurView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         fadeMask.frame = bounds
-        fadeMask.locations = Self.fadeLocations.map {
-            NSNumber(value: Double(start) + (1 - Double(start)) * $0.doubleValue)
+        let stops = softFade ? HeaderSoftFade.locations : Self.fadeLocations.map(\.doubleValue)
+        fadeMask.locations = stops.map {
+            NSNumber(value: Double(start) + (1 - Double(start)) * $0)
         }
         CATransaction.commit()
         guard duration > 0, fromBounds != fadeMask.bounds else { return }
