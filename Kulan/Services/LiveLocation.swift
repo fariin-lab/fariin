@@ -203,7 +203,7 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
                   let sealed = try? await Crypto.shared.sealForGroup(String(decoding: json, as: UTF8.self),
                                                                      members: members, cid: cid)
             else { return }
-            pos = sealed.hasPrefix("encg1:") && sealed.utf8.count <= 2048 ? sealed : posMap
+            if sealed.hasPrefix("encg1:"), sealed.utf8.count <= 2048 { pos = sealed } else { pos = posMap }
         }
         try? await LiveDocs.ref(cid: cid, uid: uid).setData([
             "msgId": s.msgId, "until": Timestamp(date: s.until), "ended": false,
