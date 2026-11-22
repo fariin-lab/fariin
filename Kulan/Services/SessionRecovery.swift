@@ -549,10 +549,10 @@ enum SessionRecovery {
         (note.userInfo?["code"] as? Int) == AuthErrorCode.userDisabled.rawValue
     }
 
-    /// Suspended, or the account no longer exists: this phone's history goes too (bug hunt J-21).
+    /// The account no longer exists: this phone's history goes too (bug hunt J-21). A suspension
+    /// (userDisabled) keeps it: a suspension can be lifted, and a wiped key cannot come back.
     static func endedForGood(_ note: Notification) -> Bool {
-        let code = note.userInfo?["code"] as? Int
-        return code == AuthErrorCode.userDisabled.rawValue || code == AuthErrorCode.userNotFound.rawValue
+        (note.userInfo?["code"] as? Int) == AuthErrorCode.userNotFound.rawValue
     }
 
     @MainActor private static func endSessionIfOver(_ error: Error) -> Bool {
