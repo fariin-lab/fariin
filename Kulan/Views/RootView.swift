@@ -207,11 +207,8 @@ struct RootView: View {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button("Log Out") {
                                     Task {
-                                        await SessionWipe.cleanUpBeforeSignOut()
-                                        // A sign-out, not the deletion: keep the media for their return.
-                                        let leaving = AuthService.shared.uid
-                                        await AuthService.shared.abandonSession()   // the signOut
-                                        SessionWipe.wipeAccountData(keepingMediaFor: leaving)
+                                        // A sign-out, not the deletion: keeps the media. Single-flight (K-8).
+                                        await SessionWipe.gateSignOut { await AuthService.shared.abandonSession() }
                                         await route()
                                     }
                                 }
@@ -231,10 +228,8 @@ struct RootView: View {
                                     Task {
                                         // A full sign-out: this page can open with the app already
                                         // running, so pushes and on-phone data must go as well.
-                                        await SessionWipe.cleanUpBeforeSignOut()
-                                        let leaving = AuthService.shared.uid
-                                        await AuthService.shared.abandonSession()
-                                        SessionWipe.wipeAccountData(keepingMediaFor: leaving)
+                                        // Single-flight (K-8).
+                                        await SessionWipe.gateSignOut { await AuthService.shared.abandonSession() }
                                         await route()
                                     }
                                 }

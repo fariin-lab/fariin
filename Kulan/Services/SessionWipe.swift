@@ -76,6 +76,25 @@ enum SessionWipe {
         Push.finishRetire()
     }
 
+    /// Set while a gate screen's Log Out runs (region block, two-step, restore).
+    private static var gateSignOutRunning = false
+
+    /// The plain Log Out of the gate screens, one at a time (bug hunt K-8). Nothing changes on
+    /// screen during the cleanup, so people tap again, and the second run read uid = nil after the
+    /// first had signed out and wiped the kept 1:1 media, the only copy. Now the uid is read once
+    /// before any await, a second tap is ignored, and a run with nobody signed in wipes nothing.
+    static func gateSignOut(_ signOut: @MainActor () async -> Void) async {
+        guard !gateSignOutRunning else { return }
+        gateSignOutRunning = true
+        defer { gateSignOutRunning = false }
+        guard let leaving = Auth.auth().currentUser?.uid else { await signOut(); return }
+        LiveLocationSharer.shared.stop(cid: nil)
+        await cleanUpBeforeSignOut()
+        await signOut()
+        // A sign-out, not a deletion: keep the media for their return.
+        wipeAccountData(keepingMediaFor: leaving)
+    }
+
     /// audit M-015, 2026-10-07: every sign-out path ran `Auth.signOut()` BEFORE the wipe ended the
     /// call, so the 1:1 "ended" write, the chat record and the live-row cleanup were all refused by
     /// the rules (no auth any more) and the other phone sat on a dead line. The callers now call this
@@ -131,6 +150,8 @@ enum SessionWipe {
         // A live location share ends with its account (bug hunt J-37): the GPS and the blue pill
         // kept running after a remote sign-out.
         LiveLocationSharer.shared.stop(cid: nil)
+        // A Back Up Now waiting for Wi-Fi, or running, ends with its account (bug hunt K-9).
+        ChatBackupRunner.shared.reset()
         // The call screen's cached names and photos passed this account's privacy check
         // (audit M-079 follow-up, verifier V4): the next account must not see them.
         GroupCallStage.clearPeerProfiles()

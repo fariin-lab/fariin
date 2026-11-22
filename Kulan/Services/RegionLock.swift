@@ -79,12 +79,13 @@ final class RegionLock {
 
     /// The same steps as Settings' Log Out; this phone's messages stay for the account's return.
     private static func signOut() async {
-        LiveLocationSharer.shared.stop(cid: nil)
-        await SessionWipe.cleanUpBeforeSignOut()
-        let leaving = Auth.auth().currentUser?.uid
-        if let leaving { UserDefaults.standard.removeObject(forKey: key(leaving)) }
-        try? Auth.auth().signOut()
-        SessionWipe.wipeAccountData(keepingMediaFor: leaving)
+        // One run at a time, uid read before the cleanup (bug hunt K-8).
+        await SessionWipe.gateSignOut {
+            if let leaving = Auth.auth().currentUser?.uid {
+                UserDefaults.standard.removeObject(forKey: RegionLock.key(leaving))
+            }
+            try? Auth.auth().signOut()
+        }
         shared.hide()
     }
 }
@@ -94,6 +95,7 @@ private struct RegionLockView: View {
     let onTryAgain: () -> Void
     let onSignOut: () -> Void
     @State private var trying = false
+    @State private var leaving = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -125,11 +127,15 @@ private struct RegionLockView: View {
             }
             .buttonStyle(.plain)
             .disabled(trying)
-            Button(action: onSignOut) {
+            Button {
+                leaving = true
+                onSignOut()
+            } label: {
                 Text("Sign Out").font(.body.weight(.semibold)).foregroundStyle(Color.fariinAction)
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.plain)
+            .disabled(leaving)   // bug hunt K-8: one tap is one sign-out
             .padding(.top, 6)
         }
         .padding(.horizontal, 28)
