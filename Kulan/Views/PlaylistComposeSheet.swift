@@ -375,6 +375,12 @@ struct PlaylistEditSheet: View {
     /// tall at its end instead, so every row can be scrolled up above the keys. Measured by hand
     /// because the system's own keyboard inset did not reach this sheet's list on device.
     @State private var keyboardRoom: CGFloat = 0
+    /// The room row's height: the measured keys, or a keyboard's height while a field or the
+    /// rename alert has the keys up and the probe has not answered.
+    private var typingRoom: CGFloat {
+        let typing = focus != nil || renameOpen
+        return typing ? max(keyboardRoom, 360) : keyboardRoom
+    }
     /// The name or caption field being typed in.
     @FocusState private var focus: Field?
     private enum Field: Hashable { case name, caption }
@@ -477,10 +483,14 @@ struct PlaylistEditSheet: View {
 
                 // Room under the last row as tall as the keys. A real row, not contentMargins: with
                 // contentMargins the page did not scroll on device (build 1255).
-                if keyboardRoom > 0 {
+                // ⛔ THE ROOM NEVER DEPENDS ON THE PROBE ALONE (owner 2026-11-22, build 1258: "when
+                // keyboard open I can't scroll up to see songs"). The probe read 0 in this sheet on his
+                // phone, so no room row came and the short page could not scroll. While a field is
+                // being typed in, the room is at least a keyboard's height whatever the probe says.
+                if typingRoom > 0 {
                     Section {
                         Color.clear
-                            .frame(height: keyboardRoom)
+                            .frame(height: typingRoom)
                             .listRowBackground(Color.clear)
                             .listRowInsets(EdgeInsets())
                             .accessibilityHidden(true)
@@ -503,7 +513,7 @@ struct PlaylistEditSheet: View {
                 guard id != nil else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showRenamed(proxy) }
             }
-            .onChange(of: keyboardRoom) { _, _ in
+            .onChange(of: typingRoom) { _, _ in
                 // After the room row is laid out, so the scroll can reach it.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     if renameId != nil { showRenamed(proxy) } else { showFocused(proxy) }
