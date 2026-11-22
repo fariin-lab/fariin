@@ -1082,8 +1082,19 @@ enum ChatService {
     }
 
     /// Set the group description / "about" (admin). No system message (low-signal change).
-    static func setGroupDescription(cid: String, text: String) async throws {
-        let desc = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(AppLimits.shared.groupDescMax))
+    /// The cap follows what the page allows (F-45, shared with Android): a channel's description
+    /// up to `channelDescChars` (255), a group's up to `groupDescMax` (200). Every description used
+    /// to be cut at the group's 200, so a channel owner typed 255 and 200 were saved. `isChannel`
+    /// nil = look the chat up.
+    static func setGroupDescription(cid: String, text: String, isChannel: Bool? = nil) async throws {
+        var channel = isChannel
+        if channel == nil {
+            channel = await MainActor.run {
+                ConversationsRepository.shared.conversations.first(where: { $0.id == cid })?.isChannel == true
+            }
+        }
+        let cap = channel == true ? Limits.channelDescChars : AppLimits.shared.groupDescMax
+        let desc = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(cap))
         // No `updatedAt` (audit H4 follow-up): see setGroupPermission.
         try await db.collection("conversations").document(cid).updateData([
             "desc": desc,
