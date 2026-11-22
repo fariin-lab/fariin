@@ -120,10 +120,16 @@ enum ChatService {
         let snapshot = try? await ref.getDocument()
         let exists = snapshot?.exists ?? false
         let answered = snapshot != nil
+        // H-23: once the chat exists, only my own name and photo entry is written. The other
+        // person's entry is theirs (their phone keeps it current), so a later rule can pin each
+        // entry to its owner. The creating write still seeds both, so a new chat shows a name.
+        let myName = me?.name ?? "Me"
+        let mine = photos.filter { $0.key == uid }
         var seed: [String: Any] = [
             "users": [uid, other.id],
-            "names": [uid: me?.name ?? "Me", other.id: other.name.isEmpty ? other.handle : other.name],
-            "photos": photos,
+            "names": exists ? [uid: myName]
+                : [uid: myName, other.id: other.name.isEmpty ? other.handle : other.name],
+            "photos": exists ? mine : photos,
         ]
         // ⛔ OPENING A CHAT DOES NOT MOVE IT — owner 2026-10-28: tapping an old chat far down the
         // list (no message sent) put it at the top with the time of the tap. The list sorts by
@@ -175,6 +181,8 @@ enum ChatService {
             seed.removeValue(forKey: "unreadCount")
             seed.removeValue(forKey: "typing")
             seed.removeValue(forKey: "disappearSeconds")   // the chat existed: its timer is its own
+            seed["names"] = [uid: myName]   // H-23: and the other person's entry is theirs
+            seed["photos"] = mine
             try await ref.setData(seed, merge: true)
         }
         // 2026-09-26 block rebuild: a block is NOT copied onto the chat any more (the person blocked
