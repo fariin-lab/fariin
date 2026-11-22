@@ -2148,7 +2148,10 @@ enum ChatService {
     /// clear) and stored where a photo is, `chat/{cid}/{id}.enc`, under a fresh message-style id.
     /// Uploaded before the poll is sent; the poll's sealed text then carries the url and key.
     /// `prepared`: the composer already made `rawData` the 512px JPEG, so it is not encoded again.
-    static func uploadPollImage(cid: String, data rawData: Data, group: [String]?, prepared: Bool = false) async throws -> PollImage {
+    /// H-77: with `messageId` (the poll's own id, chosen by the composer) the file is
+    /// `chat/{cid}/{messageId}.o{slot}.enc`, which the storage rules can tie to the poll's author.
+    static func uploadPollImage(cid: String, data rawData: Data, group: [String]?, prepared: Bool = false,
+                                messageId: String? = nil, slot: Int = 0) async throws -> PollImage {
         let data = prepared ? rawData : downscaledJPEG(rawData, maxDimension: 512, quality: 0.75)
         guard !data.isEmpty else {
             throw NSError(domain: "Poll", code: 1, userInfo: [NSLocalizedDescriptionKey: "That picture could not be read."])
@@ -2161,7 +2164,8 @@ enum ChatService {
         } else {
             (cipher, meta) = try await Crypto.shared.encryptBytes(cid, data)
         }
-        let fileId = db.collection("conversations").document(cid).collection("messages").document().documentID
+        let fileId = messageId.map { "\($0).o\(slot)" }
+            ?? db.collection("conversations").document(cid).collection("messages").document().documentID
         let url = try await uploadEncrypted(cipher, to: "chat/\(cid)/\(fileId).enc")
         // This phone already has the picture: seed the cache so the bubble draws it at once.
         if let ui = UIImage(data: data) {
@@ -2169,6 +2173,11 @@ enum ChatService {
         }
         return PollImage(url: url, enc: meta.isPlain ? nil : meta)
     }
+
+    /// H-77: the message id a poll with pictures was given by its composer, handed to the send.
+    @MainActor private static var pollMessageIds: [String: String] = [:]
+    @MainActor static func notePollMessageId(_ marker: String, _ mid: String) { pollMessageIds[marker] = mid }
+    @MainActor static func takePollMessageId(_ marker: String) -> String? { pollMessageIds.removeValue(forKey: marker) }
 
     static func sendImage(cid: String, data rawData: Data, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, viewOnce: Bool = false, caption: String = "", forwarded: Bool = false,
                           quality: PhotoQuality = .default, prepared: Bool = false, quote: String? = nil) async throws {

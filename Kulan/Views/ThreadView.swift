@@ -9889,7 +9889,8 @@ struct ThreadView: View {
         sendTick &+= 1
         lastSendAt = Date()
         if DemoMode.isDemoConversation(cid) { repo.addDemoMessage(marker, from: me); return }   // as send()
-        let clientId = UUID().uuidString
+        // A poll with pictures goes out under the id its pictures were named after (H-77).
+        let clientId = ChatService.takePollMessageId(marker) ?? UUID().uuidString
         let tapTs = Date().timeIntervalSince1970 * 1000      // owner audit 2026-10-06 chat #24, as send()
         let turn = ChatService.SendTurn.take(cid)
         repo.addPending(Message(localText: marker, authorId: me, clientId: clientId, replyTo: nil,

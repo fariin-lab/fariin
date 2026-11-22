@@ -395,6 +395,10 @@ struct PollComposerSheet: View {
     @State private var quiz = false
     @State private var ends: EndChoice = .never
     @State private var sent = false
+    /// H-77: the poll's own message id, chosen now so each option picture is stored as
+    /// `<pollMid>.o<n>.enc`, a name the storage rules can tie to the poll's author.
+    @State private var pollMid = UUID().uuidString
+    @State private var nextSlot = 0
     /// Option pictures: which row the photo picker is choosing for, and the upload before sending.
     @State private var pickingFor: UUID?
     @State private var showPicker = false
@@ -679,8 +683,12 @@ struct PollComposerSheet: View {
     private func startUpload(_ id: UUID, data: Data) {
         preUploads.removeValue(forKey: id)?.cancel()
         guard !cid.isEmpty else { return }
-        let cid = cid, group = group
-        preUploads[id] = Task { try await ChatService.uploadPollImage(cid: cid, data: data, group: group, prepared: true) }
+        let cid = cid, group = group, mid = pollMid, slot = nextSlot
+        nextSlot += 1
+        preUploads[id] = Task {
+            try await ChatService.uploadPollImage(cid: cid, data: data, group: group, prepared: true,
+                                                  messageId: mid, slot: slot)
+        }
     }
 
     /// Reads the picked photo, shrinks it to 512px on its long side and keeps it on the row.
@@ -752,13 +760,10 @@ struct PollComposerSheet: View {
         // pointing at a file that is not there yet. The uploads began when each picture was picked
         // (`startUpload`); a picture without one (should not happen) starts here.
         let count = pictures.count
-        let cid = cid, group = group
         var pending: [(Int, UUID, Task<PollImage, Error>)] = []
         for (i, o) in list.enumerated() {
             guard let data = o.image else { continue }
-            if preUploads[o.id] == nil {
-                preUploads[o.id] = Task { try await ChatService.uploadPollImage(cid: cid, data: data, group: group, prepared: true) }
-            }
+            if preUploads[o.id] == nil { startUpload(o.id, data: data) }
             if let t = preUploads[o.id] { pending.append((i, o.id, t)) }
         }
         uploading = true
@@ -770,7 +775,9 @@ struct PollComposerSheet: View {
                     uploading = false
                     guard !sent else { return }
                     sent = true
-                    onSend(build(images))
+                    let marker = build(images)
+                    ChatService.notePollMessageId(marker, pollMid)   // H-77: sent under that id
+                    onSend(marker)
                     dismiss()
                 }
             } catch {
