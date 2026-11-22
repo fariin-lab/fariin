@@ -96,7 +96,9 @@ final class ComposerBannerView: UIView, UIGestureRecognizerDelegate {
     /// height, belongs to the X: at least 44pt wide.
     private var closeZone: CGRect {
         guard !close.isHidden, close.alpha > 0.01 else { return .null }
-        let minX = min(close.frame.minX - 14, bounds.maxX - 44)
+        var minX = min(close.frame.minX - 6, bounds.maxX - 44)
+        // The chevron beside it still opens the card: the X's strip stops at its right edge.
+        if !chevron.isHidden { minX = max(minX, chevron.frame.maxX) }
         return CGRect(x: minX, y: bounds.minY, width: bounds.maxX - minX, height: bounds.height)
     }
 
