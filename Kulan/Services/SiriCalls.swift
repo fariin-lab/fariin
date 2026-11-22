@@ -58,6 +58,17 @@ enum SiriCalls {
         return exact.isEmpty ? partial : exact
     }
 
+    /// One of my 1:1 chats' people. Before the chat list has loaded (a cold launch from Recents), a
+    /// string shaped like an account id (letters and digits, 20 or more) is let through as before.
+    @MainActor private static func isKnownUid(_ uid: String) -> Bool {
+        guard !uid.isEmpty, let me = Auth.auth().currentUser?.uid else { return false }
+        let convs = ConversationsRepository.shared.conversations
+        if convs.isEmpty {
+            return (20...128).contains(uid.count) && uid.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        }
+        return convs.contains { !$0.isGroup && !$0.isChannel && $0.otherUid(me) == uid }
+    }
+
     private static func fold(_ s: String) -> String {
         s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -83,9 +94,15 @@ enum SiriCalls {
         guard let contact else { return false }
         var uid = contact.customIdentifier ?? contact.personHandle?.value ?? ""
         var name = contact.displayName
-        if uid.isEmpty, let found = matches(name).first {
-            uid = found.customIdentifier ?? ""
-            name = found.displayName
+        // ⛔ ONLY A KNOWN UID IS DIALED (bug hunt H-118): a call back from the Phone app's Recents
+        // carries the CallKit handle, which is the person's NAME. Dialed as an account id it said
+        // "This account no longer exists", and a "/" in it crashed. Anything that is not one of my
+        // 1:1 chats' people is looked up by name instead.
+        if !isKnownUid(uid) {
+            let handle = contact.personHandle?.value ?? ""
+            let found = matches(name).first ?? matches(handle).first
+            uid = found?.customIdentifier ?? ""
+            name = found?.displayName ?? name
         }
         guard !uid.isEmpty else { return false }
         CallService.shared.startCall(to: uid, name: name, video: video)

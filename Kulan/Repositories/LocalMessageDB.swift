@@ -63,11 +63,18 @@ final class LocalMessageDB {
     private var db: OpaquePointer?
     private var openUid: String?
 
+    // ⛔ NON-FINITE NUMBERS (bug hunt H-94): a sender can put NaN or Infinity in any number field,
+    // and JSONEncoder throws on those by default, so one such message failed the whole write and the
+    // chat's sync mark and ticks stopped for good. They are written as strings and read back.
     private static let encoder: JSONEncoder = {
-        let e = JSONEncoder(); e.dateEncodingStrategy = .millisecondsSince1970; return e
+        let e = JSONEncoder(); e.dateEncodingStrategy = .millisecondsSince1970
+        e.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        return e
     }()
     private static let decoder: JSONDecoder = {
-        let d = JSONDecoder(); d.dateDecodingStrategy = .millisecondsSince1970; return d
+        let d = JSONDecoder(); d.dateDecodingStrategy = .millisecondsSince1970
+        d.nonConformingFloatDecodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        return d
     }()
 
     // MARK: - Writing

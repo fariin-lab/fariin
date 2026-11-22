@@ -1222,9 +1222,17 @@ extension ConversationsRepository {
     private func localOverlay(_ c: Conversation, me: String, blank: Bool) -> Conversation? {
         guard LocalSummaries.enabled, !me.isEmpty, let s = localSummaries[c.id], s.usable,
               Self.takesLocalSummary(c, me: me), !c.isBlockedByMe(me) else { return nil }
+        // Deleted for me (bug hunt H-90): the server's row stands, so `HiddenLast` (keyed on the
+        // server's time) puts the line before it there. The overlay's own time is the phone's whole
+        // milliseconds, which missed that key about half the time and showed the deleted words.
+        if HiddenMessages.isHidden(s.lastId) { return nil }
         // 1 ms of slack: the server's time keeps microseconds, the phone's row whole milliseconds.
         let phoneHasNewest = s.lastAt + 1 >= c.updatedAtMillis
         guard phoneHasNewest || blank else { return nil }   // the server has a newer message
+        // ⛔ A DELETE OR AN EDIT MOVES NO TIME (bug hunt H-31): the server rewrote the line of the
+        // message the phone holds, so the phone's words and unread count are stale. The server wins.
+        if c.lastMessageCipher == "This message was deleted", !s.deleted { return nil }
+        if !blank, !LocalLineMatch.same(c, s, uid: me) { return nil }
         guard s.lastAt > (c.clearedAt[me] ?? 0) else { return nil }   // cleared for me
         if let start = c.historyStart(for: me), s.lastAt < start.timeIntervalSince1970 * 1000 { return nil }
         if let e = s.expiresAt, e <= Date().timeIntervalSince1970 * 1000 { return nil }   // ran out
@@ -1268,6 +1276,41 @@ extension ConversationsRepository {
             mirroredReads[c.id] = c.updatedAtMillis
             LocalMessageDB.shared.markRead(cid: c.id, uid: me, upTo: c.updatedAtMillis)
         }
+    }
+}
+
+/// The server line seen when the phone's newest message and the server's newest were first the same
+/// event, per chat (bug hunt H-31). Delete for everyone and edit rewrite the server line but leave
+/// `updatedAt` alone, so the time test alone keeps the old words. A later different line for that
+/// same message means the server changed it, and the overlay steps aside. Kept on disk so a delete
+/// that came while the app was closed is still caught. Lines over 4 KB are not kept (no check).
+enum LocalLineMatch {
+    private static let key = "localLineMatch"
+    private static let maxBytes = 4096
+    private static let lock = NSLock()
+    private static var cache: [String: [String: String]] =
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: [String: String]]) ?? [:]
+
+    /// false = the server's line for the phone's newest message changed since it was first seen.
+    static func same(_ c: Conversation, _ s: LocalMessageDB.Summary, uid: String) -> Bool {
+        // Only while both sides describe the same message: a send of mine the server has not
+        // summarised yet must not record the older line.
+        guard !s.lastId.isEmpty, s.lastAt + 1 >= c.updatedAtMillis, c.updatedAtMillis + 1 >= s.lastAt,
+              c.lastMessageCipher.utf8.count <= maxBytes else { return true }
+        return lock.withLock {
+            if let e = cache[c.id], e["u"] == uid, e["m"] == s.lastId {
+                return e["t"] == c.lastMessageCipher
+            }
+            cache[c.id] = ["u": uid, "m": s.lastId, "t": c.lastMessageCipher]
+            UserDefaults.standard.set(cache, forKey: key)
+            return true
+        }
+    }
+
+    /// Sign-out: the stored key and its in-memory copy.
+    static func clear() {
+        lock.withLock { cache.removeAll() }
+        UserDefaults.standard.removeObject(forKey: key)
     }
 }
 

@@ -136,6 +136,15 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
         if shares.isEmpty { quiet() }
     }
 
+    /// Leaving a group (bug hunt H-83): my share there ends first. Once I am off the member list
+    /// the rules refuse the "ended" write, so my last spot stayed on the others' map for hours and
+    /// the GPS kept running. `stop` queues the write before the leave's transaction is even read,
+    /// so it reaches the server first.
+    func endBeforeLeaving(cid: String) {
+        guard shares[cid] != nil else { return }
+        stop(cid: cid)
+    }
+
     private func quiet() {
         manager.stopUpdatingLocation()
         manager.allowsBackgroundLocationUpdates = false

@@ -1,4 +1,5 @@
 import SwiftUI
+import FirebaseFirestore   // FieldValue, for the spam report's server time
 
 // MARK: - Admin delete sheet (owner 2026-10-18)
 //
@@ -389,7 +390,9 @@ extension ChatService {
             "reportedUid": reportedUid,
             "cid": cid,
             "reason": "spam",
-            "createdAt": Date().timeIntervalSince1970 * 1000,
+            // The server's time, as the long-press Report writes it (bug hunt H-109): a number here
+            // dropped the report off the moderators' list, which orders by a Timestamp.
+            "createdAt": FieldValue.serverTimestamp(),
             "handled": false,
         ]
         if !messageIds.isEmpty { data["messageIds"] = Array(messageIds.prefix(100)) }

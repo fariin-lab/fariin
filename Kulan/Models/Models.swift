@@ -3,6 +3,7 @@ import Observation
 import CryptoKit   // drafts are sealed at rest — see the note on `Drafts`
 import FirebaseFirestore
 import UIKit   // the inline thumbnail is decoded here, next to the field that carries it
+import ImageIO   // the inline thumbnail is downsampled, never decoded at the size its header claims
 
 // Domain models. Field names match the existing Firestore schema EXACTLY so the
 // native client reads the same data the RN app writes (see MIGRATION.md).
@@ -372,7 +373,7 @@ enum InlineThumbCache {
         // The thumbnail is part of the key: a media edit gives the same row a new picture.
         let key = "\(id)|\(base64.hashValue)" as NSString
         if let hit = cache.object(forKey: key) { return hit }
-        guard let data = Data(base64Encoded: base64), let raw = UIImage(data: data) else { return nil }
+        guard let data = Data(base64Encoded: base64), let raw = boundedDecode(data) else { return nil }
         // ⛔ FORCE THE BITMAP DECODE. `UIImage(data:)` is lazy: it parses the header and defers the
         // actual pixels until something draws it — which is the main thread, mid-scroll, in the
         // frame the row appears. `DiskImageCache.image(for:)` has done this for its own path for
@@ -384,6 +385,27 @@ enum InlineThumbCache {
         let img = raw.preparingForDisplay() ?? raw
         cache.setObject(img, forKey: key)
         return img
+    }
+
+    /// The thumb is written by the sender, so its header can claim any size: a tiny PNG that says
+    /// 15000x15000 would decode to ~900 MB. Refuse silly sizes, then let ImageIO decode straight to
+    /// a small box. A real inline thumb is a few dozen pixels, so nothing honest is lost.
+    private static let maxThumbPixels = 320
+    private static func boundedDecode(_ data: Data) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+            let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+            guard w > 0, h > 0, w <= 4096, h <= 4096 else { return nil }
+        }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxThumbPixels,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
     }
 
     /// ⛔ WARM IT OFF THE MAIN THREAD, BEFORE THE ROW IS ASKED FOR. Both this cache and

@@ -811,7 +811,8 @@ struct ThreadView: View {
             // A timed suspension ends by the clock: the chat comes back then (audit 2026-10-20).
             .task(id: conversation?.groupMod.untilMillis ?? 0) {
                 let until = conversation?.groupMod.untilMillis ?? 0
-                let wait = until / 1000 - Date().timeIntervalSince1970
+                // Capped (H-120): a far-future time trapped in UInt64. A longer wait just ticks again.
+                let wait = min(until / 1000 - Date().timeIntervalSince1970, 30 * 86_400)
                 guard until > 0, wait > 0 else { return }
                 try? await Task.sleep(nanoseconds: SafeNum.nanos(wait + 0.5))   // a far end trapped UInt64
                 guard !Task.isCancelled else { return }
@@ -2407,7 +2408,7 @@ struct ThreadView: View {
                             },
                             onPickedPhotos: { assets in
                                 attachFiles = false
-                                sendPhotosAsFiles(assets)
+                                if !slowRefusesBatch(assets.count) { sendPhotosAsFiles(assets) }
                             })
                 .modifier(EdgeSwipeBack { attachReopen = true; attachFiles = false })
                 .presentationDragIndicator(.visible)
@@ -3478,7 +3479,9 @@ struct ThreadView: View {
     private var muteLiftKey: Double { isGroup ? (conversation?.restrictedUntil[me] ?? 0) : 0 }
 
     private func waitForMuteLift() async {
-        let wait = muteLiftKey / 1000 - ServerClock.now.timeIntervalSince1970
+        // Capped (bug hunt H-120): an admin can set restrictedUntil far ahead, and the nanoseconds
+        // trapped in UInt64 on every group open. A longer restriction simply stays on.
+        let wait = min(muteLiftKey / 1000 - ServerClock.now.timeIntervalSince1970, 30 * 86_400)
         guard wait > 0 else { return }
         // H-120: an admin can write any restrictedUntil; a far one trapped UInt64. A wait past the
         // 30-day cap just wakes early and redraws (still muted).
@@ -7808,6 +7811,16 @@ struct ThreadView: View {
         return true
     }
 
+    /// ⛔ ONE MESSAGE AT A TIME UNDER SLOW MODE (bug hunt H-29): the server keeps the first of sends
+    /// that come in a row and deletes the rest, after the sender saw them go out. A pick that would
+    /// become several messages (files, photos as files, songs) is refused, the way the "+" sheet
+    /// already refuses several videos (`slowHeldBackInSheet`), and the tip says why.
+    private func slowRefusesBatch(_ count: Int, keep: Int = 1) -> Bool {
+        guard count > keep, isGroup, let conv = conversation, conv.slowsMember(me) else { return false }
+        showSlowNotice("Slow mode is on. Send one message at a time.")
+        return true
+    }
+
     /// When I may send again under slow mode, or nil when I may send now.
     private func slowModeUntil() -> Date? {
         guard isGroup, let conv = conversation, conv.slowsMember(me),
@@ -8790,6 +8803,10 @@ struct ThreadView: View {
     /// song sheet waits for it to be gone before it presents.
     private func handlePickedFile(_ result: Result<[URL], Error>, closingSheet: Bool = false) {
         guard case .success(let urls) = result, !urls.isEmpty else { return }
+        // Songs picked together become one playlist message; anything more is several in a row.
+        let songCount = urls.filter { MusicFiles.isAudio(url: $0) }.count
+        let messageCount = (songCount > 0 ? 1 : 0) + (urls.count - songCount)
+        if slowRefusesBatch(messageCount) { return }
         // ⛔ SONGS GO THROUGH THE SEND SHEET — owner 2026-11-21 (design W3). Any song in the pick
         // opens the small sheet (cover, name, caption, Edit, Send) instead of going out at once: two
         // or more become one playlist message (up to `MusicFiles.maxTracks` songs each), one stays a
@@ -8864,6 +8881,10 @@ struct ThreadView: View {
     private func sendSongChoice(_ choice: PlaylistComposeSheet.Choice, folder: URL) {
         playlistUnsentFolder = nil   // the send owns the copies now; closing the sheet must not remove them
         let songs = choice.songs
+        // Over `MusicFiles.maxTracks` songs is several playlists in a row (H-29).
+        if slowRefusesBatch(songs.count, keep: MusicFiles.maxTracks) {
+            try? FileManager.default.removeItem(at: folder); return
+        }
         guard !songs.isEmpty else { try? FileManager.default.removeItem(at: folder); return }
         Task {
             var uploads: [() async -> Void] = []
@@ -10817,8 +10838,11 @@ struct ThreadView: View {
             // re-driven by the launch drain and by the failed-media retry on reconnect.
             if entry.audioDuration != nil { continue }
             // Already reconciled in this session's window? skip.
-            if repo.messages.contains(where: { $0.clientId == entry.clientId }) { SendQueue.remove(clientId: entry.clientId); continue }
-            if await SendQueue.alreadySent(cid: cid, clientId: entry.clientId) { SendQueue.remove(clientId: entry.clientId); continue }
+            // H-98: only a copy with the server's time; one still in the local write queue is not sent yet.
+            if repo.messages.contains(where: { $0.clientId == entry.clientId && $0.hasServerTime }) { SendQueue.remove(clientId: entry.clientId); continue }
+            let sent = await SendQueue.alreadySent(cid: cid, clientId: entry.clientId)
+            if sent == true { SendQueue.remove(clientId: entry.clientId); continue }
+            if sent == nil { continue }   // H-98: still in the SDK's queue
             let reply: ReplyRef? = entry.replyId.map { ReplyRef(id: $0, authorId: entry.replyAuthor ?? "", text: entry.replyText ?? "") }
             await MainActor.run {
                 // `pending` too (2026-09-24 audit): the repo restores this chat's pending bubbles
@@ -16766,13 +16790,27 @@ final class SingleFilePreviewController: QLPreviewController, QLPreviewControlle
         // system preview showed the raw "# | **" characters). Too big or unreadable: the preview.
         if MarkdownHTML.isMarkdown(url) || MarkdownHTML.isPlainText(url) {
             if top is InAppBrowserViewController { return }
-            if let page = MarkdownHTML.page(for: url) {
-                top.present(InAppBrowserViewController(document: url, html: page.html, title: page.title), animated: true)
-                return
+            // Built off the main thread (bug hunt H-123): a big file held the app while it was made.
+            guard buildingPages.insert(url.path).inserted else { return }
+            Task.detached(priority: .userInitiated) {
+                let page = MarkdownHTML.page(for: url)
+                await MainActor.run {
+                    SingleFilePreviewController.buildingPages.remove(url.path)
+                    guard let top = WebLink.topViewController(), !(top is SingleFilePreviewController),
+                          !(top is InAppBrowserViewController) else { return }
+                    if let page {
+                        top.present(InAppBrowserViewController(document: url, html: page.html, title: page.title), animated: true)
+                    } else {
+                        top.present(SingleFilePreviewController(url: url), animated: true)
+                    }
+                }
             }
+            return
         }
         top.present(SingleFilePreviewController(url: url), animated: true)
     }
+    /// Text pages being built (`present`), so a second tap does not open a second one.
+    @MainActor private static var buildingPages = Set<String>()
 }
 
 /// Which files are being fetched for opening right now (see `openFile`).

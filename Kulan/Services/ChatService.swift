@@ -900,6 +900,7 @@ enum ChatService {
     static func leaveGroup(cid: String) async throws {
         let convRef = db.collection("conversations").document(cid)
         let me = uid
+        await MainActor.run { LiveLocationSharer.shared.endBeforeLeaving(cid: cid) }   // H-83: while I may still write it
         let left = "\(myName()) left"
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             db.runTransaction({ txn, errPtr -> Any? in
