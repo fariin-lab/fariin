@@ -2936,15 +2936,13 @@ struct ThreadView: View {
         .modifier(RetrySweep(itemCount: repo.items.count,
                              onNetworkBack: signalReturned,
                              onFirstLoad: sweepOnFirstLoad,
-                             onClientSwap: firestoreSwapped))
+                             onClientSwap: firestoreSwapped,
+                             onVoiceNoteStaged: takePendingVoiceNote))
         // Owner, 2026-10-14: arriving from the No answer page's "Record voice message", the recorder
         // starts at once, locked hands-free, the same state a hold dragged up to the lock leaves.
         .task {
             takePendingQuote()   // a function, not inline: body's chain is at the type-checker's limit
-            guard !quiet, AppRouter.shared.pendingVoiceNoteCid == cid else { return }
-            AppRouter.shared.pendingVoiceNoteCid = nil
-            beginHoldRecording()
-            if holdStarted { lockRecording() }
+            takePendingVoiceNote()
         }
         .onAppear {
             cachedConv = openingConversation()
@@ -3176,6 +3174,19 @@ struct ThreadView: View {
     /// composer obeys is taken, so ordinary messages (which touch the doc) do not redraw the chat.
     /// A class box in @State: a pointer on the stack (the build 990 stack note).
     @State private var ownGroupDoc = ListenerBox()
+    /// Owner, 2026-10-14: arriving from the No answer page's "Record voice message", the recorder
+    /// starts at once, locked hands-free. Also when this chat was already open (`.voiceNoteStaged`).
+    /// Bug hunt K-70: only a fresh intent; an old one is dropped, never started later.
+    private func takePendingVoiceNote() {
+        let router = AppRouter.shared
+        guard !quiet, router.pendingVoiceNoteCid == cid else { return }
+        let fresh = router.pendingVoiceNoteAt.map { Date().timeIntervalSince($0) < 10 } ?? false
+        router.pendingVoiceNoteCid = nil
+        guard fresh else { return }
+        beginHoldRecording()
+        if holdStarted { lockRecording() }
+    }
+
     /// A channel post quoted into this chat (owner 2026-11-06): above the composer, keyboard up.
     private func takePendingQuote() {
         takePendingForward()   // the same moment: this chat was just opened for it
@@ -16572,10 +16583,13 @@ private struct RetrySweep: ViewModifier {
     let onFirstLoad: () -> Void
     /// 2026-10-20 (owner): the Firestore client was swapped (`FirestoreHub.swapped`).
     let onClientSwap: () -> Void
+    /// Bug hunt K-70: "Record voice message" for this chat while it is already open.
+    let onVoiceNoteStaged: () -> Void
 
     func body(content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .networkCameBack)) { _ in onNetworkBack() }
+            .onReceive(NotificationCenter.default.publisher(for: .voiceNoteStaged)) { _ in onVoiceNoteStaged() }
             .onReceive(NotificationCenter.default.publisher(for: FirestoreHub.swapped)) { _ in onClientSwap() }
             .onChange(of: itemCount) { _, _ in onFirstLoad() }
     }

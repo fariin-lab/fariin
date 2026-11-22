@@ -573,6 +573,9 @@ extension Notification.Name {
     /// A forward was staged for the chat already on screen: its ThreadView takes
     /// `AppRouter.pendingForward` now, since it will not appear again to do it on its own.
     static let forwardStaged = Notification.Name("AppRouter.forwardStaged")
+    /// "Record voice message" for the chat already on screen (bug hunt K-70): its ThreadView takes
+    /// `AppRouter.pendingVoiceNoteCid` now.
+    static let voiceNoteStaged = Notification.Name("AppRouter.voiceNoteStaged")
 }
 
 /// The forward itself, shared by the picker's Send (several chats, or one with a comment) and a

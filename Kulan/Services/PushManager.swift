@@ -665,7 +665,11 @@ extension Notification.Name {
     var pendingChatReplaceTop = false
     /// Owner, 2026-10-14: "Record voice message" on the No answer page opens this chat with the
     /// voice recorder already running, hands-free. Spent by `ThreadView` when that chat appears.
-    var pendingVoiceNoteCid: String?
+    /// Stamped (bug hunt K-70): an intent nobody spent at once must not start the mic later.
+    var pendingVoiceNoteCid: String? {
+        didSet { pendingVoiceNoteAt = pendingVoiceNoteCid == nil ? nil : Date() }
+    }
+    @ObservationIgnored private(set) var pendingVoiceNoteAt: Date?
     /// A channel post being quoted (owner 2026-11-06): the chat it goes to and the server's quote.
     /// Spent by that chat's `ThreadView`, which shows it above the composer.
     /// A quote on its way into a chat (owner 2026-11-06): the token `QuoteStore.made` resolves, the

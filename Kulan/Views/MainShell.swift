@@ -187,7 +187,9 @@ struct MainShell: View {
         // An invite deep link (kulan://g/<code>) presents its Join sheet from the Chats tab — foreground
         // it so the sheet isn't dropped on a hidden tab.
         // 2026-10-19 groups v2: a public group's join page (GroupDirectory.open) likewise.
-        .onChange(of: AppRouter.shared.pendingInviteCode != nil || AppRouter.shared.pendingPublicGroup != nil) { _, on in
+        // A channel admin invite too (bug hunt K-69): its sheet lives on the Chats tab.
+        .onChange(of: AppRouter.shared.pendingInviteCode != nil || AppRouter.shared.pendingPublicGroup != nil
+                  || AppRouter.shared.pendingAdminInvite != nil) { _, on in
             if on { tab = 2 }   // 2 = Chats: Stories took 0 and Calls took 1
         }
         // The widget's Add story. A task, not onChange: a cold launch sets it before this exists.
@@ -1677,6 +1679,8 @@ struct ChatsView: View {
     /// The Join sheet for an invite link, shown once nothing else covers the list (audit N2: a
     /// sheet asked for over another one was dropped, and the same link could never bring it back).
     @State private var inviteItem: InviteCodeItem?
+    /// The channel admin invite sheet on screen (bug hunt K-69).
+    @State private var adminInviteItem: ShareText?
     /// ⛔ THE CHAT LIST'S SEARCH REACHES PAST THE CHAT LIST — owner, 2026-09-02: "the search inside
     /// the chat list must work like global; when the user wants to search: chats, users, new users".
     ///
@@ -2903,6 +2907,28 @@ struct ChatsView: View {
                 set: { inviteItem = $0; if $0 == nil { router.pendingInviteCode = nil } })
     }
 
+    private var pendingAdminInviteSheet: Binding<ShareText?> {
+        Binding(get: { adminInviteItem },
+                set: { adminInviteItem = $0; if $0 == nil { router.pendingAdminInvite = nil } })
+    }
+
+    /// A channel admin invite link (bug hunt K-69): like a group invite, its sheet goes up once the
+    /// story, the camera, the new-chat sheet and any other sheet are gone. It did nothing on another
+    /// tab or under a sheet, then popped up later out of context.
+    private func openPendingAdminInvite() {
+        guard let code = router.pendingAdminInvite, adminInviteItem?.id != code else { return }
+        showNew = false
+        StoryCameraDoor.close()
+        StoryDoor.dismiss {
+            DispatchQueue.main.async {
+                clearCovers {
+                    guard router.pendingAdminInvite == code else { return }
+                    adminInviteItem = ShareText(id: code)
+                }
+            }
+        }
+    }
+
     /// An invite link asked for its Join sheet: it goes up once the list is uncovered.
     private func openPendingInvite() {
         guard Flags.groupsEnabled, let code = router.pendingInviteCode, inviteItem?.code != code else { return }
@@ -3664,7 +3690,7 @@ struct ChatsView: View {
         // time, because every path to it went through `await load(force:)`. See `seedRowFromDisk`.
         .onAppear {
             repo.start(); StoriesRepository.shared.seedRowFromDisk(); openPendingChat(); openPendingPublicGroup()
-            openPendingInvite()
+            openPendingInvite(); openPendingAdminInvite()
             // The attach grid's recents and their first thumbnails, fetched now rather than when
             // the sheet opens (owner 2026-10-14: blank for seconds after a relaunch). No-op once warm.
             RecentsCache.prewarm()
@@ -3677,6 +3703,7 @@ struct ChatsView: View {
         .onChange(of: repo.conversations.count) { _, _ in openPendingChat() }   // retry once chats load
         .onChange(of: router.pendingPublicGroup) { _, _ in openPendingPublicGroup() }
         .onChange(of: router.pendingInviteCode) { _, _ in openPendingInvite() }
+        .onChange(of: router.pendingAdminInvite) { _, _ in openPendingAdminInvite() }
     }
 
     /// A public group's page goes on `path` like a chat: the tab bar hides, Back and the edge swipe
@@ -4101,8 +4128,8 @@ struct ChatsView: View {
                 JoinGroupSheet(code: item.code)
             }
             // A channel admin invite link (2026-10-29): Accept / Decline, or Revoke for its admins.
-            .sheet(item: Binding(get: { router.pendingAdminInvite.map { ShareText(id: $0) } },
-                                 set: { if $0 == nil { router.pendingAdminInvite = nil } })) { t in
+            // Bug hunt K-69: shown once the list is uncovered (`openPendingAdminInvite`), not at once.
+            .sheet(item: pendingAdminInviteSheet) { t in
                 AdminInviteSheet(code: t.id)
             }
             // 2026-10-19 groups v2: a public group from global search or a fariin.com/<name> link.
@@ -4222,6 +4249,8 @@ struct ChatsView: View {
             router.pendingChatId = nil
             router.pendingChatName = nil
             router.pendingChatPhoto = nil
+            // The open chat starts the recorder itself (bug hunt K-70).
+            if router.pendingVoiceNoteCid == cid { NotificationCenter.default.post(name: .voiceNoteStaged, object: nil) }
             return
         }
         // Navigate even if the conv isn't cached yet (e.g. a brand-new 1:1 opened from a
