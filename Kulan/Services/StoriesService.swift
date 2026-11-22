@@ -1635,9 +1635,9 @@ final class StoriesService {
         final class Box {
             var reg: ListenerRegistration?; var stopped = false; var fired = false
             var swapObserver: NSObjectProtocol?
+            var asking = false
         }
         let box = Box()
-        let myToken = StoryAudienceToken.token(AuthService.shared.uid ?? "")
         let gone: () -> Void = {
             guard !box.stopped, !box.fired else { return }
             box.fired = true
@@ -1647,24 +1647,31 @@ final class StoriesService {
             let ns = e as NSError
             return ns.domain == FirestoreErrorDomain && ns.code == 7
         }
-        // Both references built at attach time, from the client in use then (see the swap below).
+        // H-62: the mirror is no longer read directly (its hiddenTokens list is not for strangers).
+        // The server's publicStoriesList answers for this one story every 30 s while it is open:
+        // left out means deleted, hidden from me (Hide Story From) or I was blocked. A failed call
+        // proves nothing and is asked again.
+        func askServer() {
+            guard !box.asking else { return }
+            box.asking = true
+            Task { @MainActor in
+                while !box.stopped, !box.fired {
+                    if let alive = await PublicStoriesRemote.has(storyId, of: authorUid), !alive { gone(); break }
+                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                }
+                box.asking = false
+            }
+        }
+        // Built at attach time, from the client in use then (see the swap below).
         func attach() {
             let db = FirestoreHub.db
-            let mirror = db.collection("users").document(authorUid)
-                .collection("publicStories").document(storyId)
             box.reg = db.collection("stories").document(storyId).addSnapshotListener { snap, error in
                 guard !box.stopped else { return }
                 if let error {
                     guard denied(error) else { return }
                     box.reg?.remove()
-                    box.reg = mirror.addSnapshotListener { snap, error in
-                        if let error { if denied(error) { gone() }; return }
-                        guard let snap, !snap.metadata.isFromCache else { return }
-                        if !snap.exists { gone(); return }
-                        // Hide Story From, applied after I opened it, lands here as my token.
-                        let hidden = snap.data()?["hiddenTokens"] as? [String] ?? []
-                        if hidden.contains(myToken) { gone() }
-                    }
+                    box.reg = nil
+                    askServer()
                     return
                 }
                 guard let snap, !snap.metadata.isFromCache else { return }
@@ -3712,12 +3719,16 @@ enum PublicStoriesRemote {
         let data: [String: Any]
     }
 
-    static func list(of uid: String) async -> [Item]? {
+    /// `storyId` (H-62): the server answers for that one story only; an older server sends the
+    /// whole list, which `has` filters by id.
+    static func list(of uid: String, storyId: String? = nil) async -> [Item]? {
         guard !uid.isEmpty, !uid.contains("/") else { return nil }
+        var args: [String: Any] = ["uid": uid]
+        if let storyId { args["storyId"] = storyId }
         let result: HTTPSCallableResult
         do {
             result = try await Functions.functions(region: "me-central1")
-                .httpsCallable("publicStoriesList").call(["uid": uid])
+                .httpsCallable("publicStoriesList").call(args)
         } catch {
             return nil
         }
@@ -3737,6 +3748,13 @@ enum PublicStoriesRemote {
             }
             return Item(id: id, data: data)
         }
+    }
+
+    /// Whether I may still see this one "Everyone" story of `uid`. Nil when the call failed.
+    static func has(_ storyId: String, of uid: String) async -> Bool? {
+        guard let items = await list(of: uid, storyId: storyId) else { return nil }
+        let myToken = StoryAudienceToken.token(AuthService.shared.uid ?? "")
+        return items.contains { $0.id == storyId && ($0.data["hiddenTokens"] as? [String])?.contains(myToken) != true }
     }
 }
 
