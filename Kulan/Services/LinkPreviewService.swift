@@ -294,30 +294,14 @@ actor LinkPreviewService {
         guard let user = await ChatService.findByHandle(handle, allowSelf: true) else {
             return LinkDraft(url: url, title: "Unavailable", desc: "", image: nil)
         }
-        var photo: UIImage?
-        // The card goes to everyone in the chat, people the owner hid the photo from included, so it
-        // carries the photo only when it is open to everybody (bug hunt J-10). The cover in the
-        // record is published only then (`PhotoPrivacy.publishesCover`), so it is the sign.
-        let openToAll = (user.privacy["photo"] ?? "everyone") == "everyone"
-            && !(user.photoThumb ?? "").isEmpty
-        if openToAll, let p = user.photoUrl, !p.isEmpty {
-            // `??` takes an autoclosure, which cannot carry an await — the two steps have to be
-            // written out.
-            if let warm = DiskImageCache.shared.memoryImage(p) {
-                photo = warm
-            } else {
-                photo = await DiskImageCache.shared.image(for: p)
-            }
-            if photo == nil, let u = URL(string: p),
-               let (data, _) = try? await URLSession.shared.data(from: u) {
-                photo = UIImage(data: data)
-            }
-        }
+        // ⛔ NO PHOTO IN A PROFILE CARD (audit L-80, 2026-11-23, shared with Android). The card goes
+        // to everyone in the chat, and the sender cannot read who the person blocks or hid their
+        // photo from. Each receiver draws the photo from its own read (`LinkPreviewCard`).
         let name = user.name.trimmingCharacters(in: .whitespaces)
         return LinkDraft(url: url,
                          title: name.isEmpty ? handle : name,
                          desc: user.handle.isEmpty ? "" : "@\(user.handle)",
-                         image: photo)
+                         image: nil)
     }
 
     /// First https URL in a text, if any — the one the preview is built for. A bare "fariin.com" counts

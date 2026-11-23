@@ -16,6 +16,10 @@ struct LinkPreviewCard: View {
     /// label for a moment with the reason, in the same 40pt slot so the bubble never changes height.
     @State private var opening = false
     @State private var openFailure: String?
+    /// The profile card's photo as THIS viewer may see it (audit L-80, 2026-11-23, shared with
+    /// Android): read from the person's own record, through the same check every profile page uses,
+    /// never from the card. nil = the letter.
+    @State private var personPhoto: String?
 
     /// The explicit init the private `@State` above needs: a struct with any private stored
     /// property gets a PRIVATE memberwise init, and ThreadView builds this card from another file.
@@ -69,13 +73,20 @@ struct LinkPreviewCard: View {
                             .foregroundStyle(fg.opacity(0.55))
                             .frame(width: 44, height: 44)
                             .background(fg.opacity(0.10), in: Circle())
-                    } else if let img = preview.imageUrl, let ui = cardImage(img) {
-                        Image(uiImage: ui).resizable().scaledToFill()
-                            .frame(width: 44, height: 44).clipShape(Circle())
                     } else {
-                        // The same letter-on-colour every avatar in the app falls back to.
-                        AvatarView(name: preview.title, photoUrl: nil, size: 44)
+                        // ⛔ NEVER THE CARD'S OWN IMAGE (L-80): the sender cannot know who the person
+                        // hid their photo from, so a photo sealed into the card could reach them. Old
+                        // cards that carry one are drawn the same way, from this phone's own read.
+                        AvatarView(name: preview.title, photoUrl: personPhoto, size: 44)
                     }
+                }
+                .task(id: handle) {
+                    guard !profileUnavailable,
+                          let u = await ChatService.findByHandle(handle, allowSelf: true) else { return }
+                    ProfilePhotoIndex.record(uid: u.id, photo: u.photoUrl, poster: u.posterUrl,
+                                             thumb: u.photoThumb, privacy: u.privacy)
+                    personPhoto = ProfilePhotoIndex.header(uid: u.id, fallbackPhoto: nil, fallbackPoster: nil,
+                                                           iAmContact: PrivacyPrefs.isContact(u.id)).photoUrl
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(profileUnavailable ? "Unavailable" : preview.title)
