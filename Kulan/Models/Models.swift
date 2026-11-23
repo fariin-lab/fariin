@@ -577,6 +577,22 @@ struct Message: Identifiable, Equatable, Codable {
     var predatesThisDevice: Bool {
         sealUnreadable == true && sendState == nil && Crypto.shared.predatesThisDevice(createdAt)
     }
+    /// L-3: a copy this phone cannot open (a lock). Not a deleted one.
+    var lockedHere: Bool { !deleted && (sealUnreadable == true || text == "🔒") }
+    /// L-4: a row restored from a chat backup carries its own open file key.
+    var hasBackupKey: Bool {
+        enc?.fk != nil || thumbEnc?.fk != nil || album.contains { $0.enc.fk != nil }
+    }
+    /// L-3: a copy this phone cannot open (a lock, or keys not here yet "…") never replaces a
+    /// readable copy of the same message (a restored backup, say). Nor does a server copy without the
+    /// file key a restored row carries (L-4). A delete always goes through.
+    static func keepsReadable(_ old: Message?, over new: Message) -> Bool {
+        guard let old, !new.deleted, !old.lockedHere, old.text != "…" else { return false }
+        if new.lockedHere || new.text == "…" { return true }
+        return old.hasBackupKey && !new.hasBackupKey
+    }
+    /// L-3: what the local database may not let replace a stored row (see `keepsReadable`).
+    var mayNotReplaceStored: Bool { lockedHere || (!deleted && text == "…") }
     /// 2026-09-24 feature-audit (delete-message): set only when a group admin deleted someone else's
     /// message, so its author is not told "You deleted this message". Nil = the author did it.
     var deletedBy: String? = nil

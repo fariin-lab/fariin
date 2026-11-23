@@ -15,8 +15,8 @@ import FirebaseFirestore
 ///   the main thread exactly like InboxSync, with the same hide rules, and filed page by page.
 /// - A message whose keys are not here yet ("…") stops the chat; it is tried again later. So does a
 ///   GROUP message sealed without a key here ("🔒": a released key can still open it, safety review
-///   2026-11-12, `DeliveryCursor.holdsMark`). In a 1:1 chat "🔒" can never be read and is filed like
-///   any other.
+///   2026-11-12, `DeliveryCursor.holdsMark`). In a 1:1 chat a lock stops it too unless it predates this
+///   device (L-36: most heal after a key refetch).
 /// - A short page means the first message is reached: mark = T0, then the delivery cursor at T0 once
 ///   the rows have committed. A chat with no messages at all gets mark 0 (no cursor).
 /// - Progress lives in the database's `meta` ("pull.<cid>" = "<oldest filed ms>|<T0>[|<hold>]", then

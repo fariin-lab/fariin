@@ -256,12 +256,14 @@ enum DeliveryCursor {
     /// - its words still "…" (the keys are not warm yet; it decrypts later), or
     /// - a GROUP message sealed for keys this phone does not hold ("🔒", no wrap for me `notForMe`,
     ///   or a caption-less file whose key will not open, `sealUnreadable`). In a group that is not final: a member can release the
-    ///   key (`rk`) later and it opens then. In a 1:1 chat "🔒" is final and is filed as it is.
+    ///   key (`rk`) later and it opens then. In a 1:1 chat a lock holds too, unless it predates this device (L-36).
     static func holdsMark(_ m: Message, cid: String) -> Bool {
         guard !m.deleted else { return false }
         if m.text == "…" { return true }
         let group = !cid.contains("_")   // the server's own test (ChatService.summaryOfNewest)
-        guard group else { return false }
+        // L-36: a 1:1 lock often heals after a key refetch, so it holds the mark too, unless it was
+        // sealed before this phone's keys existed (that one can never open here).
+        guard group else { return m.lockedHere && !m.predatesThisDevice }
         // A group message sent BEFORE I joined (with the chat's own 5 s margin, ThreadRepository
         // rebuild) is never shown to me, so it holds nothing; without this every late-joined group
         // would never get a mark. Join time unknown = hold (the safe side). (2026-11-12)
@@ -293,6 +295,8 @@ enum DeliveryCursor {
     static func mediaMissing(_ m: Message, cid: String) -> Bool {
         guard !m.deleted, !(m.viewOnce && m.consumed), !DeadMedia.contains(m.id) else { return false }
         if cid.contains("_"), m.sealUnreadable == true { return false }   // 1:1: can never open here
+        // L-52: a built-in sticker is a public pack picture, not our file: like a GIF, it holds nothing.
+        if m.type == "sticker", m.stickerPack != "mine" { return false }
         if !m.album.isEmpty {
             for (i, it) in m.album.enumerated() {
                 if it.isVideo, let v = it.videoUrl, !v.isEmpty {
@@ -329,6 +333,7 @@ enum DeliveryCursor {
     /// never fetched ahead of the tap.
     @MainActor static func fetchMissing(_ m: Message, cid: String) {
         guard !m.viewOnce, !m.deleted else { return }
+        if m.type == "sticker", m.stickerPack != "mine" { return }   // L-52: the pack draws it
         if !m.album.isEmpty {
             for (i, it) in m.album.enumerated() {
                 if it.isVideo, let v = it.videoUrl, !v.isEmpty {

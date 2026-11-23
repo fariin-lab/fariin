@@ -270,8 +270,17 @@ enum AnnouncementAdmin {
 
     enum AdminError: LocalizedError {
         case notAllowed(String)
+        /// L-25: the server wants a fresh sign-in first (`setAdminTeam`, REAUTH).
+        case needsReauth
         var errorDescription: String? {
-            switch self { case .notAllowed(let what): return what }
+            switch self {
+            case .notAllowed(let what): return what
+            case .needsReauth: return "Sign in again to confirm it is you."
+            }
+        }
+        static func isReauth(_ e: Error) -> Bool {
+            if case .needsReauth? = e as? AdminError { return true }
+            return false
         }
     }
 
@@ -551,6 +560,9 @@ enum AnnouncementAdmin {
         } catch let e as NSError where e.domain == FunctionsErrorDomain
                     && e.code == FunctionsErrorCode.notFound.rawValue {
             return false
+        } catch let e as NSError where e.domain == FunctionsErrorDomain
+                    && e.code == FunctionsErrorCode.unauthenticated.rawValue {
+            throw AdminError.needsReauth   // L-25: the page offers the sign-in, then tries again
         } catch let e as NSError where e.domain == FunctionsErrorDomain {
             throw AdminError.notAllowed(e.localizedDescription)
         }

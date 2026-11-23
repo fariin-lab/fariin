@@ -321,6 +321,10 @@ enum SessionWipe {
         AppRouter.shared.pendingChatPhoto = nil
         AppRouter.shared.pendingInviteCode = nil
         AppRouter.shared.pendingUserHandle = nil   // 2026-09-24 decision D4: same as the invite code
+        AppRouter.shared.pendingUserHandleIsName = false   // L-48
+        AppRouter.shared.pendingStoryId = nil
+        AppRouter.shared.pendingStoryHandle = nil
+        AppRouter.shared.pendingPostLink = nil
         AppRouter.shared.pendingPublicGroup = nil  // 2026-10-19 groups v2: a public group's join page
         // Audit X14: the reply, quote and message intents too. `pendingQuote` has no time limit, so the
         // next account could open that chat with the old account's quote above its composer.

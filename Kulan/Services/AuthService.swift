@@ -1081,6 +1081,9 @@ final class AuthService: NSObject {
         // own text names an "administrator", which reads like a bug in the app.
         case 17005: return "This account is suspended and can't sign in right now. If you think this is a mistake, contact us at fariin.com/help."
         case 17020: return "No internet connection. Try again."
+        // L-26: the sign-up guard refused this Google or Apple account (sign-ups paused, a blocked
+        // country, a banned identity): the server's own sentence.
+        case 17105: return blockingReason(error) ?? "Couldn't sign in. Please try again."
         case 17010: return "Too many attempts. Wait a moment and try again."
         case 17014: return "Please sign in again before doing this."
         case 17021: return "Your session expired. Sign in again."
@@ -1107,6 +1110,16 @@ final class AuthService: NSObject {
         // so anything that lands here is a code worth adding above once we have seen it.
         default: return error.localizedDescription
         }
+    }
+
+    /// L-26: the sentence a blocking sign-up function threw (the SDK puts it in the error's
+    /// description). nil when there is none or it is raw server text.
+    static func blockingReason(_ error: Error) -> String? {
+        let ns = error as NSError
+        guard ns.code == 17105 else { return nil }
+        let s = ns.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, s.count <= 300, !s.contains("{"), !s.lowercased().contains("cloud function") else { return nil }
+        return s
     }
 }
 

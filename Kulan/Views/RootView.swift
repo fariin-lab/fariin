@@ -122,7 +122,7 @@ struct RootView: View {
                 // on it will not cover a single current user. That was the owner's call knowing the
                 // trade; changing it means a one-time ask for existing accounts, which is a
                 // deliberate decision and not a bug to quietly fix.
-                OnboardingView {
+                OnboardingView(onLogOut: logOutFromOnboarding) {
                     // A NEW ACCOUNT GOT NO PUSH TOKEN (audit, 2026-09-24). route() registers push,
                     // records the device and starts the official channel / limits / audience
                     // listeners only on its two "ready" branches; finishing onboarding jumped
@@ -519,6 +519,14 @@ struct RootView: View {
     /// Not awaited by anything and its result is not read yet, which is honest rather than
     /// incomplete: knowing somebody is 12 changes nothing until the protections exist. Those are the
     /// same switches as the search-privacy work and land with it.
+    /// L-29: the way out of Create your profile (a wrong Google or Apple pick), as Restore has.
+    private func logOutFromOnboarding() {
+        Task {
+            guard await SessionWipe.gateSignOut({ await AuthService.shared.abandonSession() }) else { return }
+            await route()
+        }
+    }
+
     private func askAgeOnce() async {
         guard !AgeCheck.hasAnswer else { return }
         // A beat after onboarding hands over, so Apple's sheet does not collide with the transition
@@ -690,7 +698,9 @@ struct RootView: View {
         // No profile, but read before the sign-in reached the fresh client: that nil is a refused
         // read, not "no account yet". Unknown is not onboarding: open the app and read it again
         // once the sign-in is there (`refetchAfterMirror`).
-        let unknown = !authMirrored && ProfileStore.shared.me == nil
+        // L-10: so is a read that got no answer from the server (a new iPhone on a bad line): an
+        // existing account must not land on Create your profile and be renamed by Continue.
+        let unknown = (!authMirrored || ProfileStore.shared.myReadFailed()) && ProfileStore.shared.me == nil
         if ready || unknown {
             // "Demo chats" survives a restart like any other setting. Rebuilt HERE rather than
             // inside the repository because building the rows needs the main actor and a uid, and
@@ -728,6 +738,16 @@ struct RootView: View {
             guard seq == routeSeq, AuthService.shared.uid == uid else { return }
             await ProfileStore.shared.loadMine()
             guard seq == routeSeq, AuthService.shared.uid == uid else { return }
+            // L-10: still no answer from the server: read again a little later, never onboarding.
+            var tries = 0
+            while ProfileStore.shared.me == nil, ProfileStore.shared.myReadFailed(), tries < 20 {
+                tries += 1
+                try? await Task.sleep(nanoseconds: UInt64(min(30, 3 * tries)) * 1_000_000_000)
+                guard seq == routeSeq, AuthService.shared.uid == uid else { return }
+                await ProfileStore.shared.loadMine()
+                guard seq == routeSeq, AuthService.shared.uid == uid else { return }
+            }
+            guard !ProfileStore.shared.myReadFailed() || ProfileStore.shared.me != nil else { return }
             let ready = ProfileStore.shared.me?.handle.isEmpty == false
                 && ProfileStore.shared.me?.name.trimmingCharacters(in: .whitespaces).isEmpty == false
             if !ready, phase == .main || phase == .notifications {
@@ -796,10 +816,18 @@ struct RootView: View {
     /// 2026-09-24 decision D4: opens a kept profile link (AppRouter.pendingUserHandle) once, now that
     /// there is a session. The same lookup KulanApp.handleDeepLink used to run straight away.
     private func openPendingUserLink() {
+        openPendingStoryAndPost()
         guard let handle = AppRouter.shared.pendingUserHandle else { return }
         AppRouter.shared.pendingUserHandle = nil
+        let maybeGroup = AppRouter.shared.pendingUserHandleIsName
+        AppRouter.shared.pendingUserHandleIsName = false
         guard !DemoMode.active else { return }
         Task { @MainActor in
+            // L-48: a bare fariin.com/<name> tapped before sign-in may be a public group or channel.
+            if maybeGroup, Flags.groupsEnabled, case .group(let cid) = await GroupDirectory.resolve(handle) {
+                GroupDirectory.open(cid: cid, name: handle)
+                return
+            }
             // 2026-09-24 fix-all #167: a dead link (renamed, deleted, mistyped) used to do nothing at
             // all. It now says so, in the QR scanner's words.
             // 2026-10-18 owner ("it takes a moment to open the chat"): through the card door, which
@@ -807,6 +835,23 @@ struct RootView: View {
             if !(await ProfileCardDoor.open(handle, push: false)) {
                 userLinkAlert = "No Fariin user found"
             }
+        }
+    }
+
+    /// L-48: a story or channel post link tapped before sign-in, opened now the app is on its main screen.
+    private func openPendingStoryAndPost() {
+        let router = AppRouter.shared
+        guard !DemoMode.active else { return }
+        if let id = router.pendingStoryId {
+            let handle = router.pendingStoryHandle
+            router.pendingStoryId = nil
+            router.pendingStoryHandle = nil
+            Task { @MainActor in _ = await StoryDoor.openLink(storyId: id, handle: handle) }
+        }
+        if let target = router.pendingPostLink {
+            router.pendingPostLink = nil
+            guard Flags.groupsEnabled else { return }
+            Task { @MainActor in _ = await ChannelPostLink.open(target, push: false) }
         }
     }
 
@@ -1104,6 +1149,8 @@ struct TickShape: Shape {
 }
 
 struct OnboardingView: View {
+    /// L-29: Log Out, for a wrong account picked at the front door.
+    var onLogOut: @MainActor () -> Void = {}
     var onDone: () -> Void
     @State private var name = ""
     @State private var handle = ""
@@ -1494,6 +1541,13 @@ struct OnboardingView: View {
                         .tint(.primary)
                         .environment(\.openURL, OpenURLAction { url in WebLink.open(url); return .handled })
                         .padding(.top, 14)
+                    // L-29: a wrong Google or Apple pick was stuck here; the light Log Out the other
+                    // front-door pages have.
+                    Button("Log Out") { onLogOut() }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .disabled(saving)
+                        .padding(.top, 14)
                     #if DEBUG
                     Text("Preview: type **apple** in either field, then Continue, to load a demo account.")
                         .font(.caption2).foregroundStyle(.blue).multilineTextAlignment(.center)
@@ -1584,6 +1638,29 @@ struct OnboardingView: View {
             return
         }
         saving = true; error = nil
+        // L-10: no profile because the read failed is not a new account. Read again first: an
+        // account that has a username goes straight in, one that still cannot be read stops here,
+        // and nothing is renamed.
+        if ProfileStore.shared.me == nil || ProfileStore.shared.myReadFailed() {
+            await ProfileStore.shared.loadMine()
+            if ProfileStore.shared.myReadFailed() {
+                error = "Couldn\u{2019}t reach Fariin. Check your connection and try again."
+                saving = false
+                return
+            }
+            if let me = ProfileStore.shared.me, !me.handle.isEmpty,
+               !me.name.trimmingCharacters(in: .whitespaces).isEmpty {
+                saving = false
+                onDone()
+                return
+            }
+        }
+        // L-27: a name the server refuses is said here, in words, before the username is claimed.
+        if n != (ProfileStore.shared.me?.name ?? ""), let refusal = await ChatService.displayNameRefusal(n) {
+            error = refusal
+            saving = false
+            return
+        }
         do {
             // NO PRE-CHECK ANY MORE. There used to be a findByHandle query here to catch somebody
             // claiming the name in the seconds between the tick appearing and Continue being

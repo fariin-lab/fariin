@@ -138,10 +138,11 @@ enum AutoSaveToPhotos {
         // Audit L24: new media only. Nothing sent before saving was switched on, nothing older than
         // the window, so turning it on (or opening an old chat) never pours history into the roll.
         guard m.createdAt >= max(since(cid: cid), Date().addingTimeInterval(-window)) else { return }
-        guard claim(m.id) else { return }
         // A disappearing photo or video never goes into the roll, where it would outlive its timer
-        // (bug hunt K-26). Claimed, so turning the timer off later does not save it either.
-        guard m.expiresAt == nil else { return }
+        // (bug hunt K-26). L-58: asked BEFORE the claim, and the message's own timer counts too:
+        // the server's `expiresAt` can land after this runs, and a claimed id is never asked again.
+        guard m.expiresAt == nil, (m.disappearSeconds ?? 0) <= 0 else { return }
+        guard claim(m.id) else { return }
         Task.detached(priority: .utility) {
             // DISABLE SHARING › NO SAVING (owner, 2026-10-03; the reference's "can't save media from
             // this chat to their device gallery automatically"). The id stays claimed, so switching
@@ -157,6 +158,7 @@ enum AutoSaveToPhotos {
             let skip = await MainActor.run(body: { () -> Bool in
                 if ChatRestrictions.isOn(.noSaving, cid: cid) { return true }
                 guard let c = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) else { return true }
+                if c.disappearSeconds > 0 { return true }   // L-58: a chat with a timer on
                 return MessageRequests.isUnansweredRequest(c)
             })
             if skip { return }

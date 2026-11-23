@@ -105,16 +105,27 @@ final class LocalMessageDB {
                   type = excluded.type, deleted = excluded.deleted, edited_at = excluded.edited_at,
                   expires_at = excluded.expires_at, body = excluded.body, updated_at = excluded.updated_at
                 """
+            // L-3: a lock (or "…", keys not here yet) only fills an empty slot. It never replaces a
+            // stored row (a restored backup copy), so the next backup cannot save the lock.
+            let lockSql = """
+                INSERT INTO messages (cid, id, created_at, sender, type, deleted, edited_at, expires_at, body, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cid, id) DO NOTHING
+                """
             var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            var lockStmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+                  sqlite3_prepare_v2(db, lockSql, -1, &lockStmt, nil) == SQLITE_OK else {
                 sqlite3_finalize(stmt)
+                sqlite3_finalize(lockStmt)
                 finish(false)
                 return
             }
-            defer { sqlite3_finalize(stmt) }
+            defer { sqlite3_finalize(stmt); sqlite3_finalize(lockStmt) }
             guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { finish(false); return }
             var ok = true
             for m in rows {
+                let one = m.mayNotReplaceStored ? lockStmt : stmt
                 // Delete-for-everyone keeps the row, not the words; an opened view-once loses its photo.
                 let body: String
                 if m.deleted || (m.viewOnce && m.consumed) {
@@ -122,18 +133,18 @@ final class LocalMessageDB {
                 } else if let data = try? Self.encoder.encode(m), let s = String(data: data, encoding: .utf8) {
                     body = s
                 } else { ok = false; continue }   // not written: nothing may vouch for it
-                sqlite3_reset(stmt)
-                Self.bind(stmt, 1, cid)
-                Self.bind(stmt, 2, m.id)
-                sqlite3_bind_int64(stmt, 3, Self.ms(m.createdAt))
-                Self.bind(stmt, 4, m.authorId)
-                Self.bind(stmt, 5, m.type ?? "text")
-                sqlite3_bind_int64(stmt, 6, m.deleted ? 1 : 0)
-                if m.edited { sqlite3_bind_int64(stmt, 7, now) } else { sqlite3_bind_null(stmt, 7) }
-                if let e = m.expiresAt { sqlite3_bind_int64(stmt, 8, Self.ms(e)) } else { sqlite3_bind_null(stmt, 8) }
-                Self.bind(stmt, 9, body)
-                sqlite3_bind_int64(stmt, 10, now)
-                if sqlite3_step(stmt) != SQLITE_DONE { ok = false }
+                sqlite3_reset(one)
+                Self.bind(one, 1, cid)
+                Self.bind(one, 2, m.id)
+                sqlite3_bind_int64(one, 3, Self.ms(m.createdAt))
+                Self.bind(one, 4, m.authorId)
+                Self.bind(one, 5, m.type ?? "text")
+                sqlite3_bind_int64(one, 6, m.deleted ? 1 : 0)
+                if m.edited { sqlite3_bind_int64(one, 7, now) } else { sqlite3_bind_null(one, 7) }
+                if let e = m.expiresAt { sqlite3_bind_int64(one, 8, Self.ms(e)) } else { sqlite3_bind_null(one, 8) }
+                Self.bind(one, 9, body)
+                sqlite3_bind_int64(one, 10, now)
+                if sqlite3_step(one) != SQLITE_DONE { ok = false }
             }
             if sqlite3_exec(db, "COMMIT", nil, nil, nil) != SQLITE_OK {
                 sqlite3_exec(db, "ROLLBACK", nil, nil, nil)

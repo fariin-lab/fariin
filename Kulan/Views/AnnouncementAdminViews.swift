@@ -955,6 +955,9 @@ private struct AdminPermissionsView: View {
     @State private var perms: Set<String>
     @State private var confirmRemove = false
     @State private var error: String?
+    /// L-25: the server asked for a fresh sign-in; `retry` runs the refused change again after it.
+    @State private var needsReauth = false
+    @State private var retry: (() -> Void)?
 
     init(record: AdminRecord, onChanged: @escaping () -> Void) {
         self.record = record
@@ -984,6 +987,10 @@ private struct AdminPermissionsView: View {
                 Text("Turning everything off leaves the account an admin who can do nothing, which is a way to stand somebody down without removing them.")
             }
 
+            if needsReauth {
+                SignInAgainSection { needsReauth = false; retry?(); retry = nil }
+            }
+
             Section {
                 Button("Remove Admin", role: .destructive) { confirmRemove = true }
             }
@@ -1007,6 +1014,8 @@ private struct AdminPermissionsView: View {
             do {
                 try await AnnouncementAdmin.setPermissions(record, perms: AdminPermission.allCases.filter { perms.contains($0.rawValue) })
                 onChanged()
+            } catch let e where AnnouncementAdmin.AdminError.isReauth(e) {
+                await MainActor.run { retry = { save() }; needsReauth = true }   // L-25: kept, saved after the sign-in
             } catch {
                 await MainActor.run { self.error = error.localizedDescription; perms = Set(record.perms) }
             }
@@ -1018,6 +1027,8 @@ private struct AdminPermissionsView: View {
             do {
                 try await AnnouncementAdmin.removeAdmin(record)
                 await MainActor.run { onChanged(); dismiss() }
+            } catch let e where AnnouncementAdmin.AdminError.isReauth(e) {
+                await MainActor.run { retry = { remove() }; needsReauth = true }   // L-25
             } catch {
                 await MainActor.run { self.error = error.localizedDescription }
             }
@@ -1035,6 +1046,7 @@ private struct AddAdminView: View {
     @State private var perms: Set<String> = Set(AdminPermission.starter.map(\.rawValue))
     @State private var saving = false
     @State private var error: String?
+    @State private var needsReauth = false   // L-25: a fresh sign-in first, then Add runs again
 
     var body: some View {
         NavigationStack {
@@ -1080,6 +1092,10 @@ private struct AddAdminView: View {
                 } footer: {
                     Text("A new admin starts with sending and scheduling. Hand over the rest as you trust them with it.")
                 }
+
+                if needsReauth {
+                    SignInAgainSection { needsReauth = false; add() }
+                }
             }
             .navigationTitle("Add an Admin")
             .navigationBarTitleDisplayMode(.inline)
@@ -1117,6 +1133,8 @@ private struct AddAdminView: View {
             do {
                 try await AnnouncementAdmin.addAdmin(picked, perms: AdminPermission.allCases.filter { perms.contains($0.rawValue) })
                 await MainActor.run { onDone(); dismiss() }
+            } catch let e where AnnouncementAdmin.AdminError.isReauth(e) {
+                await MainActor.run { needsReauth = true; saving = false }   // L-25
             } catch {
                 await MainActor.run { self.error = error.localizedDescription; saving = false }
             }

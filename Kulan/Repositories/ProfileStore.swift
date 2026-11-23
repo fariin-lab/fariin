@@ -325,6 +325,12 @@ final class ProfileStore {
         memLock.lock(); defer { memLock.unlock() }
         if failed { failedUids.insert(uid) } else { failedUids.remove(uid) }
     }
+    /// L-10: my own profile's last read did not get an answer from the server (offline, refused,
+    /// or a cache with nothing in it). "No profile" is then unknown, not "a new account".
+    func myReadFailed() -> Bool {
+        guard let uid = Auth.auth().currentUser?.uid else { return false }
+        return isFailed(uid)
+    }
     private func isFailed(_ uid: String) -> Bool {
         memLock.lock(); defer { memLock.unlock() }
         return failedUids.contains(uid)

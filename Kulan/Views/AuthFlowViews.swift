@@ -834,6 +834,8 @@ struct AuthMethodView: View {
                         switch ns.code {
                         case 17020: self.error = "No internet connection. Try again."
                         case 17012: self.error = "This email already has an account, made a different way. Use the button you signed up with, or log in with a code."
+                        // L-26: a suspension, and the sign-up guard's own reason (paused, country, ban).
+                        case 17005, 17105: self.error = AuthService.plainMessage(error)
                         default:    self.error = "Couldn't sign in. Please try again."
                         }
                     }

@@ -975,8 +975,9 @@ struct ImageViewerView: View {
             return
         }
         // Not cached yet → download the ciphertext + decrypt (same path SecureImageView uses).
-        if let url = URL(string: u), let meta = m.enc,
-           let (cipher, _) = try? await MediaSession.shared.data(from: url),
+        // L-28: an "r2:" group or channel photo goes through a signed link first.
+        if let meta = m.enc,
+           let cipher = try? await MediaSession.fieldData(u, via: (cid: cid, mid: m.id)),
            let dec = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) {
             // Audit H8: decoded off the main thread and bounded to display size, like every cache
             // read, instead of a full-size bitmap per page. And kept in the image cache (never a
@@ -1573,8 +1574,9 @@ struct ViewOncePhotoPage: View {
         if img == nil, let u = m.imageUrl {
             img = DiskImageCache.shared.memoryImage(u)
             if img == nil { img = await DiskImageCache.shared.image(for: u) }
-            if img == nil, let url = URL(string: u), let meta = m.enc,
-               let (cipher, _) = try? await MediaSession.shared.data(from: url),
+            // L-22: a group view-once photo on R2 goes through a signed link first.
+            if img == nil, let meta = m.enc,
+               let cipher = try? await MediaSession.fieldData(u, via: (cid: cid, mid: m.id)),
                let dec = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) {
                 img = UIImage(data: dec)
             }

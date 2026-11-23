@@ -82,6 +82,16 @@ enum ChatService {
             .httpsCallable("claimUsername").call(["username": h])
     }
 
+    /// The server's reason a display name is refused, or nil when it may be used. A failed or slow
+    /// check (5 s) counts as passed: the server's guard still stands behind it (SettingsView `save`).
+    static func displayNameRefusal(_ name: String) async -> String? {
+        let check = Functions.functions(region: "me-central1").httpsCallable("checkDisplayName")
+        check.timeoutInterval = 5
+        guard let r = try? await check.call(["name": name]),
+              let d = r.data as? [String: Any], (d["ok"] as? Bool) == false else { return nil }
+        return (d["message"] as? String) ?? "That name can\u{2019}t be used."
+    }
+
     static func isValidHandle(_ h: String) -> Bool {
         if h.lowercased() == ownerShortHandle { return true }   // @v, the admin's own name (server-enforced)
         return h.count >= Limits.usernameMinChars && h.count <= Limits.usernameMaxChars && h.allSatisfy { handleAllowed.contains($0) }
@@ -3377,7 +3387,8 @@ enum ChatService {
     @discardableResult
     static func sendPlaylist(cid: String, songs: [PlaylistSong], title: String, cover: Data?,
                              caption: String = "",
-                             clientId: String? = nil, group: [String]? = nil) async throws -> String {
+                             clientId: String? = nil, group: [String]? = nil,
+                             forwarded: Bool = false) async throws -> String {
         guard songs.count >= 2 else {
             throw NSError(domain: "Playlist", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "A playlist needs two songs or more."])
@@ -3479,9 +3490,13 @@ enum ChatService {
         if let n = first.sealedName { msg["fileNameEnc"] = n }
         for (k, v) in thumbFields { msg[k] = v }
         if let clientId { msg["clientId"] = clientId }
+        if forwarded {   // L-20: a forwarded playlist, as `sendFile` marks one
+            msg["forwarded"] = true
+            if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
+        }
         batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
-            "lastMessage": "🎵 \(songsSealed.count) songs", "lastSender": uid,
+            "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎵 \(songsSealed.count) songs", "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
@@ -3789,10 +3804,14 @@ enum ChatService {
             try await StickerSend.forward(m, from: sourceCid, to: targetCid, clientId: clientId, forwarded: forwarded)
         } else if m.isImage {
             let bytes: Data
+            // L-7: the photo already on this phone first, then the file (an "r2:" one through a
+            // signed link: a raw r2 fetch always failed, so group and channel forwards never went).
             if let local = m.localImageData {
                 bytes = local
-            } else if let s = m.imageUrl, let url = URL(string: s), let meta = m.enc,
-                      let (cipher, _) = try? await MediaSession.shared.data(from: url),
+            } else if let s = m.imageUrl, let own = await DiskImageCache.shared.ownRawData(for: s), !own.isEmpty {
+                bytes = own
+            } else if let s = m.imageUrl, let meta = m.enc,
+                      let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id)),
                       let dec = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta) {
                 bytes = dec
             } else { throw ForwardError.sourceUnavailable }
@@ -3839,8 +3858,7 @@ enum ChatService {
                         if let local = await DiskImageCache.shared.ownRawData(for: it.imageUrl), !local.isEmpty {
                             poster = local
                         } else {
-                            guard let purl = URL(string: it.imageUrl),
-                                  let (pCipher, _) = try? await MediaSession.shared.data(from: purl),
+                            guard let pCipher = try? await MediaSession.fieldData(it.imageUrl, via: (cid: sourceCid, mid: sourceId)),
                                   let dec = await Crypto.shared.decryptBytes(sourceCid, cipher: pCipher, meta: it.enc)
                             else { throw ForwardError.sourceUnavailable }
                             poster = dec
@@ -3850,8 +3868,8 @@ enum ChatService {
                         if let cached = VideoCache.ownURL(for: "\(sourceId)-\(idx)") {   // never an alias copy
                             clipFile = cached
                         } else {
-                            guard let vs = it.videoUrl, let vurl = URL(string: vs), let venc = it.videoEnc,
-                                  let (vCipher, _) = try? await MediaSession.shared.data(from: vurl),
+                            guard let vs = it.videoUrl, let venc = it.videoEnc,
+                                  let vCipher = try? await MediaSession.fieldData(vs, via: (cid: sourceCid, mid: sourceId)),
                                   let clip = await Crypto.shared.decryptBytes(sourceCid, cipher: vCipher, meta: venc)
                             else { throw ForwardError.sourceUnavailable }
                             try FileManager.default.createDirectory(at: spill, withIntermediateDirectories: true)
@@ -3879,8 +3897,8 @@ enum ChatService {
             try await sendMixedAlbum(cid: targetCid, items: items, caption: m.text, clientId: clientId, forwarded: forwarded,
                                      quality: .high, quote: quoteKept)   // as the single photo above
         } else if m.isAudio {
-            guard let s = m.audioUrl, let url = URL(string: s), let meta = m.enc,
-                  let (cipher, _) = try? await MediaSession.shared.data(from: url),
+            guard let s = m.audioUrl, let meta = m.enc,
+                  let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id)),
                   let dec = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
             else { throw ForwardError.sourceUnavailable }
             try await sendAudio(cid: targetCid, data: dec, duration: m.duration ?? 0, waveform: m.waveform, clientId: clientId, forwarded: forwarded)
@@ -3891,14 +3909,14 @@ enum ChatService {
             // to try first.
             async let clipBytes: Data? = {
                 if let cached = VideoCache.ownData(for: m.id) { return cached }   // never an alias copy
-                guard let s = m.videoUrl, let url = URL(string: s), let meta = m.enc,
-                      let (cipher, _) = try? await MediaSession.shared.data(from: url)
+                guard let s = m.videoUrl, let meta = m.enc,
+                      let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id))
                 else { return nil }
                 return await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
             }()
             async let thumbBytes: Data? = {
-                guard let s = m.thumbUrl, let url = URL(string: s), let meta = m.thumbEnc,
-                      let (cipher, _) = try? await MediaSession.shared.data(from: url)
+                guard let s = m.thumbUrl, let meta = m.thumbEnc,
+                      let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id))
                 else { return nil }
                 return await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
             }()
@@ -3912,16 +3930,42 @@ enum ChatService {
             // The caption goes along, as a photo's does.
             try await sendGif(cid: targetCid, url: gifUrl, width: m.width ?? 200, height: m.height ?? 200, clientId: clientId, forwarded: forwarded,
                               caption: m.text, quote: quoteKept)
+        } else if m.isPlaylist, let tracks = m.tracks {
+            // L-20: every song, its name, the caption and the cover, as one playlist again (the
+            // message's own file is only the first song). Any song that will not open fails it all.
+            var songs: [PlaylistSong] = []
+            for t in tracks {
+                guard !t.url.isEmpty, let meta = t.enc,
+                      let cipher = try? await MediaSession.fieldData(t.url, via: (cid: sourceCid, mid: m.id)),
+                      let dec = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
+                else { throw ForwardError.sourceUnavailable }
+                songs.append(PlaylistSong(data: dec, name: t.fileName, title: t.title, artist: t.artist))
+            }
+            var cover: Data?
+            if let s = m.thumbUrl, let meta = m.thumbEnc,
+               let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id)) {
+                cover = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
+            }
+            // `listName` present = `text` is the caption; an older playlist's `text` is its name.
+            try await sendPlaylist(cid: targetCid, songs: songs, title: m.listName ?? m.text, cover: cover,
+                                   caption: m.listName == nil ? "" : m.text, clientId: clientId, forwarded: forwarded)
         } else if m.isFile {
-            guard let s = m.fileUrl, let url = URL(string: s), let meta = m.enc,
-                  let (cipher, _) = try? await MediaSession.shared.data(from: url),
+            guard let s = m.fileUrl, let meta = m.enc,
+                  let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id)),
                   let dec = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
             else { throw ForwardError.sourceUnavailable }
             try await sendFile(cid: targetCid, data: dec, fileName: m.fileName ?? "File", clientId: clientId, forwarded: forwarded)
         } else {
             // The quoted post's card goes along (owner 2026-11-17: a forwarded quote arrived as bare
             // text). The same card id, so nothing is counted as a new quote.
-            try await sendText(cid: targetCid, text: m.text, clientId: clientId, forwarded: forwarded,
+            // L-37: a poll's option pictures are the source chat's files, which the new chat cannot
+            // open (empty squares): they are left out of the forwarded copy.
+            var text = m.text
+            if let p = m.poll, !p.images.isEmpty {
+                text = Message.pollMarkerText(id: p.id, question: p.question, options: p.options, multiple: p.multiple,
+                                              hideVoters: p.hideVoters, correct: p.correct, endsAt: p.endsAt)
+            }
+            try await sendText(cid: targetCid, text: text, clientId: clientId, forwarded: forwarded,
                                quote: quoteKept, bold: bold, links: links)
         }
     }
@@ -3972,6 +4016,7 @@ enum ChatService {
     private static func instantForward(_ m: Message, from sourceCid: String, to targetCid: String,
                                        clientId: String?, forwarded: Bool) async -> Bool {
         guard m.isImage || m.isVideo || m.isAudio || m.isFile || m.isAlbum,
+              !m.isPlaylist,   // L-20: a copy of the message's own file is only the first song
               !m.viewOnce, !m.uploading, m.localImageData == nil, m.localAlbum.isEmpty,
               m.localAudioData == nil, !m.localFile,
               !OfficialChannel.isOfficial(sourceCid), !OfficialChannel.isOfficial(targetCid) else { return false }

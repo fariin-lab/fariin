@@ -2996,6 +2996,11 @@ final class StoriesService {
         return "e\(rev)-" + String((0..<6).map { _ in chars.randomElement() ?? "x" })
     }
 
+    /// L-12: a download link without the SDK's ":443" (the rules check the plain host).
+    private static func plainHost(_ s: String) -> String {
+        s.replacingOccurrences(of: "firebasestorage.googleapis.com:443/", with: "firebasestorage.googleapis.com/")
+    }
+
     /// ⛔ EDIT STORY, THE MEDIA HALF (owner 2026-11-20, the reference app's "Edit Story"). The story
     /// keeps its id, posting time, expiry, audience, views, reactions and replies; only the media,
     /// its cover, the tap targets, the caption and the revision change, in ONE document write.
@@ -3044,8 +3049,9 @@ final class StoriesService {
                 let file = prepared.file
                 try await Self.putStoppable(progress: progress) { videoRef.putFile(from: file, metadata: videoMeta) }
                 try Task.checkCancellation()
-                let t = try await thumbRef.downloadURL().absoluteString
-                let u = try await videoRef.downloadURL().absoluteString
+                // L-12: without the SDK's ":443", which the edit rule refuses (the plain host only).
+                let t = try await Self.plainHost(thumbRef.downloadURL().absoluteString)
+                let u = try await Self.plainHost(videoRef.downloadURL().absoluteString)
                 mediaUrl = u
                 thumbUrl = t
                 cover = Self.blurThumbBase64(prepared.thumbnail)
@@ -3068,7 +3074,7 @@ final class StoriesService {
                 let meta = StorageMetadata(); meta.contentType = "image/jpeg"
                 try await Self.putStoppable(progress: progress) { ref.putData(jpeg, metadata: meta) }
                 try Task.checkCancellation()
-                mediaUrl = try await ref.downloadURL().absoluteString
+                mediaUrl = try await Self.plainHost(ref.downloadURL().absoluteString)   // L-12
                 cover = Self.blurThumbBase64(jpeg)
                 seedPhoto = jpeg
             } else {

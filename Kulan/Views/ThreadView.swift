@@ -8754,7 +8754,7 @@ struct ThreadView: View {
 
     // Download the encrypted file, decrypt it, write to a temp file, and preview it (QuickLook).
     private func openFile(_ message: Message) {
-        guard let s = message.fileUrl, let url = URL(string: s), let meta = message.enc else { return }
+        guard let s = message.fileUrl, !s.isEmpty, let meta = message.enc else { return }
         // ONE OPEN AT A TIME — owner 2026-10-15: a file sometimes opened 3 times and needed 3 closes.
         // The download takes a moment, nothing showed, so the next taps each started their own open.
         // Taps while this file is still loading are ignored.
@@ -8782,7 +8782,8 @@ struct ThreadView: View {
                 await MainActor.run { showDocument(preview, isPDF: isPDF, title: safe) }
                 return
             }
-            guard let (cipher, _) = try? await MediaSession.shared.data(from: url),
+            // L-6: a group or channel file on R2 ("r2:") goes through a signed link first.
+            guard let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: message.id)),
                   let data = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) else {
                 await MainActor.run { sendError = "Couldn't open the file. It may be damaged, or in a format this phone can't open." }; return
             }
@@ -10761,7 +10762,7 @@ struct ThreadView: View {
         else if let s = m.imageUrl {
             if let cached = DiskImageCache.shared.memoryImage(s) { ui = cached }
             else if let cached = await DiskImageCache.shared.image(for: s) { ui = cached }
-            else if let url = URL(string: s), let (cipher, _) = try? await MediaSession.shared.data(from: url) {
+            else if let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: m.id)) {   // L-28: r2 too
                 if let meta = m.enc, let dec = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) {
                     ui = UIImage(data: dec)
                 } else { ui = UIImage(data: cipher) }

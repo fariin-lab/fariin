@@ -288,8 +288,9 @@ enum StickerSend {
         if let local = m.localImageData { return local }
         guard let u = m.imageUrl, !u.isEmpty else { return nil }
         if let cached = await DiskImageCache.shared.rawData(for: u) { return cached }
-        guard let url = URL(string: u), let meta = m.enc,
-              let (cipher, _) = try? await MediaSession.shared.data(from: url) else { return nil }
+        // L-21: an "r2:" sticker goes through a signed link first.
+        guard let meta = m.enc,
+              let cipher = try? await MediaSession.fieldData(u, via: (cid: cid, mid: m.id)) else { return nil }
         return await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta)
     }
 

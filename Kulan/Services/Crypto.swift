@@ -45,6 +45,10 @@ struct EncMeta: Codable, Equatable, Hashable {
     let kn: String   // b64 nonce used to wrap the file key (1:1)
     var w: [String: String]? = nil   // group: per-member wrapped file keys ("keyB64.nonceB64")
     var a: String? = nil             // group: author uid (whose key sealed the wraps)
+    /// L-4: the open file key (b64), only on a row restored from a chat backup, whose wraps are
+    /// sealed for the old phone's key. Read only from a backup body (WireBody), never from a
+    /// Firestore document, and never in `asDict`, so it is never sent.
+    var fk: String? = nil
 
     var asDict: [String: Any] {
         var d: [String: Any] = ["v": v, "n": n, "k": k, "kn": kn]
@@ -346,7 +350,7 @@ final class Crypto {
                 // its record is gone on the server: it is on its way out, so it publishes nothing.
                 // A read that failed is not "still mine" either (J-26): nothing is published then.
                 let device = DeviceRegistry.thisDeviceId
-                if !device.isEmpty, UserDefaults.standard.bool(forKey: "device.registered.\(uid)") {
+                if !device.isEmpty, DeviceRegistry.hasRegistered(uid) {   // L-34: this install's marker only
                     guard let rec = try? await db.collection("users").document(uid).collection("devices")
                         .document(device).getDocument(source: .server), rec.exists else { return }
                 }
@@ -355,6 +359,9 @@ final class Crypto {
                 let keep = [published, b64].compactMap { $0 }
                 try await db.collection("users").document(uid)
                     .setData(["publicKey": b64, "publicKeyHistory": FieldValue.arrayUnion(keep)], merge: true)
+                // L-35: back to this key over another phone's: what was sealed for that key in
+                // between never opens here, so it counts as from before this phone (hidden, not locks).
+                if let published, !published.isEmpty { Crypto.shared.moveKeysHeldSinceToNow(uid: uid) }
             }
         } catch {
             debugLog("crypto: publishing public key failed:", error)
@@ -516,6 +523,16 @@ final class Crypto {
     /// A key made by an earlier build carries no date. The first time this phone registered for the
     /// account (`DeviceRegistry`, the server's `createdAt` on its device record) is when that key was
     /// made in practice: both happen at sign-in. Used only while no date is stored, never over one.
+    /// L-35: this phone took the account's key back from another phone's key: its keys-since date
+    /// moves forward to now (never back).
+    fileprivate func moveKeysHeldSinceToNow(uid: String) {
+        guard uid == currentUid() else { return }
+        let now = Date()
+        if let since = keysHeldSince(), since >= now { return }
+        setKeysHeldSince(now, uid: uid)
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .cryptoIdentityReady, object: nil) }
+    }
+
     func noteDeviceSignedIn(_ date: Date, uid: String) {
         guard uid == currentUid(),
               Keychain.lookup(Self.sinceKeychainKey(uid)).notFound,
@@ -530,6 +547,7 @@ final class Crypto {
     /// is otherwise the only sign it was sealed for another phone's key. Synchronous, from memory.
     func fileSealUnreadable(_ meta: EncMeta?, cid: String) -> Bool {
         guard let meta, !meta.isPlain, meta.v == 1 else { return false }
+        if meta.fk != nil { return false }   // L-4: a restored row opens with its own key
         warmIfNeeded()
         guard let sk = lock.withLock({ mySecretKey }) else { return false }
         if let wraps = meta.w, let author = meta.a {
@@ -548,6 +566,32 @@ final class Crypto {
         // Same once-per-item refetch the text path makes, so a stale peer key still heals.
         refreshKeyAfterFailure(other, item: meta.kn)
         return true
+    }
+
+    /// L-4: the open file key (b64) for a chat backup, so a phone restored with a new key can still
+    /// open the file. Synchronous, from memory; nil when it does not open here. The backup archive
+    /// is itself encrypted; this never goes to the server.
+    func backupFileKey(_ meta: EncMeta, cid: String) -> String? {
+        guard !meta.isPlain, meta.v == 1 else { return nil }
+        if let fk = meta.fk { return fk }
+        warmIfNeeded()
+        guard let sk = lock.withLock({ mySecretKey }) else { return nil }
+        if let wraps = meta.w, let author = meta.a {
+            if Self.isGroupCid(cid), let key = releasedKey(meta.n) { return Data(key).base64EncodedString() }
+            guard let me = currentUid(), let myWrap = wraps[me],
+                  let authorPub = lock.withLock({ pubCache[author] }) else { return nil }
+            let wp = myWrap.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            guard wp.count == 2, let wk = Data(base64Encoded: wp[0]), let kn = Data(base64Encoded: wp[1]),
+                  let key = openFrom(author, current: authorPub, box: Bytes(wk), nonce: Bytes(kn), sk: sk),
+                  key.count == 32 else { return nil }
+            return Data(key).base64EncodedString()
+        }
+        let other = otherUid(cid)
+        guard let otherPub = lock.withLock({ pubCache[other] }),
+              let wk = Data(base64Encoded: meta.k), let kn = Data(base64Encoded: meta.kn),
+              let key = openFrom(other, current: otherPub, box: Bytes(wk), nonce: Bytes(kn), sk: sk),
+              key.count == 32 else { return nil }
+        return Data(key).base64EncodedString()
     }
 
     /// My identity public key (Curve25519), for the safety-number screen. nil until
@@ -699,21 +743,13 @@ final class Crypto {
             // and disk) before asking the server, so a refused or offline fetch left the person with
             // no key at all: their messages showed "..." and sends and calls to them failed until a
             // later fetch worked. Now the old key stays until the server answers: a key replaces it,
-            // a clear "no key" removes it, an error keeps it.
+            // an error keeps it.
+            // L-5: "no key" (a deleted account, or a refused read) keeps it too. Dropping it made
+            // every past message of that chat show "…" for good, and nothing could heal it.
             switch await fetchKeyResult(uid, source: .server) {
             case .key(let b):
                 _ = b   // adoptKey already replaced memory and disk
-            case .noKey:
-                lock.withLock { _ = pubCache.removeValue(forKey: uid) }
-                bumpKeyEpoch()
-                // The DISK copy too (same shared dictionary persistPubKey writes), or the next cold
-                // launch would warm the dead key straight back into memory.
-                var dict = (UserDefaults.standard.dictionary(forKey: Self.pubKeysDefaultsKey) as? [String: String]) ?? [:]
-                if dict.removeValue(forKey: uid) != nil {
-                    UserDefaults.standard.set(dict, forKey: Self.pubKeysDefaultsKey)
-                    NotifShare.mirrorPubKeys(dict)   // owner 2026-10-18 readable banners
-                }
-            case .failed:
+            case .noKey, .failed:
                 break   // keep the old key; fetchKeyResult already told the recovery net
             }
             lock.withLock { _ = keyRefreshInFlight.remove(uid) }
@@ -1063,6 +1099,13 @@ final class Crypto {
         // ⛔ GROUPS ONLY (owner 2026-10-23). A 1:1 file is always sealed; a "plain" meta in a 1:1 is
         // a file nobody sealed, and showing it would pass it off as end-to-end. Refused.
         if meta.isPlain { return Self.isGroupCid(cid) ? cipher : nil }
+        // L-4: a restored backup row carries its open file key; the wraps are for the old phone.
+        if let fk = meta.fk, let key = Data(base64Encoded: fk), key.count == 32,
+           let dataNonce = Data(base64Encoded: meta.n),
+           let opened = sodium.secretBox.open(authenticatedCipherText: Bytes(cipher),
+                                              secretKey: Bytes(key), nonce: Bytes(dataNonce)) {
+            return Data(opened)
+        }
         // Group media (meta.w present): unwrap MY copy of the file key with the AUTHOR's key.
         if let wraps = meta.w, let author = meta.a {
             // A key released to the group (see "Released group keys") opens it without a wrap of mine.
@@ -1211,6 +1254,7 @@ final class Crypto {
     /// The file key out of `meta` as this phone holds it in chat `cid`: the key half of
     /// `decryptBytes`, with the same routes (my group wrap, a released group key, the 1:1 wrap).
     private func openFileKey(_ meta: EncMeta, cid: String) async -> Bytes? {
+        if let fk = meta.fk, let key = Data(base64Encoded: fk), key.count == 32 { return Bytes(key) }   // L-4
         if let wraps = meta.w, let author = meta.a {
             func released() -> Bytes? { Self.isGroupCid(cid) ? releasedKey(meta.n) : nil }
             do { try await ensureReady(); _ = await preloadKey(author) } catch {}

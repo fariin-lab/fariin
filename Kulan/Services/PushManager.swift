@@ -730,6 +730,13 @@ extension Notification.Name {
     /// app is signed in and on its main screen (RootView opens it then). A link tapped while signed
     /// out used to be dropped, because the lookup needs a session.
     var pendingUserHandle: String?
+    /// L-48: `pendingUserHandle` came from a bare fariin.com/<name> link tapped before sign-in, which
+    /// may be a public group: RootView asks `GroupDirectory.resolve` first.
+    var pendingUserHandleIsName = false
+    /// L-48: a story or channel post link tapped before sign-in, opened once the app is on its main screen.
+    var pendingStoryId: String?
+    var pendingStoryHandle: String?
+    var pendingPostLink: ChannelPostLink.Target?
     /// 2026-10-19 groups v2: the public group join page to show (GroupDirectory.open → `PublicGroupSheet` on the Chats tab).
     var pendingPublicGroup: PublicGroupTarget?
     var activeChatId: String?     // the chat currently on screen (suppresses its own banners)

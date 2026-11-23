@@ -1340,6 +1340,15 @@ final class ThreadRepository {
     /// message id is the old clip, so it goes and the new one downloads as usual. My own edit stores
     /// its new clip itself (`ChatService.editMessageMedia`).
     private static func dropStaleClip(_ old: Message?, _ new: Message) {
+        // L-43: an album clip deleted for everyone moves the later clips down one place, and the
+        // copies are kept by place ("id-i"): each place whose clip changed drops its copy, so no
+        // tile plays, forwards or saves another tile's clip.
+        if let old, !old.album.isEmpty, old.album.map(\.videoUrl) != new.album.map(\.videoUrl) {
+            for (i, it) in old.album.enumerated() {
+                guard let was = it.videoUrl, !was.isEmpty else { continue }
+                if i >= new.album.count || new.album[i].videoUrl != was { VideoCache.remove("\(new.id)-\(i)") }
+            }
+        }
         guard let was = old?.videoUrl, !was.isEmpty, was != new.videoUrl,
               new.authorId != ChatService.uid else { return }
         VideoCache.remove(new.id)
@@ -2004,6 +2013,7 @@ final class ThreadRepository {
         let sig = Self.changeSig(data)
         if let cached = byId[id], rawReactions[id] == sig { return cached }
         let m = Message(id: id, data: data, cid: cid, crypto: Crypto.shared)
+        if let cached = byId[id], Message.keepsReadable(cached, over: m) { rawReactions[id] = sig; return cached }   // L-3
         forgetLocalCopiesIfDeleted(old: byId[id], new: m)
         byId[id] = m
         rawReactions[id] = sig
@@ -2174,7 +2184,11 @@ final class ThreadRepository {
                 guard let self else { return }
                 // Drop this batch if a NEWER snapshot already committed (out-of-order completion).
                 guard seq >= self.committedSeq else { return }
-                for (id, m) in built { Self.dropStaleClip(self.byId[id], m); self.byId[id] = m; self.rawReactions[id] = sigs[id] ?? "" }
+                for (id, m) in built {
+                    // L-3: a lock never replaces a readable copy (a restored backup row).
+                    if Message.keepsReadable(self.byId[id], over: m) { self.rawReactions[id] = sigs[id] ?? ""; continue }
+                    Self.dropStaleClip(self.byId[id], m); self.byId[id] = m; self.rawReactions[id] = sigs[id] ?? ""
+                }
                 self.commitSnapshot(docs, seq: seq, fromCache: fromCache, redecrypt: redecrypt, heldBefore: knownIds)
             }
         }
@@ -3188,6 +3202,7 @@ final class ThreadRepository {
                         // state. Only untouched entries outside the live window take the page's copy.
                         let liveIds = Set(self.lastDocs.map(\.documentID))
                         for (id, m) in built where !liveIds.contains(id) && self.rawReactions[id] == sigsBefore[id] {
+                            if Message.keepsReadable(self.byId[id], over: m) { continue }   // L-3
                             self.byId[id] = m; self.rawReactions[id] = sigs[id] ?? ""
                         }
                         finishLocal()

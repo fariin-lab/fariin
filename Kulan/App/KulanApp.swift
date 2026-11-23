@@ -162,7 +162,12 @@ struct KulanApp: App {
                 for _ in 0..<40 where AuthService.shared.uid == nil {
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
-                guard AuthService.shared.uid != nil else { return }
+                guard AuthService.shared.uid != nil else {
+                    // L-48: kept, and opened once the app reaches its main screen (RootView).
+                    AppRouter.shared.pendingStoryId = id
+                    AppRouter.shared.pendingStoryHandle = handle
+                    return
+                }
                 _ = await StoryDoor.openLink(storyId: id, handle: handle)
             }
         case .post(let name, let cid, let mid):
@@ -173,8 +178,11 @@ struct KulanApp: App {
                 for _ in 0..<40 where AuthService.shared.uid == nil {
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
-                guard AuthService.shared.uid != nil, !DemoMode.active else { return }
-                _ = await ChannelPostLink.open(ChannelPostLink.Target(name: name, cid: cid, mid: mid), push: false)
+                let target = ChannelPostLink.Target(name: name, cid: cid, mid: mid)
+                // L-48: signed out, kept for the main screen (RootView) instead of dropped.
+                guard AuthService.shared.uid != nil else { AppRouter.shared.pendingPostLink = target; return }
+                guard !DemoMode.active else { return }
+                _ = await ChannelPostLink.open(target, push: false)
             }
         }
     }
@@ -190,6 +198,8 @@ struct KulanApp: App {
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
             guard AuthService.shared.uid != nil, !DemoMode.active else {
+                // L-48: may be a group: RootView resolves it first once signed in.
+                AppRouter.shared.pendingUserHandleIsName = AuthService.shared.uid == nil
                 AppRouter.shared.pendingUserHandle = name
                 return
             }

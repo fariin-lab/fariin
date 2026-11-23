@@ -301,8 +301,9 @@ final class RowStickerView: UIView {
                 DiskImageCache.shared.storeBytes(cached, for: u)
                 return cached
             }
-            guard let remote = URL(string: u), let enc,
-                  let (cipher, _) = try? await MediaSession.shared.data(from: remote),
+            // L-21: a group or channel sticker on R2 ("r2:") goes through a signed link first.
+            guard let enc,
+                  let cipher = try? await MediaSession.fieldData(u),
                   let png = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: enc),
                   let ui = UIImage(data: png)
             else { return nil }

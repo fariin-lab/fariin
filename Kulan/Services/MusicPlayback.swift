@@ -54,13 +54,16 @@ struct MusicMeta: Equatable {
 enum MusicFiles {
     /// Played in the chat. By extension first, because a received file has nothing else; the system's
     /// own type table catches the rest (".alac", ".m4b" and friends).
-    static let extensions: Set<String> = ["mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus",
+    static let extensions: Set<String> = ["mp3", "m4a", "aac", "wav", "flac",
                                           "aif", "aiff", "caf", "m4b"]
+    /// L-44: Ogg and Opus files the iPhone player cannot open: drawn and sent as documents, not
+    /// as songs whose play button does nothing.
+    static let unplayable: Set<String> = ["ogg", "oga", "opus"]
 
     static func isAudio(fileName: String?) -> Bool {
         guard let n = fileName, !n.isEmpty else { return false }
         let ext = (n as NSString).pathExtension.lowercased()
-        guard !ext.isEmpty else { return false }
+        guard !ext.isEmpty, !unplayable.contains(ext) else { return false }
         if extensions.contains(ext) { return true }
         if let t = UTType(filenameExtension: ext), t.conforms(to: .audio) { return true }
         return false
@@ -69,6 +72,7 @@ enum MusicFiles {
     /// A picked file: its name, or the type the Files app reports (the MIME half of the rule).
     static func isAudio(url: URL) -> Bool {
         if isAudio(fileName: url.lastPathComponent) { return true }
+        if unplayable.contains(url.pathExtension.lowercased()) { return false }   // L-44
         if let t = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType {
             return t.conforms(to: .audio)
         }

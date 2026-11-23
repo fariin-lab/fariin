@@ -979,8 +979,9 @@ enum OneTimeVoicePrefetch {
     /// the UIKit pill (`MessageRowModelBuilder.viewOncePill`), so the fetch never began until the
     /// page opened. The builder calls this now. Idempotent per id.
     static func start(id: String, audioUrl: String?) {
-        guard tasks[id] == nil, let s = audioUrl, let url = URL(string: s) else { return }
-        tasks[id] = Task { try? await MediaSession.shared.data(from: url).0 }
+        guard tasks[id] == nil, let s = audioUrl, !s.isEmpty else { return }
+        // L-22: a group note on R2 ("r2:") goes through a signed link first.
+        tasks[id] = Task { try? await MediaSession.fieldData(s) }
     }
 
     /// Hands over the prefetch (finished or still running) and forgets it.
