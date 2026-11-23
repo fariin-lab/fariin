@@ -1249,7 +1249,10 @@ struct Message: Identifiable, Equatable, Codable {
             let lpUrl = open("url")
             // F-27: a card opens only a web address (never file:, javascript: or other schemes).
             let lpScheme = URL(string: lpUrl)?.scheme?.lowercased() ?? ""
-            if !lpUrl.isEmpty, lpScheme == "https" || lpScheme == "http" {
+            // F-27 (2026-11-23, shared with Android): and only when that address is a link in the
+            // message's own text, so the words cannot say one bank and the card open another.
+            if !lpUrl.isEmpty, lpScheme == "https" || lpScheme == "http",
+               CardLinkCheck.text(self.text, holds: lpUrl) {
                 self.linkPreview = LinkPreviewData(
                     url: lpUrl, title: open("title"), desc: open("desc"),
                     imageUrl: lp["imageUrl"] as? String,
@@ -3410,5 +3413,31 @@ enum TextFormat {
             let s = pos[r.location], e = min(pos[NSMaxRange(r) - 1] + 1, y.count)
             return e > s ? NSRange(location: s, length: e - s) : nil
         }
+    }
+}
+
+
+/// F-27: whether a link card's address is one of the links in its message's text. Compared without
+/// the scheme, a leading "www." or a trailing "/", because the sender reads a bare "fariin.com" as
+/// https (`LinkPreviewService.firstURL`).
+enum CardLinkCheck {
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    static func text(_ text: String, holds url: String) -> Bool {
+        guard let d = detector, text.contains(".") else { return false }
+        let want = key(url)
+        let r = NSRange(text.startIndex..., in: text)
+        return d.matches(in: text, range: r).contains { m in
+            guard let u = m.url else { return false }
+            return key(u.absoluteString) == want
+        }
+    }
+
+    private static func key(_ s: String) -> String {
+        var k = s.lowercased()
+        for p in ["https://", "http://"] where k.hasPrefix(p) { k.removeFirst(p.count) }
+        if k.hasPrefix("www.") { k.removeFirst(4) }
+        while k.hasSuffix("/") { k.removeLast() }
+        return k
     }
 }

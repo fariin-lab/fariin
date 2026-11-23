@@ -2955,6 +2955,10 @@ final class ThreadRepository {
     // the 1:1 partner AND for a blocked member of a group I share with them (the reference app that
     // hides them there too). The chat's old copy of the window still counts until it is moved.
     private func hiddenByBlock(_ m: Message) -> Bool {
+        // ⛔ THE SERVER'S WORD FIRST (audit F-4, 2026-11-23, shared with Android): `held` is set on a
+        // 1:1 message by the server when I had its author blocked at the moment it landed. The time
+        // checks below trust `createdAt`, which a modified client can write from before the block.
+        if m.held, m.authorId != AuthService.shared.uid { return true }
         let t = m.createdAt.timeIntervalSince1970 * 1000
         if !m.authorId.isEmpty, BlockList.snapshot.hides(author: m.authorId, atMillis: t) { return true }
         guard m.authorId == otherUid, myBlockedAtMillis > 0 else { return false }
