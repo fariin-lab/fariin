@@ -105,34 +105,89 @@ final class LocalMessageDB {
                   type = excluded.type, deleted = excluded.deleted, edited_at = excluded.edited_at,
                   expires_at = excluded.expires_at, body = excluded.body, updated_at = excluded.updated_at
                 """
-            // L-3: a lock (or "…", keys not here yet) only fills an empty slot. It never replaces a
-            // stored row (a restored backup copy), so the next backup cannot save the lock.
-            let lockSql = """
-                INSERT INTO messages (cid, id, created_at, sender, type, deleted, edited_at, expires_at, body, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(cid, id) DO NOTHING
+            // L-3: a lock (or "…", keys not here yet) never replaces the words of a stored row this
+            // phone could read (a restored backup copy), so the next backup cannot save the lock. The
+            // row still takes the new copy's state (timer, edit, delete, view-once opened, reactions):
+            // `Message.merged` decides, and an edit this phone cannot read shows as a lock.
+            let storedSql = """
+                SELECT m.body, k.keys FROM messages m LEFT JOIN file_keys k ON k.cid = m.cid AND k.id = m.id
+                WHERE m.cid = ? AND m.id = ?
                 """
+            // L-4 (review): the open file keys of a restored row live in their own table, never in
+            // the body JSON; they are put back on the message wherever a body is read.
+            let keysSql = "INSERT INTO file_keys (cid, id, keys) VALUES (?, ?, ?) ON CONFLICT(cid, id) DO UPDATE SET keys = excluded.keys"
+            let dropKeysSql = "DELETE FROM file_keys WHERE cid = ? AND id = ?"
             var stmt: OpaquePointer?
-            var lockStmt: OpaquePointer?
+            var storedStmt: OpaquePointer?
+            var keysStmt: OpaquePointer?
+            var dropKeysStmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
-                  sqlite3_prepare_v2(db, lockSql, -1, &lockStmt, nil) == SQLITE_OK else {
+                  sqlite3_prepare_v2(db, storedSql, -1, &storedStmt, nil) == SQLITE_OK,
+                  sqlite3_prepare_v2(db, keysSql, -1, &keysStmt, nil) == SQLITE_OK,
+                  sqlite3_prepare_v2(db, dropKeysSql, -1, &dropKeysStmt, nil) == SQLITE_OK else {
                 sqlite3_finalize(stmt)
-                sqlite3_finalize(lockStmt)
+                sqlite3_finalize(storedStmt)
+                sqlite3_finalize(keysStmt)
+                sqlite3_finalize(dropKeysStmt)
                 finish(false)
                 return
             }
-            defer { sqlite3_finalize(stmt); sqlite3_finalize(lockStmt) }
+            defer {
+                sqlite3_finalize(stmt)
+                sqlite3_finalize(storedStmt)
+                sqlite3_finalize(keysStmt)
+                sqlite3_finalize(dropKeysStmt)
+            }
             guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { finish(false); return }
             var ok = true
-            for m in rows {
-                let one = m.mayNotReplaceStored ? lockStmt : stmt
+            for incoming in rows {
+                var m = incoming
+                if incoming.mayNotReplaceStored {
+                    sqlite3_reset(storedStmt)
+                    Self.bind(storedStmt, 1, cid)
+                    Self.bind(storedStmt, 2, incoming.id)
+                    var found = false
+                    var storedBody = ""
+                    var storedKeys: String?
+                    if sqlite3_step(storedStmt) == SQLITE_ROW {
+                        found = true
+                        storedBody = Self.column(storedStmt, 0) ?? ""
+                        storedKeys = Self.column(storedStmt, 1)
+                    }
+                    sqlite3_reset(storedStmt)   // no read left open inside the write
+                    if found {
+                        // A delete or an opened view-once ("{}") has nothing left to show: kept as it is.
+                        if storedBody == "{}" || storedBody.isEmpty { continue }
+                        if let data = storedBody.data(using: .utf8),
+                           var stored = try? Self.decoder.decode(Message.self, from: data) {
+                            stored.applyFileKeys(Self.keysMap(storedKeys))
+                            m = Message.merged(old: stored, new: incoming)
+                        }
+                    }
+                }
+                let one = stmt
                 // Delete-for-everyone keeps the row, not the words; an opened view-once loses its photo.
                 let body: String
-                if m.deleted || (m.viewOnce && m.consumed) {
+                let gone = m.deleted || (m.viewOnce && m.consumed)
+                if gone {
                     body = "{}"
-                } else if let data = try? Self.encoder.encode(m), let s = String(data: data, encoding: .utf8) {
+                } else if let data = try? Self.encoder.encode(m.withoutFileKeys), let s = String(data: data, encoding: .utf8) {
                     body = s
                 } else { ok = false; continue }   // not written: nothing may vouch for it
+                // L-4: the open file keys beside the body (only a restored row has any).
+                let keys = gone ? [:] : m.fileKeyMap
+                if gone {
+                    sqlite3_reset(dropKeysStmt)
+                    Self.bind(dropKeysStmt, 1, cid)
+                    Self.bind(dropKeysStmt, 2, m.id)
+                    if sqlite3_step(dropKeysStmt) != SQLITE_DONE { ok = false }
+                } else if !keys.isEmpty, let json = Self.keysJSON(keys) {
+                    sqlite3_reset(keysStmt)
+                    Self.bind(keysStmt, 1, cid)
+                    Self.bind(keysStmt, 2, m.id)
+                    Self.bind(keysStmt, 3, json)
+                    if sqlite3_step(keysStmt) != SQLITE_DONE { ok = false }
+                }
                 sqlite3_reset(one)
                 Self.bind(one, 1, cid)
                 Self.bind(one, 2, m.id)
@@ -188,6 +243,8 @@ final class LocalMessageDB {
             sqlite3_bind_int64(stmt, 1, now)
             sqlite3_step(stmt)
             sqlite3_finalize(stmt)
+            // L-4: open file keys of rows that are gone go too.
+            sqlite3_exec(db, "DELETE FROM file_keys WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.cid = file_keys.cid AND m.id = file_keys.id)", nil, nil, nil)
             for cid in touched { self.refreshSummary(db, cid: cid, uid: uid) }
             Self.announceSummaries()
             if !gone.isEmpty {
@@ -205,6 +262,13 @@ final class LocalMessageDB {
             Self.bind(stmt, 1, cid)
             sqlite3_step(stmt)
             sqlite3_finalize(stmt)
+            // L-4: the chat's open file keys go with its rows.
+            var keys: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM file_keys WHERE cid = ?", -1, &keys, nil) == SQLITE_OK {
+                Self.bind(keys, 1, cid)
+                sqlite3_step(keys)
+            }
+            sqlite3_finalize(keys)
             // D5 (owner 2026-11-12): nothing left, so no local preview; the read mark stays.
             self.refreshSummary(db, cid: cid, uid: uid)
             Self.announceSummaries()
@@ -356,9 +420,11 @@ final class LocalMessageDB {
         var out: [Message] = []
         guard let db = handle(uid) else { return out }
         var stmt: OpaquePointer?
+        // L-4: with the row's open file keys (`file_keys`), put back on the message.
+        let base = "SELECT m.body, k.keys FROM messages m LEFT JOIN file_keys k ON k.cid = m.cid AND k.id = m.id WHERE m.cid = ?"
         let sql = before == nil
-            ? "SELECT body FROM messages WHERE cid = ? AND deleted = 0 ORDER BY created_at DESC LIMIT ?"
-            : "SELECT body FROM messages WHERE cid = ? AND created_at < ? AND deleted = 0 ORDER BY created_at DESC LIMIT ?"
+            ? base + " AND m.deleted = 0 ORDER BY m.created_at DESC LIMIT ?"
+            : base + " AND m.created_at < ? AND m.deleted = 0 ORDER BY m.created_at DESC LIMIT ?"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return out }
         defer { sqlite3_finalize(stmt) }
         Self.bind(stmt, 1, cid)
@@ -373,8 +439,9 @@ final class LocalMessageDB {
             guard let c = sqlite3_column_text(stmt, 0) else { continue }
             let s = String(cString: c)
             guard s != "{}", let data = s.data(using: .utf8),
-                  let m = try? Self.decoder.decode(Message.self, from: data) else { continue }
+                  var m = try? Self.decoder.decode(Message.self, from: data) else { continue }
             if let e = m.expiresAt, e <= now { continue }
+            m.applyFileKeys(Self.keysMap(Self.column(stmt, 1)))
             out.append(m)
         }
         return Array(out.reversed())
@@ -419,6 +486,7 @@ final class LocalMessageDB {
               cid TEXT PRIMARY KEY, last_id TEXT, last_at INTEGER, unread INTEGER, delivered_up_to INTEGER,
               synced_up_to INTEGER, oldest_pulled INTEGER, body TEXT);
             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE IF NOT EXISTS file_keys (cid TEXT NOT NULL, id TEXT NOT NULL, keys TEXT NOT NULL, PRIMARY KEY (cid, id));
             INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '\(Self.schemaVersion)');
             """
         guard sqlite3_exec(h, schema, nil, nil, nil) == SQLITE_OK else { sqlite3_close(h); return nil }
@@ -519,20 +587,23 @@ extension LocalMessageDB {
     /// pages, so the chats keep filing while a backup reads. `each` runs on the caller's thread.
     /// Throws `ReadFailed` when a page cannot be read (safety review 2026-11-12: a short read used to
     /// look like the end of the history).
+    /// L-4: each row also carries `file_keys` (its open file keys, or null) for the backup's wire
+    /// body; it is not one of `messageColumns`, so it is never a column of the archive.
     func allRows(uid: String, pageSize: Int = 2000, _ each: ([RawRow]) throws -> Void) throws {
-        let cols = Self.messageColumns.joined(separator: ", ")
+        let cols = Self.messageColumns.map { "m." + $0 }.joined(separator: ", ") + ", k.keys"
+        let from = "messages m LEFT JOIN file_keys k ON k.cid = m.cid AND k.id = m.id"
         let limit = Int64(max(1, pageSize))
         var after: (at: Int64, cid: String, id: String)?
         // A disappearing message whose time is up never goes into a backup or a transfer, even from
         // a chat that was not opened since (bug hunt J-30).
         let now = Self.ms(Date())
-        let live = "(expires_at IS NULL OR expires_at > ?5)"
+        let live = "(m.expires_at IS NULL OR m.expires_at > ?5)"
         while true {
             let read: [RawRow]? = queue.sync {
                 guard let db = self.handle(uid) else { return nil }
                 let sql = after == nil
-                    ? "SELECT \(cols) FROM messages WHERE \(live) ORDER BY created_at, cid, id LIMIT ?1"
-                    : "SELECT \(cols) FROM messages WHERE \(live) AND (created_at > ?2 OR (created_at = ?2 AND (cid > ?3 OR (cid = ?3 AND id > ?4)))) ORDER BY created_at, cid, id LIMIT ?1"
+                    ? "SELECT \(cols) FROM \(from) WHERE \(live) ORDER BY m.created_at, m.cid, m.id LIMIT ?1"
+                    : "SELECT \(cols) FROM \(from) WHERE \(live) AND (m.created_at > ?2 OR (m.created_at = ?2 AND (m.cid > ?3 OR (m.cid = ?3 AND m.id > ?4)))) ORDER BY m.created_at, m.cid, m.id LIMIT ?1"
                 var stmt: OpaquePointer?
                 guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
                     sqlite3_finalize(stmt)
@@ -546,7 +617,7 @@ extension LocalMessageDB {
                     Self.bind(stmt, 3, a.cid)
                     Self.bind(stmt, 4, a.id)
                 }
-                return Self.readRows(stmt, Self.messageColumns)
+                return Self.readRows(stmt, Self.messageColumns + ["file_keys"])
             }
             guard let page = read else { throw ReadFailed() }
             guard let last = page.last,
@@ -622,10 +693,23 @@ extension LocalMessageDB {
     /// and which chats lost a row on the way in: those get no mark from this backup.
     @discardableResult
     func insertRows(uid: String, rows: [RawRow]) -> (written: Int, lost: RowLoss) {
-        insertRaw(uid: uid, table: "messages", columns: Self.messageColumns,
-                  required: ["cid": .text, "id": .text, "created_at": .integer],
-                  defaults: ["deleted": NSNumber(value: 0)],
-                  conflict: "ON CONFLICT(cid, id) DO NOTHING", rows: rows)
+        let put = insertRaw(uid: uid, table: "messages", columns: Self.messageColumns,
+                            required: ["cid": .text, "id": .text, "created_at": .integer],
+                            defaults: ["deleted": NSNumber(value: 0)],
+                            conflict: "ON CONFLICT(cid, id) DO NOTHING", rows: rows)
+        // L-4: a restored row's open file keys (`file_keys` of the row, from `BackupArchive`) go
+        // into their own table, never into the body.
+        let keyRows: [RawRow] = rows.compactMap { r in
+            guard let k = r["file_keys"] as? String, !k.isEmpty,
+                  let c = r["cid"] as? String, let i = r["id"] as? String else { return nil }
+            return ["cid": c, "id": i, "keys": k]
+        }
+        if !keyRows.isEmpty {
+            _ = insertRaw(uid: uid, table: "file_keys", columns: ["cid", "id", "keys"],
+                          required: ["cid": .text, "id": .text, "keys": .text], defaults: [:],
+                          conflict: "ON CONFLICT(cid, id) DO NOTHING", rows: keyRows)
+        }
+        return put
     }
 
     /// Restore: the chats rows. Rows without cid are skipped.
@@ -1097,6 +1181,19 @@ extension LocalMessageDB {
         guard JSONSerialization.isValidJSONObject(obj),
               let data = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+
+    /// L-4: a row's open file keys ("n|k" -> key, `Message.fileKeyMap`) as `file_keys.keys` holds them.
+    static func keysJSON(_ keys: [String: String]) -> String? {
+        guard !keys.isEmpty, let data = try? JSONSerialization.data(withJSONObject: keys, options: [.sortedKeys]) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// L-4: `file_keys.keys` read back; empty when there are none.
+    static func keysMap(_ s: String?) -> [String: String] {
+        guard let s, !s.isEmpty, let data = s.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] else { return [:] }
+        return obj
     }
 }
 

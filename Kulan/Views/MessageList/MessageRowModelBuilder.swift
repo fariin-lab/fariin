@@ -811,8 +811,8 @@ enum MessageRowModelBuilder {
         let canOpen = !isMe && !usedHere && !opened
         // Fetch the sealed bytes while the bubble is on screen, so opening only decrypts.
         if voice, !isMe, canOpen, m.sendState == nil {
-            let id = m.id, url = m.audioUrl
-            Task { @MainActor in OneTimeVoicePrefetch.start(id: id, audioUrl: url) }
+            let id = m.id, url = m.audioUrl, cid = ctx.cid
+            Task { @MainActor in OneTimeVoicePrefetch.start(id: id, audioUrl: url, cid: cid) }
         }
         if opened {
             return BubbleBody.PillBody(symbol: "", label: "Opened", spent: true, opens: false,

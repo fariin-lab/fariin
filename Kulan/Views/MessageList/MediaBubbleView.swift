@@ -212,7 +212,7 @@ final class MediaBubbleView: UIView {
             v.isHidden = false
             v.frame = plan.media
             if let s = m.sticker {
-                v.configure(s, url: m.url, enc: m.enc, cid: cid, localData: m.localData)
+                v.configure(s, url: m.url, enc: m.enc, cid: cid, mid: m.messageId, localData: m.localData)
             } else {
                 v.reset()
             }

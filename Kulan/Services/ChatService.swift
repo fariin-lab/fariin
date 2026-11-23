@@ -3933,16 +3933,31 @@ enum ChatService {
         } else if m.isPlaylist, let tracks = m.tracks {
             // L-20: every song, its name, the caption and the cover, as one playlist again (the
             // message's own file is only the first song). Any song that will not open fails it all.
+            // The copy on this phone first (the first song under the message id, the others under
+            // "<id>-t<index>", as `MusicTrackRef` keeps them, or the sender's own copy); the server
+            // only for a song that is not here.
             var songs: [PlaylistSong] = []
-            for t in tracks {
-                guard !t.url.isEmpty, let meta = t.enc,
-                      let cipher = try? await MediaSession.fieldData(t.url, via: (cid: sourceCid, mid: m.id)),
-                      let dec = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
-                else { throw ForwardError.sourceUnavailable }
-                songs.append(PlaylistSong(data: dec, name: t.fileName, title: t.title, artist: t.artist))
+            for (i, t) in tracks.enumerated() {
+                var local: URL? = DocumentPrefetch.cached(id: i == 0 ? m.id : "\(m.id)-t\(i)", fileName: t.fileName)
+                if local == nil, i == 0 { local = DocumentPrefetch.cached(id: m.id, fileName: m.fileName) }
+                var dec: Data? = local.flatMap { try? Data(contentsOf: $0) }
+                if dec == nil, let c = m.clientId {
+                    dec = try? Data(contentsOf: FileManager.default.temporaryDirectory
+                        .appendingPathComponent("sent-file-\(c)-t\(i)"))
+                }
+                if dec == nil, !t.url.isEmpty, let meta = t.enc,
+                   let cipher = try? await MediaSession.fieldData(t.url, via: (cid: sourceCid, mid: m.id)) {
+                    dec = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
+                }
+                guard let song = dec else { throw ForwardError.sourceUnavailable }
+                songs.append(PlaylistSong(data: song, name: t.fileName, title: t.title, artist: t.artist))
             }
+            // The cover: the picture already on this phone when it is there, else from the server.
             var cover: Data?
-            if let s = m.thumbUrl, let meta = m.thumbEnc,
+            if let s = m.thumbUrl, !s.isEmpty {
+                cover = await DiskImageCache.shared.rawData(for: s)
+            }
+            if cover == nil, let s = m.thumbUrl, let meta = m.thumbEnc,
                let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id)) {
                 cover = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
             }

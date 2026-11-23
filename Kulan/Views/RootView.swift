@@ -419,7 +419,7 @@ struct RootView: View {
             let forGood = SessionRecovery.endedForGood(note)
             lostOnSignOut = SessionWipe.unsentSummary()
             Task {
-                await DeviceRegistry.shared.performRevokedSignOut(wipeHistory: forGood)
+                await DeviceRegistry.shared.performRevokedSignOut(wipeHistory: forGood, forGood: forGood)
                 await route()
                 endedBySuspension = suspended
                 endedByDeviceLimit = false
@@ -508,6 +508,14 @@ struct RootView: View {
         }
     }
 
+    /// L-29: the way out of Create your profile (a wrong Google or Apple pick), as Restore has.
+    private func logOutFromOnboarding() {
+        Task {
+            guard await SessionWipe.gateSignOut({ await AuthService.shared.abandonSession() }) else { return }
+            await route()
+        }
+    }
+
     /// Ask Apple for an age band. ONE CALLER ONLY: the end of onboarding, i.e. the moment an account
     /// is created. See the ⚠️ at that call site for why it is not asked anywhere else.
     ///
@@ -519,14 +527,6 @@ struct RootView: View {
     /// Not awaited by anything and its result is not read yet, which is honest rather than
     /// incomplete: knowing somebody is 12 changes nothing until the protections exist. Those are the
     /// same switches as the search-privacy work and land with it.
-    /// L-29: the way out of Create your profile (a wrong Google or Apple pick), as Restore has.
-    private func logOutFromOnboarding() {
-        Task {
-            guard await SessionWipe.gateSignOut({ await AuthService.shared.abandonSession() }) else { return }
-            await route()
-        }
-    }
-
     private func askAgeOnce() async {
         guard !AgeCheck.hasAnswer else { return }
         // A beat after onboarding hands over, so Apple's sheet does not collide with the transition

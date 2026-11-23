@@ -74,7 +74,7 @@ final class RowStickerView: UIView {
         updatePlayback()
     }
 
-    func configure(_ s: Sticker, url: String?, enc: EncMeta?, cid: String, localData: Data?) {
+    func configure(_ s: Sticker, url: String?, enc: EncMeta?, cid: String, mid: String = "", localData: Data?) {
         let k = "\(s.id)|\(url ?? "")"
         guard k != key else { updatePlayback(); return }
         // The same .tgs sticker, now uploaded: keep the playing view (see the note just below).
@@ -139,7 +139,7 @@ final class RowStickerView: UIView {
             self.skeleton.setActive(true)
         }
         Task { @MainActor [weak self] in
-            guard let data = await Self.load(s, url: url, enc: enc, cid: cid, localData: localData) else {
+            guard let data = await Self.load(s, url: url, enc: enc, cid: cid, mid: mid, localData: localData) else {
                 // Nothing came: no shimmer forever over an empty box.
                 if let self, self.generation == gen { self.skeleton.setActive(false) }
                 return
@@ -268,7 +268,7 @@ final class RowStickerView: UIView {
     // MARK: - Bytes
 
     /// Off the main actor: the file read, the download and the decrypt.
-    nonisolated private static func load(_ s: Sticker, url: String?, enc: EncMeta?, cid: String, localData: Data?) async -> Data? {
+    nonisolated private static func load(_ s: Sticker, url: String?, enc: EncMeta?, cid: String, mid: String, localData: Data?) async -> Data? {
         if let localData { return localData }
         switch s.source {
         case .bundled:
@@ -301,9 +301,10 @@ final class RowStickerView: UIView {
                 DiskImageCache.shared.storeBytes(cached, for: u)
                 return cached
             }
-            // L-21: a group or channel sticker on R2 ("r2:") goes through a signed link first.
+            // L-21: a group or channel sticker on R2 ("r2:") goes through a signed link first;
+            // `via` this message when the file sits under another chat (a forward).
             guard let enc,
-                  let cipher = try? await MediaSession.fieldData(u),
+                  let cipher = try? await MediaSession.fieldData(u, via: (cid: cid, mid: mid)),
                   let png = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: enc),
                   let ui = UIImage(data: png)
             else { return nil }

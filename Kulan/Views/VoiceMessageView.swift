@@ -948,7 +948,7 @@ struct OneTimeVoicePill: View {
             consumedLive = ViewedOnce.contains(message.id)
             // Owner, 2026-09-29: "every time I open, it is loading". Fetch the sealed bytes while
             // the pill is on screen so the page only has to decrypt.
-            if !isMe, !spent, message.sendState == nil { OneTimeVoicePrefetch.start(message) }
+            if !isMe, !spent, message.sendState == nil { OneTimeVoicePrefetch.start(message, cid: cid) }
         }
     }
 
@@ -972,21 +972,22 @@ struct OneTimeVoicePill: View {
 enum OneTimeVoicePrefetch {
     private static var tasks: [String: Task<Data?, Never>] = [:]
 
-    static func start(_ message: Message) { start(id: message.id, audioUrl: message.audioUrl) }
+    static func start(_ message: Message, cid: String) { start(id: message.id, audioUrl: message.audioUrl, cid: cid) }
 
     /// ⛔ ALSO STARTED BY THE UIKit LIST — owner, 2026-09-29, again: "one-time voice, loading every
     /// time". The pill that started this lived only in the SwiftUI fallback bubble; the chat draws
     /// the UIKit pill (`MessageRowModelBuilder.viewOncePill`), so the fetch never began until the
     /// page opened. The builder calls this now. Idempotent per id.
-    static func start(id: String, audioUrl: String?) {
+    static func start(id: String, audioUrl: String?, cid: String) {
         guard tasks[id] == nil, let s = audioUrl, !s.isEmpty else { return }
-        // L-22: a group note on R2 ("r2:") goes through a signed link first.
-        tasks[id] = Task { try? await MediaSession.fieldData(s) }
+        // L-22: a group note on R2 ("r2:") goes through a signed link first; `via` this message
+        // when the file sits under another chat (a forward).
+        tasks[id] = Task { try? await MediaSession.fieldData(s, via: (cid: cid, mid: id)) }
     }
 
     /// Hands over the prefetch (finished or still running) and forgets it.
-    static func take(_ message: Message) async -> Data? {
-        start(message)
+    static func take(_ message: Message, cid: String) async -> Data? {
+        start(message, cid: cid)
         guard let t = tasks.removeValue(forKey: message.id) else { return nil }
         return await t.value
     }
@@ -1204,7 +1205,7 @@ struct OneTimeVoicePage: View {
         var data = message.localAudioData
             ?? message.clientId.flatMap { AudioRecorder.inFlightData(clientId: $0) }
         if data == nil, let meta = message.enc,
-           let cipher = await OneTimeVoicePrefetch.take(message) {
+           let cipher = await OneTimeVoicePrefetch.take(message, cid: cid) {
             data = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta)
         }
         guard let data else {

@@ -119,21 +119,39 @@ final class DeviceRegistry: ObservableObject {
     /// The server's note that a newer sign-in replaced this phone (`enforceDeviceLimit`).
     /// L-30: nil = could not ask, which is not "no".
     private func wasReplaced(_ uid: String) async -> Bool? {
-        let ref = db.collection("users").document(uid).collection("deviceReplaced").document(Self.thisDeviceId)
-        guard let snap = try? await ref.getDocument(source: .server) else { return nil }
-        return snap.exists
+        await Self.noteExists(db.collection("users").document(uid).collection("deviceReplaced").document(Self.thisDeviceId))
     }
 
     /// The server's note that it removed this phone's new record for the device limit. nil = could not ask.
     private func wasRefusedForLimit(_ uid: String) async -> Bool? {
-        let ref = db.collection("users").document(uid).collection("deviceRefusals").document(Self.thisDeviceId)
-        guard let snap = try? await ref.getDocument(source: .server) else { return nil }
-        return snap.exists
+        await Self.noteExists(db.collection("users").document(uid).collection("deviceRefusals").document(Self.thisDeviceId))
+    }
+
+    /// L-30: one sign-out note read. nil ONLY when the network or the server could not be reached
+    /// (offline, unavailable, timed out): that says nothing about why. A refusal (permission denied,
+    /// unauthenticated) or any other answer means the account is gone, so it is no note (false).
+    private static func noteExists(_ ref: DocumentReference) async -> Bool? {
+        do {
+            return try await ref.getDocument(source: .server).exists
+        } catch {
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain { return nil }
+            if ns.domain == FirestoreErrorDomain,
+               ns.code == FirestoreErrorCode.unavailable.rawValue
+                || ns.code == FirestoreErrorCode.deadlineExceeded.rawValue {
+                return nil
+            }
+            return false
+        }
     }
 
     /// L-30: why this phone's record went could not be read, so its history and key are not wiped
     /// on the way out (a flaky read must never cost every earlier message).
     private var reasonUnknown = false
+    /// L-30: the account this phone last registered or watched for. Firebase may have signed itself
+    /// out already when the session ends (`sessionEnded`), so the wipe of an account that is gone
+    /// for good still knows whose history it is.
+    private var lastUid: String?
     /// L-30: my record's `createdAt` as last seen, so a newer record in a snapshot that no longer
     /// holds mine still reads as "replaced by a new phone".
     private var myCreatedAt: Date?
@@ -176,6 +194,7 @@ final class DeviceRegistry: ObservableObject {
 
     private func registerThisDevice() async {
         guard let uid, !Self.thisDeviceId.isEmpty else { return }
+        lastUid = uid
         let ref = devices(uid).document(Self.thisDeviceId)
 
         var data: [String: Any] = [
@@ -355,6 +374,7 @@ final class DeviceRegistry: ObservableObject {
     /// lagged seconds behind). "Newer" is the server's own order: later `createdAt`, ties by id.
     private func watchThisDevice() {
         guard let uid, watcher == nil, !Self.thisDeviceId.isEmpty else { return }
+        lastUid = uid
         let me = Self.thisDeviceId
         watcher = devices(uid).addSnapshotListener { [weak self] snap, error in
             guard let self, self.registered else { return }
@@ -410,23 +430,27 @@ final class DeviceRegistry: ObservableObject {
     /// `wipeHistory`: logged out by the owner elsewhere, suspended, or the account is gone. The
     /// decrypted history and this account's key leave the phone too (bug hunt J-21). A new phone
     /// taking over and the device limit keep them, as a plain Log Out does.
-    func performRevokedSignOut(wipeHistory: Bool = false) async {
-        let leaving = uid
+    /// `forGood`: the account no longer exists (`SessionRecovery.endedForGood`): its history goes even
+    /// when the reason could not be read, under the last known uid.
+    func performRevokedSignOut(wipeHistory: Bool = false, forGood: Bool = false) async {
+        // L-30: taken before anything is torn down; Firebase may already have signed itself out.
+        let leaving = uid ?? lastUid
         stopWatching()
-        if let uid { UserDefaults.standard.removeObject(forKey: Self.registeredKey(uid)) }
+        if let leaving { UserDefaults.standard.removeObject(forKey: Self.registeredKey(leaving)) }
         Push.markRetire()                // F-8: kept if the removal fails, then the token is deleted
         if await Push.unregister() { Push.clearRetire() }   // needs auth, so before signOut
         Push.finishRetire()
         await SessionWipe.endCallsBeforeSignOut()   // audit M-015, 2026-10-07: same reason
         try? Auth.auth().signOut()
         SessionWipe.wipeAccountData()
-        // L-30: never on "could not ask why".
-        if wipeHistory, !reasonUnknown, let leaving { Crypto.shared.destroyIdentity(uid: leaving) }
+        // L-30: never on "could not ask why", unless the account is gone for good.
+        if wipeHistory, forGood || !reasonUnknown, let leaving { Crypto.shared.destroyIdentity(uid: leaving) }
         revoked = false
         refusedForLimit = false
         replacedByNewPhone = false
         reasonUnknown = false
         myCreatedAt = nil
+        lastUid = nil
     }
 
     /// Normal sign-out on this phone: drop our own record so it does not linger as a ghost
@@ -436,6 +460,7 @@ final class DeviceRegistry: ObservableObject {
     func removeThisDevice(onlyFor expected: String? = nil) async {
         if let expected, uid != expected { return }
         stopWatching()
+        lastUid = nil
         guard let uid, !Self.thisDeviceId.isEmpty else { return }
         // The marker goes with the record. Leaving it behind would make the next sign-in on this
         // phone look like a device that had been thrown off.

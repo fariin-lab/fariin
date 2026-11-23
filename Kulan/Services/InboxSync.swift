@@ -254,22 +254,29 @@ enum DeliveryCursor {
     /// mark one millisecond below it at most, and InboxSync / HistoryPull stop filing there and read
     /// it again later. Not deleted, and either
     /// - its words still "…" (the keys are not warm yet; it decrypts later), or
-    /// - a GROUP message sealed for keys this phone does not hold ("🔒", no wrap for me `notForMe`,
-    ///   or a caption-less file whose key will not open, `sealUnreadable`). In a group that is not final: a member can release the
-    ///   key (`rk`) later and it opens then. In a 1:1 chat a lock holds too, unless it predates this device (L-36).
+    /// - a GROUP message sealed for keys this phone does not hold (no wrap for me `notForMe`, or a
+    ///   seal that will not open, `sealUnreadable`). In a group that is not final: a member can release the
+    ///   key (`rk`) later and it opens then. In a 1:1 chat a lock holds for a while too (L-36, below).
+    /// "Locked" is `sealUnreadable` alone (L-36): a message whose words are "🔒" holds nothing.
     static func holdsMark(_ m: Message, cid: String) -> Bool {
         guard !m.deleted else { return false }
         if m.text == "…" { return true }
         let group = !cid.contains("_")   // the server's own test (ChatService.summaryOfNewest)
-        // L-36: a 1:1 lock often heals after a key refetch, so it holds the mark too, unless it was
-        // sealed before this phone's keys existed (that one can never open here).
-        guard group else { return m.lockedHere && !m.predatesThisDevice }
+        // L-36: a 1:1 lock often heals after a key refetch, so it holds the mark, but only for a
+        // while: not when this phone's keys-since date is unknown, not when it was sealed before
+        // this phone's keys existed (that one can never open here), not past 72 hours from when it
+        // was sent, and not once a refetch of the sender's key was answered after it was sent.
+        guard group else {
+            guard m.lockedHere, Crypto.shared.keysHeldSince() != nil, !m.predatesThisDevice,
+                  Date().timeIntervalSince(m.createdAt) < 72 * 3600 else { return false }
+            return !Crypto.shared.keyRefetchRan(cid: cid, since: m.createdAt)
+        }
         // A group message sent BEFORE I joined (with the chat's own 5 s margin, ThreadRepository
         // rebuild) is never shown to me, so it holds nothing; without this every late-joined group
         // would never get a mark. Join time unknown = hold (the safe side). (2026-11-12)
         if m.notForMe, let joined = ThreadRepository.cuts(cid).joined,
            m.createdAt < joined.addingTimeInterval(5) { return false }
-        return m.text == "🔒" || m.notForMe || m.sealUnreadable == true
+        return m.notForMe || m.sealUnreadable == true
     }
 
     /// ⛔ MEDIA FIRST (safety review 2026-11-12). A message that carries a file (photo, video, voice

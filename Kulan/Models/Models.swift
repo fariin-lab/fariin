@@ -577,22 +577,105 @@ struct Message: Identifiable, Equatable, Codable {
     var predatesThisDevice: Bool {
         sealUnreadable == true && sendState == nil && Crypto.shared.predatesThisDevice(createdAt)
     }
-    /// L-3: a copy this phone cannot open (a lock). Not a deleted one.
-    var lockedHere: Bool { !deleted && (sealUnreadable == true || text == "🔒") }
-    /// L-4: a row restored from a chat backup carries its own open file key.
-    var hasBackupKey: Bool {
-        enc?.fk != nil || thumbEnc?.fk != nil || album.contains { $0.enc.fk != nil }
-    }
-    /// L-3: a copy this phone cannot open (a lock, or keys not here yet "…") never replaces a
-    /// readable copy of the same message (a restored backup, say). Nor does a server copy without the
-    /// file key a restored row carries (L-4). A delete always goes through.
-    static func keepsReadable(_ old: Message?, over new: Message) -> Bool {
-        guard let old, !new.deleted, !old.lockedHere, old.text != "…" else { return false }
-        if new.lockedHere || new.text == "…" { return true }
-        return old.hasBackupKey && !new.hasBackupKey
-    }
-    /// L-3: what the local database may not let replace a stored row (see `keepsReadable`).
+    /// L-3: a copy this phone cannot open (a lock). Not a deleted one. Decided by `sealUnreadable`
+    /// alone (L-36): a message whose words are "🔒" is a normal message.
+    var lockedHere: Bool { !deleted && sealUnreadable == true }
+    /// L-3: a copy this phone cannot read: a lock, or keys not here yet ("…"). Never a deleted one.
     var mayNotReplaceStored: Bool { lockedHere || (!deleted && text == "…") }
+
+    /// L-3, L-4: what stands for this message once the server sends `new` for it while `old` is held
+    /// (in the chat, or in the local database).
+    /// - The new copy reads here, is a delete, or the old one did not read either: the new copy, with
+    ///   the old copy's open file keys carried onto its files, so a restored backup row keeps opening
+    ///   while edits, reactions, timers and album deletes show.
+    /// - The new copy cannot be read here and the old one could (a restored row): the old words and
+    ///   files stay, with the new copy's state (reactions, timer, view-once, poll, album deletes).
+    ///   An edit made after the old copy (new `edited`, old not) is not drawn with the stale words:
+    ///   the new copy shows, a lock marked edited.
+    static func merged(old: Message?, new: Message) -> Message {
+        guard let old else { return new }
+        if new.deleted || old.mayNotReplaceStored || !new.mayNotReplaceStored || (new.edited && !old.edited) {
+            var out = new
+            out.carryFileKeys(from: old)
+            return out
+        }
+        var out = old
+        out.reactions = new.reactions
+        out.expiresAt = new.expiresAt
+        out.consumed = new.consumed
+        out.pollClosed = new.pollClosed
+        out.edited = old.edited || new.edited
+        if !new.album.isEmpty, new.album.count < old.album.count {
+            let left = Set(new.album.map(\.imageUrl))
+            out.album = old.album.filter { left.contains($0.imageUrl) }
+        }
+        return out
+    }
+
+    /// L-4: the open file keys this message carries (a restored backup row), keyed by "n|k" of
+    /// each file's EncMeta.
+    var fileKeyMap: [String: String] {
+        var keys: [String: String] = [:]
+        func note(_ e: EncMeta?) { if let e, let fk = e.fk { keys[e.n + "|" + e.k] = fk } }
+        note(enc)
+        note(thumbEnc)
+        note(linkPreview?.imageEnc)
+        for it in album {
+            note(it.enc)
+            note(it.videoEnc)
+        }
+        return keys
+    }
+
+    /// L-4: puts open file keys (`fileKeyMap` of another copy) onto this copy's files with the same
+    /// nonce and wrap. A key already there is kept.
+    mutating func applyFileKeys(_ keys: [String: String]) {
+        guard !keys.isEmpty else { return }
+        func put(_ e: EncMeta?) -> EncMeta? {
+            guard var m = e, m.fk == nil, let fk = keys[m.n + "|" + m.k] else { return e }
+            m.fk = fk
+            return m
+        }
+        enc = put(enc)
+        thumbEnc = put(thumbEnc)
+        if var lp = linkPreview, lp.imageEnc != nil {
+            lp.imageEnc = put(lp.imageEnc)
+            linkPreview = lp
+        }
+        album = album.map { item in
+            var it = item
+            if let e = put(it.enc) { it.enc = e }
+            it.videoEnc = put(it.videoEnc)
+            return it
+        }
+    }
+
+    /// L-4: the old copy's open file keys, carried onto this copy (see `merged`).
+    mutating func carryFileKeys(from old: Message) { applyFileKeys(old.fileKeyMap) }
+
+    /// L-4: this copy with every open file key taken off (what the local database body holds; the
+    /// keys sit in its own `file_keys` table).
+    var withoutFileKeys: Message {
+        var m = self
+        func strip(_ e: EncMeta?) -> EncMeta? {
+            guard var x = e, x.fk != nil else { return e }
+            x.fk = nil
+            return x
+        }
+        m.enc = strip(m.enc)
+        m.thumbEnc = strip(m.thumbEnc)
+        if var lp = m.linkPreview, lp.imageEnc?.fk != nil {
+            lp.imageEnc = strip(lp.imageEnc)
+            m.linkPreview = lp
+        }
+        m.album = m.album.map { item in
+            var it = item
+            if let e = strip(it.enc) { it.enc = e }
+            it.videoEnc = strip(it.videoEnc)
+            return it
+        }
+        return m
+    }
     /// 2026-09-24 feature-audit (delete-message): set only when a group admin deleted someone else's
     /// message, so its author is not told "You deleted this message". Nil = the author did it.
     var deletedBy: String? = nil
@@ -813,7 +896,7 @@ struct Message: Identifiable, Equatable, Codable {
         let title: String
         let desc: String
         let imageUrl: String?
-        let imageEnc: EncMeta?
+        var imageEnc: EncMeta?   // var: L-4 carries a restored open file key onto it
         var host: String {
             URL(string: url)?.host?.replacingOccurrences(of: "www.", with: "") ?? url
         }
@@ -1009,7 +1092,7 @@ struct Message: Identifiable, Equatable, Codable {
     // For a video, `imageUrl`/`enc` are its POSTER thumbnail; `videoUrl`/`videoEnc`/`duration` are the clip.
     struct AlbumItem: Equatable, Codable {
         let imageUrl: String
-        let enc: EncMeta
+        var enc: EncMeta   // var: L-4 carries a restored open file key onto it
         let width: Double
         let height: Double
         var kind: String = "image"          // "image" | "video"
@@ -1348,10 +1431,18 @@ struct Message: Identifiable, Equatable, Codable {
         // Sealed for keys this phone does not hold (owner 2026-11-10, see `sealUnreadable`). The text
         // answers for most messages; a photo, video, voice note or file without a caption is asked
         // about its file key. A group message with no wrap for me is `notForMe`, a different case.
-        // A sticker is not: its art is a plain pack reference and still draws.
-        if !notForMe, !deleted, type != "sticker" {
-            if decrypted == "🔒" {
-                self.sealUnreadable = true
+        // A built-in sticker is not: its art is a plain pack reference and still draws. A sticker I
+        // made ("mine") is its own sealed file, asked about like a caption-less photo (L-36).
+        // L-36: "🔒" counts only when the seal really did not open; typed "🔒" words are a message.
+        if !notForMe, !deleted {
+            if type == "sticker" {
+                if stickerPack == "mine", crypto.fileSealUnreadable(enc, cid: cid) {
+                    self.sealUnreadable = true
+                }
+            } else if decrypted == "🔒" {
+                if crypto.sealedTextLocked(rawText, cid: cid, authorId: data["authorId"] as? String ?? "") {
+                    self.sealUnreadable = true
+                }
             } else if decrypted.isEmpty, crypto.fileSealUnreadable(enc ?? album.first?.enc ?? thumbEnc, cid: cid) {
                 self.sealUnreadable = true
             }

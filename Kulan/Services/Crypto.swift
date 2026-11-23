@@ -520,9 +520,6 @@ final class Crypto {
         lock.withLock { keysSinceCache = (uid, ms) }
     }
 
-    /// A key made by an earlier build carries no date. The first time this phone registered for the
-    /// account (`DeviceRegistry`, the server's `createdAt` on its device record) is when that key was
-    /// made in practice: both happen at sign-in. Used only while no date is stored, never over one.
     /// L-35: this phone took the account's key back from another phone's key: its keys-since date
     /// moves forward to now (never back).
     fileprivate func moveKeysHeldSinceToNow(uid: String) {
@@ -533,6 +530,9 @@ final class Crypto {
         DispatchQueue.main.async { NotificationCenter.default.post(name: .cryptoIdentityReady, object: nil) }
     }
 
+    /// A key made by an earlier build carries no date. The first time this phone registered for the
+    /// account (`DeviceRegistry`, the server's `createdAt` on its device record) is when that key was
+    /// made in practice: both happen at sign-in. Used only while no date is stored, never over one.
     func noteDeviceSignedIn(_ date: Date, uid: String) {
         guard uid == currentUid(),
               Keychain.lookup(Self.sinceKeychainKey(uid)).notFound,
@@ -746,14 +746,74 @@ final class Crypto {
             // an error keeps it.
             // L-5: "no key" (a deleted account, or a refused read) keeps it too. Dropping it made
             // every past message of that chat show "…" for good, and nothing could heal it.
+            var answered = false
             switch await fetchKeyResult(uid, source: .server) {
             case .key(let b):
                 _ = b   // adoptKey already replaced memory and disk
-            case .noKey, .failed:
+                answered = true
+            case .noKey:
+                answered = true   // the server answered; the old key is kept (L-5)
+            case .failed:
                 break   // keep the old key; fetchKeyResult already told the recovery net
             }
-            lock.withLock { _ = keyRefreshInFlight.remove(uid) }
+            lock.withLock {
+                _ = keyRefreshInFlight.remove(uid)
+                if answered { keyRefetchDone[uid] = Date() }   // L-36
+            }
         }
+    }
+
+    /// L-36: when a server refetch of each person's key last got the server's answer (this session).
+    /// Guarded by `lock`.
+    private var keyRefetchDone: [String: Date] = [:]
+
+    /// L-36: has a refetch of the other person's key in 1:1 chat `cid` been answered by the server
+    /// since `date`? A lock from before that refetch did not heal with it, so it holds nothing more.
+    func keyRefetchRan(cid: String, since date: Date) -> Bool {
+        let peer = otherUid(cid)
+        guard !peer.isEmpty else { return false }
+        return lock.withLock { keyRefetchDone[peer].map { $0 > date } ?? false }
+    }
+
+    /// L-36: a sealed text whose `decrypt` gave "🔒". True when it really did not open here (the lock
+    /// outcome); false when "🔒" are the very words the sender sealed, or when the value was never
+    /// sealed (a plain "🔒" is a normal message). Synchronous, from memory; asked only for that result.
+    func sealedTextLocked(_ raw: String, cid: String, authorId: String) -> Bool {
+        guard raw.hasPrefix("enc1:") || raw.hasPrefix("encg1:") else { return false }
+        warmIfNeeded()
+        guard let sk = lock.withLock({ mySecretKey }) else { return true }
+        func isLockWords(_ opened: Bytes?) -> Bool {
+            opened.flatMap { String(bytes: $0, encoding: .utf8) } == "🔒"
+        }
+        if raw.hasPrefix("encg1:") {
+            guard let jsonData = Data(base64Encoded: String(raw.dropFirst("encg1:".count))),
+                  let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+                  let nB64 = obj["n"] as? String, let cB64 = obj["c"] as? String,
+                  let dataNonce = Data(base64Encoded: nB64),
+                  let ct = Data(base64Encoded: cB64) else { return true }
+            func openItem(_ key: Bytes) -> Bytes? {
+                sodium.secretBox.open(authenticatedCipherText: Bytes(ct), secretKey: key, nonce: Bytes(dataNonce))
+            }
+            if let me = currentUid(), let wraps = obj["w"] as? [String: String], let myWrap = wraps[me],
+               let authorPub = lock.withLock({ pubCache[authorId] }) {
+                let wp = myWrap.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+                if wp.count == 2, let wk = Data(base64Encoded: wp[0]), let kn = Data(base64Encoded: wp[1]),
+                   let msgKey = openFrom(authorId, current: authorPub, box: Bytes(wk), nonce: Bytes(kn), sk: sk),
+                   let opened = openItem(msgKey) {
+                    return !isLockWords(opened)
+                }
+            }
+            if Self.isGroupCid(cid), let key = releasedKey(nB64), let opened = openItem(key) {
+                return !isLockWords(opened)
+            }
+            return true
+        }
+        let parts = raw.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3, let nonce = Data(base64Encoded: parts[1]),
+              let box = Data(base64Encoded: parts[2]) else { return true }
+        let other = otherUid(cid)
+        guard let otherPub = lock.withLock({ pubCache[other] }) else { return true }
+        return !isLockWords(openFrom(other, current: otherPub, box: Bytes(box), nonce: Bytes(nonce), sk: sk))
     }
 
     /// 2026-09-24 fix-all #212: the safety-number page must show the key the SERVER holds now, not

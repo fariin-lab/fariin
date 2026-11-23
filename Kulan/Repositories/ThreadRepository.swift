@@ -1341,12 +1341,45 @@ final class ThreadRepository {
     /// its new clip itself (`ChatService.editMessageMedia`).
     private static func dropStaleClip(_ old: Message?, _ new: Message) {
         // L-43: an album clip deleted for everyone moves the later clips down one place, and the
-        // copies are kept by place ("id-i"): each place whose clip changed drops its copy, so no
-        // tile plays, forwards or saves another tile's clip.
-        if let old, !old.album.isEmpty, old.album.map(\.videoUrl) != new.album.map(\.videoUrl) {
+        // copies are kept by place ("id-i"). A clip that moved to place j takes its copy along
+        // (renamed "id-i" -> "id-j", lowest new place first, never over a copy already there), so
+        // no tile plays, forwards or saves another tile's clip and nothing downloads again. A copy
+        // goes only when its clip left the album, and my own are kept (the single-video rule
+        // below), unless a moved clip needs that place.
+        // A one-item album left behind reads as a plain video, found under "id-0".
+        var newUrls: [String?] = new.album.map(\.videoUrl)
+        if new.album.isEmpty, let v = new.videoUrl { newUrls = [v] }
+        if let old, !old.album.isEmpty, old.album.map(\.videoUrl) != newUrls {
+            let mine = new.authorId == ChatService.uid
+            var newPlace: [String: Int] = [:]
+            for (j, u) in newUrls.enumerated() {
+                if let u, !u.isEmpty, newPlace[u] == nil { newPlace[u] = j }
+            }
+            var moves: [(from: Int, to: Int)] = []
+            var keptGone = Set<Int>()
             for (i, it) in old.album.enumerated() {
                 guard let was = it.videoUrl, !was.isEmpty else { continue }
-                if i >= new.album.count || new.album[i].videoUrl != was { VideoCache.remove("\(new.id)-\(i)") }
+                let key = "\(new.id)-\(i)"
+                if let j = newPlace[was] {
+                    if j != i { moves.append((from: i, to: j)) }
+                } else if !VideoCache.hasOwnFile(key) {
+                    continue
+                } else if mine {
+                    keptGone.insert(i)
+                } else {
+                    VideoCache.remove(key)
+                }
+            }
+            for mv in moves.sorted(by: { $0.to < $1.to }) {
+                let src = "\(new.id)-\(mv.from)", dest = "\(new.id)-\(mv.to)"
+                guard VideoCache.hasOwnFile(src) else { continue }
+                if keptGone.contains(mv.to) {
+                    VideoCache.remove(dest)   // a clip that left the album; a moved one needs its place
+                    keptGone.remove(mv.to)
+                }
+                if VideoCache.rename(from: src, to: dest) { continue }
+                // Could not move it: never left under a place that now holds another clip.
+                if !mine { VideoCache.remove(src) }
             }
         }
         guard let was = old?.videoUrl, !was.isEmpty, was != new.videoUrl,
@@ -2012,8 +2045,9 @@ final class ThreadRepository {
         let id = doc.documentID, data = doc.data()
         let sig = Self.changeSig(data)
         if let cached = byId[id], rawReactions[id] == sig { return cached }
-        let m = Message(id: id, data: data, cid: cid, crypto: Crypto.shared)
-        if let cached = byId[id], Message.keepsReadable(cached, over: m) { rawReactions[id] = sig; return cached }   // L-3
+        // L-3, L-4: a copy this phone cannot read keeps the readable one's words; a readable one
+        // takes over with the old copy's open file keys (`Message.merged`).
+        let m = Message.merged(old: byId[id], new: Message(id: id, data: data, cid: cid, crypto: Crypto.shared))
         forgetLocalCopiesIfDeleted(old: byId[id], new: m)
         byId[id] = m
         rawReactions[id] = sig
@@ -2185,9 +2219,10 @@ final class ThreadRepository {
                 // Drop this batch if a NEWER snapshot already committed (out-of-order completion).
                 guard seq >= self.committedSeq else { return }
                 for (id, m) in built {
-                    // L-3: a lock never replaces a readable copy (a restored backup row).
-                    if Message.keepsReadable(self.byId[id], over: m) { self.rawReactions[id] = sigs[id] ?? ""; continue }
-                    Self.dropStaleClip(self.byId[id], m); self.byId[id] = m; self.rawReactions[id] = sigs[id] ?? ""
+                    // L-3, L-4: a lock never replaces a readable copy's words (a restored backup row);
+                    // a readable copy takes over with its open file keys (`Message.merged`).
+                    let merged = Message.merged(old: self.byId[id], new: m)
+                    Self.dropStaleClip(self.byId[id], merged); self.byId[id] = merged; self.rawReactions[id] = sigs[id] ?? ""
                 }
                 self.commitSnapshot(docs, seq: seq, fromCache: fromCache, redecrypt: redecrypt, heldBefore: knownIds)
             }
@@ -2524,7 +2559,7 @@ final class ThreadRepository {
                             // A copy this phone cannot open yet never replaces one it could read.
                             guard differs, m.deleted || m.sealUnreadable != true else { continue }
                             Self.dropStaleClip(old, m)
-                            self.byId[id] = m; self.rawReactions[id] = sig
+                            self.byId[id] = Message.merged(old: old, new: m); self.rawReactions[id] = sig   // L-4: file keys
                             changed = true
                         }
                         if changed { self.rebuild(reason: .live) }
@@ -3202,8 +3237,8 @@ final class ThreadRepository {
                         // state. Only untouched entries outside the live window take the page's copy.
                         let liveIds = Set(self.lastDocs.map(\.documentID))
                         for (id, m) in built where !liveIds.contains(id) && self.rawReactions[id] == sigsBefore[id] {
-                            if Message.keepsReadable(self.byId[id], over: m) { continue }   // L-3
-                            self.byId[id] = m; self.rawReactions[id] = sigs[id] ?? ""
+                            self.byId[id] = Message.merged(old: self.byId[id], new: m)   // L-3, L-4
+                            self.rawReactions[id] = sigs[id] ?? ""
                         }
                         finishLocal()
                     }
