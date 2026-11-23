@@ -383,6 +383,9 @@ struct JoinGroupSheet: View {
                 mutualsRow(p).padding(.top, 16).padding(.horizontal, 24)
             }
 
+            // Bug hunt K-36: a Scam or Fake label from Fariin's moderators, said before Join / Follow.
+            if !p.label.isEmpty { labelWarning(p).padding(.horizontal, 24).padding(.top, 16) }
+
             // A refusal (banned, link off) first: it is why Join is grey (audit 2026-10-26 item 19).
             if let why = refusedText ?? joinError {
                 Text(why)
@@ -402,6 +405,22 @@ struct JoinGroupSheet: View {
                           loading: joining) { join(p) }
                 .padding(.top, 24)
         }
+    }
+
+    private func labelWarning(_ p: GroupLinkPreview) -> some View {
+        let kind = p.isChannel ? "channel" : "group"
+        let scam = p.label == "scam"
+        return VStack(spacing: 4) {
+            Label(scam ? "Scam warning" : "Fake \(kind) warning", systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.red)
+            Text(scam ? "Many people reported this \(kind) as a scam. Be careful if it asks for money or personal details."
+                      : "Many people reported that this \(kind) pretends to be someone else.")
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func buttonTitle(_ p: GroupLinkPreview) -> String {

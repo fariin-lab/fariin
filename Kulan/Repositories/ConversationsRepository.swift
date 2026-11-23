@@ -80,6 +80,7 @@ final class ConversationsRepository {
             let gids = conversations.filter(\.isGroup).map(\.id)
             if gids != groupIds { groupIds = gids }
             GroupLinkDoor.noteConversations(conversations)
+            HistoryCut.note(conversations, me: Auth.auth().currentUser?.uid ?? "")   // F-2
             // owner 2026-10-18 readable banners: names + photo URLs for the notification extension.
             // At most once a second: every typing flag lands here, and this walks the whole list.
             if !notifSharePending {

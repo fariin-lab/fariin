@@ -734,8 +734,13 @@ final class ChannelFollows {
         if muted != nil || mutedUntil != nil { scheduleMuteExpiry() }
     }
 
-    private func attachDocListener(_ cid: String) {
-        docListeners[cid] = FirestoreHub.db.collection("conversations").document(cid)
+    /// H-60: the full channel document (admins, rights, ban list, invite code) may become admins
+    /// and members only. A follower it refuses reads the server's `channelPublic/{cid}` instead, the
+    /// header with the same field names. Today's rules still let the full read through.
+    private func attachDocListener(_ cid: String, header: Bool = false) {
+        let ref = header ? FirestoreHub.db.collection("channelPublic").document(cid)
+                         : FirestoreHub.db.collection("conversations").document(cid)
+        docListeners[cid] = ref
             .addSnapshotListener { [weak self] snap, error in
                 guard let self else { return }
                 // A passing error is not a deleted channel (bug search 2026-11-01): the row stays and
@@ -747,6 +752,11 @@ final class ChannelFollows {
                         guard let self, self.entries[cid] != nil, self.docListeners[cid] == nil else { return }
                         self.attachDocListener(cid)
                     }
+                    return
+                }
+                if error != nil, !header {
+                    self.docListeners[cid]?.remove()
+                    self.attachDocListener(cid, header: true)
                     return
                 }
                 // A deleted (or no longer readable) channel just drops off the list.

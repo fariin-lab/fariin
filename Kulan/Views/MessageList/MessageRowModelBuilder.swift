@@ -811,8 +811,8 @@ enum MessageRowModelBuilder {
         let canOpen = !isMe && !usedHere && !opened
         // Fetch the sealed bytes while the bubble is on screen, so opening only decrypts.
         if voice, !isMe, canOpen, m.sendState == nil {
-            let id = m.id, url = m.audioUrl
-            Task { @MainActor in OneTimeVoicePrefetch.start(id: id, audioUrl: url) }
+            let id = m.id, url = m.audioUrl, cid = ctx.cid
+            Task { @MainActor in OneTimeVoicePrefetch.start(id: id, audioUrl: url, cid: cid) }
         }
         if opened {
             return BubbleBody.PillBody(symbol: "", label: "Opened", spent: true, opens: false,
@@ -1140,7 +1140,8 @@ enum MessageRowModelBuilder {
             return "\(b) B"
         }()
         var body = BubbleBody.FileBody(
-            name: m.fileName ?? "Document", sizeLabel: size,
+            // A direction mark in the name would fake its type (bug hunt K-41).
+            name: BidiControls.strip(m.fileName ?? "Document"), sizeLabel: size,
             previewUrl: m.thumbUrl, previewEnc: m.thumbEnc, localPreview: m.localImageData,
             uploading: m.sendState == .sending)
         body.music = musicBody(m, isMe: isMe, ctx: ctx)

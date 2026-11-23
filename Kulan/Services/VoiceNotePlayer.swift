@@ -532,7 +532,7 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
         // throwaway file for exactly this listen, and `disposeTransient` shreds it the moment the
         // engine moves off the note — finish, dismiss, or another note taking over.
         if message.viewOnce {
-            guard let urlStr = message.audioUrl, let url = URL(string: urlStr), let meta = message.enc else {
+            guard let urlStr = message.audioUrl, !urlStr.isEmpty, let meta = message.enc else {
                 clearNowPlaying(); return
             }
             loadingId = message.id
@@ -540,7 +540,8 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
             // whichever finished FIRST stopped the other note's disc spinning while it was still
             // downloading.
             defer { if loadingId == message.id { loadingId = "" } }
-            guard let (cipher, _) = try? await MediaSession.shared.data(from: url),
+            // L-22: a group note on R2 ("r2:") goes through a signed link first.
+            guard let cipher = try? await MediaSession.fieldData(urlStr, via: (cid: cid, mid: message.id)),
                   let data = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) else {
                 failedId = message.id
                 clearNowPlaying(); return

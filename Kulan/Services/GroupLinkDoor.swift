@@ -29,6 +29,8 @@ struct GroupLinkPreview: Equatable {
 
     /// A channel's link (2026-10-28): `memberCount` is its followers and the button says Follow.
     var isChannel = false
+    /// "scam" or "fake" from Fariin's moderators, else empty (bug hunt K-36).
+    var label = ""
 
     var membersLine: String {
         isChannel ? "\(memberCount) \(memberCount == 1 ? "follower" : "followers")"
@@ -47,6 +49,8 @@ struct GroupLinkPreview: Equatable {
         self.isMember = data["isMember"] as? Bool ?? false
         self.isChannel = data["channel"] as? Bool ?? false
         if self.isChannel { KnownChannels.note(cid) }
+        let label = data["label"] as? String ?? ""
+        self.label = ["scam", "fake"].contains(label) ? label : ""
         self.needsApproval = data["needsApproval"] as? Bool ?? false
         self.requested = data["requested"] as? Bool ?? false
         self.mutuals = (data["mutuals"] as? [[String: Any]] ?? []).compactMap { m in

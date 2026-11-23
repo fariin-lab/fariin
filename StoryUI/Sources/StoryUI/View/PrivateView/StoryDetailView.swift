@@ -2017,6 +2017,20 @@ private extension StoryDetailView {
                 }
             }
         }
+        // Bug hunt K-73: the tap zones are raw taps. For VoiceOver the story is one element with
+        // Next, Previous and Pause, and swipe up or down moves on or back.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Story")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: tapNextStory()
+            case .decrement: tapPreviousStory()
+            @unknown default: break
+            }
+        }
+        .accessibilityAction(named: "Next") { tapNextStory() }
+        .accessibilityAction(named: "Previous") { tapPreviousStory() }
+        .accessibilityAction(named: Text(isPaused ? "Play" : "Pause")) { isPaused.toggle(); syncVideoMode() }
     }
 
     /// ⚠️ `onLongPressGesture`'s "no longer pressing" IS NOT THE FINGER LIFTING, and everything that
@@ -2505,7 +2519,9 @@ private extension StoryDetailView {
                 // callback, one runloop hop after the fact.
                 if story.config.mediaType == .video {
                     syncBarToPlayer(index: index, story: story)
-                } else if story.isReady {
+                } else if story.isReady, !UIAccessibility.isVoiceOverRunning {
+                    // Bug hunt K-73: no photo clock under VoiceOver. A blind reader heard the name
+                    // and time while the photo moved on; Next (or a swipe) moves on instead.
                     getProgressBarFrame(duration: story.duration)
                 }
             } else if !isAdvancing {

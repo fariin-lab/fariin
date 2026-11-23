@@ -577,6 +577,117 @@ struct Message: Identifiable, Equatable, Codable {
     var predatesThisDevice: Bool {
         sealUnreadable == true && sendState == nil && Crypto.shared.predatesThisDevice(createdAt)
     }
+    /// L-3: a copy this phone cannot open (a lock). Not a deleted one. Decided by `sealUnreadable`
+    /// alone (L-36): a message whose words are "🔒" is a normal message.
+    var lockedHere: Bool { !deleted && sealUnreadable == true }
+    /// L-3: a copy this phone cannot read: a lock, or keys not here yet ("…"). Never a deleted one.
+    var mayNotReplaceStored: Bool { lockedHere || (!deleted && text == "…") }
+
+    /// L-3, L-4: what stands for this message once the server sends `new` for it while `old` is held
+    /// (in the chat, or in the local database).
+    /// - The new copy reads here, is a delete, or the old one did not read either: the new copy, with
+    ///   the old copy's open file keys carried onto its files, so a restored backup row keeps opening
+    ///   while edits, reactions, timers and album deletes show.
+    /// - The new copy cannot be read here and the old one could (a restored row): the old words and
+    ///   files stay, with the new copy's state (reactions, timer, view-once, poll, album deletes).
+    ///   An edit made after the old copy (new `edited`, old not) is not drawn with the stale words:
+    ///   the new copy shows, a lock marked edited.
+    static func merged(old: Message?, new: Message) -> Message {
+        guard let old else { return new }
+        // An edit wins over a readable row only as a real lock: "…" (keys not loaded yet) never
+        // overwrites words this phone can read.
+        if new.deleted || old.mayNotReplaceStored || !new.mayNotReplaceStored
+            || (new.edited && !old.edited && new.lockedHere) {
+            var out = new
+            out.carryFileKeys(from: old)
+            return out
+        }
+        var out = old
+        out.reactions = new.reactions
+        out.expiresAt = new.expiresAt
+        out.consumed = new.consumed
+        out.pollClosed = new.pollClosed
+        out.edited = old.edited || new.edited
+        if !new.album.isEmpty, new.album.count < old.album.count {
+            let left = Set(new.album.map(\.imageUrl))
+            out.album = old.album.filter { left.contains($0.imageUrl) }
+        } else if new.album.isEmpty, !old.album.isEmpty {
+            // The album shrank to one item: keep only the old item that is that one file (its
+            // photo or its clip), never the whole old album. Its own open file key rides with it.
+            let leftImage = new.imageUrl ?? ""
+            let leftVideo = new.videoUrl ?? ""
+            out.album = old.album.filter { it in
+                (!leftImage.isEmpty && it.imageUrl == leftImage)
+                    || (!leftVideo.isEmpty && (it.videoUrl ?? "") == leftVideo)
+            }
+        }
+        return out
+    }
+
+    /// L-4: the open file keys this message carries (a restored backup row), keyed by "n|k" of
+    /// each file's EncMeta.
+    var fileKeyMap: [String: String] {
+        var keys: [String: String] = [:]
+        func note(_ e: EncMeta?) { if let e, let fk = e.fk { keys[e.n + "|" + e.k] = fk } }
+        note(enc)
+        note(thumbEnc)
+        note(linkPreview?.imageEnc)
+        for it in album {
+            note(it.enc)
+            note(it.videoEnc)
+        }
+        return keys
+    }
+
+    /// L-4: puts open file keys (`fileKeyMap` of another copy) onto this copy's files with the same
+    /// nonce and wrap. A key already there is kept.
+    mutating func applyFileKeys(_ keys: [String: String]) {
+        guard !keys.isEmpty else { return }
+        func put(_ e: EncMeta?) -> EncMeta? {
+            guard var m = e, m.fk == nil, let fk = keys[m.n + "|" + m.k] else { return e }
+            m.fk = fk
+            return m
+        }
+        enc = put(enc)
+        thumbEnc = put(thumbEnc)
+        if var lp = linkPreview, lp.imageEnc != nil {
+            lp.imageEnc = put(lp.imageEnc)
+            linkPreview = lp
+        }
+        album = album.map { item in
+            var it = item
+            if let e = put(it.enc) { it.enc = e }
+            it.videoEnc = put(it.videoEnc)
+            return it
+        }
+    }
+
+    /// L-4: the old copy's open file keys, carried onto this copy (see `merged`).
+    mutating func carryFileKeys(from old: Message) { applyFileKeys(old.fileKeyMap) }
+
+    /// L-4: this copy with every open file key taken off (what the local database body holds; the
+    /// keys sit in its own `file_keys` table).
+    var withoutFileKeys: Message {
+        var m = self
+        func strip(_ e: EncMeta?) -> EncMeta? {
+            guard var x = e, x.fk != nil else { return e }
+            x.fk = nil
+            return x
+        }
+        m.enc = strip(m.enc)
+        m.thumbEnc = strip(m.thumbEnc)
+        if var lp = m.linkPreview, lp.imageEnc?.fk != nil {
+            lp.imageEnc = strip(lp.imageEnc)
+            m.linkPreview = lp
+        }
+        m.album = m.album.map { item in
+            var it = item
+            if let e = strip(it.enc) { it.enc = e }
+            it.videoEnc = strip(it.videoEnc)
+            return it
+        }
+        return m
+    }
     /// 2026-09-24 feature-audit (delete-message): set only when a group admin deleted someone else's
     /// message, so its author is not told "You deleted this message". Nil = the author did it.
     var deletedBy: String? = nil
@@ -636,7 +747,19 @@ struct Message: Identifiable, Equatable, Codable {
     /// My media edit is still going up (owner 2026-11-20): the bubble wears the upload ring. Set only
     /// by `ThreadRepository`'s edit overlay, never stored (not in `CodingKeys`).
     var mediaEditUploading: Bool = false
-    var clientTs: Date? = nil               // sender's tap time (ms epoch on the wire) — display order is send order
+    /// L-36: when this copy was decoded on this phone (set in `init(id:data:cid:crypto:)`; a copy read
+    /// back from disk gets its read time). Never stored (not in `CodingKeys`) and never part of `==`
+    /// (`DecodeStamp` always compares equal), so caches and change checks behave as before.
+    var decodeStamp = DecodeStamp()
+    var decodedAt: Date {
+        get { decodeStamp.at }
+        set { decodeStamp.at = newValue }
+    }
+    struct DecodeStamp: Equatable {
+        var at = Date()
+        static func == (lhs: DecodeStamp, rhs: DecodeStamp) -> Bool { true }
+    }
+    var clientTs: Date? = nil              // sender's tap time (ms epoch on the wire) — display order is send order
     /// WHEN THE DISAPPEARING TIMER TAKES THIS MESSAGE, or nil for a chat with no timer and for every
     /// message sent before the timer was made real (2026-08-21).
     ///
@@ -797,7 +920,7 @@ struct Message: Identifiable, Equatable, Codable {
         let title: String
         let desc: String
         let imageUrl: String?
-        let imageEnc: EncMeta?
+        var imageEnc: EncMeta?   // var: L-4 carries a restored open file key onto it
         var host: String {
             URL(string: url)?.host?.replacingOccurrences(of: "www.", with: "") ?? url
         }
@@ -993,7 +1116,7 @@ struct Message: Identifiable, Equatable, Codable {
     // For a video, `imageUrl`/`enc` are its POSTER thumbnail; `videoUrl`/`videoEnc`/`duration` are the clip.
     struct AlbumItem: Equatable, Codable {
         let imageUrl: String
-        let enc: EncMeta
+        var enc: EncMeta   // var: L-4 carries a restored open file key onto it
         let width: Double
         let height: Double
         var kind: String = "image"          // "image" | "video"
@@ -1062,6 +1185,7 @@ struct Message: Identifiable, Equatable, Codable {
 
     init(id: String, data: [String: Any], cid: String, crypto: Crypto) {
         self.id = id
+        self.decodeStamp = DecodeStamp(at: Date())   // L-36: decoded on this phone now
         self.authorId = data["authorId"] as? String ?? ""
         // Keys a member released to this group for its old sealed items (owner 2026-10-23, server-
         // written `rk`). Taken FIRST, so every decrypt below can use them. Groups only (Crypto).
@@ -1332,10 +1456,18 @@ struct Message: Identifiable, Equatable, Codable {
         // Sealed for keys this phone does not hold (owner 2026-11-10, see `sealUnreadable`). The text
         // answers for most messages; a photo, video, voice note or file without a caption is asked
         // about its file key. A group message with no wrap for me is `notForMe`, a different case.
-        // A sticker is not: its art is a plain pack reference and still draws.
-        if !notForMe, !deleted, type != "sticker" {
-            if decrypted == "🔒" {
-                self.sealUnreadable = true
+        // A built-in sticker is not: its art is a plain pack reference and still draws. A sticker I
+        // made ("mine") is its own sealed file, asked about like a caption-less photo (L-36).
+        // L-36: "🔒" counts only when the seal really did not open; typed "🔒" words are a message.
+        if !notForMe, !deleted {
+            if type == "sticker" {
+                if stickerPack == "mine", crypto.fileSealUnreadable(enc, cid: cid) {
+                    self.sealUnreadable = true
+                }
+            } else if decrypted == "🔒" {
+                if crypto.sealedTextLocked(rawText, cid: cid, authorId: data["authorId"] as? String ?? "") {
+                    self.sealUnreadable = true
+                }
             } else if decrypted.isEmpty, crypto.fileSealUnreadable(enc ?? album.first?.enc ?? thumbEnc, cid: cid) {
                 self.sealUnreadable = true
             }
@@ -1805,6 +1937,11 @@ struct Conversation: Identifiable, Equatable, Hashable {
     // Per-flag admin rights (the reference app model): uid → granted right slugs. An admin with NO entry
     // has ALL rights (legacy behaviour); the owner (createdBy) always has all. See Conversation.Right.
     var inviteCode: String             // group's current primary invite-link code ("" = none)
+    /// H-66: the server's word on whether the group has a primary link, without the code itself
+    /// (the code comes from getShareLink). nil from a server that does not write it yet.
+    var inviteOn: Bool? = nil
+    /// The group has a primary invite link: `inviteOn`, else the old copied code.
+    var hasInviteLink: Bool { inviteOn ?? !inviteCode.isEmpty }
     var adminRights: [String: [String]]
     // owner 2026-10-18: admin uid → the admin who promoted them. Only that admin (or the owner) may
     // change their rights or demote them. Missing = the owner's appointment (or from before this).
@@ -2028,6 +2165,7 @@ struct Conversation: Identifiable, Equatable, Hashable {
         self.isPublic = !pubName.isEmpty && (data["isPublic"] as? Bool ?? false)
         self.publicName = self.isPublic ? pubName : ""
         self.inviteCode = data["inviteCode"] as? String ?? ""
+        self.inviteOn = data["inviteOn"] as? Bool
         self.adminRights = stringArrayMap(data["adminRights"])
         self.adminBy = (data["adminBy"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
         self.startedBy = data["startedBy"] as? String ?? ""
@@ -3014,6 +3152,37 @@ extension Message {
     }
 }
 
+/// Direction and invisible marks that make text read as something it is not (bug hunt K-5, K-7,
+/// K-41): U+202A-202E, U+2066-2069, U+200E, U+200F and U+061C. "niiraF" after a right-to-left
+/// override draws as "Fariin"; "x<U+202E>fdp.html" reads as a PDF.
+enum BidiControls {
+    static let set = CharacterSet(charactersIn:
+        "\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}\u{200E}\u{200F}\u{061C}")
+
+    static func strip(_ s: String) -> String {
+        guard s.rangeOfCharacter(from: set) != nil else { return s }
+        return String(String.UnicodeScalarView(s.unicodeScalars.filter { !set.contains($0) }))
+    }
+}
+
+/// Digits from any number pad as 0-9 (bug hunt K-50). An Arabic or Persian pad types
+/// U+0660-0669 or U+06F0-06F9; codes and PINs are checked and hashed as ASCII.
+enum AsciiDigits {
+    /// Every Unicode decimal digit mapped to 0-9; everything else as it was.
+    static func fold(_ s: String) -> String {
+        String(String.UnicodeScalarView(s.unicodeScalars.map { u -> Unicode.Scalar in
+            guard u.properties.numericType == .decimal, let v = u.properties.numericValue,
+                  v >= 0, v <= 9, !(0x30...0x39).contains(u.value) else { return u }
+            return Unicode.Scalar(UInt8(48 + Int(v)))
+        }))
+    }
+
+    /// Only the digits, as 0-9: what a code or PIN box keeps.
+    static func only(_ s: String) -> String {
+        fold(s).filter { $0.isASCII && $0.isNumber }
+    }
+}
+
 /// Words that open an address (Format > Link, owner 2026-11-16). UTF-16 range of the text.
 struct TextLink: Codable, Equatable, Hashable {
     var location: Int
@@ -3024,10 +3193,15 @@ struct TextLink: Codable, Equatable, Hashable {
     /// The address as it is stored and opened, or nil when it is not one we open. A bare
     /// "fariin.com" gets https; only web, mail, phone and our own links (never javascript: or file:).
     static func cleanURL(_ raw: String) -> String? {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A URL copied from right-to-left text often brings a direction mark at its ends
+        // (U+200E, U+200F, U+061C): those are trimmed; one inside the address is still refused below.
+        let edgeMarks = CharacterSet(charactersIn: "\u{200E}\u{200F}\u{061C}").union(.whitespacesAndNewlines)
+        var s = raw.trimmingCharacters(in: edgeMarks)
         guard !s.isEmpty, s.count <= 2048, s.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
         // Invisible characters hide what an address really is (2026-11-19 review).
         guard s.rangeOfCharacter(from: CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}\u{202E}")) == nil else { return nil }
+        // And every other direction mark (bug hunt K-7): the link would read as another site.
+        guard s.rangeOfCharacter(from: BidiControls.set) == nil else { return nil }
         // ⛔ A SCHEME IS "letters:" AT THE START, NOT ANY COLON (2026-11-19 review): "site.com:8080",
         // "localhost:3000" and "fariin.com/a?t=1:30" were read as having a scheme and refused. A bare
         // e-mail address becomes mailto:, the way the reference app treats one (it opened as a website).

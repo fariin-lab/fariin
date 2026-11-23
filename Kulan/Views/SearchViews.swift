@@ -422,9 +422,9 @@ enum MessageSearch {
             for c in convs {
                 group.addTask {
                     if Task.isCancelled { return (c.id, false, nil) }
-                    guard let snap = try? await db.collection("conversations").document(c.id)
+                    guard let snap = try? await HistoryCut.bound(db.collection("conversations").document(c.id)
                         .collection("messages")
-                        .order(by: "createdAt", descending: true)
+                        .order(by: "createdAt", descending: true), cid: c.id)
                         .limit(to: perChatLimit)
                         .getDocuments() else { return (c.id, false, nil) }
                     let capped = snap.documents.count >= perChatLimit
@@ -536,9 +536,9 @@ extension MessageSearch {
     static func loadChat(cid: String, isGroup: Bool, me: String, limit: Int = 1000) async -> [InChatMessage] {
         if let hit = corpusCache[cid], Date().timeIntervalSince(hit.at) < 120 { return hit.corpus }
         let db = FirestoreHub.db
-        guard let snap = try? await db.collection("conversations").document(cid)
+        guard let snap = try? await HistoryCut.bound(db.collection("conversations").document(cid)
             .collection("messages")
-            .order(by: "createdAt", descending: true)
+            .order(by: "createdAt", descending: true), cid: cid)
             .limit(to: limit)
             .getDocuments() else { return [] }
         if isGroup {

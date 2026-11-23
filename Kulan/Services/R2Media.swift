@@ -58,21 +58,27 @@ enum R2Media {
         Functions.functions(region: "me-central1").httpsCallable("mediaSign")
     }
 
-    /// A fetchable https link for an "r2:" reference.
-    static func downloadURL(_ ref: String) async throws -> URL {
+    /// A fetchable https link for an "r2:" reference. `via` = the chat and message that show it,
+    /// for a file kept under another chat (a forward): the server then checks that message.
+    static func downloadURL(_ ref: String, via: (cid: String, mid: String)? = nil) async throws -> URL {
         let key = String(ref.dropFirst(3))
         if let u = await links.get(key) { return u }
-        let res = try await callable.call(["op": "get", "key": key])
+        var args: [String: Any] = ["op": "get", "key": key]
+        if let via, !via.cid.isEmpty, !via.mid.isEmpty, !key.hasPrefix("chat/\(via.cid)/") {
+            args["via"] = ["cid": via.cid, "mid": via.mid]
+        }
+        let res = try await callable.call(args)
         guard let d = res.data as? [String: Any], let s = d["url"] as? String, let u = URL(string: s) else {
             throw Failure.badReply
         }
+        MediaHosts.trust(u)   // H-61: a host our server signed for
         await links.put(key, u)
         return u
     }
 
     /// Any media url field → a fetchable URL (https as it is; r2: through the server).
-    static func fetchable(_ s: String) async throws -> URL {
-        if isRef(s) { return try await downloadURL(s) }
+    static func fetchable(_ s: String, via: (cid: String, mid: String)? = nil) async throws -> URL {
+        if isRef(s) { return try await downloadURL(s, via: via) }
         guard let u = URL(string: s) else { throw Failure.badReply }
         return u
     }
@@ -109,6 +115,15 @@ enum R2Media {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else { throw Failure.http(code) }
         return "r2:" + path
+    }
+}
+
+extension MediaSession {
+    /// L-6, L-7: the bytes behind a stored media field through the media session: an https link as
+    /// it is, an "r2:" one through a short signed link first (a raw "r2:" fetch always failed).
+    static func fieldData(_ s: String, via: (cid: String, mid: String)? = nil) async throws -> Data {
+        let url = try await R2Media.fetchable(s, via: via)
+        return try await shared.data(from: url).0
     }
 }
 

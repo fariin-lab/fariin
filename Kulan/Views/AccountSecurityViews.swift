@@ -313,7 +313,7 @@ struct EmailCodeView: View {
                     // ⚠️ A NUMBER PAD HAS NO RETURN KEY AND CANNOT REFUSE A PASTE, so the field is
                     // the wrong place to trust — same rule the Chat Key sheet follows.
                     .onChange(of: code) { _, new in
-                        let digits = String(new.filter(\.isNumber).prefix(6))
+                        let digits = String(AsciiDigits.only(new).prefix(6))   // K-50
                         if digits != new { code = digits }
                     }
             } header: {

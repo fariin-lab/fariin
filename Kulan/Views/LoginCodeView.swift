@@ -195,7 +195,7 @@ struct LoginCodeView: View {
                     CodeBoxes(code: $code, length: codeLength, focused: $focused,
                               invalid: error != nil && code.isEmpty)
                         .onChange(of: code) { _, v in
-                            let digits = v.filter(\.isNumber)
+                            let digits = AsciiDigits.only(v)   // any number pad (K-50)
                             if digits != v { code = String(digits.prefix(codeLength)); return }
                             if digits.count > codeLength { code = String(digits.prefix(codeLength)); return }
                             if !digits.isEmpty { error = nil }

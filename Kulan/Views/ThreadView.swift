@@ -2936,15 +2936,13 @@ struct ThreadView: View {
         .modifier(RetrySweep(itemCount: repo.items.count,
                              onNetworkBack: signalReturned,
                              onFirstLoad: sweepOnFirstLoad,
-                             onClientSwap: firestoreSwapped))
+                             onClientSwap: firestoreSwapped,
+                             onVoiceNoteStaged: takePendingVoiceNote))
         // Owner, 2026-10-14: arriving from the No answer page's "Record voice message", the recorder
         // starts at once, locked hands-free, the same state a hold dragged up to the lock leaves.
         .task {
             takePendingQuote()   // a function, not inline: body's chain is at the type-checker's limit
-            guard !quiet, AppRouter.shared.pendingVoiceNoteCid == cid else { return }
-            AppRouter.shared.pendingVoiceNoteCid = nil
-            beginHoldRecording()
-            if holdStarted { lockRecording() }
+            takePendingVoiceNote()
         }
         .onAppear {
             cachedConv = openingConversation()
@@ -3176,6 +3174,19 @@ struct ThreadView: View {
     /// composer obeys is taken, so ordinary messages (which touch the doc) do not redraw the chat.
     /// A class box in @State: a pointer on the stack (the build 990 stack note).
     @State private var ownGroupDoc = ListenerBox()
+    /// Owner, 2026-10-14: arriving from the No answer page's "Record voice message", the recorder
+    /// starts at once, locked hands-free. Also when this chat was already open (`.voiceNoteStaged`).
+    /// Bug hunt K-70: only a fresh intent; an old one is dropped, never started later.
+    private func takePendingVoiceNote() {
+        let router = AppRouter.shared
+        guard !quiet, router.pendingVoiceNoteCid == cid else { return }
+        let fresh = router.pendingVoiceNoteAt.map { Date().timeIntervalSince($0) < 10 } ?? false
+        router.pendingVoiceNoteCid = nil
+        guard fresh else { return }
+        beginHoldRecording()
+        if holdStarted { lockRecording() }
+    }
+
     /// A channel post quoted into this chat (owner 2026-11-06): above the composer, keyboard up.
     private func takePendingQuote() {
         takePendingForward()   // the same moment: this chat was just opened for it
@@ -8745,7 +8756,7 @@ struct ThreadView: View {
 
     // Download the encrypted file, decrypt it, write to a temp file, and preview it (QuickLook).
     private func openFile(_ message: Message) {
-        guard let s = message.fileUrl, let url = URL(string: s), let meta = message.enc else { return }
+        guard let s = message.fileUrl, !s.isEmpty, let meta = message.enc else { return }
         // ONE OPEN AT A TIME — owner 2026-10-15: a file sometimes opened 3 times and needed 3 closes.
         // The download takes a moment, nothing showed, so the next taps each started their own open.
         // Taps while this file is still loading are ignored.
@@ -8773,7 +8784,8 @@ struct ThreadView: View {
                 await MainActor.run { showDocument(preview, isPDF: isPDF, title: safe) }
                 return
             }
-            guard let (cipher, _) = try? await MediaSession.shared.data(from: url),
+            // L-6: a group or channel file on R2 ("r2:") goes through a signed link first.
+            guard let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: message.id)),
                   let data = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) else {
                 await MainActor.run { sendError = "Couldn't open the file. It may be damaged, or in a format this phone can't open." }; return
             }
@@ -9880,7 +9892,8 @@ struct ThreadView: View {
         sendTick &+= 1
         lastSendAt = Date()
         if DemoMode.isDemoConversation(cid) { repo.addDemoMessage(marker, from: me); return }   // as send()
-        let clientId = UUID().uuidString
+        // A poll with pictures goes out under the id its pictures were named after (H-77).
+        let clientId = ChatService.takePollMessageId(marker) ?? UUID().uuidString
         let tapTs = Date().timeIntervalSince1970 * 1000      // owner audit 2026-10-06 chat #24, as send()
         let turn = ChatService.SendTurn.take(cid)
         repo.addPending(Message(localText: marker, authorId: me, clientId: clientId, replyTo: nil,
@@ -10751,7 +10764,7 @@ struct ThreadView: View {
         else if let s = m.imageUrl {
             if let cached = DiskImageCache.shared.memoryImage(s) { ui = cached }
             else if let cached = await DiskImageCache.shared.image(for: s) { ui = cached }
-            else if let url = URL(string: s), let (cipher, _) = try? await MediaSession.shared.data(from: url) {
+            else if let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: m.id)) {   // L-28: r2 too
                 if let meta = m.enc, let dec = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) {
                     ui = UIImage(data: dec)
                 } else { ui = UIImage(data: cipher) }
@@ -11420,7 +11433,9 @@ struct ThreadView: View {
     /// owner audit 2026-10-06 chat #13: something was presented over the chat after it appeared, so
     /// the newest rows are not what the reader is looking at. Sheets fire no onDisappear, which is
     /// why the receipt paths could not tell before.
-    private var chatCovered: Bool { Self.presentationDepth() > baseCoverDepth }
+    /// Bug hunt K-28: the App Lock screen is its own window, so it counts here too; no read ticks
+    /// while "Fariin is locked" is up.
+    private var chatCovered: Bool { Self.presentationDepth() > baseCoverDepth || SiriCalls.appLocked }
 
     /// owner audit 2026-10-06 chat #13: an arrival at the bottom while covered still owes its receipt
     /// once the cover closes. Checked twice a second, only while one is owed and this chat is still
@@ -16574,10 +16589,13 @@ private struct RetrySweep: ViewModifier {
     let onFirstLoad: () -> Void
     /// 2026-10-20 (owner): the Firestore client was swapped (`FirestoreHub.swapped`).
     let onClientSwap: () -> Void
+    /// Bug hunt K-70: "Record voice message" for this chat while it is already open.
+    let onVoiceNoteStaged: () -> Void
 
     func body(content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .networkCameBack)) { _ in onNetworkBack() }
+            .onReceive(NotificationCenter.default.publisher(for: .voiceNoteStaged)) { _ in onVoiceNoteStaged() }
             .onReceive(NotificationCenter.default.publisher(for: FirestoreHub.swapped)) { _ in onClientSwap() }
             .onChange(of: itemCount) { _, _ in onFirstLoad() }
     }

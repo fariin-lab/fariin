@@ -82,6 +82,16 @@ enum ChatService {
             .httpsCallable("claimUsername").call(["username": h])
     }
 
+    /// The server's reason a display name is refused, or nil when it may be used. A failed or slow
+    /// check (5 s) counts as passed: the server's guard still stands behind it (SettingsView `save`).
+    static func displayNameRefusal(_ name: String) async -> String? {
+        let check = Functions.functions(region: "me-central1").httpsCallable("checkDisplayName")
+        check.timeoutInterval = 5
+        guard let r = try? await check.call(["name": name]),
+              let d = r.data as? [String: Any], (d["ok"] as? Bool) == false else { return nil }
+        return (d["message"] as? String) ?? "That name can\u{2019}t be used."
+    }
+
     static func isValidHandle(_ h: String) -> Bool {
         if h.lowercased() == ownerShortHandle { return true }   // @v, the admin's own name (server-enforced)
         return h.count >= Limits.usernameMinChars && h.count <= Limits.usernameMaxChars && h.allSatisfy { handleAllowed.contains($0) }
@@ -120,11 +130,31 @@ enum ChatService {
         let snapshot = try? await ref.getDocument()
         let exists = snapshot?.exists ?? false
         let answered = snapshot != nil
+        // H-23: once the chat exists, my own name and photo entry is written, and the other
+        // person's entry only while the chat has none (seeded as before, so the list shows a
+        // name). An entry that already exists is theirs (their phone keeps it current) and is
+        // never overwritten. The creating write still seeds both.
+        let myName = me?.name ?? "Me"
+        let otherName = other.name.isEmpty ? other.handle : other.name
+        // The names and photos maps to write over a chat whose stored maps are `data` (nil = the
+        // chat is new). `photos` is nil when there is nothing to write: a merge with an empty map
+        // would wipe the field.
+        func entries(over data: [String: Any]?) -> (names: [String: String], photos: [String: String]?) {
+            guard let data else { return ([uid: myName, other.id: otherName], photos.isEmpty ? nil : photos) }
+            var n: [String: String] = [uid: myName]
+            let haveName = ((data["names"] as? [String: Any])?[other.id] as? String).map { !$0.isEmpty } ?? false
+            if !haveName { n[other.id] = otherName }
+            var ph = photos.filter { $0.key == uid }
+            let havePhoto = ((data["photos"] as? [String: Any])?[other.id] as? String).map { !$0.isEmpty } ?? false
+            if !havePhoto, let p = photos[other.id] { ph[other.id] = p }
+            return (n, ph.isEmpty ? nil : ph)
+        }
+        let first = entries(over: exists ? (snapshot?.data() ?? [:]) : nil)
         var seed: [String: Any] = [
             "users": [uid, other.id],
-            "names": [uid: me?.name ?? "Me", other.id: other.name.isEmpty ? other.handle : other.name],
-            "photos": photos,
+            "names": first.names,
         ]
+        if let ph = first.photos { seed["photos"] = ph }
         // ⛔ OPENING A CHAT DOES NOT MOVE IT — owner 2026-10-28: tapping an old chat far down the
         // list (no message sent) put it at the top with the time of the tap. The list sorts by
         // `updatedAt`, and this write stamped it on every open. Only the creating write stamps it
@@ -175,6 +205,14 @@ enum ChatService {
             seed.removeValue(forKey: "unreadCount")
             seed.removeValue(forKey: "typing")
             seed.removeValue(forKey: "disappearSeconds")   // the chat existed: its timer is its own
+            // H-23: the chat exists after all. Read what it holds so an entry the other person
+            // already has is left alone; if that read fails, write only my own entries.
+            let fresh = try? await ref.getDocument(source: .server)
+            let again = entries(over: fresh?.data() ?? [
+                "names": [other.id: otherName], "photos": [other.id: "-"],
+            ])
+            seed["names"] = again.names
+            if let ph = again.photos { seed["photos"] = ph } else { seed.removeValue(forKey: "photos") }
             try await ref.setData(seed, merge: true)
         }
         // 2026-09-26 block rebuild: a block is NOT copied onto the chat any more (the person blocked
@@ -980,6 +1018,7 @@ enum ChatService {
         await MainActor.run {
             GroupDirectory.noteLeft(cid: cid)
             GroupLinkDoor.noteLeft(cid: cid)
+            NotificationCleaner.clear(cid: cid)   // its banners go with it (bug hunt K-31)
         }
     }
 
@@ -1753,6 +1792,9 @@ enum ChatService {
         if let clientId { msg["clientId"] = clientId }
         if let replyEnc { msg["replyTo"] = replyEnc }
         if !mentions.isEmpty { msg["mentions"] = mentions }
+        // H-24: a "hide who voted" poll says so in the clear, so the server can count it and the
+        // rules can keep each member to their own vote. The poll itself stays sealed.
+        if PollCard.parse(t)?.hideVoters == true { msg["pollAnon"] = true }
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
@@ -1787,7 +1829,7 @@ enum ChatService {
            let lp = await sealLinkPreview(preview, cid: cid, members: members, msgId: msgRef.documentID) {
             msg["linkPreview"] = lp
         }
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: true), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": summary,
             "lastSender": uid,
@@ -1795,9 +1837,7 @@ enum ChatService {
         ]
         // 2026-10-19 groups v2: words in the clear say they are a member's (Conversation.lastPlainTag).
         if !summary.hasPrefix("enc") { convUpdate["lastPlainTag"] = Conversation.plainTag(summary) }
-        for m in members where m != uid {
-            convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1))
-        }
+        ServerUnread.bump(&convUpdate, members: members, me: uid)   // H-6
         batch.updateData(convUpdate, forDocument: convRef)
         try await commitTextInTurn(batch, turn: turn, clientId: clientId)
     }
@@ -2149,7 +2189,10 @@ enum ChatService {
     /// clear) and stored where a photo is, `chat/{cid}/{id}.enc`, under a fresh message-style id.
     /// Uploaded before the poll is sent; the poll's sealed text then carries the url and key.
     /// `prepared`: the composer already made `rawData` the 512px JPEG, so it is not encoded again.
-    static func uploadPollImage(cid: String, data rawData: Data, group: [String]?, prepared: Bool = false) async throws -> PollImage {
+    /// H-77: with `messageId` (the poll's own id, chosen by the composer) the file is
+    /// `chat/{cid}/{messageId}.o{slot}.enc`, which the storage rules can tie to the poll's author.
+    static func uploadPollImage(cid: String, data rawData: Data, group: [String]?, prepared: Bool = false,
+                                messageId: String? = nil, slot: Int = 0) async throws -> PollImage {
         let data = prepared ? rawData : downscaledJPEG(rawData, maxDimension: 512, quality: 0.75)
         guard !data.isEmpty else {
             throw NSError(domain: "Poll", code: 1, userInfo: [NSLocalizedDescriptionKey: "That picture could not be read."])
@@ -2162,7 +2205,8 @@ enum ChatService {
         } else {
             (cipher, meta) = try await Crypto.shared.encryptBytes(cid, data)
         }
-        let fileId = db.collection("conversations").document(cid).collection("messages").document().documentID
+        let fileId = messageId.map { "\($0).o\(slot)" }
+            ?? db.collection("conversations").document(cid).collection("messages").document().documentID
         let url = try await uploadEncrypted(cipher, to: "chat/\(cid)/\(fileId).enc")
         // This phone already has the picture: seed the cache so the bubble draws it at once.
         if let ui = UIImage(data: data) {
@@ -2170,6 +2214,11 @@ enum ChatService {
         }
         return PollImage(url: url, enc: meta.isPlain ? nil : meta)
     }
+
+    /// H-77: the message id a poll with pictures was given by its composer, handed to the send.
+    @MainActor private static var pollMessageIds: [String: String] = [:]
+    @MainActor static func notePollMessageId(_ marker: String, _ mid: String) { pollMessageIds[marker] = mid }
+    @MainActor static func takePollMessageId(_ marker: String) -> String? { pollMessageIds.removeValue(forKey: marker) }
 
     static func sendImage(cid: String, data rawData: Data, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, viewOnce: Bool = false, caption: String = "", forwarded: Bool = false,
                           quality: PhotoQuality = .default, prepared: Bool = false, quote: String? = nil) async throws {
@@ -2296,7 +2345,7 @@ enum ChatService {
         if let blurSealed, !blurSealed.isEmpty { imgMsg["blurhash"] = blurSealed }
         if let thumbSealed, !thumbSealed.isEmpty { imgMsg["thumb"] = thumbSealed }
         if let quote, QuoteStore.isQid(quote) { imgMsg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
-        batch.setData(imgMsg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(imgMsg, group: !cid.contains("_")), forDocument: msgRef)
         // A VIEW-ONCE photo publishes NO thumbnail to the conversation doc (audit): lastImageUrl +
         // lastImageEnc are a decryptable copy both sides keep forever.
         var convUpdate: [String: Any] = [
@@ -2306,7 +2355,7 @@ enum ChatService {
         ]
         if !viewOnce { convUpdate["lastImageUrl"] = url; convUpdate["lastImageEnc"] = meta.asDict }
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -2475,7 +2524,7 @@ enum ChatService {
         // being sealed still commits, and the album he cancelled appears a minute later anyway.
         try Task.checkCancellation()
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": items.count == 1 ? "📷 Photo" : "📷 \(items.count) Photos", "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
@@ -2487,7 +2536,7 @@ enum ChatService {
         if items.count > 1 {
             convUpdate["lastImages"] = items.prefix(3).map { ["imageUrl": $0["imageUrl"] as Any, "enc": $0["enc"] as Any] }
         }
-        if let members { for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) } }
+        if let members { ServerUnread.bump(&convUpdate, members: members, me: uid) }
         else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -2698,7 +2747,7 @@ enum ChatService {
         // The LAST moment Cancel can win — same line, same reason as sendAlbum's.
         try Task.checkCancellation()
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         // Chat-list preview: describe the mix (counts reflect what actually shipped, X'd tiles out).
         let preview: String = {
             if videoCount > 0 && photoCount > 0 { return "🎬 \(out.count) Media" }
@@ -2722,7 +2771,7 @@ enum ChatService {
                 return ["imageUrl": tu, "enc": te]
             }
         }
-        if let members { for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) } }
+        if let members { ServerUnread.bump(&convUpdate, members: members, me: uid) }
         else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -2801,7 +2850,7 @@ enum ChatService {
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
         }
         if viewOnce { msg["viewOnce"] = true }           // one-time voice (same field the photo uses)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             // Length rides inside the marker ("🎤 Voice message · 0:53") so the chat list
             // can show it without a schema change; old plain markers still parse (prefix match).
@@ -2811,7 +2860,7 @@ enum ChatService {
             "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -2908,7 +2957,7 @@ enum ChatService {
 
         let batch = db.batch()
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
             "lastImageUrl": thumbUrl,
@@ -2917,7 +2966,7 @@ enum ChatService {
             "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -3147,7 +3196,7 @@ enum ChatService {
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
         }
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
             "lastImageUrl": thumbUrl,       // chat list shows the real thumbnail (photo parity)
@@ -3156,7 +3205,7 @@ enum ChatService {
             "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -3280,12 +3329,12 @@ enum ChatService {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
         }
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + (MusicFiles.isAudio(fileName: fileName) ? "🎵 Song" : "📄 File"), "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -3338,7 +3387,8 @@ enum ChatService {
     @discardableResult
     static func sendPlaylist(cid: String, songs: [PlaylistSong], title: String, cover: Data?,
                              caption: String = "",
-                             clientId: String? = nil, group: [String]? = nil) async throws -> String {
+                             clientId: String? = nil, group: [String]? = nil,
+                             forwarded: Bool = false) async throws -> String {
         guard songs.count >= 2 else {
             throw NSError(domain: "Playlist", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "A playlist needs two songs or more."])
@@ -3440,13 +3490,17 @@ enum ChatService {
         if let n = first.sealedName { msg["fileNameEnc"] = n }
         for (k, v) in thumbFields { msg[k] = v }
         if let clientId { msg["clientId"] = clientId }
-        batch.setData(msg, forDocument: msgRef)
+        if forwarded {   // L-20: a forwarded playlist, as `sendFile` marks one
+            msg["forwarded"] = true
+            if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
+        }
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
-            "lastMessage": "🎵 \(songsSealed.count) songs", "lastSender": uid,
+            "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎵 \(songsSealed.count) songs", "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -3555,12 +3609,12 @@ enum ChatService {
         }
         if let replyEnc { msg["replyTo"] = replyEnc }
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post, as on a photo (2026-11-21)
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + "GIF", "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -3750,10 +3804,14 @@ enum ChatService {
             try await StickerSend.forward(m, from: sourceCid, to: targetCid, clientId: clientId, forwarded: forwarded)
         } else if m.isImage {
             let bytes: Data
+            // L-7: the photo already on this phone first, then the file (an "r2:" one through a
+            // signed link: a raw r2 fetch always failed, so group and channel forwards never went).
             if let local = m.localImageData {
                 bytes = local
-            } else if let s = m.imageUrl, let url = URL(string: s), let meta = m.enc,
-                      let (cipher, _) = try? await MediaSession.shared.data(from: url),
+            } else if let s = m.imageUrl, let own = await DiskImageCache.shared.ownRawData(for: s), !own.isEmpty {
+                bytes = own
+            } else if let s = m.imageUrl, let meta = m.enc,
+                      let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id)),
                       let dec = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta) {
                 bytes = dec
             } else { throw ForwardError.sourceUnavailable }
@@ -3800,8 +3858,7 @@ enum ChatService {
                         if let local = await DiskImageCache.shared.ownRawData(for: it.imageUrl), !local.isEmpty {
                             poster = local
                         } else {
-                            guard let purl = URL(string: it.imageUrl),
-                                  let (pCipher, _) = try? await MediaSession.shared.data(from: purl),
+                            guard let pCipher = try? await MediaSession.fieldData(it.imageUrl, via: (cid: sourceCid, mid: sourceId)),
                                   let dec = await Crypto.shared.decryptBytes(sourceCid, cipher: pCipher, meta: it.enc)
                             else { throw ForwardError.sourceUnavailable }
                             poster = dec
@@ -3811,8 +3868,8 @@ enum ChatService {
                         if let cached = VideoCache.ownURL(for: "\(sourceId)-\(idx)") {   // never an alias copy
                             clipFile = cached
                         } else {
-                            guard let vs = it.videoUrl, let vurl = URL(string: vs), let venc = it.videoEnc,
-                                  let (vCipher, _) = try? await MediaSession.shared.data(from: vurl),
+                            guard let vs = it.videoUrl, let venc = it.videoEnc,
+                                  let vCipher = try? await MediaSession.fieldData(vs, via: (cid: sourceCid, mid: sourceId)),
                                   let clip = await Crypto.shared.decryptBytes(sourceCid, cipher: vCipher, meta: venc)
                             else { throw ForwardError.sourceUnavailable }
                             try FileManager.default.createDirectory(at: spill, withIntermediateDirectories: true)
@@ -3840,8 +3897,8 @@ enum ChatService {
             try await sendMixedAlbum(cid: targetCid, items: items, caption: m.text, clientId: clientId, forwarded: forwarded,
                                      quality: .high, quote: quoteKept)   // as the single photo above
         } else if m.isAudio {
-            guard let s = m.audioUrl, let url = URL(string: s), let meta = m.enc,
-                  let (cipher, _) = try? await MediaSession.shared.data(from: url),
+            guard let s = m.audioUrl, let meta = m.enc,
+                  let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id)),
                   let dec = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
             else { throw ForwardError.sourceUnavailable }
             try await sendAudio(cid: targetCid, data: dec, duration: m.duration ?? 0, waveform: m.waveform, clientId: clientId, forwarded: forwarded)
@@ -3852,14 +3909,14 @@ enum ChatService {
             // to try first.
             async let clipBytes: Data? = {
                 if let cached = VideoCache.ownData(for: m.id) { return cached }   // never an alias copy
-                guard let s = m.videoUrl, let url = URL(string: s), let meta = m.enc,
-                      let (cipher, _) = try? await MediaSession.shared.data(from: url)
+                guard let s = m.videoUrl, let meta = m.enc,
+                      let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id))
                 else { return nil }
                 return await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
             }()
             async let thumbBytes: Data? = {
-                guard let s = m.thumbUrl, let url = URL(string: s), let meta = m.thumbEnc,
-                      let (cipher, _) = try? await MediaSession.shared.data(from: url)
+                guard let s = m.thumbUrl, let meta = m.thumbEnc,
+                      let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id))
                 else { return nil }
                 return await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
             }()
@@ -3873,16 +3930,57 @@ enum ChatService {
             // The caption goes along, as a photo's does.
             try await sendGif(cid: targetCid, url: gifUrl, width: m.width ?? 200, height: m.height ?? 200, clientId: clientId, forwarded: forwarded,
                               caption: m.text, quote: quoteKept)
+        } else if m.isPlaylist, let tracks = m.tracks {
+            // L-20: every song, its name, the caption and the cover, as one playlist again (the
+            // message's own file is only the first song). Any song that will not open fails it all.
+            // The copy on this phone first (the first song under the message id, the others under
+            // "<id>-t<index>", as `MusicTrackRef` keeps them, or the sender's own copy); the server
+            // only for a song that is not here.
+            var songs: [PlaylistSong] = []
+            for (i, t) in tracks.enumerated() {
+                var local: URL? = DocumentPrefetch.cached(id: i == 0 ? m.id : "\(m.id)-t\(i)", fileName: t.fileName)
+                if local == nil, i == 0 { local = DocumentPrefetch.cached(id: m.id, fileName: m.fileName) }
+                var dec: Data? = local.flatMap { try? Data(contentsOf: $0) }
+                if dec == nil, let c = m.clientId {
+                    dec = try? Data(contentsOf: FileManager.default.temporaryDirectory
+                        .appendingPathComponent("sent-file-\(c)-t\(i)"))
+                }
+                if dec == nil, !t.url.isEmpty, let meta = t.enc,
+                   let cipher = try? await MediaSession.fieldData(t.url, via: (cid: sourceCid, mid: m.id)) {
+                    dec = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
+                }
+                guard let song = dec else { throw ForwardError.sourceUnavailable }
+                songs.append(PlaylistSong(data: song, name: t.fileName, title: t.title, artist: t.artist))
+            }
+            // The cover: the picture already on this phone when it is there, else from the server.
+            var cover: Data?
+            if let s = m.thumbUrl, !s.isEmpty {
+                cover = await DiskImageCache.shared.rawData(for: s)
+            }
+            if cover == nil, let s = m.thumbUrl, let meta = m.thumbEnc,
+               let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id)) {
+                cover = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
+            }
+            // `listName` present = `text` is the caption; an older playlist's `text` is its name.
+            try await sendPlaylist(cid: targetCid, songs: songs, title: m.listName ?? m.text, cover: cover,
+                                   caption: m.listName == nil ? "" : m.text, clientId: clientId, forwarded: forwarded)
         } else if m.isFile {
-            guard let s = m.fileUrl, let url = URL(string: s), let meta = m.enc,
-                  let (cipher, _) = try? await MediaSession.shared.data(from: url),
+            guard let s = m.fileUrl, let meta = m.enc,
+                  let cipher = try? await MediaSession.fieldData(s, via: (cid: sourceCid, mid: m.id)),
                   let dec = await Crypto.shared.decryptBytes(sourceCid, cipher: cipher, meta: meta)
             else { throw ForwardError.sourceUnavailable }
             try await sendFile(cid: targetCid, data: dec, fileName: m.fileName ?? "File", clientId: clientId, forwarded: forwarded)
         } else {
             // The quoted post's card goes along (owner 2026-11-17: a forwarded quote arrived as bare
             // text). The same card id, so nothing is counted as a new quote.
-            try await sendText(cid: targetCid, text: m.text, clientId: clientId, forwarded: forwarded,
+            // L-37: a poll's option pictures are the source chat's files, which the new chat cannot
+            // open (empty squares): they are left out of the forwarded copy.
+            var text = m.text
+            if let p = m.poll, !p.images.isEmpty {
+                text = Message.pollMarkerText(id: p.id, question: p.question, options: p.options, multiple: p.multiple,
+                                              hideVoters: p.hideVoters, correct: p.correct, endsAt: p.endsAt)
+            }
+            try await sendText(cid: targetCid, text: text, clientId: clientId, forwarded: forwarded,
                                quote: quoteKept, bold: bold, links: links)
         }
     }
@@ -3933,6 +4031,7 @@ enum ChatService {
     private static func instantForward(_ m: Message, from sourceCid: String, to targetCid: String,
                                        clientId: String?, forwarded: Bool) async -> Bool {
         guard m.isImage || m.isVideo || m.isAudio || m.isFile || m.isAlbum,
+              !m.isPlaylist,   // L-20: a copy of the message's own file is only the first song
               !m.viewOnce, !m.uploading, m.localImageData == nil, m.localAlbum.isEmpty,
               m.localAudioData == nil, !m.localFile,
               !OfficialChannel.isOfficial(sourceCid), !OfficialChannel.isOfficial(targetCid) else { return false }
@@ -4171,7 +4270,7 @@ enum ChatService {
                 if let line = convUpdate["lastMessage"] as? String { convUpdate["lastMessage"] = Conversation.forwardMark + line }
             }
             if let sealMembers {
-                for u in sealMembers where u != uid { convUpdate["unreadCount.\(u)"] = FieldValue.increment(Int64(1)) }
+                ServerUnread.bump(&convUpdate, members: sealMembers, me: uid)
             } else {
                 let other = targetCid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
                 convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -4194,7 +4293,7 @@ enum ChatService {
             try await ensureConv?.value
             try Task.checkCancellation()
             let batch = db.batch()
-            batch.setData(msg, forDocument: msgRef)
+            batch.setData(ServerUnread.mark(msg, group: !targetCid.contains("_")), forDocument: msgRef)
             batch.updateData(convUpdate, forDocument: convRef)
             try await batch.commit()
             if let clientId, m.isImage || m.isVideo { await MediaSend.shared.markItemDone(clientId) }
@@ -4262,8 +4361,8 @@ enum ChatService {
             // photos showed an empty All Media section simply because they had been pushed out of the
             // window. (The proper form is a query on a media flag, which needs a composite index; this
             // is the honest interim, and the local pass in the profile covers the common case for free.)
-            let snap = try await db.collection("conversations").document(cid).collection("messages")
-                .order(by: "createdAt", descending: true)
+            let snap = try await HistoryCut.bound(db.collection("conversations").document(cid).collection("messages")
+                .order(by: "createdAt", descending: true), cid: cid)
                 .limit(to: 200).getDocuments()
             let clearedMs = await clearedAtMillis(cid)
             // Albums COUNT as media (user report: a single photo showed here, a multi-photo album never
@@ -4296,8 +4395,8 @@ enum ChatService {
     /// a composite index and fail silently without one. Idempotent: cached ids are skipped, and
     /// one-time notes are never cached anywhere, this path included.
     static func prefetchNewestVoice(cid: String, tries: Int = 4) async {
-        guard let snap = try? await db.collection("conversations").document(cid).collection("messages")
-            .order(by: "createdAt", descending: true)
+        guard let snap = try? await HistoryCut.bound(db.collection("conversations").document(cid).collection("messages")
+            .order(by: "createdAt", descending: true), cid: cid)
             .limit(to: 8).getDocuments(source: .server) else { return }
         // The bubble comes before its file (`sendAudio`). A note still uploading has nothing to fetch
         // yet, so look again shortly (owner 2026-11-01): a note that arrived while I was on the
@@ -4326,8 +4425,8 @@ enum ChatService {
     static func galleryContent(_ cid: String, limit: Int = 400) async -> [Message]? {
         guard !cid.isEmpty else { return nil }   // an empty id throws an NSException — see `sharedMedia`
         do {
-            let snap = try await db.collection("conversations").document(cid).collection("messages")
-                .order(by: "createdAt", descending: true)
+            let snap = try await HistoryCut.bound(db.collection("conversations").document(cid).collection("messages")
+                .order(by: "createdAt", descending: true), cid: cid)
                 .limit(to: limit).getDocuments()
             let clearedMs = await clearedAtMillis(cid)
             return snap.documents
@@ -4831,7 +4930,7 @@ enum ChatService {
     /// now skips deleted messages in a group. Best effort.
     static func repairGroupDeletedPreview(cid: String) async {
         guard !cid.contains("_") else { return }
-        if serverOwnsPreview(cid) { return }
+        if serverOwnsPreview(cid) || serverOwnsDeletePreview(cid) { return }
         let convRef = db.collection("conversations").document(cid)
         await rewriteSummaryGuarded(convRef) { await summaryOfNewest(convRef) }
     }
@@ -4843,8 +4942,14 @@ enum ChatService {
         !cid.contains("_") && Conversation.Right.isChannel(cid)
     }
 
+    /// H-74: a plain member could rewrite a group's preview in anyone's name through this rewrite.
+    /// With `serverGroupSummary` on, the server redoes a group's preview on every delete instead.
+    private static func serverOwnsDeletePreview(_ cid: String) -> Bool {
+        !cid.contains("_") && ConfigClient.bool(ConfigClient.K.serverGroupSummary)
+    }
+
     private static func clearSummaryIfNewest(cid: String, deletedId: String) async {
-        if serverOwnsPreview(cid) { return }
+        if serverOwnsPreview(cid) || serverOwnsDeletePreview(cid) { return }
         let convRef = db.collection("conversations").document(cid)
         // 2026-09-24 audit: through `rewriteSummaryGuarded`, so a message sent while this was
         // reading is not overwritten by the summary of the one before it.
@@ -4864,8 +4969,8 @@ enum ChatService {
         // read was `try?` with the default source, so an error, or an offline answer from a cache
         // holding none of this chat's messages, looked exactly like "nothing left at all" and the
         // summary was wiped. Only the server's answer may say the chat is empty.
-        guard let newest = try? await convRef.collection("messages")
-            .order(by: "createdAt", descending: true).limit(to: group ? 25 : 1)
+        guard let newest = try? await HistoryCut.bound(convRef.collection("messages")
+            .order(by: "createdAt", descending: true), cid: convRef.documentID).limit(to: group ? 25 : 1)
             .getDocuments(source: .server) else { return nil }
         // A channel also skips an admin's wallpaper line (owner 2026-11-07: deleting the newest post
         // left that hidden line as the preview, so the chat list showed a blank row).
@@ -5216,8 +5321,8 @@ enum ChatService {
         // phones until something else arrives (audit) — re-point the summary at the new wording.
         // 2026-09-24 audit: guarded, so a message that arrives mid-edit keeps its own summary.
         await rewriteSummaryGuarded(convRef) {
-            let newest = try? await convRef.collection("messages")
-                .order(by: "createdAt", descending: true).limit(to: 1).getDocuments()
+            let newest = try? await HistoryCut.bound(convRef.collection("messages")
+                .order(by: "createdAt", descending: true), cid: convRef.documentID).limit(to: 1).getDocuments()
             guard newest?.documents.first?.documentID == messageId else { return nil }
             // 2026-10-19 groups v2: an edit in the clear keeps its sender's name in the list.
             if !cid.contains("_"), !cipher.hasPrefix("enc") {
@@ -5361,8 +5466,8 @@ enum ChatService {
         // The chat list: rebuilt from the message when it is the newest (a channel's is the server's).
         if serverOwnsPreview(cid) { return newUrl }
         await rewriteSummaryGuarded(convRef) {
-            let newest = try? await convRef.collection("messages")
-                .order(by: "createdAt", descending: true).limit(to: 1).getDocuments()
+            let newest = try? await HistoryCut.bound(convRef.collection("messages")
+                .order(by: "createdAt", descending: true), cid: convRef.documentID).limit(to: 1).getDocuments()
             guard newest?.documents.first?.documentID == messageId else { return nil }
             return await summaryOfNewest(convRef)
         }
@@ -5556,10 +5661,20 @@ enum ChatService {
         }
     }
 
+    /// The highest mark this phone sent per account and chat this session.
+    private static var playedSent: [String: Double] = [:]
+
     @MainActor
     private static func flushVoicePlayed(_ cid: String) {
         guard let ms = playedPending.removeValue(forKey: cid), ms > 0 else { return }
         let me = uid
+        // Never lower the mark (bug hunt K-79): an older note played more than 2 s after a newer
+        // one wrote a smaller value, so the newer note read as unheard again. Checks what this
+        // phone sent and what the chat already holds (another device of mine).
+        let stored = ConversationsRepository.shared.conversations.first { $0.id == cid }?.lastPlayedVoice[me] ?? 0
+        let key = me + "|" + cid   // per account: the next one on this phone starts fresh
+        guard ms > max(playedSent[key] ?? 0, stored) else { return }
+        playedSent[key] = ms
         Task {
             try? await db.collection("conversations").document(cid)
                 .setData(["lastPlayedVoice": [me: ms]], merge: true)
@@ -5902,7 +6017,10 @@ enum ChatService {
         let me = uid
         let other = cid.contains("_") ? (cid.split(separator: "_").map(String.init).first { $0 != me } ?? "") : ""
         guard !other.isEmpty else { return false }
-        return await BlockList.shared.setBlocked(other, value)
+        let done = await BlockList.shared.setBlocked(other, value)
+        // A block takes their banners, words and all, off this phone (bug hunt K-31).
+        if done && value { await MainActor.run { NotificationCleaner.clear(cid: cid) } }
+        return done
     }
 
     /// The chat list's multi-select Delete. A group I am in is LEFT, as the single Delete does
@@ -5949,8 +6067,10 @@ enum ChatService {
         if OfficialChannel.isOfficial(cid) { OfficialChannelStore.shared.clearHistory(); return }
         // Deleting a channel I follow from my chats is leaving it (2026-10-28).
         if followedChannelPosts(cid) != nil {
-            do { try await ChannelService.unfollow(cid: cid) }
-            catch { await MainActor.run { ToastNotice.show("Couldn't leave the channel. Try again.") } }
+            do {
+                try await ChannelService.unfollow(cid: cid)
+                await MainActor.run { NotificationCleaner.clear(cid: cid) }   // bug hunt K-31
+            } catch { await MainActor.run { ToastNotice.show("Couldn't leave the channel. Try again.") } }
             return
         }
         // SERVER time, not the phone's: the watermark is compared with server stamps (`updatedAt`,
@@ -5971,9 +6091,19 @@ enum ChatService {
         // ⛔ The phone's own database too (owner 2026-11-12, phase 1). First, so the open chat
         // files whatever it still shows again after it.
         let me = uid
-        if !me.isEmpty { LocalMessageDB.shared.removeChat(cid: cid, uid: me) }
+        if !me.isEmpty {
+            // Bug hunt K-34: the decrypted media of every cleared message, not only those in memory.
+            // Read on the database's own queue before the delete below, so the rows are still there.
+            LocalMessageDB.shared.newest(cid: cid, uid: me, limit: 5000) { rows in
+                for m in rows where m.createdAt.timeIntervalSince1970 * 1000 <= ms {
+                    ChatService.forgetLocalCopies(of: m, cid: cid)
+                }
+            }
+            LocalMessageDB.shared.removeChat(cid: cid, uid: me)
+        }
         ThreadRepository.clearedForMe(cid, atMillis: ms)
-        let all = ThreadMessageCache.shared.memoryMessages(for: cid) ?? []
+        // The disk copy too when the chat is not in memory (K-34), so its file is rewritten.
+        let all = ThreadMessageCache.shared.messages(for: cid) ?? []
         let gone = all.filter { $0.sendState == nil && $0.hasServerTime && $0.createdAt.timeIntervalSince1970 * 1000 <= ms }
         for m in gone { forgetLocalCopies(of: m, cid: cid) }
         if !gone.isEmpty {
@@ -5986,6 +6116,8 @@ enum ChatService {
         GalleryCache.store[cid] = nil
         GalleryDiskCache.shared.store(cid, [])
         MessageSearch.invalidateChat(cid)
+        // The cleared messages' banners, with their words, go too (bug hunt K-31).
+        NotificationCleaner.clear(cid: cid)
     }
 
     // MARK: - Discovery

@@ -335,10 +335,14 @@ enum BackupArchive {
               let uid = obj["uid"] as? String,
               let chunks = obj["chunks"] as? [String] else { throw Failure.damaged }
         // Only names of the agreed shape: a changed manifest must not ask for other files.
+        let named = chunks.filter(isChunkName)
+        // K-48: a manifest that lists chunks none of which have that shape (a phone that wrote its
+        // own digits) would restore as an empty backup without a word. Say it cannot be opened.
+        if !chunks.isEmpty && named.isEmpty { throw Failure.damaged }
         let mediaKey = unb64(obj["mediaKey"]).flatMap { $0.count == keyBytes ? $0 : nil }
         let media = mediaKey == nil ? [] : ((obj["media"] as? [[String: Any]]) ?? []).compactMap(BackupMedia.Entry.init)
         return Manifest(uid: uid, count: (obj["count"] as? NSNumber)?.intValue ?? 0,
-                        chunks: chunks.filter(isChunkName),
+                        chunks: named,
                         made: (obj["made"] as? NSNumber)?.int64Value ?? 0,
                         media: media, mediaKey: mediaKey)
     }
@@ -369,7 +373,9 @@ enum BackupArchive {
                 continue
             }
             guard let own = ownBody(row) else { lost.add(row); continue }
-            row["body"] = own
+            row["body"] = own.body
+            // L-4: the restored row's open file keys, filed beside the body (`LocalMessageDB.insertRows`).
+            if let keys = own.keys { row["file_keys"] = keys }
             rows.append(row)
         }
         return (rows, lost)
@@ -395,22 +401,27 @@ enum BackupArchive {
         guard let body = row["body"] as? String else { return row["body"] ?? NSNull() }
         if body == "{}" || body.isEmpty { return body }
         guard let cid = row["cid"] as? String, let data = body.data(using: .utf8),
-              let m = try? messageDecoder.decode(Message.self, from: data),
-              let wire = try? json(WireBody.encode(m, cid: cid)),
+              var m = try? messageDecoder.decode(Message.self, from: data) else { return nil }
+        // L-4: the row's open file keys sit beside the body (`LocalMessageDB.allRows`); put back on
+        // the message so the wire body carries each "fk".
+        m.applyFileKeys(LocalMessageDB.keysMap(row["file_keys"] as? String))
+        guard let wire = try? json(WireBody.encode(m, cid: cid)),
               let s = String(data: wire, encoding: .utf8) else { return nil }
         return s
     }
 
     /// Wire body -> database body. "{}" (and an empty or missing body) is kept as it is.
-    private static func ownBody(_ row: LocalMessageDB.RawRow) -> Any? {
-        guard let body = row["body"] as? String else { return row["body"] ?? NSNull() }
-        if body == "{}" || body.isEmpty { return body }
+    /// L-4: the open file keys ("fk") are taken out of the body and handed back as `keys`
+    /// (`LocalMessageDB.keysJSON`), never written into the database body JSON.
+    private static func ownBody(_ row: LocalMessageDB.RawRow) -> (body: Any, keys: String?)? {
+        guard let body = row["body"] as? String else { return (row["body"] ?? NSNull(), nil) }
+        if body == "{}" || body.isEmpty { return (body, nil) }
         guard let cid = row["cid"] as? String, let data = body.data(using: .utf8),
               let wire = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let m = WireBody.decode(wire, cid: cid),
-              let own = try? messageEncoder.encode(m),
+              let own = try? messageEncoder.encode(m.withoutFileKeys),
               let s = String(data: own, encoding: .utf8) else { return nil }
-        return s
+        return (s, LocalMessageDB.keysJSON(m.fileKeyMap))
     }
 
     private static func writeSealed(_ plain: Bytes, key: Bytes, to url: URL) throws {

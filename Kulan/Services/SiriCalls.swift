@@ -24,6 +24,11 @@ enum SiriCalls {
     /// Starts as the switch, so a cold launch is locked before RootView has drawn.
     @MainActor static var appLocked = UserDefaults.standard.bool(forKey: "appLockEnabled") {
         didSet {
+            // Bug hunt K-29: an open story holds still behind the lock, with its own pause reason,
+            // so a cancelled Face ID cannot play it on or send "seen" for stories nobody saw.
+            if oldValue != appLocked {
+                NotificationCenter.default.post(name: .init(appLocked ? "pauseStory" : "resumeStory"), object: "appLock")
+            }
             guard !appLocked, let held = heldCall else { return }
             heldCall = nil
             guard Date().timeIntervalSince(held.at) < 60 else { return }   // a stale ask is dropped

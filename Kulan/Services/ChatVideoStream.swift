@@ -94,6 +94,7 @@ final class ChatVideoStream: NSObject {
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.timeoutIntervalForRequest = 20
         c.httpMaximumConnectionsPerHost = 6
+        c.protocolClasses = [MediaHostGuard.self] + (c.protocolClasses ?? [])   // H-61
         let q = OperationQueue()
         q.maxConcurrentOperationCount = 1
         q.underlyingQueue = queue

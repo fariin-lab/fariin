@@ -109,6 +109,25 @@ enum VideoCache {
         MediaOrigin.videoCached(key: to, file: to) { fileBytes(fileURL(to)) }
     }
 
+    /// L-43: an album clip moved to another place in its album ("id-i" -> "id-j"): its own copy goes
+    /// with it, by a rename inside the folder. Never over a copy already at `to`, never an alias
+    /// copy. True when the copy is now at `to`.
+    @discardableResult
+    static func rename(from: String, to: String) -> Bool {
+        let fm = FileManager.default
+        let src = fileURL(from), dest = fileURL(to)
+        guard fm.fileExists(atPath: src.path), !fm.fileExists(atPath: dest.path) else { return false }
+        do { try fm.moveItem(at: src, to: dest) } catch { return false }
+        try? fm.removeItem(at: aliasURL(from))
+        MediaOrigin.videoCached(key: to, file: to) { fileBytes(dest) }
+        return true
+    }
+
+    /// L-43: this key's own file is on the phone (not an alias, no one-item-album fallback).
+    static func hasOwnFile(_ key: String) -> Bool {
+        FileManager.default.fileExists(atPath: fileURL(key).path)
+    }
+
     /// Thrown by a send whose own copy could not be kept on this phone.
     struct NoRoomError: LocalizedError {
         var errorDescription: String? {

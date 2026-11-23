@@ -193,8 +193,8 @@ enum DataExport {
 
         let snap: QuerySnapshot
         do {
-            snap = try await FirestoreHub.db.collection("conversations").document(cid)
-                .collection("messages").order(by: "createdAt").getDocuments()
+            snap = try await HistoryCut.bound(FirestoreHub.db.collection("conversations").document(cid)
+                .collection("messages").order(by: "createdAt"), cid: cid).getDocuments()
         } catch {
             throw Failure.unreadable
         }
@@ -226,8 +226,8 @@ enum DataExport {
 
         let snap: QuerySnapshot
         do {
-            snap = try await FirestoreHub.db.collection("conversations").document(cid)
-                .collection("messages").order(by: "createdAt", descending: true)
+            snap = try await HistoryCut.bound(FirestoreHub.db.collection("conversations").document(cid)
+                .collection("messages").order(by: "createdAt", descending: true), cid: cid)
                 .limit(to: cap).getDocuments()
         } catch {
             throw Failure.unreadable

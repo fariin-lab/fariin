@@ -40,9 +40,41 @@ enum PollService {
 
     /// Live map of uid → chosen option indices. Shared per poll (PollVotesHub); call on the main thread.
     /// `channel`: the caller's own answer (the row knows); nil asks the chat list and known channels.
-    static func listen(cid: String, messageId: String, channel: Bool? = nil,
+    /// `anon`: a "hide who voted" poll (the text's hideVoters). With `serverPollAnon` on, the
+    /// reader follows the MESSAGE's own `pollAnon` field (H-24): marked, it is read the channel way,
+    /// the server's numbers plus my own vote; not marked (an older hide-who-voted poll, which the
+    /// server never counted), every vote as before, so its local tally stays.
+    static func listen(cid: String, messageId: String, channel: Bool? = nil, anon: Bool = false,
                        _ cb: @escaping ([String: [Int]]) -> Void) -> ListenerRegistration {
         if channel ?? Conversation.Right.isChannel(cid) { return listenChannel(cid: cid, messageId: messageId, cb) }
+        if anon, ConfigClient.bool(ConfigClient.K.serverPollAnon), !DemoMode.isDemoConversation(cid), !messageId.isEmpty {
+            let key = "\(cid)|\(messageId)"
+            if let known = pollAnonKnown[key] {
+                return known ? listenChannel(cid: cid, messageId: messageId, cb)
+                    : listenVotes(cid: cid, messageId: messageId, cb)
+            }
+            let deferred = PollDeferredRegistration()
+            let msgRef = db.collection("conversations").document(cid).collection("messages").document(messageId)
+            Task { @MainActor in
+                var snap = try? await msgRef.getDocument(source: .cache)
+                if snap?.exists != true { snap = try? await msgRef.getDocument() }
+                let marked = (snap?.data()?["pollAnon"] as? Bool) == true
+                if snap?.exists == true { pollAnonKnown[key] = marked }
+                guard !deferred.isRemoved else { return }
+                deferred.attach(marked ? listenChannel(cid: cid, messageId: messageId, cb)
+                                : listenVotes(cid: cid, messageId: messageId, cb))
+            }
+            return deferred
+        }
+        return listenVotes(cid: cid, messageId: messageId, cb)
+    }
+
+    /// H-24: whether each poll message carries `pollAnon` (written once, at send). Main thread only.
+    private static var pollAnonKnown: [String: Bool] = [:]
+
+    /// Every vote of the poll (a group poll whose voters are shown, or one the server does not count).
+    private static func listenVotes(cid: String, messageId: String,
+                                    _ cb: @escaping ([String: [Int]]) -> Void) -> ListenerRegistration {
         // A demo chat's poll: its votes are local (DemoMode), nothing to listen to.
         if DemoMode.isDemoConversation(cid) {
             cb(DemoMode.pollVotes(messageId))
@@ -154,6 +186,25 @@ private final class PollCompositeRegistration: NSObject, ListenerRegistration {
     private let regs: [ListenerRegistration]
     init(_ regs: [ListenerRegistration]) { self.regs = regs }
     func remove() { regs.forEach { $0.remove() } }
+}
+
+/// H-24: handed back at once while the poll message's `pollAnon` is read; the real listener is
+/// attached when it is known. Removed before then, the real one is let go as it arrives.
+private final class PollDeferredRegistration: NSObject, ListenerRegistration {
+    private let lock = NSLock()
+    private var inner: ListenerRegistration?
+    private var removed = false
+    var isRemoved: Bool { lock.lock(); defer { lock.unlock() }; return removed }
+    func attach(_ r: ListenerRegistration) {
+        lock.lock()
+        if removed { lock.unlock(); r.remove(); return }
+        inner = r
+        lock.unlock()
+    }
+    func remove() {
+        lock.lock(); removed = true; let r = inner; inner = nil; lock.unlock()
+        r?.remove()
+    }
 }
 
 /// One votes listener per poll, shared by every view showing it, and kept for a minute after the
@@ -303,7 +354,7 @@ struct PollBubbleContent: View {
         }
         .onAppear {
             guard listener == nil else { return }
-            listener = PollService.listen(cid: cid, messageId: messageId) { votes = $0 }
+            listener = PollService.listen(cid: cid, messageId: messageId, anon: poll.hideVoters) { votes = $0 }
         }
         .onDisappear { listener?.remove(); listener = nil }
     }
@@ -395,6 +446,10 @@ struct PollComposerSheet: View {
     @State private var quiz = false
     @State private var ends: EndChoice = .never
     @State private var sent = false
+    /// H-77: the poll's own message id, chosen now so each option picture is stored as
+    /// `<pollMid>.o<n>.enc`, a name the storage rules can tie to the poll's author.
+    @State private var pollMid = UUID().uuidString
+    @State private var nextSlot = 0
     /// Option pictures: which row the photo picker is choosing for, and the upload before sending.
     @State private var pickingFor: UUID?
     @State private var showPicker = false
@@ -679,8 +734,12 @@ struct PollComposerSheet: View {
     private func startUpload(_ id: UUID, data: Data) {
         preUploads.removeValue(forKey: id)?.cancel()
         guard !cid.isEmpty else { return }
-        let cid = cid, group = group
-        preUploads[id] = Task { try await ChatService.uploadPollImage(cid: cid, data: data, group: group, prepared: true) }
+        let cid = cid, group = group, mid = pollMid, slot = nextSlot
+        nextSlot += 1
+        preUploads[id] = Task {
+            try await ChatService.uploadPollImage(cid: cid, data: data, group: group, prepared: true,
+                                                  messageId: mid, slot: slot)
+        }
     }
 
     /// Reads the picked photo, shrinks it to 512px on its long side and keeps it on the row.
@@ -752,13 +811,10 @@ struct PollComposerSheet: View {
         // pointing at a file that is not there yet. The uploads began when each picture was picked
         // (`startUpload`); a picture without one (should not happen) starts here.
         let count = pictures.count
-        let cid = cid, group = group
         var pending: [(Int, UUID, Task<PollImage, Error>)] = []
         for (i, o) in list.enumerated() {
             guard let data = o.image else { continue }
-            if preUploads[o.id] == nil {
-                preUploads[o.id] = Task { try await ChatService.uploadPollImage(cid: cid, data: data, group: group, prepared: true) }
-            }
+            if preUploads[o.id] == nil { startUpload(o.id, data: data) }
             if let t = preUploads[o.id] { pending.append((i, o.id, t)) }
         }
         uploading = true
@@ -770,7 +826,9 @@ struct PollComposerSheet: View {
                     uploading = false
                     guard !sent else { return }
                     sent = true
-                    onSend(build(images))
+                    let marker = build(images)
+                    ChatService.notePollMessageId(marker, pollMid)   // H-77: sent under that id
+                    onSend(marker)
                     dismiss()
                 }
             } catch {
@@ -892,7 +950,7 @@ struct PollResultsSheet: View {
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
             .onAppear {
                 guard listener == nil else { return }
-                listener = PollService.listen(cid: cid, messageId: messageId) { votes = $0 }
+                listener = PollService.listen(cid: cid, messageId: messageId, anon: poll.hideVoters) { votes = $0 }
             }
             .onDisappear { listener?.remove(); listener = nil }
             .alert("Stop this poll?", isPresented: $confirmStop) {

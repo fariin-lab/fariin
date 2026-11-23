@@ -130,7 +130,7 @@ final class MediaDownloads {
         c.httpMaximumConnectionsPerHost = 6
         // Same as MediaSession: a `fariin-photo://` name, should one ever reach a chat image view,
         // still opens through the signed-in Storage SDK.
-        c.protocolClasses = [ProfilePhotoURLProtocol.self] + (c.protocolClasses ?? [])
+        c.protocolClasses = [MediaHostGuard.self, ProfilePhotoURLProtocol.self] + (c.protocolClasses ?? [])   // H-61
         return URLSession(configuration: c, delegate: delegate, delegateQueue: .main)
     }()
 

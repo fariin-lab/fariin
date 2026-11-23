@@ -1635,9 +1635,9 @@ final class StoriesService {
         final class Box {
             var reg: ListenerRegistration?; var stopped = false; var fired = false
             var swapObserver: NSObjectProtocol?
+            var asking = false
         }
         let box = Box()
-        let myToken = StoryAudienceToken.token(AuthService.shared.uid ?? "")
         let gone: () -> Void = {
             guard !box.stopped, !box.fired else { return }
             box.fired = true
@@ -1647,24 +1647,31 @@ final class StoriesService {
             let ns = e as NSError
             return ns.domain == FirestoreErrorDomain && ns.code == 7
         }
-        // Both references built at attach time, from the client in use then (see the swap below).
+        // H-62: the mirror is no longer read directly (its hiddenTokens list is not for strangers).
+        // The server's publicStoriesList answers for this one story every 30 s while it is open:
+        // left out means deleted, hidden from me (Hide Story From) or I was blocked. A failed call
+        // proves nothing and is asked again.
+        func askServer() {
+            guard !box.asking else { return }
+            box.asking = true
+            Task { @MainActor in
+                while !box.stopped, !box.fired {
+                    if let alive = await PublicStoriesRemote.has(storyId, of: authorUid), !alive { gone(); break }
+                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                }
+                box.asking = false
+            }
+        }
+        // Built at attach time, from the client in use then (see the swap below).
         func attach() {
             let db = FirestoreHub.db
-            let mirror = db.collection("users").document(authorUid)
-                .collection("publicStories").document(storyId)
             box.reg = db.collection("stories").document(storyId).addSnapshotListener { snap, error in
                 guard !box.stopped else { return }
                 if let error {
                     guard denied(error) else { return }
                     box.reg?.remove()
-                    box.reg = mirror.addSnapshotListener { snap, error in
-                        if let error { if denied(error) { gone() }; return }
-                        guard let snap, !snap.metadata.isFromCache else { return }
-                        if !snap.exists { gone(); return }
-                        // Hide Story From, applied after I opened it, lands here as my token.
-                        let hidden = snap.data()?["hiddenTokens"] as? [String] ?? []
-                        if hidden.contains(myToken) { gone() }
-                    }
+                    box.reg = nil
+                    askServer()
                     return
                 }
                 guard let snap, !snap.metadata.isFromCache else { return }
@@ -2989,6 +2996,11 @@ final class StoriesService {
         return "e\(rev)-" + String((0..<6).map { _ in chars.randomElement() ?? "x" })
     }
 
+    /// L-12: a download link without the SDK's ":443" (the rules check the plain host).
+    private static func plainHost(_ s: String) -> String {
+        s.replacingOccurrences(of: "firebasestorage.googleapis.com:443/", with: "firebasestorage.googleapis.com/")
+    }
+
     /// ⛔ EDIT STORY, THE MEDIA HALF (owner 2026-11-20, the reference app's "Edit Story"). The story
     /// keeps its id, posting time, expiry, audience, views, reactions and replies; only the media,
     /// its cover, the tap targets, the caption and the revision change, in ONE document write.
@@ -3037,8 +3049,9 @@ final class StoriesService {
                 let file = prepared.file
                 try await Self.putStoppable(progress: progress) { videoRef.putFile(from: file, metadata: videoMeta) }
                 try Task.checkCancellation()
-                let t = try await thumbRef.downloadURL().absoluteString
-                let u = try await videoRef.downloadURL().absoluteString
+                // L-12: without the SDK's ":443", which the edit rule refuses (the plain host only).
+                let t = try await Self.plainHost(thumbRef.downloadURL().absoluteString)
+                let u = try await Self.plainHost(videoRef.downloadURL().absoluteString)
                 mediaUrl = u
                 thumbUrl = t
                 cover = Self.blurThumbBase64(prepared.thumbnail)
@@ -3061,7 +3074,7 @@ final class StoriesService {
                 let meta = StorageMetadata(); meta.contentType = "image/jpeg"
                 try await Self.putStoppable(progress: progress) { ref.putData(jpeg, metadata: meta) }
                 try Task.checkCancellation()
-                mediaUrl = try await ref.downloadURL().absoluteString
+                mediaUrl = try await Self.plainHost(ref.downloadURL().absoluteString)   // L-12
                 cover = Self.blurThumbBase64(jpeg)
                 seedPhoto = jpeg
             } else {
@@ -3712,12 +3725,16 @@ enum PublicStoriesRemote {
         let data: [String: Any]
     }
 
-    static func list(of uid: String) async -> [Item]? {
+    /// `storyId` (H-62): the server answers for that one story only; an older server sends the
+    /// whole list, which `has` filters by id.
+    static func list(of uid: String, storyId: String? = nil) async -> [Item]? {
         guard !uid.isEmpty, !uid.contains("/") else { return nil }
+        var args: [String: Any] = ["uid": uid]
+        if let storyId { args["storyId"] = storyId }
         let result: HTTPSCallableResult
         do {
             result = try await Functions.functions(region: "me-central1")
-                .httpsCallable("publicStoriesList").call(["uid": uid])
+                .httpsCallable("publicStoriesList").call(args)
         } catch {
             return nil
         }
@@ -3737,6 +3754,19 @@ enum PublicStoriesRemote {
             }
             return Item(id: id, data: data)
         }
+    }
+
+    /// Whether I may still see this one "Everyone" story of `uid`. Nil when the call failed, or when
+    /// the answer is a whole list (an older server) that leaves the story out: a list is capped and
+    /// windowed, so a missing story there is unknown, not gone. A single-story answer is `[]` or
+    /// `[that story]`.
+    static func has(_ storyId: String, of uid: String) async -> Bool? {
+        guard let items = await list(of: uid, storyId: storyId) else { return nil }
+        let myToken = StoryAudienceToken.token(AuthService.shared.uid ?? "")
+        guard let item = items.first(where: { $0.id == storyId }) else {
+            return items.isEmpty ? false : nil
+        }
+        return (item.data["hiddenTokens"] as? [String])?.contains(myToken) != true
     }
 }
 
@@ -4254,6 +4284,9 @@ final class StoriesRepository {
     @MainActor private var channelStoriesGen = 0
     /// When the server was last asked for the ids. Reset by `stop`, so a new account asks at once.
     @ObservationIgnored @MainActor private var channelStoriesAskedAt = Date.distantPast
+    /// Bug hunt J-55: when each kept channel story was last read. An admin's edit keeps the story
+    /// id, so a kept story is read again after 15 minutes to pick up a new photo or caption.
+    @ObservationIgnored @MainActor private var channelStoryReadAt: [String: Date] = [:]
     /// Release audit L28: a Cloud Function call every five minutes for a tray nobody can see (calls
     /// and background audio keep the app running) cost calls and radio wake-ups. Only while the app
     /// is active, and not again within four minutes of the last ask (a follow asks too), so the
@@ -4281,19 +4314,27 @@ final class StoriesRepository {
             var found: [Story] = []
             for (cid, ids) in map {
                 for id in ids.prefix(50) where !id.contains("/") {
-                    if let s = known[id] {
+                    if let s = known[id], let at = self.channelStoryReadAt[id], Date().timeIntervalSince(at) < 900 {
                         if s.groupId == cid, s.expiresAt > ServerClock.now { found.append(s) }
                         continue
                     }
                     guard !Task.isCancelled else { return }
-                    guard let snap = try? await db.collection("stories").document(id).getDocument(),
-                          let data = snap.data(),
+                    let snap = try? await db.collection("stories").document(id).getDocument()
+                    // A failed re-read keeps the copy already shown.
+                    if snap == nil, let s = known[id] {
+                        if s.groupId == cid, s.expiresAt > ServerClock.now { found.append(s) }
+                        continue
+                    }
+                    guard let snap, let data = snap.data(),
                           let s = parse(id: snap.documentID, data: data, me: me),
                           s.groupId == cid, s.expiresAt > ServerClock.now else { continue }
+                    self.channelStoryReadAt[id] = Date()
                     found.append(s)
                 }
             }
             guard !Task.isCancelled, self.listeningUid == me, self.channelStoriesGen == gen else { return }
+            let keep = Set(found.map(\.id))
+            self.channelStoryReadAt = self.channelStoryReadAt.filter { keep.contains($0.key) }
             self.channelStories = found
             await self.rebuild()
         }

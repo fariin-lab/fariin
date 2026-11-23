@@ -217,12 +217,12 @@ enum StickerSend {
         // Deleting the sending bubble cancels it (owner 2026-11-22, `SendCancel`).
         try ChatService.stopIfCancelled(clientId)
         let batch = db.batch()
-        batch.setData(msg, forDocument: msgRef)
+        batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": label(emoji: s.emoji), "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),
         ]
         if let members {
-            for m in members where m != uid { convUpdate["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+            ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
@@ -288,8 +288,9 @@ enum StickerSend {
         if let local = m.localImageData { return local }
         guard let u = m.imageUrl, !u.isEmpty else { return nil }
         if let cached = await DiskImageCache.shared.rawData(for: u) { return cached }
-        guard let url = URL(string: u), let meta = m.enc,
-              let (cipher, _) = try? await MediaSession.shared.data(from: url) else { return nil }
+        // L-21: an "r2:" sticker goes through a signed link first.
+        guard let meta = m.enc,
+              let cipher = try? await MediaSession.fieldData(u, via: (cid: cid, mid: m.id)) else { return nil }
         return await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta)
     }
 

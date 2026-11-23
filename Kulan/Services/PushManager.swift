@@ -147,7 +147,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         // to CallKit first, as every push must be, then the ring for that room stops.
         if d["kind"] as? String == "groupringcancel" {
             // Group call audit 2026-10-23 (H1): with Recents off, so a cancel never leaves a call entry.
-            CallKitManager.shared.reportGroupDiscard(completion: completion)
+            // Bug hunt K-58: under the room's own ring UUID when that ring is still here, else a live
+            // 1:1's. iOS answers "already exists" and shows nothing; a fresh UUID flashed a second
+            // "Call" screen over the ring. A fresh one only when no call is up at all.
+            var uuid = UUID()
+            if Thread.isMainThread {
+                let roomId = d["roomId"] as? String ?? ""
+                if let ring = MainActor.assumeIsolated({ GroupCallRinging.shared.ringUUID(roomId: roomId) }) {
+                    uuid = ring
+                } else if let live = CallKitManager.shared.activeUUID {
+                    uuid = live
+                }
+            }
+            CallKitManager.shared.reportGroupDiscard(uuid: uuid, completion: completion)
             if Thread.isMainThread {
                 MainActor.assumeIsolated { GroupCallRinging.shared.handleCancelPush(d) }
             }
@@ -263,6 +275,40 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         debugLog("push: APNs registration failed:", error)
     }
 
+    /// Silent pushes (content-available, no banner), sent to iOS tokens only:
+    /// · `type: "remove"` + `mid` (J-28): a message was deleted for everyone, so its banner goes
+    ///   from the lock screen, words and all.
+    /// · `type: "ack"` + `cid`, `ackUid`, `ack` (K-77): a muted 1:1 chat sends no banner, so the
+    ///   notification extension never runs; this posts the same signed "it reached my phone" the
+    ///   extension does, or the sender keeps one tick and reads it as a block.
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        switch userInfo["type"] as? String {
+        case "remove":
+            // The fetch handler is called only once the banner is gone: called first, iOS may
+            // suspend the app before the delivered list has even been read.
+            guard let mid = userInfo["mid"] as? String, !mid.isEmpty else { completionHandler(.noData); return }
+            NotificationCleaner.remove(messageId: mid) { completionHandler(.noData) }
+        case "ack":
+            guard let cid = userInfo["cid"] as? String,
+                  let uid = userInfo["ackUid"] as? String,
+                  let ack = userInfo["ack"] as? String,
+                  uid == Auth.auth().currentUser?.uid,
+                  let body = try? JSONSerialization.data(withJSONObject: ["cid": cid, "uid": uid, "ack": ack]),
+                  let url = URL(string: "https://me-central1-kulan-2ef85.cloudfunctions.net/ackDelivered")
+            else { completionHandler(.noData); return }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+            req.timeoutInterval = 8
+            URLSession.shared.dataTask(with: req) { _, _, _ in completionHandler(.newData) }.resume()
+        default:
+            completionHandler(.noData)
+        }
+    }
+
     /// iOS finished carrying an upload while the app was not running and has woken it only to say
     /// so. The handler MUST be called once the session has delivered its events, or the watchdog
     /// kills the app — `BackgroundUploader` calls it from `urlSessionDidFinishEvents`.
@@ -362,7 +408,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         let wantSound = d.object(forKey: "notif.inAppSound") as? Bool ?? true
         let wantVibrate = d.object(forKey: "notif.inAppVibrate") as? Bool ?? true
         if wantPreview {
-            let body = await InAppBannerCenter.previewBody(cid: cid) ?? content.body
+            // Bug hunt K-30: the chat's last line only for a message push from the person who
+            // wrote that line. A reaction, a reply alert or a message request keeps the push's own
+            // words (a request holds its text back on purpose).
+            let kind = content.userInfo["kind"] as? String ?? ""
+            let notMessage = Self.isReplyAlert(content.userInfo) || ["react", "reaction", "request"].contains(kind)
+            let request = await MainActor.run { () -> Bool in
+                guard let c = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) else { return true }
+                return MessageRequests.stance(c, myUid: me) == .incoming
+            }
+            var line: String?
+            if !notMessage, !request { line = await InAppBannerCenter.previewBody(cid: cid, from: from) }
+            let body = line ?? content.body   // a let: the main-actor closure below reads it
             await MainActor.run {
                 InAppBannerCenter.shared.show(cid: cid, title: content.title, body: body)
             }
@@ -653,7 +710,11 @@ extension Notification.Name {
     var pendingChatReplaceTop = false
     /// Owner, 2026-10-14: "Record voice message" on the No answer page opens this chat with the
     /// voice recorder already running, hands-free. Spent by `ThreadView` when that chat appears.
-    var pendingVoiceNoteCid: String?
+    /// Stamped (bug hunt K-70): an intent nobody spent at once must not start the mic later.
+    var pendingVoiceNoteCid: String? {
+        didSet { pendingVoiceNoteAt = pendingVoiceNoteCid == nil ? nil : Date() }
+    }
+    @ObservationIgnored private(set) var pendingVoiceNoteAt: Date?
     /// A channel post being quoted (owner 2026-11-06): the chat it goes to and the server's quote.
     /// Spent by that chat's `ThreadView`, which shows it above the composer.
     /// A quote on its way into a chat (owner 2026-11-06): the token `QuoteStore.made` resolves, the
@@ -669,6 +730,13 @@ extension Notification.Name {
     /// app is signed in and on its main screen (RootView opens it then). A link tapped while signed
     /// out used to be dropped, because the lookup needs a session.
     var pendingUserHandle: String?
+    /// L-48: `pendingUserHandle` came from a bare fariin.com/<name> link tapped before sign-in, which
+    /// may be a public group: RootView asks `GroupDirectory.resolve` first.
+    var pendingUserHandleIsName = false
+    /// L-48: a story or channel post link tapped before sign-in, opened once the app is on its main screen.
+    var pendingStoryId: String?
+    var pendingStoryHandle: String?
+    var pendingPostLink: ChannelPostLink.Target?
     /// 2026-10-19 groups v2: the public group join page to show (GroupDirectory.open → `PublicGroupSheet` on the Chats tab).
     var pendingPublicGroup: PublicGroupTarget?
     var activeChatId: String?     // the chat currently on screen (suppresses its own banners)
@@ -719,12 +787,14 @@ enum NotificationCleaner {
 
     /// The banner of a message deleted for everyone (bug search 2026-11-01): it carried the decrypted
     /// words, and only expiry had a cleanup. The push carries `mid` for this.
-    static func remove(messageId: String) {
+    /// `completion` runs once the removal has been handed to iOS (any thread).
+    static func remove(messageId: String, completion: (() -> Void)? = nil) {
         let center = UNUserNotificationCenter.current()
         center.getDeliveredNotifications { notes in
             let ids = notes.filter { ($0.request.content.userInfo["mid"] as? String) == messageId }
                 .map { $0.request.identifier }
             if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+            completion?()
         }
     }
 
@@ -737,10 +807,13 @@ enum NotificationCleaner {
         lastDeletedCheck = Date()
         let center = UNUserNotificationCenter.current()
         center.getDeliveredNotifications { notes in
-            let items = notes.prefix(20).compactMap { note -> (id: String, cid: String, mid: String)? in
+            let nowMs = Date().timeIntervalSince1970 * 1000
+            let items = notes.prefix(20).compactMap { note -> (id: String, cid: String, mid: String, expired: Bool)? in
                 let info = note.request.content.userInfo
                 guard let cid = info["cid"] as? String, let mid = info["mid"] as? String else { return nil }
-                return (note.request.identifier, cid, mid)
+                // The push carries a disappearing message's due time as `expiresAt` (ms, as text).
+                let expired = info["expiresAt"].flatMap { Double("\($0)") }.map { $0 <= nowMs } ?? false
+                return (note.request.identifier, cid, mid, expired)
             }
             // Story banners too (bug hunt J-52): a story deleted, removed or no longer mine to see takes
             // its picture off the lock screen. The rules refuse a story only when I may not open it.
@@ -756,7 +829,13 @@ enum NotificationCleaner {
                 for item in items {
                     guard let d = try? await FirestoreHub.db.collection("conversations").document(item.cid)
                         .collection("messages").document(item.mid).getDocument(source: .server) else { continue }
-                    if !d.exists || d.get("deleted") as? Bool == true { ids.append(item.id) }
+                    // A 1:1 message doc can be gone only because it was delivered (deleteDelivered,
+                    // bug hunt K-53): there only a delete mark means deleted, or a disappearing
+                    // message whose time has run out (its banner must not outlive it).
+                    let oneToOne = item.cid.contains("_")
+                    if (!d.exists && (!oneToOne || item.expired)) || d.get("deleted") as? Bool == true {
+                        ids.append(item.id)
+                    }
                 }
                 for s in stories {
                     do {
@@ -848,6 +927,8 @@ enum Push {
 
     /// Persist the VoIP token once we're signed in (PushKit can fire before login).
     static func saveVoipToken() {
+        // Show Notifications off (bug hunt K-64): every launch re-saved the ring token, so calls rang anyway.
+        guard UserDefaults.standard.object(forKey: "notif.push") as? Bool ?? true else { return }
         guard let token = latestVoipToken, let uid = Auth.auth().currentUser?.uid else { return }
         saveToken(field: "voipTokens", token: token, uid: uid)
         // owner, 2026-10-06: the same token again under `groupRingTokens`. That field tells the

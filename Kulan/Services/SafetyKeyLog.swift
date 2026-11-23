@@ -30,6 +30,10 @@ enum SafetyKeyLog {
     /// acknowledging it is not a record. Every other messenger writes the event permanently into the
     /// conversation for exactly this reason.
     private static let lastChangedDefaultsKey = "crypto.peerKeyLastChangedAt.v1"
+    /// L-19: every history key already noted per person. The 8-entry key ring is not a record: a
+    /// person with 9 or more published keys raised the notice again on every fetch. Public keys
+    /// only, so signing out keeps it, like the "seen" record.
+    private static let notedHistoryDefaultsKey = "crypto.notedHistoryKeys.v1"
 
     /// Record the key we just fetched. Returns true only when it REPLACES a different key we had
     /// already seen — the first sighting of a person is never a change.
@@ -64,9 +68,18 @@ enum SafetyKeyLog {
     @discardableResult
     static func noteHistory(uid: String, keys b64s: [String], known: Set<String>) -> Bool {
         guard !uid.isEmpty else { return false }
+        var notedAll = (UserDefaults.standard.dictionary(forKey: notedHistoryDefaultsKey) as? [String: [String]]) ?? [:]
+        let noted = Set(notedAll[uid] ?? [])
+        let incoming = b64s.filter { !$0.isEmpty }
+        if !incoming.allSatisfy(noted.contains) {
+            var list = notedAll[uid] ?? []
+            for b in incoming where !noted.contains(b) { list.append(b) }
+            notedAll[uid] = Array(list.suffix(64))
+            UserDefaults.standard.set(notedAll, forKey: notedHistoryDefaultsKey)
+        }
         let seen = (UserDefaults.standard.dictionary(forKey: seenDefaultsKey) as? [String: String]) ?? [:]
         guard let current = seen[uid] else { return false }   // first time we see this person
-        let fresh = b64s.filter { !$0.isEmpty && $0 != current && !known.contains($0) }
+        let fresh = incoming.filter { $0 != current && !known.contains($0) && !noted.contains($0) }
         guard !fresh.isEmpty else { return false }
         let now = Date().timeIntervalSince1970
         var changed = (UserDefaults.standard.dictionary(forKey: changedDefaultsKey) as? [String: Double]) ?? [:]

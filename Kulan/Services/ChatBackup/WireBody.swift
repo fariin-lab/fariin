@@ -31,6 +31,13 @@ enum WireBody {
         ]
         func put(_ key: String, _ value: String?) { if let value, !value.isEmpty { w[key] = value } }
         func flag(_ key: String, _ value: Bool) { if value { w[key] = true } }
+        // L-4: each file key rides open inside the encrypted archive ("fk"), so a phone restored
+        // with a new key still opens the file. Backup only; never sent to the server.
+        func encDict(_ e: EncMeta) -> [String: Any] {
+            var d = e.asDict
+            if let fk = Crypto.shared.backupFileKey(e, cid: cid) { d["fk"] = fk }
+            return d
+        }
 
         put("type", m.type)
         put("clientId", m.clientId)
@@ -43,7 +50,7 @@ enum WireBody {
         if let lp = m.linkPreview {
             var d: [String: Any] = ["url": lp.url, "title": lp.title, "desc": lp.desc]
             if let u = lp.imageUrl { d["imageUrl"] = u }
-            if let e = lp.imageEnc { d["imageEnc"] = e.asDict }
+            if let e = lp.imageEnc { d["imageEnc"] = encDict(e) }
             w["linkPreview"] = d
         }
         put("stickerPack", m.stickerPack)
@@ -67,14 +74,14 @@ enum WireBody {
         if let s = m.fileSize { w["fileSize"] = s }
         put("thumb", m.thumb)
         put("thumbUrl", m.thumbUrl)
-        if let e = m.thumbEnc { w["thumbEnc"] = e.asDict }
-        if let e = m.enc { w["enc"] = e.asDict }
+        if let e = m.thumbEnc { w["thumbEnc"] = encDict(e) }
+        if let e = m.enc { w["enc"] = encDict(e) }
         if !m.album.isEmpty {
             w["album"] = m.album.map { it -> [String: Any] in
-                var d: [String: Any] = ["kind": it.kind, "imageUrl": it.imageUrl, "enc": it.enc.asDict,
+                var d: [String: Any] = ["kind": it.kind, "imageUrl": it.imageUrl, "enc": encDict(it.enc),
                                         "width": it.width, "height": it.height]
                 if let v = it.videoUrl { d["videoUrl"] = v }
-                if let e = it.videoEnc { d["videoEnc"] = e.asDict }
+                if let e = it.videoEnc { d["videoEnc"] = encDict(e) }
                 if it.isVideo || it.duration > 0 { d["duration"] = it.duration }
                 return d
             }
@@ -141,7 +148,12 @@ enum WireBody {
         func int(_ k: String) -> Int? { (w[k] as? NSNumber)?.intValue }
         func dbl(_ k: String) -> Double? { (w[k] as? NSNumber)?.doubleValue }
         func strings(_ k: String) -> [String]? { (w[k] as? [Any])?.compactMap { $0 as? String } }
-        func encMeta(_ v: Any?) -> EncMeta? { (v as? [String: Any]).flatMap(EncMeta.init(map:)) }
+        // L-4: the open file key from the backup ("fk"), kept on the restored row.
+        func encMeta(_ v: Any?) -> EncMeta? {
+            guard let d = v as? [String: Any], var e = EncMeta(map: d) else { return nil }
+            if let fk = d["fk"] as? String, Data(base64Encoded: fk)?.count == 32 { e.fk = fk }
+            return e
+        }
 
         // The plainest init there is, then every field from the wire. Its notice symbol is unset
         // below, so nothing of the notice is left.

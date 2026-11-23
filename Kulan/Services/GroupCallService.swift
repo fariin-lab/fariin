@@ -1401,7 +1401,12 @@ final class GroupCallService: ObservableObject {
         audioRecoveryObservers = [
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
                 let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                MainActor.assumeIsolated { GroupCallService.shared.audioInterrupted(raw) }
+                let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+                // The key by its value: the symbol is deprecated, and older systems still send it.
+                let suspended = note.userInfo?["AVAudioSessionInterruptionWasSuspendedKey"] as? Bool ?? false
+                MainActor.assumeIsolated {
+                    GroupCallService.shared.audioInterrupted(raw, reason: reason, wasSuspended: suspended)
+                }
             },
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { GroupCallService.shared.restartAudioIfNeeded(reset: true) }
@@ -1409,9 +1414,17 @@ final class GroupCallService: ObservableObject {
         ]
     }
 
-    private func audioInterrupted(_ raw: UInt?) {
+    private func audioInterrupted(_ raw: UInt?, reason: UInt?, wasSuspended: Bool) {
         guard isActive, let raw, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         GCLog.event("audio_interrupt", room: logRoom, ["step": type == .began ? "began" : "ended"])
+        if type == .began {
+            // Only a real takeover (a phone call, Siri, an alarm) turns the camera and the share
+            // off. A route that went away (headphones out), a muted built-in mic or a session that
+            // was only suspended in the background leaves them as the user set them.
+            let isDefault = reason.map { $0 == AVAudioSession.InterruptionReason.default.rawValue } ?? true
+            if isDefault, !wasSuspended { phoneCallTookOver() }
+            return
+        }
         guard type == .ended else { return }
         let gen = joinGeneration
         // A beat for the SDK (and the system) to bring the audio back on their own first.
@@ -1812,6 +1825,18 @@ final class GroupCallService: ObservableObject {
             }
             // Begins the share now; the session's 10 s first-frame wait is the net.
             session.adoptRunningBroadcast()
+        }
+    }
+
+    /// Bug hunt K-24: a phone call put this call on hold or took its audio. My share ends (everyone
+    /// would see the phone app, the caller's name and number) and my camera goes off, as the 1:1
+    /// call does on hold. Turning them on again is the person's own choice.
+    func phoneCallTookOver() {
+        guard isActive else { return }
+        if screenSharing || shareAsked { stopScreenShare() }
+        if cameraOn {
+            cameraOn = false
+            syncCamera()
         }
     }
 

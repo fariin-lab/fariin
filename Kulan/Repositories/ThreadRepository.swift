@@ -188,6 +188,54 @@ enum MessageListUpdateReason: Equatable {
     case redecrypt      // the same window decrypted again once the keys arrived
 }
 
+/// F-2: in a group that hides its history from new members, every read of its messages starts at
+/// my join (`Conversation.historyStart`), so the rules can later refuse anything older. A list read
+/// that could return one refused doc fails whole, which is why every query carries the bound, not
+/// only the screen. Fed by the chat list and by the open chat (`ThreadRepository.setCuts`).
+enum HistoryCut {
+    nonisolated(unsafe) private static var starts: [String: Date] = [:]
+    private static let lock = NSLock()
+
+    static func note(_ convs: [Conversation], me: String) {
+        var next: [String: Date] = [:]
+        // Chats in this list that no longer hide their history from me: their per-chat cut goes.
+        var open: Set<String> = []
+        for c in convs {
+            if c.isGroup && c.hideHistoryAt > 0 {
+                if let s = c.historyStart(for: me) { next[c.id] = s }
+            } else {
+                open.insert(c.id)
+            }
+        }
+        lock.lock(); starts = next; lock.unlock()
+        ThreadRepository.dropHistoryStarts(open)
+    }
+
+    /// The fresh note from the chat list wins; the open chat's own cut only for a chat it lacks.
+    static func start(_ cid: String) -> Date? {
+        lock.lock()
+        let noted = starts[cid]
+        lock.unlock()
+        if let noted { return noted }
+        return ThreadRepository.cuts(cid).start
+    }
+
+    /// The join time rounded UP to the millisecond, never below the server's own stamp.
+    static func stamp(_ cid: String) -> Timestamp? {
+        guard let s = start(cid) else { return nil }
+        let ms = (s.timeIntervalSince1970 * 1000).rounded(.up)
+        let secs = (ms / 1000).rounded(.down)
+        return Timestamp(seconds: Int64(secs), nanoseconds: Int32((ms - secs * 1000) * 1_000_000))
+    }
+
+    /// `q` with `createdAt >= my join` when this chat hides its history from me. Only for a query
+    /// ordered by `createdAt` first (or not ordered), as Firestore requires for the range.
+    static func bound(_ q: Query, cid: String) -> Query {
+        guard let t = stamp(cid) else { return q }
+        return q.whereField("createdAt", isGreaterThanOrEqualTo: t)
+    }
+}
+
 /// Live messages for one conversation. Loads a bounded WINDOW (most-recent page)
 /// with a live listener, pages OLDER messages in on scroll-to-top, and reuses
 /// already-decrypted messages so each snapshot only decrypts new/changed docs.
@@ -231,12 +279,33 @@ final class ThreadRepository {
         cutLock.lock(); defer { cutLock.unlock() }
         return (historyStartStore[cid], joinedAtStore[cid])
     }
+    /// F-2: the chat list says these chats no longer hide their history from me.
+    static func dropHistoryStarts(_ cids: Set<String>) {
+        cutLock.lock(); defer { cutLock.unlock() }
+        guard !historyStartStore.isEmpty else { return }
+        for cid in cids where historyStartStore[cid] != nil { historyStartStore[cid] = nil }
+    }
     /// Sign-out: the next account must not inherit these.
     static func clearCuts() {
         cutLock.lock(); historyStartStore = [:]; joinedAtStore = [:]; cutLock.unlock()
     }
-    /// The cut-off changed while the chat is open: draw the list again with it.
-    func reapplyCuts() { refreshItems() }
+    /// The cut-off changed while the chat is open: draw the list again with it. A window listener
+    /// attached before the join time was known reads again from it (F-2).
+    func reapplyCuts() {
+        if listener != nil, chMode == .off, !cid.contains("_"), HistoryCut.stamp(cid) != windowBound {
+            attachWindowListener()
+        }
+        refreshItems()
+    }
+    /// The join time the window listener was attached with (F-2, `HistoryCut`).
+    @ObservationIgnored private var windowBound: Timestamp?
+    /// F-2: my own sends still in this phone's write queue, in a chat whose window starts at my
+    /// join. A pending server time does not match `createdAt >= join` locally, so the bounded window
+    /// never holds them (a text queued before a relaunch, a media send from an earlier run). Read
+    /// from the local cache and drawn beside the window, never in `byId`, so no window delete pass
+    /// touches them; each one goes once the server has acked it and the window holds it.
+    @ObservationIgnored private var localUnacked: [Message] = []
+    @ObservationIgnored private var localUnackedTask: Task<Void, Never>?
 
     /// 60, which is the reference messenger's own page size for exactly this job. 40 was a smaller
     /// bite than anybody else takes: on a fast flick the reader clears a page before the next one
@@ -953,7 +1022,15 @@ final class ThreadRepository {
         let echoed = Set(visible.compactMap { $0.clientId })
         // Pending sends are MERGED by key, not appended: an uploading photo stays exactly where
         // it was sent even when later texts confirm first (order never shuffles on upload finish).
+        // F-2: my unacked sends the bounded window cannot hold, unless the window or a pending
+        // bubble already draws them.
+        let visibleIds = Set(visible.map(\.id))
+        let unacked = localUnacked.filter { u in
+            !visibleIds.contains(u.id)
+                && !(u.clientId.map { echoed.contains($0) || myPendingIds.contains($0) || cancelledIds.contains($0) } ?? false)
+        }
         var merged = sortedOneTimeline(visible + pending.filter { p in !(p.clientId.map(echoed.contains) ?? false) }
+                                       + unacked
                                        + blockNotices(after: visible.first?.createdAt))
         // Deleted "for me"; or sealed without me and sent BEFORE I came in (audit 2026-10-20: one
         // sealed by a phone that had not seen me join yet is shown as the lock, not dropped).
@@ -1263,6 +1340,48 @@ final class ThreadRepository {
     /// message id is the old clip, so it goes and the new one downloads as usual. My own edit stores
     /// its new clip itself (`ChatService.editMessageMedia`).
     private static func dropStaleClip(_ old: Message?, _ new: Message) {
+        // L-43: an album clip deleted for everyone moves the later clips down one place, and the
+        // copies are kept by place ("id-i"). A clip that moved to place j takes its copy along
+        // (renamed "id-i" -> "id-j", lowest new place first, never over a copy already there), so
+        // no tile plays, forwards or saves another tile's clip and nothing downloads again. A copy
+        // goes only when its clip left the album, and my own are kept (the single-video rule
+        // below), unless a moved clip needs that place.
+        // A one-item album left behind reads as a plain video, found under "id-0".
+        var newUrls: [String?] = new.album.map(\.videoUrl)
+        if new.album.isEmpty, let v = new.videoUrl { newUrls = [v] }
+        if let old, !old.album.isEmpty, old.album.map(\.videoUrl) != newUrls {
+            let mine = new.authorId == ChatService.uid
+            var newPlace: [String: Int] = [:]
+            for (j, u) in newUrls.enumerated() {
+                if let u, !u.isEmpty, newPlace[u] == nil { newPlace[u] = j }
+            }
+            var moves: [(from: Int, to: Int)] = []
+            var keptGone = Set<Int>()
+            for (i, it) in old.album.enumerated() {
+                guard let was = it.videoUrl, !was.isEmpty else { continue }
+                let key = "\(new.id)-\(i)"
+                if let j = newPlace[was] {
+                    if j != i { moves.append((from: i, to: j)) }
+                } else if !VideoCache.hasOwnFile(key) {
+                    continue
+                } else if mine {
+                    keptGone.insert(i)
+                } else {
+                    VideoCache.remove(key)
+                }
+            }
+            for mv in moves.sorted(by: { $0.to < $1.to }) {
+                let src = "\(new.id)-\(mv.from)", dest = "\(new.id)-\(mv.to)"
+                guard VideoCache.hasOwnFile(src) else { continue }
+                if keptGone.contains(mv.to) {
+                    VideoCache.remove(dest)   // a clip that left the album; a moved one needs its place
+                    keptGone.remove(mv.to)
+                }
+                if VideoCache.rename(from: src, to: dest) { continue }
+                // Could not move it: never left under a place that now holds another clip.
+                if !mine { VideoCache.remove(src) }
+            }
+        }
         guard let was = old?.videoUrl, !was.isEmpty, was != new.videoUrl,
               new.authorId != ChatService.uid else { return }
         VideoCache.remove(new.id)
@@ -1725,8 +1844,9 @@ final class ThreadRepository {
     /// channel still probing for `chg` can attach it after its store has loaded).
     private func attachWindowListener() {
         listener?.remove()
-        listener = db.collection("conversations").document(cid).collection("messages")
-            .order(by: "createdAt", descending: true)
+        windowBound = HistoryCut.stamp(cid)
+        listener = HistoryCut.bound(db.collection("conversations").document(cid).collection("messages")
+            .order(by: "createdAt", descending: true), cid: cid)
             .limit(to: pageSize)
             .addSnapshotListener { [weak self] snap, error in
                 guard let self else { return }
@@ -1762,6 +1882,37 @@ final class ThreadRepository {
                 // gone for a few seconds then comes back" bug).
                 self.applyLiveSnapshot(snap.documents, fromCache: snap.metadata.isFromCache)
             }
+        refreshLocalUnacked()
+    }
+
+    /// F-2: re-read my unacked sends from the local cache (see `localUnacked`). Bounded window only;
+    /// no server read, so the rules never see it.
+    private func refreshLocalUnacked() {
+        localUnackedTask?.cancel()
+        guard windowBound != nil, let me = Auth.auth().currentUser?.uid else {
+            localUnackedTask = nil
+            localUnacked = []   // the caller draws the list again
+            return
+        }
+        let q = db.collection("conversations").document(cid).collection("messages")
+            .whereField("authorId", isEqualTo: me)
+            .order(by: "createdAt", descending: true)
+            .limit(to: 20)
+        let cidLocal = cid
+        localUnackedTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let snap = try? await q.getDocuments(source: .cache), !Task.isCancelled else { return }
+            let rows: [Message] = snap.documents.compactMap { doc in
+                let data = doc.data()
+                guard doc.metadata.hasPendingWrites, !(data["createdAt"] is Timestamp) else { return nil }
+                return Message(id: doc.documentID, data: data, cid: cidLocal, crypto: Crypto.shared)
+            }
+            await MainActor.run {
+                guard let self, !Task.isCancelled, self.windowBound != nil else { return }
+                let before = self.localUnacked.map(\.id)
+                self.localUnacked = rows
+                if before != rows.map(\.id) { self.refreshItems() }
+            }
+        }
     }
 
     // All member uids for a cid: prefer the loaded conversation; fall back to fetching the
@@ -1894,7 +2045,9 @@ final class ThreadRepository {
         let id = doc.documentID, data = doc.data()
         let sig = Self.changeSig(data)
         if let cached = byId[id], rawReactions[id] == sig { return cached }
-        let m = Message(id: id, data: data, cid: cid, crypto: Crypto.shared)
+        // L-3, L-4: a copy this phone cannot read keeps the readable one's words; a readable one
+        // takes over with the old copy's open file keys (`Message.merged`).
+        let m = Message.merged(old: byId[id], new: Message(id: id, data: data, cid: cid, crypto: Crypto.shared))
         forgetLocalCopiesIfDeleted(old: byId[id], new: m)
         byId[id] = m
         rawReactions[id] = sig
@@ -2065,7 +2218,12 @@ final class ThreadRepository {
                 guard let self else { return }
                 // Drop this batch if a NEWER snapshot already committed (out-of-order completion).
                 guard seq >= self.committedSeq else { return }
-                for (id, m) in built { Self.dropStaleClip(self.byId[id], m); self.byId[id] = m; self.rawReactions[id] = sigs[id] ?? "" }
+                for (id, m) in built {
+                    // L-3, L-4: a lock never replaces a readable copy's words (a restored backup row);
+                    // a readable copy takes over with its open file keys (`Message.merged`).
+                    let merged = Message.merged(old: self.byId[id], new: m)
+                    Self.dropStaleClip(self.byId[id], merged); self.byId[id] = merged; self.rawReactions[id] = sigs[id] ?? ""
+                }
                 self.commitSnapshot(docs, seq: seq, fromCache: fromCache, redecrypt: redecrypt, heldBefore: knownIds)
             }
         }
@@ -2164,6 +2322,9 @@ final class ThreadRepository {
         }
         cutBelowGapIfNeeded(docs, fromCache: fromCache, heldBefore: heldBefore)
         trimWindowIfNeeded()
+        if !fromCache, let cutoff = (docs.last?.data()["createdAt"] as? Timestamp)?.dateValue() {
+            recheckRowsBelowWindow(cutoff: cutoff)   // H-86: rows below the window hear deletes too
+        }
         noteSentSound()
         let rowsBefore = items.count
         rebuild(reason: reason)
@@ -2189,6 +2350,7 @@ final class ThreadRepository {
         //
         // A message that is still uploading is not an echo yet. It is a promise.
         dropEchoedPending()
+        if windowBound != nil || !localUnacked.isEmpty { refreshLocalUnacked() }   // F-2
         // A channel's first SERVER window decides whether it moves to the change counter (spec 7).
         if chMode == .probing, !fromCache, !redecrypt { chProbe(docs) }
         topUpIfThin(lastPageAddedRows: true)
@@ -2335,6 +2497,76 @@ final class ThreadRepository {
         resumeOlderQuery = nil
         cacheLooksWhole = false
         canLoadOlder = true
+    }
+
+    /// Bug hunt H-86: rows held below the live window (the warm cache seed, older pages) never hear
+    /// a delete or an edit, so a photo deleted for everyone stayed on screen and came back from the
+    /// cache on every open. Once per open, after the server's first window, the newest of them are
+    /// read again by id (at most 3 reads of 30; never for a warm-up). Gone on the server: dropped.
+    /// Changed: replaced.
+    private var belowWindowChecked = false
+    private func recheckRowsBelowWindow(cutoff: Date) {
+        guard !belowWindowChecked, !warmOnly, !Conversation.Right.isChannel(cid) else { return }
+        belowWindowChecked = true
+        // F-2: never ask for a row from before my join in a chat that hides its history from me.
+        let floor = HistoryCut.start(cid)
+        let ids = byId.values.filter { m in
+            m.createdAt < cutoff && SafeId.isDocId(m.id) && (floor.map { m.createdAt >= $0 } ?? true)
+        }
+            .sorted { $0.createdAt > $1.createdAt }.prefix(90).map(\.id)
+        guard !ids.isEmpty else { return }
+        let col = db.collection("conversations").document(cid).collection("messages")
+        let cidLocal = cid
+        for lo in stride(from: 0, to: ids.count, by: 30) {
+            let chunk = Array(ids[lo..<min(lo + 30, ids.count)])
+            let sigsBefore = rawReactions
+            col.whereField(FieldPath.documentID(), in: chunk).getDocuments { [weak self] snap, _ in
+                // Only the server can say a message is gone.
+                guard let snap, !snap.metadata.isFromCache else { return }
+                let docs = snap.documents
+                Task.detached(priority: .utility) { [weak self] in
+                    let built: [(String, String, Message)] = docs.map { doc in
+                        (doc.documentID, Self.changeSig(doc.data()),
+                         Message(id: doc.documentID, data: doc.data(), cid: cidLocal, crypto: Crypto.shared))
+                    }
+                    await MainActor.run {
+                        guard let self else { return }
+                        // The live window is the authority for what it covers, and a row that changed
+                        // while this read was out keeps the newer state (as in loadOlder, #70).
+                        let liveIds = Set(self.lastDocs.map(\.documentID))
+                        let present = Set(docs.map(\.documentID))
+                        // ⛔ A 1:1 DOC IS DELETED ON DELIVERY: the server removes a delivered 1:1
+                        // message, so a missing 1:1 doc is a delivered message, not a deleted one.
+                        // In a 1:1 only a doc that is there with deleted == true changes a row, and
+                        // a missing one goes only when its disappearing timer has run out.
+                        let oneToOne = cidLocal.contains("_")
+                        let now = Date()
+                        var changed = false
+                        for id in chunk where !present.contains(id) && !liveIds.contains(id)
+                            && self.byId[id] != nil && self.rawReactions[id] == sigsBefore[id] {
+                            if oneToOne {
+                                guard let exp = self.byId[id]?.expiresAt, exp <= now else { continue }
+                            }
+                            self.byId.removeValue(forKey: id); self.rawReactions.removeValue(forKey: id)
+                            changed = true
+                        }
+                        for (id, sig, m) in built where !liveIds.contains(id) && self.rawReactions[id] == sigsBefore[id] {
+                            if oneToOne && !m.deleted { continue }
+                            guard let old = self.byId[id] else { continue }
+                            // A seeded row has no signature yet: replaced only when it visibly differs.
+                            let differs = sigsBefore[id].map { $0 != sig }
+                                ?? (old.deleted != m.deleted || old.text != m.text || old.edited != m.edited)
+                            // A copy this phone cannot open yet never replaces one it could read.
+                            guard differs, m.deleted || m.sealUnreadable != true else { continue }
+                            Self.dropStaleClip(old, m)
+                            self.byId[id] = Message.merged(old: old, new: m); self.rawReactions[id] = sig   // L-4: file keys
+                            changed = true
+                        }
+                        if changed { self.rebuild(reason: .live) }
+                    }
+                }
+            }
+        }
     }
 
     // LRU-drop the OLDEST messages once the window blows past the high-water mark (the standard 500-cap).
@@ -2880,8 +3112,8 @@ final class ThreadRepository {
         // caller also restored its anchor before the list had changed. It now waits for the page in
         // flight and runs when that page lands. Still only one fetch at a time.
         if loadingOlder { olderWaiters.append(completion); return }
-        let base = db.collection("conversations").document(cid).collection("messages")
-            .order(by: "createdAt", descending: true)
+        let base = HistoryCut.bound(db.collection("conversations").document(cid).collection("messages")
+            .order(by: "createdAt", descending: true), cid: cid)
         // After a window trim the doc-snapshot cursor points BELOW the dropped range, so cursor by the
         // oldest KEPT message's value instead — dropped history pages back in seamlessly.
         // `messages` is sorted for DISPLAY (`sortedOneTimeline`'s sticky keys), which the C15 clamp
@@ -3005,7 +3237,8 @@ final class ThreadRepository {
                         // state. Only untouched entries outside the live window take the page's copy.
                         let liveIds = Set(self.lastDocs.map(\.documentID))
                         for (id, m) in built where !liveIds.contains(id) && self.rawReactions[id] == sigsBefore[id] {
-                            self.byId[id] = m; self.rawReactions[id] = sigs[id] ?? ""
+                            self.byId[id] = Message.merged(old: self.byId[id], new: m)   // L-3, L-4
+                            self.rawReactions[id] = sigs[id] ?? ""
                         }
                         finishLocal()
                     }
@@ -3223,6 +3456,7 @@ final class ThreadRepository {
 
     func stop() {
         listener?.remove(); listener = nil
+        localUnackedTask?.cancel(); localUnackedTask = nil   // F-2
         // Channel sync: its two other listeners, and any answer still on its way is let go.
         chGoneListener?.remove(); chGoneListener = nil
         chHeadListener?.remove(); chHeadListener = nil

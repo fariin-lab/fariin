@@ -172,6 +172,8 @@ enum KeyBackup {
     }
 
     /// Opens the backup with `pin` and makes its key this phone's key. Throws `Failure`.
+    /// ⛔ EXACTLY ONE SERVER TRY, WITH THE PIN AS TYPED: the server counts every try and locks,
+    /// then deletes, the backup after too many. A second guess on one tap spends the user's tries.
     static func restore(pin: String, status: Status) async throws {
         guard status.salt.count == 16,
               let keys = await derive(pin: pin, salt: status.salt, ops: status.ops, mem: status.mem) else {

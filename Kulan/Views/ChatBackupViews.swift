@@ -186,8 +186,12 @@ final class ChatBackupRunner {
     }
 
     /// Back Up Now (the page, the setup card, a new password). Waits for Wi-Fi when it must.
+    /// Bound to the account that tapped it (bug hunt K-9): a wait for Wi-Fi that outlived a Log Out
+    /// ran for the next account and replaced its full backup with an empty one. Never while the
+    /// restore screen is up either: the backup it offers would be replaced.
     func start() {
-        guard ChatBackup.enabled, !busy else { return }
+        guard ChatBackup.enabled, !busy, let uid = Auth.auth().currentUser?.uid,
+              ChatRestoreOffer.shared.screen == nil else { return }
         problem = nil
         if let words = networkWords {
             waiting = words
@@ -195,15 +199,17 @@ final class ChatBackupRunner {
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 10_000_000_000)
                     guard let self, !Task.isCancelled else { return }
+                    guard Auth.auth().currentUser?.uid == uid else { self.waiting = nil; return }
                     if let words = self.networkWords { self.waiting = words; continue }
                     self.waiting = nil
-                    self.run(quiet: false, needsHistory: false)
+                    guard ChatRestoreOffer.shared.screen == nil else { return }
+                    self.run(quiet: false, needsHistory: false, for: uid)
                     return
                 }
             }
             return
         }
-        run(quiet: false, needsHistory: false)
+        run(quiet: false, needsHistory: false, for: uid)
     }
 
     func cancel() {
@@ -212,8 +218,18 @@ final class ChatBackupRunner {
         task?.cancel()
     }
 
-    private func run(quiet: Bool, needsHistory: Bool) {
-        guard let uid = Auth.auth().currentUser?.uid else { return }
+    /// Sign-out or an account switch (K-9): the waiting or running backup and what the page shows
+    /// belong to the account that is leaving.
+    func reset() {
+        cancel()
+        problem = nil
+        latest = nil
+        step = nil
+    }
+
+    /// `expected`: run only while this same account is still signed in.
+    private func run(quiet: Bool, needsHistory: Bool, for expected: String? = nil) {
+        guard let uid = Auth.auth().currentUser?.uid, expected == nil || expected == uid else { return }
         running = true
         let password = ChatBackupPrefs.password
         task = Task { [weak self] in
@@ -227,6 +243,8 @@ final class ChatBackupRunner {
                 let info = try await ICloudBackup.shared.backupNow(
                     uid: uid, password: password, videos: ChatBackupPrefs.includeVideos,
                     step: { s in Task { @MainActor in self?.step = s } })
+                // The account left while it uploaded: its prefs must not land on the next one.
+                guard Auth.auth().currentUser?.uid == uid else { return }
                 ChatBackupPrefs.lastMade = info.made
                 if let c = info.counts { ChatBackupPrefs.lastCounts = c }
                 self?.latest = info
@@ -874,7 +892,7 @@ struct ChatRestoreView: View {
                 .background(RoundedRectangle(cornerRadius: 14).fill(Color(.secondarySystemFill)))
                 .focused($focused)
                 .id(useKey)
-                .onChange(of: secret) { _, v in if useKey { secret = String(v.filter(\.isNumber).prefix(64)) } }
+                .onChange(of: secret) { _, v in if useKey { secret = String(AsciiDigits.only(v).prefix(64)) } }
                 .disabled(stage == .working)
             Button(useKey ? "Use a password instead" : "Use a 64-digit key instead") {
                 useKey.toggle(); secret = ""; problem = nil

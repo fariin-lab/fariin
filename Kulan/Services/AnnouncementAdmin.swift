@@ -3,6 +3,7 @@ import Observation
 import UIKit
 import FirebaseAuth
 import FirebaseFirestore
+import FirebaseFunctions
 import FirebaseStorage
 
 // THE SENDING HALF of the official channel. The reference app has no equivalent of this file: their
@@ -269,8 +270,17 @@ enum AnnouncementAdmin {
 
     enum AdminError: LocalizedError {
         case notAllowed(String)
+        /// L-25: the server wants a fresh sign-in first (`setAdminTeam`, REAUTH).
+        case needsReauth
         var errorDescription: String? {
-            switch self { case .notAllowed(let what): return what }
+            switch self {
+            case .notAllowed(let what): return what
+            case .needsReauth: return "Sign in again to confirm it is you."
+            }
+        }
+        static func isReauth(_ e: Error) -> Bool {
+            if case .needsReauth? = e as? AdminError { return true }
+            return false
         }
     }
 
@@ -535,10 +545,34 @@ enum AnnouncementAdmin {
 
     // MARK: The admin team (owner only)
 
+    /// J-62: team changes go through the server (`setAdminTeam`), which checks the caller, asks for
+    /// approval and a fresh sign-in when its rules say so, and writes the audit row. False when the
+    /// server has no such callable yet: the caller then writes directly, as builds before did.
+    /// A change held for approval comes back as an error that says so.
+    private static func teamCall(_ args: [String: Any]) async throws -> Bool {
+        do {
+            let res = try await Functions.functions(region: "me-central1")
+                .httpsCallable("setAdminTeam").call(args)
+            if (res.data as? [String: Any])?["needsApproval"] as? Bool == true {
+                throw AdminError.notAllowed("Sent for approval. It takes effect once another owner approves it.")
+            }
+            return true
+        } catch let e as NSError where e.domain == FunctionsErrorDomain
+                    && e.code == FunctionsErrorCode.notFound.rawValue {
+            return false
+        } catch let e as NSError where e.domain == FunctionsErrorDomain
+                    && e.code == FunctionsErrorCode.unauthenticated.rawValue {
+            throw AdminError.needsReauth   // L-25: the page offers the sign-in, then tries again
+        } catch let e as NSError where e.domain == FunctionsErrorDomain {
+            throw AdminError.notAllowed(e.localizedDescription)
+        }
+    }
+
     static func addAdmin(_ person: UserProfile, perms: [AdminPermission]) async throws {
         guard let uid = AuthService.shared.uid, AdminStore.shared.isOwner else {
             throw AdminError.notAllowed("Only the owner can add admins.")
         }
+        if try await teamCall(["op": "add", "uid": person.id, "perms": perms.map(\.rawValue)]) { return }
         try await db.collection("admins").document(person.id).setData([
             "role": "admin",
             "perms": perms.map(\.rawValue),
@@ -552,6 +586,7 @@ enum AnnouncementAdmin {
             throw AdminError.notAllowed("Only the owner can change permissions.")
         }
         guard !record.isOwner else { throw AdminError.notAllowed("The owner always has every permission.") }
+        if try await teamCall(["op": "perms", "uid": record.id, "perms": perms.map(\.rawValue)]) { return }
         try await db.collection("admins").document(record.id)
             .setData(["perms": perms.map(\.rawValue)], merge: true)
     }
@@ -563,6 +598,7 @@ enum AnnouncementAdmin {
         // The owner cannot be removed, by anybody, including the owner. A channel with nobody who can
         // appoint anybody is a channel that needs the Firebase console to come back.
         guard !record.isOwner else { throw AdminError.notAllowed("The owner cannot be removed.") }
+        if try await teamCall(["op": "remove", "uid": record.id]) { return }
         try await db.collection("admins").document(record.id).delete()
     }
 }

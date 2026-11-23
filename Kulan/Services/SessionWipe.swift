@@ -76,6 +76,34 @@ enum SessionWipe {
         Push.finishRetire()
     }
 
+    /// Set while a gate screen's Log Out runs (region block, two-step, restore).
+    private static var gateSignOutRunning = false
+
+    /// The plain Log Out of the gate screens, one at a time (bug hunt K-8). Nothing changes on
+    /// screen during the cleanup, so people tap again, and the second run read uid = nil after the
+    /// first had signed out and wiped the kept 1:1 media, the only copy. Now the uid is read once
+    /// before any await and a second tap is ignored. With Auth already empty the uid captured at
+    /// sign-in is used; with no uid at all the caches and settings still go (no media is kept), so
+    /// nothing reaches the next account. Returns false only for an ignored second tap.
+    @discardableResult
+    static func gateSignOut(_ signOut: @MainActor () async -> Void) async -> Bool {
+        guard !gateSignOutRunning else { return false }
+        gateSignOutRunning = true
+        defer { gateSignOutRunning = false }
+        let known = Auth.auth().currentUser?.uid ?? AuthService.shared.uid
+        guard let leaving = known, !leaving.isEmpty else {
+            await signOut()
+            wipeAccountData()
+            return true
+        }
+        LiveLocationSharer.shared.stop(cid: nil)
+        await cleanUpBeforeSignOut()
+        await signOut()
+        // A sign-out, not a deletion: keep the media for their return.
+        wipeAccountData(keepingMediaFor: leaving)
+        return true
+    }
+
     /// audit M-015, 2026-10-07: every sign-out path ran `Auth.signOut()` BEFORE the wipe ended the
     /// call, so the 1:1 "ended" write, the chat record and the live-row cleanup were all refused by
     /// the rules (no auth any more) and the other phone sat on a dead line. The callers now call this
@@ -131,6 +159,8 @@ enum SessionWipe {
         // A live location share ends with its account (bug hunt J-37): the GPS and the blue pill
         // kept running after a remote sign-out.
         LiveLocationSharer.shared.stop(cid: nil)
+        // A Back Up Now waiting for Wi-Fi, or running, ends with its account (bug hunt K-9).
+        ChatBackupRunner.shared.reset()
         // The call screen's cached names and photos passed this account's privacy check
         // (audit M-079 follow-up, verifier V4): the next account must not see them.
         GroupCallStage.clearPeerProfiles()
@@ -208,6 +238,7 @@ enum SessionWipe {
         StickerStore.shared.wipe() // 2026-10-17: my made stickers + recents belong to the account
         ProfileStore.shared.me = nil
         ProfileStore.shared.stopPrivacySync()   // 2026-09-24 decision D11: stop mirroring this account's privacy
+        ProfileStore.shared.cancelPhotoJobs()   // bug hunt K-39: a queued photo change never runs as the next account
         BlockList.shared.stop()                 // 2026-09-24 decision D8: the account's block list goes with it
         // The name Apple handed over at the last sign-up (audit 2026-09-24). Nothing cleared it, so
         // an account that signed up with Apple and left before onboarding had its real name prefilled
@@ -290,6 +321,10 @@ enum SessionWipe {
         AppRouter.shared.pendingChatPhoto = nil
         AppRouter.shared.pendingInviteCode = nil
         AppRouter.shared.pendingUserHandle = nil   // 2026-09-24 decision D4: same as the invite code
+        AppRouter.shared.pendingUserHandleIsName = false   // L-48
+        AppRouter.shared.pendingStoryId = nil
+        AppRouter.shared.pendingStoryHandle = nil
+        AppRouter.shared.pendingPostLink = nil
         AppRouter.shared.pendingPublicGroup = nil  // 2026-10-19 groups v2: a public group's join page
         // Audit X14: the reply, quote and message intents too. `pendingQuote` has no time limit, so the
         // next account could open that chat with the old account's quote above its composer.
@@ -299,6 +334,7 @@ enum SessionWipe {
         AppRouter.shared.pendingMessageId = nil
         AppRouter.shared.pendingQuote = nil
         AppRouter.shared.pendingForward = nil   // a staged forward is the old account's messages
+        AppRouter.shared.pendingVoiceNoteCid = nil   // bug hunt K-70: never starts the mic for the next account
         Task { @MainActor in LiveGroupCalls.shared.stopAll() }   // 2026-10-20 live calls on the Calls tab
         ThreadRepository.clearCuts()   // 2026-10-20 chat history cut-offs, per account
         // 2026-09-24 audit: the signed-out account's notifications and badge. Left behind, the icon

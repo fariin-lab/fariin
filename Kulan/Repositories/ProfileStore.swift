@@ -184,6 +184,11 @@ final class ProfileStore {
                     NotificationCenter.default.post(name: Self.deletionScheduledElsewhere, object: due)
                 }
             }
+            // Clear Chat History on another device takes the call history here too (K-51).
+            if let snap, snap.exists, Auth.auth().currentUser?.uid == uid,
+               let ts = snap.data()?["callsClearedAt"] as? Timestamp {
+                CallsCleared.record(ts.dateValue().timeIntervalSince1970 * 1000, uid: uid)
+            }
             // Fariin Plus animatedAvatar: my own video, set or turned off by the server, shows at once.
             if let snap, snap.exists, Auth.auth().currentUser?.uid == uid {
                 AvatarVideoIndex.record(uid: uid, raw: snap.data()?["avatarVideo"])
@@ -199,6 +204,16 @@ final class ProfileStore {
                 }
             }
         }
+    }
+
+    /// Sign-out (bug hunt K-39): queued photo changes belong to the account that made them. The
+    /// jobs still waiting also check the uid before they run.
+    @MainActor
+    func cancelPhotoJobs() {
+        photoChain?.cancel()
+        photoChain = nil
+        photoJobs = 0
+        photoUploading = false
     }
 
     /// 2026-09-24 decision D11: sign-out stops the listener (SessionWipe).
@@ -309,6 +324,12 @@ final class ProfileStore {
     private func markFetch(_ uid: String, failed: Bool) {
         memLock.lock(); defer { memLock.unlock() }
         if failed { failedUids.insert(uid) } else { failedUids.remove(uid) }
+    }
+    /// L-10: my own profile's last read did not get an answer from the server (offline, refused,
+    /// or a cache with nothing in it). "No profile" is then unknown, not "a new account".
+    func myReadFailed() -> Bool {
+        guard let uid = Auth.auth().currentUser?.uid else { return false }
+        return isFailed(uid)
     }
     private func isFailed(_ uid: String) -> Bool {
         memLock.lock(); defer { memLock.unlock() }
@@ -462,6 +483,11 @@ final class ProfileStore {
         photoChain = Task { [weak self] in
             await prior?.value
             guard let self else { return }
+            // Queued by an account that has since signed out (bug hunt K-39): never run as the next one.
+            guard Auth.auth().currentUser?.uid == uid else {
+                await MainActor.run { self.photoJobs = max(0, self.photoJobs - 1); self.photoUploading = self.photoJobs > 0 }
+                return
+            }
             // 2026-09-24 fix-all #136: kept on disk until the upload lands, so a kill mid-upload is
             // resumed by the next launch's `loadMine` instead of silently losing the change.
             await Task.detached(priority: .utility) {
@@ -484,7 +510,7 @@ final class ProfileStore {
                     self.photoError = "Your photo could not be uploaded. \(error.localizedDescription)"
                 }
             }
-            await MainActor.run { self.photoJobs -= 1; self.photoUploading = self.photoJobs > 0 }
+            await MainActor.run { self.photoJobs = max(0, self.photoJobs - 1); self.photoUploading = self.photoJobs > 0 }
         }
     }
 
@@ -510,6 +536,11 @@ final class ProfileStore {
         photoChain = Task { [weak self] in
             await prior?.value
             guard let self else { return }
+            // Queued by an account that has since signed out (bug hunt K-39): never run as the next one.
+            guard Auth.auth().currentUser?.uid == uid else {
+                await MainActor.run { self.photoJobs = max(0, self.photoJobs - 1); self.photoUploading = self.photoJobs > 0 }
+                return
+            }
             do { try await self.removePhoto() }
             catch {
                 await MainActor.run {
@@ -522,7 +553,7 @@ final class ProfileStore {
                     self.photoError = "Your photo could not be removed. \(error.localizedDescription)"
                 }
             }
-            await MainActor.run { self.photoJobs -= 1; self.photoUploading = self.photoJobs > 0 }
+            await MainActor.run { self.photoJobs = max(0, self.photoJobs - 1); self.photoUploading = self.photoJobs > 0 }
         }
     }
 
@@ -551,7 +582,8 @@ final class ProfileStore {
                        finishInBackground: Bool = false) async throws {
         guard let uid = Auth.auth().currentUser?.uid else { return }
         let h = handle.trimmingCharacters(in: .whitespaces)
-        let n = name.trimmingCharacters(in: .whitespaces)
+        // No direction marks in a name (bug hunt K-5): one could draw "niiraF" as "Fariin".
+        let n = BidiControls.strip(name).trimmingCharacters(in: .whitespaces)
         if finishInBackground {
             var claimedBG = false
             if h != (me?.handle ?? ""), !h.isEmpty {

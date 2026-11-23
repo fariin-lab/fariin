@@ -109,7 +109,8 @@ final class InboxSync {
         // key is here decrypts as "…", and that is never filed (below).
         try? await Crypto.shared.ensureReady()
         _ = await Crypto.shared.preloadKeys(conv.users.filter { $0 != me })
-        let base = FirestoreHub.db.collection("conversations").document(cid).collection("messages")
+        // F-2: never below my join in a group that hides its history from me.
+        let base = HistoryCut.bound(FirestoreHub.db.collection("conversations").document(cid).collection("messages"), cid: cid)
         let query: Query
         if let from {
             // safety review 2026-11-12, the same-millisecond boundary on the read side: from the
@@ -253,20 +254,57 @@ enum DeliveryCursor {
     /// mark one millisecond below it at most, and InboxSync / HistoryPull stop filing there and read
     /// it again later. Not deleted, and either
     /// - its words still "…" (the keys are not warm yet; it decrypts later), or
-    /// - a GROUP message sealed for keys this phone does not hold ("🔒", no wrap for me `notForMe`,
-    ///   or a caption-less file whose key will not open, `sealUnreadable`). In a group that is not final: a member can release the
-    ///   key (`rk`) later and it opens then. In a 1:1 chat "🔒" is final and is filed as it is.
+    /// - a GROUP message sealed for keys this phone does not hold (no wrap for me `notForMe`, or a
+    ///   seal that will not open, `sealUnreadable`). In a group that is not final: a member can release the
+    ///   key (`rk`) later and it opens then. In a 1:1 chat a lock holds for a while too (L-36, below).
+    /// "Locked" is `sealUnreadable` alone (L-36): a message whose words are "🔒" holds nothing.
     static func holdsMark(_ m: Message, cid: String) -> Bool {
         guard !m.deleted else { return false }
         if m.text == "…" { return true }
         let group = !cid.contains("_")   // the server's own test (ChatService.summaryOfNewest)
-        guard group else { return false }
+        // L-36: a 1:1 lock often heals after a key refetch, so it holds the mark. It holds when this
+        // phone's keys-since date is unknown (the safe side, as before). A lock sealed before this
+        // phone's keys existed can never open here, so it holds nothing. Any other lock is released
+        // only once BOTH are true: a refetch of the sender's key was answered after this copy was
+        // decoded (`decodedAt`), and this phone first saw the lock more than 72 hours ago
+        // (`lockFirstSeen`). The sender's clock (`createdAt`) plays no part: an old message that
+        // reaches this phone late still gets its full 72 hours here.
+        guard group else {
+            guard m.lockedHere else { return false }
+            guard Crypto.shared.keysHeldSince() != nil else { return true }
+            if m.predatesThisDevice { return false }
+            let seenLongAgo = Date().timeIntervalSince(lockFirstSeen(m.id)) > 72 * 3600
+            return !(seenLongAgo && Crypto.shared.keyRefetchRan(cid: cid, since: m.decodedAt))
+        }
         // A group message sent BEFORE I joined (with the chat's own 5 s margin, ThreadRepository
         // rebuild) is never shown to me, so it holds nothing; without this every late-joined group
         // would never get a mark. Join time unknown = hold (the safe side). (2026-11-12)
         if m.notForMe, let joined = ThreadRepository.cuts(cid).joined,
            m.createdAt < joined.addingTimeInterval(5) { return false }
-        return m.text == "🔒" || m.notForMe || m.sealUnreadable == true
+        return m.notForMe || m.sealUnreadable == true
+    }
+
+    /// L-36: when this phone first saw a 1:1 lock, by message id, kept on this phone only
+    /// (UserDefaults) so the 72 hours survive a restart. Entries older than 30 days are dropped
+    /// whenever a new one is added. Guarded by `seenLock`.
+    private static let seenLock = NSLock()
+    private static let seenKey = "deliveryCursor.lockFirstSeen.v1"
+    nonisolated(unsafe) private static var seenMap: [String: Double]? = nil
+
+    static func lockFirstSeen(_ id: String) -> Date {
+        seenLock.lock()
+        defer { seenLock.unlock() }
+        var map = seenMap ?? (UserDefaults.standard.dictionary(forKey: seenKey) as? [String: Double] ?? [:])
+        if let t = map[id] {
+            seenMap = map
+            return Date(timeIntervalSince1970: t)
+        }
+        let now = Date().timeIntervalSince1970
+        map = map.filter { now - $0.value < 30 * 86_400 }
+        map[id] = now
+        seenMap = map
+        UserDefaults.standard.set(map, forKey: seenKey)
+        return Date(timeIntervalSince1970: now)
     }
 
     /// ⛔ MEDIA FIRST (safety review 2026-11-12). A message that carries a file (photo, video, voice
@@ -292,6 +330,8 @@ enum DeliveryCursor {
     static func mediaMissing(_ m: Message, cid: String) -> Bool {
         guard !m.deleted, !(m.viewOnce && m.consumed), !DeadMedia.contains(m.id) else { return false }
         if cid.contains("_"), m.sealUnreadable == true { return false }   // 1:1: can never open here
+        // L-52: a built-in sticker is a public pack picture, not our file: like a GIF, it holds nothing.
+        if m.type == "sticker", m.stickerPack != "mine" { return false }
         if !m.album.isEmpty {
             for (i, it) in m.album.enumerated() {
                 if it.isVideo, let v = it.videoUrl, !v.isEmpty {
@@ -328,6 +368,7 @@ enum DeliveryCursor {
     /// never fetched ahead of the tap.
     @MainActor static func fetchMissing(_ m: Message, cid: String) {
         guard !m.viewOnce, !m.deleted else { return }
+        if m.type == "sticker", m.stickerPack != "mine" { return }   // L-52: the pack draws it
         if !m.album.isEmpty {
             for (i, it) in m.album.enumerated() {
                 if it.isVideo, let v = it.videoUrl, !v.isEmpty {

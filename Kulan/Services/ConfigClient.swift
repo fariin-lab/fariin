@@ -80,6 +80,18 @@ final class ConfigClient {
         static let channelDescChars = IntKey(name: "channelDescChars", def: 255, min: 50, max: 2000)
         // Calls
         static let groupRingSeconds = IntKey(name: "groupRingSeconds", def: 60, min: 15, max: 60)
+        // Server hand-offs (cross-stack plan 2026-11-22): off until the server side is live.
+        /// H-6: the server counts group unread for messages marked `sc: 1`, so the phone stops.
+        static let serverUnread = BoolKey(name: "serverUnread", def: false)
+        /// H-74: the server rewrites a group's chat-list preview after a delete, so the phone stops.
+        static let serverGroupSummary = BoolKey(name: "serverGroupSummary", def: false)
+        /// H-24: the server counts a "hide who voted" group poll (marked `pollAnon`) into
+        /// `pollCounts` on the post, so the phone reads the numbers there, not everyone's votes.
+        static let serverPollAnon = BoolKey(name: "serverPollAnon", def: false)
+        /// H-61: refuse media from hosts outside `MediaHosts`. Off = load every host, log the rest.
+        static let mediaHostGuard = BoolKey(name: "mediaHostGuard", def: false)
+        /// F-47: seal live location in a still-sealed group (`encg1`). Off until Android reads it.
+        static let sealLiveLocation = BoolKey(name: "sealLiveLocation", def: false)
     }
 
     /// The old switches (config/features keys) that apply on the NEXT launch. The rest of the
@@ -390,5 +402,25 @@ final class ConfigClient {
             if let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { out[k] = n.boolValue }
         }
         return out
+    }
+}
+
+/// H-6: a group member could set everyone's unread count to any number, because each sender's phone
+/// bumped the others' counts. With `serverUnread` on, a group message carries `sc: 1` and the
+/// server's onNewMessage does the counting; with it off (an older server) the phone bumps as before.
+/// Never both, so nothing is counted twice. 1:1 chats are unchanged.
+enum ServerUnread {
+    static var on: Bool { ConfigClient.bool(ConfigClient.K.serverUnread) }
+
+    static func mark(_ msg: [String: Any], group: Bool) -> [String: Any] {
+        guard group, on else { return msg }
+        var out = msg
+        out["sc"] = 1
+        return out
+    }
+
+    static func bump(_ update: inout [String: Any], members: [String], me: String) {
+        guard !on else { return }
+        for m in members where m != me { update["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
     }
 }

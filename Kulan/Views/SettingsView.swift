@@ -2830,7 +2830,7 @@ struct EditProfileView: View {
     private func save() async {
         // Validate the TEXT before writing anything at all, so a rejected username cannot leave the
         // photo already changed. Everything this screen does is now one action.
-        let n = "\(firstName) \(lastName)".trimmingCharacters(in: .whitespaces)
+        let n = BidiControls.strip("\(firstName) \(lastName)").trimmingCharacters(in: .whitespaces)   // K-5
         let h = ChatService.sanitizeHandle(handle)
         guard !n.isEmpty else { error = "Enter your name"; return }
         // A username that has not changed is not judged again: an admin-given 4-character name

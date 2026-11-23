@@ -1524,8 +1524,9 @@ struct MediaGalleryView: View {
         if let local = DocumentPrefetch.cached(id: m.id, fileName: m.fileName) {
             return copyForShare(local, name: safe, id: m.id)
         }
-        guard let s = m.fileUrl, let url = URL(string: s), let meta = m.enc,
-              let (cipher, _) = try? await MediaSession.shared.data(from: url),
+        // L-6: an "r2:" group or channel file goes through a signed link first.
+        guard let s = m.fileUrl, !s.isEmpty, let meta = m.enc,
+              let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: m.id)),
               let data = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) else { return nil }
         let box = FileManager.default.temporaryDirectory.appendingPathComponent("share-\(m.id)", isDirectory: true)
         try? FileManager.default.createDirectory(at: box, withIntermediateDirectories: true)
@@ -1577,8 +1578,8 @@ struct MediaGalleryView: View {
         guard m.isImage, let s = m.imageUrl else { return nil }
         if let raw = await DiskImageCache.shared.rawData(for: s), let ui = UIImage(data: raw) { return ui }
         if let mem = DiskImageCache.shared.memoryImage(s) { return mem }
-        guard let url = URL(string: s), let meta = m.enc,
-              let (cipher, _) = try? await MediaSession.shared.data(from: url),
+        guard let meta = m.enc,
+              let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: m.id)),   // L-28: r2 too
               let dec = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) else { return nil }
         return UIImage(data: dec)
     }
@@ -1591,8 +1592,8 @@ struct MediaGalleryView: View {
     private static func shareAudio(_ m: Message, cid: String, index: Int) async -> URL? {
         var src = AudioCache.url(for: m.id) ?? m.clientId.flatMap { AudioCache.url(for: $0) }
         if src == nil, let data = m.localAudioData { src = AudioCache.store(data, for: m.id) }
-        if src == nil, let s = m.audioUrl, let url = URL(string: s), let meta = m.enc,
-           let (cipher, _) = try? await MediaSession.shared.data(from: url),
+        if src == nil, let s = m.audioUrl, !s.isEmpty, let meta = m.enc,
+           let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: m.id)),   // L-28: r2 too
            let data = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) {
             src = AudioCache.store(data, for: m.id)
         }
