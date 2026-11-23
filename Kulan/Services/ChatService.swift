@@ -120,17 +120,31 @@ enum ChatService {
         let snapshot = try? await ref.getDocument()
         let exists = snapshot?.exists ?? false
         let answered = snapshot != nil
-        // H-23: once the chat exists, only my own name and photo entry is written. The other
-        // person's entry is theirs (their phone keeps it current), so a later rule can pin each
-        // entry to its owner. The creating write still seeds both, so a new chat shows a name.
+        // H-23: once the chat exists, my own name and photo entry is written, and the other
+        // person's entry only while the chat has none (seeded as before, so the list shows a
+        // name). An entry that already exists is theirs (their phone keeps it current) and is
+        // never overwritten. The creating write still seeds both.
         let myName = me?.name ?? "Me"
-        let mine = photos.filter { $0.key == uid }
+        let otherName = other.name.isEmpty ? other.handle : other.name
+        // The names and photos maps to write over a chat whose stored maps are `data` (nil = the
+        // chat is new). `photos` is nil when there is nothing to write: a merge with an empty map
+        // would wipe the field.
+        func entries(over data: [String: Any]?) -> (names: [String: String], photos: [String: String]?) {
+            guard let data else { return ([uid: myName, other.id: otherName], photos.isEmpty ? nil : photos) }
+            var n: [String: String] = [uid: myName]
+            let haveName = ((data["names"] as? [String: Any])?[other.id] as? String).map { !$0.isEmpty } ?? false
+            if !haveName { n[other.id] = otherName }
+            var ph = photos.filter { $0.key == uid }
+            let havePhoto = ((data["photos"] as? [String: Any])?[other.id] as? String).map { !$0.isEmpty } ?? false
+            if !havePhoto, let p = photos[other.id] { ph[other.id] = p }
+            return (n, ph.isEmpty ? nil : ph)
+        }
+        let first = entries(over: exists ? (snapshot?.data() ?? [:]) : nil)
         var seed: [String: Any] = [
             "users": [uid, other.id],
-            "names": exists ? [uid: myName]
-                : [uid: myName, other.id: other.name.isEmpty ? other.handle : other.name],
-            "photos": exists ? mine : photos,
+            "names": first.names,
         ]
+        if let ph = first.photos { seed["photos"] = ph }
         // ⛔ OPENING A CHAT DOES NOT MOVE IT — owner 2026-10-28: tapping an old chat far down the
         // list (no message sent) put it at the top with the time of the tap. The list sorts by
         // `updatedAt`, and this write stamped it on every open. Only the creating write stamps it
@@ -181,8 +195,14 @@ enum ChatService {
             seed.removeValue(forKey: "unreadCount")
             seed.removeValue(forKey: "typing")
             seed.removeValue(forKey: "disappearSeconds")   // the chat existed: its timer is its own
-            seed["names"] = [uid: myName]   // H-23: and the other person's entry is theirs
-            seed["photos"] = mine
+            // H-23: the chat exists after all. Read what it holds so an entry the other person
+            // already has is left alone; if that read fails, write only my own entries.
+            let fresh = try? await ref.getDocument(source: .server)
+            let again = entries(over: fresh?.data() ?? [
+                "names": [other.id: otherName], "photos": [other.id: "-"],
+            ])
+            seed["names"] = again.names
+            if let ph = again.photos { seed["photos"] = ph } else { seed.removeValue(forKey: "photos") }
             try await ref.setData(seed, merge: true)
         }
         // 2026-09-26 block rebuild: a block is NOT copied onto the chat any more (the person blocked

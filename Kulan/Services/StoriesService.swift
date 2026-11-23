@@ -3750,11 +3750,17 @@ enum PublicStoriesRemote {
         }
     }
 
-    /// Whether I may still see this one "Everyone" story of `uid`. Nil when the call failed.
+    /// Whether I may still see this one "Everyone" story of `uid`. Nil when the call failed, or when
+    /// the answer is a whole list (an older server) that leaves the story out: a list is capped and
+    /// windowed, so a missing story there is unknown, not gone. A single-story answer is `[]` or
+    /// `[that story]`.
     static func has(_ storyId: String, of uid: String) async -> Bool? {
         guard let items = await list(of: uid, storyId: storyId) else { return nil }
         let myToken = StoryAudienceToken.token(AuthService.shared.uid ?? "")
-        return items.contains { $0.id == storyId && ($0.data["hiddenTokens"] as? [String])?.contains(myToken) != true }
+        guard let item = items.first(where: { $0.id == storyId }) else {
+            return items.isEmpty ? false : nil
+        }
+        return (item.data["hiddenTokens"] as? [String])?.contains(myToken) != true
     }
 }
 

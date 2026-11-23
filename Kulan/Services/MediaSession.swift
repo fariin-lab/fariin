@@ -37,10 +37,12 @@ enum MediaSession {
 /// H-61: a message, link card or sticker could name any https address as its media, so opening a
 /// chat made every reader's phone call that server, which logs their IP and when they read. Media
 /// comes only from our own storage, our own site, the GIF provider, and hosts our server signed a
-/// link for (`R2Media`). Anything else is answered here as refused, the way a hidden photo is.
+/// link for (`R2Media`). Anything else is answered here as refused, the way a hidden photo is, but
+/// only once the remote flag `mediaHostGuard` is on; until then every host loads and the ones it
+/// would refuse are logged (`MediaHostGuard`).
 enum MediaHosts {
-    /// Host suffixes that serve only our files.
-    private static let ours = ["fariin.com", "giphy.com", "r2.cloudflarestorage.com"]
+    /// Host suffixes that serve only our files. `googleusercontent.com` is Google's own photo host.
+    private static let ours = ["fariin.com", "giphy.com", "r2.cloudflarestorage.com", "googleusercontent.com"]
     /// Google's storage hosts serve every project, so only our bucket's paths count.
     private static let bucket = "kulan-2ef85."
     nonisolated(unsafe) private static var signed: Set<String> = []
@@ -57,6 +59,8 @@ enum MediaHosts {
         if ours.contains(where: { h == $0 || h.hasSuffix("." + $0) }) { return true }
         if h == "firebasestorage.googleapis.com" { return url.path.hasPrefix("/v0/b/" + bucket) }
         if h == "storage.googleapis.com" { return url.path.hasPrefix("/" + bucket) }
+        // Virtual-host style: <bucket>.storage.googleapis.com, our bucket only.
+        if h.hasSuffix(".storage.googleapis.com"), h.hasPrefix(bucket) { return true }
         lock.lock(); defer { lock.unlock() }
         return signed.contains(h)
     }
@@ -64,10 +68,22 @@ enum MediaHosts {
 
 /// Answers any http(s) media request to a host `MediaHosts` does not allow with a 403 and no body,
 /// before a byte leaves the phone. Registered on the media sessions; other schemes pass by.
+/// LOG-ONLY until the remote flag `mediaHostGuard` is on: every host loads, and each host it would
+/// have refused is written to the diagnostic log once per run.
 final class MediaHostGuard: URLProtocol {
+    nonisolated(unsafe) private static var logged: Set<String> = []
+    private static let logLock = NSLock()
+
     override class func canInit(with request: URLRequest) -> Bool {
         guard let u = request.url, let s = u.scheme?.lowercased(), s == "http" || s == "https" else { return false }
-        return !MediaHosts.allowed(u)
+        guard !MediaHosts.allowed(u) else { return false }
+        if ConfigClient.bool(ConfigClient.K.mediaHostGuard) { return true }
+        let host = u.host?.lowercased() ?? "?"
+        logLock.lock()
+        let first = logged.count < 50 && logged.insert(host).inserted
+        logLock.unlock()
+        if first { DiagLog.add("MEDIAHOST# would block host=\(host)") }
+        return false
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

@@ -198,16 +198,26 @@ enum HistoryCut {
 
     static func note(_ convs: [Conversation], me: String) {
         var next: [String: Date] = [:]
-        for c in convs where c.isGroup && c.hideHistoryAt > 0 {
-            if let s = c.historyStart(for: me) { next[c.id] = s }
+        // Chats in this list that no longer hide their history from me: their per-chat cut goes.
+        var open: Set<String> = []
+        for c in convs {
+            if c.isGroup && c.hideHistoryAt > 0 {
+                if let s = c.historyStart(for: me) { next[c.id] = s }
+            } else {
+                open.insert(c.id)
+            }
         }
         lock.lock(); starts = next; lock.unlock()
+        ThreadRepository.dropHistoryStarts(open)
     }
 
+    /// The fresh note from the chat list wins; the open chat's own cut only for a chat it lacks.
     static func start(_ cid: String) -> Date? {
-        if let s = ThreadRepository.cuts(cid).start { return s }
-        lock.lock(); defer { lock.unlock() }
-        return starts[cid]
+        lock.lock()
+        let noted = starts[cid]
+        lock.unlock()
+        if let noted { return noted }
+        return ThreadRepository.cuts(cid).start
     }
 
     /// The join time rounded UP to the millisecond, never below the server's own stamp.
@@ -269,6 +279,12 @@ final class ThreadRepository {
         cutLock.lock(); defer { cutLock.unlock() }
         return (historyStartStore[cid], joinedAtStore[cid])
     }
+    /// F-2: the chat list says these chats no longer hide their history from me.
+    static func dropHistoryStarts(_ cids: Set<String>) {
+        cutLock.lock(); defer { cutLock.unlock() }
+        guard !historyStartStore.isEmpty else { return }
+        for cid in cids where historyStartStore[cid] != nil { historyStartStore[cid] = nil }
+    }
     /// Sign-out: the next account must not inherit these.
     static func clearCuts() {
         cutLock.lock(); historyStartStore = [:]; joinedAtStore = [:]; cutLock.unlock()
@@ -283,6 +299,13 @@ final class ThreadRepository {
     }
     /// The join time the window listener was attached with (F-2, `HistoryCut`).
     @ObservationIgnored private var windowBound: Timestamp?
+    /// F-2: my own sends still in this phone's write queue, in a chat whose window starts at my
+    /// join. A pending server time does not match `createdAt >= join` locally, so the bounded window
+    /// never holds them (a text queued before a relaunch, a media send from an earlier run). Read
+    /// from the local cache and drawn beside the window, never in `byId`, so no window delete pass
+    /// touches them; each one goes once the server has acked it and the window holds it.
+    @ObservationIgnored private var localUnacked: [Message] = []
+    @ObservationIgnored private var localUnackedTask: Task<Void, Never>?
 
     /// 60, which is the reference messenger's own page size for exactly this job. 40 was a smaller
     /// bite than anybody else takes: on a fast flick the reader clears a page before the next one
@@ -999,7 +1022,15 @@ final class ThreadRepository {
         let echoed = Set(visible.compactMap { $0.clientId })
         // Pending sends are MERGED by key, not appended: an uploading photo stays exactly where
         // it was sent even when later texts confirm first (order never shuffles on upload finish).
+        // F-2: my unacked sends the bounded window cannot hold, unless the window or a pending
+        // bubble already draws them.
+        let visibleIds = Set(visible.map(\.id))
+        let unacked = localUnacked.filter { u in
+            !visibleIds.contains(u.id)
+                && !(u.clientId.map { echoed.contains($0) || myPendingIds.contains($0) || cancelledIds.contains($0) } ?? false)
+        }
         var merged = sortedOneTimeline(visible + pending.filter { p in !(p.clientId.map(echoed.contains) ?? false) }
+                                       + unacked
                                        + blockNotices(after: visible.first?.createdAt))
         // Deleted "for me"; or sealed without me and sent BEFORE I came in (audit 2026-10-20: one
         // sealed by a phone that had not seen me join yet is shown as the lock, not dropped).
@@ -1809,6 +1840,37 @@ final class ThreadRepository {
                 // gone for a few seconds then comes back" bug).
                 self.applyLiveSnapshot(snap.documents, fromCache: snap.metadata.isFromCache)
             }
+        refreshLocalUnacked()
+    }
+
+    /// F-2: re-read my unacked sends from the local cache (see `localUnacked`). Bounded window only;
+    /// no server read, so the rules never see it.
+    private func refreshLocalUnacked() {
+        localUnackedTask?.cancel()
+        guard windowBound != nil, let me = Auth.auth().currentUser?.uid else {
+            localUnackedTask = nil
+            localUnacked = []   // the caller draws the list again
+            return
+        }
+        let q = db.collection("conversations").document(cid).collection("messages")
+            .whereField("authorId", isEqualTo: me)
+            .order(by: "createdAt", descending: true)
+            .limit(to: 20)
+        let cidLocal = cid
+        localUnackedTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let snap = try? await q.getDocuments(source: .cache), !Task.isCancelled else { return }
+            let rows: [Message] = snap.documents.compactMap { doc in
+                let data = doc.data()
+                guard doc.metadata.hasPendingWrites, !(data["createdAt"] is Timestamp) else { return nil }
+                return Message(id: doc.documentID, data: data, cid: cidLocal, crypto: Crypto.shared)
+            }
+            await MainActor.run {
+                guard let self, !Task.isCancelled, self.windowBound != nil else { return }
+                let before = self.localUnacked.map(\.id)
+                self.localUnacked = rows
+                if before != rows.map(\.id) { self.refreshItems() }
+            }
+        }
     }
 
     // All member uids for a cid: prefer the loaded conversation; fall back to fetching the
@@ -2239,6 +2301,7 @@ final class ThreadRepository {
         //
         // A message that is still uploading is not an echo yet. It is a promise.
         dropEchoedPending()
+        if windowBound != nil || !localUnacked.isEmpty { refreshLocalUnacked() }   // F-2
         // A channel's first SERVER window decides whether it moves to the change counter (spec 7).
         if chMode == .probing, !fromCache, !redecrypt { chProbe(docs) }
         topUpIfThin(lastPageAddedRows: true)
@@ -3343,6 +3406,7 @@ final class ThreadRepository {
 
     func stop() {
         listener?.remove(); listener = nil
+        localUnackedTask?.cancel(); localUnackedTask = nil   // F-2
         // Channel sync: its two other listeners, and any answer still on its way is let go.
         chGoneListener?.remove(); chGoneListener = nil
         chHeadListener?.remove(); chHeadListener = nil

@@ -286,8 +286,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         switch userInfo["type"] as? String {
         case "remove":
-            if let mid = userInfo["mid"] as? String, !mid.isEmpty { NotificationCleaner.remove(messageId: mid) }
-            completionHandler(.noData)
+            // The fetch handler is called only once the banner is gone: called first, iOS may
+            // suspend the app before the delivered list has even been read.
+            guard let mid = userInfo["mid"] as? String, !mid.isEmpty else { completionHandler(.noData); return }
+            NotificationCleaner.remove(messageId: mid) { completionHandler(.noData) }
         case "ack":
             guard let cid = userInfo["cid"] as? String,
                   let uid = userInfo["ackUid"] as? String,
@@ -778,12 +780,14 @@ enum NotificationCleaner {
 
     /// The banner of a message deleted for everyone (bug search 2026-11-01): it carried the decrypted
     /// words, and only expiry had a cleanup. The push carries `mid` for this.
-    static func remove(messageId: String) {
+    /// `completion` runs once the removal has been handed to iOS (any thread).
+    static func remove(messageId: String, completion: (() -> Void)? = nil) {
         let center = UNUserNotificationCenter.current()
         center.getDeliveredNotifications { notes in
             let ids = notes.filter { ($0.request.content.userInfo["mid"] as? String) == messageId }
                 .map { $0.request.identifier }
             if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+            completion?()
         }
     }
 

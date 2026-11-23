@@ -40,14 +40,41 @@ enum PollService {
 
     /// Live map of uid → chosen option indices. Shared per poll (PollVotesHub); call on the main thread.
     /// `channel`: the caller's own answer (the row knows); nil asks the chat list and known channels.
-    /// `anon`: a "hide who voted" poll. With `serverPollAnon` on it is read the channel way, the
-    /// server's numbers plus my own vote (H-24); off, as on an older server, every vote as before.
+    /// `anon`: a "hide who voted" poll (the text's hideVoters). With `serverPollAnon` on, the
+    /// reader follows the MESSAGE's own `pollAnon` field (H-24): marked, it is read the channel way,
+    /// the server's numbers plus my own vote; not marked (an older hide-who-voted poll, which the
+    /// server never counted), every vote as before, so its local tally stays.
     static func listen(cid: String, messageId: String, channel: Bool? = nil, anon: Bool = false,
                        _ cb: @escaping ([String: [Int]]) -> Void) -> ListenerRegistration {
         if channel ?? Conversation.Right.isChannel(cid) { return listenChannel(cid: cid, messageId: messageId, cb) }
-        if anon, ConfigClient.bool(ConfigClient.K.serverPollAnon), !DemoMode.isDemoConversation(cid) {
-            return listenChannel(cid: cid, messageId: messageId, cb)
+        if anon, ConfigClient.bool(ConfigClient.K.serverPollAnon), !DemoMode.isDemoConversation(cid), !messageId.isEmpty {
+            let key = "\(cid)|\(messageId)"
+            if let known = pollAnonKnown[key] {
+                return known ? listenChannel(cid: cid, messageId: messageId, cb)
+                    : listenVotes(cid: cid, messageId: messageId, cb)
+            }
+            let deferred = PollDeferredRegistration()
+            let msgRef = db.collection("conversations").document(cid).collection("messages").document(messageId)
+            Task { @MainActor in
+                var snap = try? await msgRef.getDocument(source: .cache)
+                if snap?.exists != true { snap = try? await msgRef.getDocument() }
+                let marked = (snap?.data()?["pollAnon"] as? Bool) == true
+                if snap?.exists == true { pollAnonKnown[key] = marked }
+                guard !deferred.isRemoved else { return }
+                deferred.attach(marked ? listenChannel(cid: cid, messageId: messageId, cb)
+                                : listenVotes(cid: cid, messageId: messageId, cb))
+            }
+            return deferred
         }
+        return listenVotes(cid: cid, messageId: messageId, cb)
+    }
+
+    /// H-24: whether each poll message carries `pollAnon` (written once, at send). Main thread only.
+    private static var pollAnonKnown: [String: Bool] = [:]
+
+    /// Every vote of the poll (a group poll whose voters are shown, or one the server does not count).
+    private static func listenVotes(cid: String, messageId: String,
+                                    _ cb: @escaping ([String: [Int]]) -> Void) -> ListenerRegistration {
         // A demo chat's poll: its votes are local (DemoMode), nothing to listen to.
         if DemoMode.isDemoConversation(cid) {
             cb(DemoMode.pollVotes(messageId))
@@ -159,6 +186,25 @@ private final class PollCompositeRegistration: NSObject, ListenerRegistration {
     private let regs: [ListenerRegistration]
     init(_ regs: [ListenerRegistration]) { self.regs = regs }
     func remove() { regs.forEach { $0.remove() } }
+}
+
+/// H-24: handed back at once while the poll message's `pollAnon` is read; the real listener is
+/// attached when it is known. Removed before then, the real one is let go as it arrives.
+private final class PollDeferredRegistration: NSObject, ListenerRegistration {
+    private let lock = NSLock()
+    private var inner: ListenerRegistration?
+    private var removed = false
+    var isRemoved: Bool { lock.lock(); defer { lock.unlock() }; return removed }
+    func attach(_ r: ListenerRegistration) {
+        lock.lock()
+        if removed { lock.unlock(); r.remove(); return }
+        inner = r
+        lock.unlock()
+    }
+    func remove() {
+        lock.lock(); removed = true; let r = inner; inner = nil; lock.unlock()
+        r?.remove()
+    }
 }
 
 /// One votes listener per poll, shared by every view showing it, and kept for a minute after the

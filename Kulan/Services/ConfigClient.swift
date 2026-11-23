@@ -88,6 +88,10 @@ final class ConfigClient {
         /// H-24: the server counts a "hide who voted" group poll (marked `pollAnon`) into
         /// `pollCounts` on the post, so the phone reads the numbers there, not everyone's votes.
         static let serverPollAnon = BoolKey(name: "serverPollAnon", def: false)
+        /// H-61: refuse media from hosts outside `MediaHosts`. Off = load every host, log the rest.
+        static let mediaHostGuard = BoolKey(name: "mediaHostGuard", def: false)
+        /// F-47: seal live location in a still-sealed group (`encg1`). Off until Android reads it.
+        static let sealLiveLocation = BoolKey(name: "sealLiveLocation", def: false)
     }
 
     /// The old switches (config/features keys) that apply on the NEXT launch. The rest of the

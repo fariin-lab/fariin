@@ -653,10 +653,18 @@ enum HiddenCalls {
 enum CallsCleared {
     private static func key(_ uid: String) -> String { "callsClearedAt.\(uid)" }
 
-    /// Milliseconds; 0 = never cleared.
+    /// This phone's own tap, before the server answers: kept in memory for this session only, so
+    /// a phone clock that runs ahead never becomes a lasting stamp that hides later calls.
+    private static var sessionStamp: (uid: String, ms: Double)?
+
+    /// Milliseconds; 0 = never cleared. The server's stamp, or this session's tap while it waits.
     static var ms: Double {
         guard let uid = Auth.auth().currentUser?.uid else { return 0 }
-        return UserDefaults.standard.double(forKey: key(uid))
+        var stored = UserDefaults.standard.double(forKey: key(uid))
+        // An older build kept this phone's clock here; one past now (plus a minute) is not a stamp.
+        if stored > Date().timeIntervalSince1970 * 1000 + 60_000 { stored = 0 }
+        if let s = sessionStamp, s.uid == uid { return max(stored, s.ms) }
+        return stored
     }
 
     static func covers(_ date: Date) -> Bool {
@@ -664,22 +672,27 @@ enum CallsCleared {
         return stamp > 0 && date.timeIntervalSince1970 * 1000 <= stamp
     }
 
-    /// The stamp from my profile, or this phone's own tap. Only ever moves forward.
+    /// The server's stamp (clearCallHistory's answer or my profile's callsClearedAt). It replaces
+    /// what is stored, lower or not; a stamp more than 60 s past this phone's clock is refused.
     static func record(_ stamp: Double, uid: String) {
         guard stamp > 0, uid == Auth.auth().currentUser?.uid,
-              stamp > UserDefaults.standard.double(forKey: key(uid)) else { return }
+              stamp <= Date().timeIntervalSince1970 * 1000 + 60_000,
+              stamp != UserDefaults.standard.double(forKey: key(uid)) else { return }
         UserDefaults.standard.set(stamp, forKey: key(uid))
         Task { @MainActor in CallsRepository.shared.calls.removeAll { covers($0.date) } }
     }
 
-    /// Clear Chat History: mark it here at once, then ask the server for the stamp every phone reads.
+    /// Clear Chat History: hide the rows here at once (this session only), then ask the server for
+    /// the stamp every phone reads, and keep only that.
     static func clearEverywhere() async {
         guard let uid = Auth.auth().currentUser?.uid else { return }
-        record(Date().timeIntervalSince1970 * 1000, uid: uid)
+        sessionStamp = (uid, Date().timeIntervalSince1970 * 1000)
+        await MainActor.run { CallsRepository.shared.calls.removeAll { covers($0.date) } }
         do {
             let res = try await Functions.functions(region: "me-central1")
                 .httpsCallable("clearCallHistory").call()
             if let at = (res.data as? [String: Any])?["callsClearedAt"] as? NSNumber {
+                if sessionStamp?.uid == uid { sessionStamp = nil }
                 record(at.doubleValue, uid: uid)
             }
         } catch {
