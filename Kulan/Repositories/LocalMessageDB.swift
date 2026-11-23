@@ -158,11 +158,12 @@ final class LocalMessageDB {
                     if found {
                         // A delete or an opened view-once ("{}") has nothing left to show: kept as it is.
                         if storedBody == "{}" || storedBody.isEmpty { continue }
-                        if let data = storedBody.data(using: .utf8),
-                           var stored = try? Self.decoder.decode(Message.self, from: data) {
-                            stored.applyFileKeys(Self.keysMap(storedKeys))
-                            m = Message.merged(old: stored, new: incoming)
-                        }
+                        // A stored body that will not decode is left as it is: the lock is never
+                        // written over a row that may still be readable.
+                        guard let data = storedBody.data(using: .utf8),
+                              var stored = try? Self.decoder.decode(Message.self, from: data) else { continue }
+                        stored.applyFileKeys(Self.keysMap(storedKeys))
+                        m = Message.merged(old: stored, new: incoming)
                     }
                 }
                 let one = stmt

@@ -127,21 +127,21 @@ final class DeviceRegistry: ObservableObject {
         await Self.noteExists(db.collection("users").document(uid).collection("deviceRefusals").document(Self.thisDeviceId))
     }
 
-    /// L-30: one sign-out note read. nil ONLY when the network or the server could not be reached
-    /// (offline, unavailable, timed out): that says nothing about why. A refusal (permission denied,
-    /// unauthenticated) or any other answer means the account is gone, so it is no note (false).
+    /// L-30: one sign-out note read. false (no note, the account is gone) ONLY for a refusal or a
+    /// missing path: permission denied, unauthenticated, not found. Every other error (offline,
+    /// unavailable, timed out, anything else) is nil: it says nothing about why.
     private static func noteExists(_ ref: DocumentReference) async -> Bool? {
         do {
             return try await ref.getDocument(source: .server).exists
         } catch {
             let ns = error as NSError
-            if ns.domain == NSURLErrorDomain { return nil }
             if ns.domain == FirestoreErrorDomain,
-               ns.code == FirestoreErrorCode.unavailable.rawValue
-                || ns.code == FirestoreErrorCode.deadlineExceeded.rawValue {
-                return nil
+               ns.code == FirestoreErrorCode.permissionDenied.rawValue
+                || ns.code == FirestoreErrorCode.unauthenticated.rawValue
+                || ns.code == FirestoreErrorCode.notFound.rawValue {
+                return false
             }
-            return false
+            return nil
         }
     }
 

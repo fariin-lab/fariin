@@ -262,14 +262,19 @@ enum DeliveryCursor {
         guard !m.deleted else { return false }
         if m.text == "…" { return true }
         let group = !cid.contains("_")   // the server's own test (ChatService.summaryOfNewest)
-        // L-36: a 1:1 lock often heals after a key refetch, so it holds the mark, but only for a
-        // while: not when this phone's keys-since date is unknown, not when it was sealed before
-        // this phone's keys existed (that one can never open here), not past 72 hours from when it
-        // was sent, and not once a refetch of the sender's key was answered after it was sent.
+        // L-36: a 1:1 lock often heals after a key refetch, so it holds the mark. It holds when this
+        // phone's keys-since date is unknown (the safe side, as before). A lock sealed before this
+        // phone's keys existed can never open here, so it holds nothing. Any other lock is released
+        // only once BOTH are true: a refetch of the sender's key was answered after this copy was
+        // decoded (`decodedAt`), and this phone first saw the lock more than 72 hours ago
+        // (`lockFirstSeen`). The sender's clock (`createdAt`) plays no part: an old message that
+        // reaches this phone late still gets its full 72 hours here.
         guard group else {
-            guard m.lockedHere, Crypto.shared.keysHeldSince() != nil, !m.predatesThisDevice,
-                  Date().timeIntervalSince(m.createdAt) < 72 * 3600 else { return false }
-            return !Crypto.shared.keyRefetchRan(cid: cid, since: m.createdAt)
+            guard m.lockedHere else { return false }
+            guard Crypto.shared.keysHeldSince() != nil else { return true }
+            if m.predatesThisDevice { return false }
+            let seenLongAgo = Date().timeIntervalSince(lockFirstSeen(m.id)) > 72 * 3600
+            return !(seenLongAgo && Crypto.shared.keyRefetchRan(cid: cid, since: m.decodedAt))
         }
         // A group message sent BEFORE I joined (with the chat's own 5 s margin, ThreadRepository
         // rebuild) is never shown to me, so it holds nothing; without this every late-joined group
@@ -277,6 +282,29 @@ enum DeliveryCursor {
         if m.notForMe, let joined = ThreadRepository.cuts(cid).joined,
            m.createdAt < joined.addingTimeInterval(5) { return false }
         return m.notForMe || m.sealUnreadable == true
+    }
+
+    /// L-36: when this phone first saw a 1:1 lock, by message id, kept on this phone only
+    /// (UserDefaults) so the 72 hours survive a restart. Entries older than 30 days are dropped
+    /// whenever a new one is added. Guarded by `seenLock`.
+    private static let seenLock = NSLock()
+    private static let seenKey = "deliveryCursor.lockFirstSeen.v1"
+    nonisolated(unsafe) private static var seenMap: [String: Double]? = nil
+
+    static func lockFirstSeen(_ id: String) -> Date {
+        seenLock.lock()
+        defer { seenLock.unlock() }
+        var map = seenMap ?? (UserDefaults.standard.dictionary(forKey: seenKey) as? [String: Double] ?? [:])
+        if let t = map[id] {
+            seenMap = map
+            return Date(timeIntervalSince1970: t)
+        }
+        let now = Date().timeIntervalSince1970
+        map = map.filter { now - $0.value < 30 * 86_400 }
+        map[id] = now
+        seenMap = map
+        UserDefaults.standard.set(map, forKey: seenKey)
+        return Date(timeIntervalSince1970: now)
     }
 
     /// ⛔ MEDIA FIRST (safety review 2026-11-12). A message that carries a file (photo, video, voice

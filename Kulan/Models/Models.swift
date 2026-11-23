@@ -594,7 +594,10 @@ struct Message: Identifiable, Equatable, Codable {
     ///   the new copy shows, a lock marked edited.
     static func merged(old: Message?, new: Message) -> Message {
         guard let old else { return new }
-        if new.deleted || old.mayNotReplaceStored || !new.mayNotReplaceStored || (new.edited && !old.edited) {
+        // An edit wins over a readable row only as a real lock: "…" (keys not loaded yet) never
+        // overwrites words this phone can read.
+        if new.deleted || old.mayNotReplaceStored || !new.mayNotReplaceStored
+            || (new.edited && !old.edited && new.lockedHere) {
             var out = new
             out.carryFileKeys(from: old)
             return out
@@ -608,6 +611,15 @@ struct Message: Identifiable, Equatable, Codable {
         if !new.album.isEmpty, new.album.count < old.album.count {
             let left = Set(new.album.map(\.imageUrl))
             out.album = old.album.filter { left.contains($0.imageUrl) }
+        } else if new.album.isEmpty, !old.album.isEmpty {
+            // The album shrank to one item: keep only the old item that is that one file (its
+            // photo or its clip), never the whole old album. Its own open file key rides with it.
+            let leftImage = new.imageUrl ?? ""
+            let leftVideo = new.videoUrl ?? ""
+            out.album = old.album.filter { it in
+                (!leftImage.isEmpty && it.imageUrl == leftImage)
+                    || (!leftVideo.isEmpty && (it.videoUrl ?? "") == leftVideo)
+            }
         }
         return out
     }
@@ -735,7 +747,19 @@ struct Message: Identifiable, Equatable, Codable {
     /// My media edit is still going up (owner 2026-11-20): the bubble wears the upload ring. Set only
     /// by `ThreadRepository`'s edit overlay, never stored (not in `CodingKeys`).
     var mediaEditUploading: Bool = false
-    var clientTs: Date? = nil               // sender's tap time (ms epoch on the wire) — display order is send order
+    /// L-36: when this copy was decoded on this phone (set in `init(id:data:cid:crypto:)`; a copy read
+    /// back from disk gets its read time). Never stored (not in `CodingKeys`) and never part of `==`
+    /// (`DecodeStamp` always compares equal), so caches and change checks behave as before.
+    var decodeStamp = DecodeStamp()
+    var decodedAt: Date {
+        get { decodeStamp.at }
+        set { decodeStamp.at = newValue }
+    }
+    struct DecodeStamp: Equatable {
+        var at = Date()
+        static func == (lhs: DecodeStamp, rhs: DecodeStamp) -> Bool { true }
+    }
+    var clientTs: Date? = nil              // sender's tap time (ms epoch on the wire) — display order is send order
     /// WHEN THE DISAPPEARING TIMER TAKES THIS MESSAGE, or nil for a chat with no timer and for every
     /// message sent before the timer was made real (2026-08-21).
     ///
@@ -1161,6 +1185,7 @@ struct Message: Identifiable, Equatable, Codable {
 
     init(id: String, data: [String: Any], cid: String, crypto: Crypto) {
         self.id = id
+        self.decodeStamp = DecodeStamp(at: Date())   // L-36: decoded on this phone now
         self.authorId = data["authorId"] as? String ?? ""
         // Keys a member released to this group for its old sealed items (owner 2026-10-23, server-
         // written `rk`). Taken FIRST, so every decrypt below can use them. Groups only (Crypto).
