@@ -1753,6 +1753,26 @@ struct ChatsView: View {
             !$0.isCleared(me) && !$0.isBlockedByMe(me) && MessageRequests.stance($0, myUid: me) == .incoming
         }.count
     }
+    /// The doors at the top of the list (owner 2026-11-24), only the ones holding something. Not
+    /// under a folder, a filter or a search: those narrow the list to chats.
+    private var listDoors: [ChatListDoor] {
+        guard !folderFilterOn, chatFilter == 0, searchTrimmed.isEmpty, !selecting else { return [] }
+        var out: [ChatListDoor] = []
+        let archivedChats = (repo.conversations + [OfficialChannelStore.shared.listEntry].compactMap { $0 })
+            .filter { $0.isArchived(me) && !$0.isCleared(me) && (Flags.groupsEnabled || !$0.isGroup) }
+        if !archivedChats.isEmpty {
+            out.append(ChatListDoor(kind: .archive, count: archivedChats.count,
+                                    unread: archivedChats.filter { $0.hasUnreadMark(me) }.count))
+        }
+        let requests = repo.conversations.filter {
+            !$0.isCleared(me) && !$0.isBlockedByMe(me) && MessageRequests.stance($0, myUid: me) == .incoming
+        }
+        if !requests.isEmpty {
+            out.append(ChatListDoor(kind: .requests, count: requests.count,
+                                    unread: requests.filter { $0.hasUnreadMark(me) }.count))
+        }
+        return out
+    }
     /// "Message Requests (3)" — the count travels on the entry now that the rows are out of the
     /// list and off the tab badge; without it nothing on the Chats tab would say anyone is waiting.
     private var requestsMenuTitle: String {
@@ -2502,49 +2522,10 @@ struct ChatsView: View {
             // he has no drawing of his own for it and asked for the one that already fits.
             menuFilterSection
             if chatFolders.hasFolders { folderTabsToggle }
-            Divider()
-            // Select Chats left this menu on 2026-09-25: the Edit button on the left does it now.
-            // ⛔ MESSAGE REQUESTS — owner, 2026-09-09: "Message Requests put when users click ...
-            // Chats Open comtext menu inside chats". This is that menu, and the entry sits in the
-            // last group beside Archive because the two of them are the same kind of thing: the
-            // entries that LEAVE the chat list for another page, rather than change what the chat
-            // list is showing.
-            //
-            // ⚠️ IT IS A DOOR TO AN OLD FEATURE, NOT A NEW ONE. `MessageRequests` has owned the whole
-            // concept since it was built — a stranger's first message is a request, held in two
-            // fields on the conversation — and until today the only way to reach one was to notice it
-            // in the list. Which the "Automatically Archive New Chats From Unknown Users" setting
-            // could quietly hide in the archive. See `MessageRequestsView`.
-            // ⛔ HIS OWN GLYPH — owner, 2026-09-11, who sent the vector: a speech bubble carrying a
-            // question mark, with the small circle at its shoulder. `person.crop.circle
-            // .badge.questionmark` was Apple's and drew a PERSON, which named who is asking rather
-            // than what they are asking for — and it sat beside two of his own drawings in the same
-            // menu. Template SVG in the catalogue, so the tint still reaches it.
-            // ⛔ OFF FROM THE ADMIN PANEL = NO ENTRY (owner 2026-10-18: "I turned Message Requests off
-            // and the label is still there"). Live from MsgPolicy, for MY effective setting. With it
-            // off every incoming chat reads as open, so the count is 0 and nothing waits behind it.
-            if MsgPolicy.shared.requestsOn(for: me) || pendingRequestCount > 0 {
-                Button { path.append(RequestsRoute.requests) } label: {
-                    Label { Text(requestsMenuTitle) } icon: { MenuIcon("ic_message_request") }
-                }
-            }
-            // ⛔ CHAT PIN HERE — owner, 2026-09-11: "also add in chatlist when i click filter
-            // button". It also sat in the title menu; that menu is gone (2026-09-24, the reference
-            // app's title is plain), so this is its one home now, beside Archive.
-            //
-            // ⛔ HIS OWN GLYPH — owner, 2026-09-11, who sent the vector: a shield with a keyhole.
-            // `circle.grid.3x3.fill` was the keypad stand-in this shipped with and it said "number
-            // pad" rather than "key". Template SVG in the catalogue, so `MenuIcon`'s asset init
-            // picks it up and the tint still reaches it.
-            // owner 2026-10-18: gone while the admin panel hides the Chat Key (MsgPolicy).
-            if MsgPolicy.shared.chatKeyVisible {
-                Button { path.append(ChatPinRoute.mine) } label: {
-                    Label { Text("Chat Key") } icon: { MenuIcon("ic_chat_key") }
-                }
-            }
-            Button { path.append(ArchiveRoute.archive) } label: {
-                Label { Text("Archive") } icon: { MenuIcon("ic_archive") }
-            }
+            // ⛔ NOTHING ELSE — owner 2026-11-24 (both apps): the menu stays minimal. Message Requests,
+            // Chat Key and Archive left it. Archive and Message Requests each have their own row at
+            // the top of the chat list whenever they hold something; Chat Key lives in Settings >
+            // Privacy.
             // Mark All as Read moved to the top, under Select Chats (owner 2026-11-09 spec; it
             // was last here since 2026-09-11).
             // ⛔ NO "ADD STORY" HERE — owner, 2026-09-02, with the entry ringed. Posting a story is
@@ -3098,6 +3079,14 @@ struct ChatsView: View {
             chatOpen: !path.isEmpty,
             activity: activityRow,
             onOpenActivity: { path.append(ActivityRoute.page) },
+            // Archive and Message Requests at the top (owner 2026-11-24): their doors since the menu lost them.
+            doors: listDoors,
+            onOpenDoor: { kind in
+                switch kind {
+                case .archive:  path.append(ArchiveRoute.archive)
+                case .requests: path.append(RequestsRoute.requests)
+                }
+            },
             activityPinned: ActivityStore.shared.pinned,
             onToggleActivityPin: { ActivityStore.shared.setPinned(!ActivityStore.shared.pinned) },
             // While the folder tabs show, the card is drawn inside their panel instead (owner

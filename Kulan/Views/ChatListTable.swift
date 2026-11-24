@@ -83,7 +83,25 @@ enum ChatListSection: Int, CaseIterable {
 /// ⚠️ A VALUE, AND THAT IS THE POINT. The diff below compares the previous render state with the new
 /// one; if either could change under it the index paths it produces would describe a list that no
 /// longer exists, which is the classic "attempt to delete row that no longer exists" crash.
+/// THE DOORS AT THE TOP OF THE LIST (owner 2026-11-24, both apps): Archive and Message Requests
+/// left the "..." menu, and each has its own row at the very top of the chat list whenever it holds
+/// something. Synthetic rows like Activity: no swipe, no Select circle, no long-press menu; a tap
+/// opens the page. Their ids never count as pinned chats for the headings.
+struct ChatListDoor: Equatable {
+    enum Kind: String { case archive, requests }
+    let kind: Kind
+    /// Chats behind the door.
+    let count: Int
+    /// Of those, how many have something unread.
+    let unread: Int
+    var id: String { "door.\(kind.rawValue)" }
+    static func isDoor(_ id: String) -> Bool { id.hasPrefix("door.") }
+}
+
 struct ChatListRenderState: Equatable {
+    /// Pinned rows that are really pinned, for the headings: the doors sit at the top of this
+    /// section but are not pins, so they never turn the "Pinned" heading on.
+    var titlePinnedCount: Int { pinned.reduce(0) { $0 + (ChatListDoor.isDoor($1) ? 0 : 1) } }
     var pinned: [String] = []
     var unpinned: [String] = []
     /// Uids of people found by the search who are not already a chat above — his "Other people".
@@ -161,7 +179,7 @@ struct ChatListRenderState: Equatable {
     /// re-synced when the pinned set empties or fills.
     func titledSections() -> Set<Int> {
         var out: Set<Int> = []
-        for s in ChatListSection.allCases where s.title(pinnedCount: pinned.count,
+        for s in ChatListSection.allCases where s.title(pinnedCount: titlePinnedCount,
                                                         unpinnedCount: unpinned.count,
                                                         peopleCount: people.count) != nil {
             out.insert(s.rawValue)
@@ -414,6 +432,9 @@ struct ChatListTable: UIViewControllerRepresentable {
     /// in the unpinned section, placed among the chats by the time of its latest event.
     var activity: ActivitySummary? = nil
     var onOpenActivity: () -> Void = {}
+    /// Archive and Message Requests at the very top (owner 2026-11-24); only the ones holding something.
+    var doors: [ChatListDoor] = []
+    var onOpenDoor: (ChatListDoor.Kind) -> Void = { _ in }
     /// Pinned on this phone (owner 2026-11-09): the row then heads the Pinned section.
     var activityPinned: Bool = false
     var onToggleActivityPin: () -> Void = {}
@@ -498,10 +519,11 @@ struct ChatListTable: UIViewControllerRepresentable {
     /// outranks everything).
     private func pinnedIds() -> [String] {
         var ids = pinned.map(\.id)
-        guard activity != nil, activityPinned else { return ids }
-        let i = pinned.firstIndex { !onCall($0) } ?? pinned.count
-        ids.insert(ActivityStore.rowId, at: i)
-        return ids
+        if activity != nil, activityPinned {
+            let i = pinned.firstIndex { !onCall($0) } ?? pinned.count
+            ids.insert(ActivityStore.rowId, at: i)
+        }
+        return doors.map(\.id) + ids   // the doors head the whole list
     }
 
     /// The unpinned ids, with the Activity row slotted in before the first chat older than it
@@ -721,6 +743,15 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     private var configuredDark: Bool?
     /// What the Activity row's cell was last given (see `configureActivityCell`).
     private var configuredActivity: ActivitySummary?
+    private var configuredDoors: [String: ChatListDoor] = [:]
+
+    private func configureDoorCell(_ cell: ChatListCell, _ door: ChatListDoor) {
+        let dark = host?.parent.dark ?? false
+        configuredDoors[door.id] = door
+        cell.contentConfiguration = UIHostingConfiguration { ChatListDoorRow(door: door, dark: dark) }
+            .margins(.all, 0)
+        cell.selectionStyle = .default
+    }
 
     /// ⛔ ONE HEADER VIEW PER SECTION, KEPT, NOT REBUILT. Two reasons, and the second is the one that
     /// matters for the pin animation.
@@ -1929,6 +1960,11 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             if !tableView.isEditing { tableView.deselectRow(at: indexPath, animated: false) }
             return c
         }
+        if ChatListDoor.isDoor(id), let door = p.doors.first(where: { $0.id == id }) {
+            configureDoorCell(c, door)
+            tableView.deselectRow(at: indexPath, animated: false)
+            return c
+        }
 
         guard let conv = host.conversation(id) else { return cell }
         configureChatCell(c, id: id, content: host.content(for: conv))
@@ -2037,6 +2073,11 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             }
             if id == ActivityStore.rowId {
                 if themeChanged || configuredActivity != p.activity { configureActivityCell(cell) }
+                continue
+            }
+            if ChatListDoor.isDoor(id) {
+                if let door = p.doors.first(where: { $0.id == id }),
+                   themeChanged || configuredDoors[id] != door { configureDoorCell(cell, door) }
                 continue
             }
             guard let conv = host.conversation(id) else { continue }
@@ -2173,6 +2214,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         // The Activity row swipes (Pin only) but has no Select circle: not editable in Select mode.
         // `parent.selecting`, not `isEditing`, which a swipe itself turns on.
         if rowId(at: indexPath) == ActivityStore.rowId { return !(host?.parent.selecting ?? false) }
+        if let id = rowId(at: indexPath), ChatListDoor.isDoor(id) { return false }   // a door: no swipe, no circle
         return ChatListSection(rawValue: indexPath.section) != .people
     }
 
@@ -2667,7 +2709,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         guard let s = ChatListSection(rawValue: section), let header = headerViews[s] else {
             return UIView()
         }
-        header.title = s.title(pinnedCount: state.pinned.count, unpinnedCount: state.unpinned.count,
+        header.title = s.title(pinnedCount: state.titlePinnedCount, unpinnedCount: state.unpinned.count,
                                peopleCount: state.people.count)
         return header
     }
@@ -2682,7 +2724,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// `animated`: from an animated row transaction, so the words fade with the rows' flight.
     private func syncHeaderTitles(animated: Bool = false) {
         for s in ChatListSection.allCases {
-            headerViews[s]?.setTitle(s.title(pinnedCount: state.pinned.count,
+            headerViews[s]?.setTitle(s.title(pinnedCount: state.titlePinnedCount,
                                              unpinnedCount: state.unpinned.count,
                                              peopleCount: state.people.count),
                                      animated: animated)
@@ -2694,7 +2736,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// height." — their comment, and their rule, applied to both headers and footers.
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
         guard let s = ChatListSection(rawValue: section),
-              s.title(pinnedCount: state.pinned.count, unpinnedCount: state.unpinned.count,
+              s.title(pinnedCount: state.titlePinnedCount, unpinnedCount: state.unpinned.count,
                       peopleCount: state.people.count) != nil
         else { return .leastNormalMagnitude }
         // ⛔ AN EXPLICIT HEIGHT, NOT `automaticDimension` — see `ChatListSectionHeader.height`. The
@@ -2730,7 +2772,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
                 return
             }
             // Nor the Activity row: it is not a chat to archive or delete.
-            guard let id = rowId(at: indexPath), id != ActivityStore.rowId else {
+            guard let id = rowId(at: indexPath), id != ActivityStore.rowId, !ChatListDoor.isDoor(id) else {
                 tableView.deselectRow(at: indexPath, animated: false)
                 return
             }
@@ -2761,6 +2803,11 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         }
         if rowId(at: indexPath) == ActivityStore.rowId {
             host?.parent.onOpenActivity()
+            return
+        }
+        if let id = rowId(at: indexPath), ChatListDoor.isDoor(id),
+           let door = host?.parent.doors.first(where: { $0.id == id }) {
+            host?.parent.onOpenDoor(door.kind)
             return
         }
         // ⛔ A TAP OPENS THE ROW ON SCREEN (owner 2026-11-09: "click channel, sometimes not opening").
@@ -3087,4 +3134,63 @@ final class ChatListSectionHeader: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+
+/// One door row (owner 2026-11-24): the same height and two-line reserve as a chat row, so the
+/// in-place refresh stays safe. A grey circle with the page's own glyph, its name, how many chats
+/// wait behind it, and a count of the unread ones (grey for the archive, which never alerts).
+struct ChatListDoorRow: View {
+    let door: ChatListDoor
+    let dark: Bool
+
+    private var title: String { door.kind == .archive ? "Archived Chats" : "Message Requests" }
+    private var glyph: String { door.kind == .archive ? "ic_archive" : "ic_message_request" }
+    private var line: String {
+        switch door.kind {
+        case .archive:  return door.count == 1 ? "1 chat" : "\(door.count) chats"
+        case .requests: return door.count == 1 ? "1 person is waiting for an answer"
+                                               : "\(door.count) people are waiting for an answer"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(Color(.systemGray4))
+                Image(glyph).renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 26, height: 26)
+                    .foregroundStyle(Color.white)
+            }
+            .frame(width: 56, height: 56)
+            .padding(.vertical, 12)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.headline.weight(door.unread > 0 ? .bold : .semibold))
+                    .lineLimit(1)
+                HStack(alignment: .top, spacing: 4) {
+                    ZStack(alignment: .topLeading) {
+                        Text(" \n ").font(.subheadline).hidden().accessibilityHidden(true)
+                        Text(line).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer(minLength: 8)
+                    if door.unread > 0 {
+                        Text(door.unread > 99 ? "99+" : "\(door.unread)")
+                            .font(.footnote.bold())
+                            .foregroundColor(door.kind == .archive ? .white : Theme.onAccent(dark))
+                            .padding(.horizontal, 5)
+                            .frame(minWidth: 20, minHeight: 20)
+                            .background(door.kind == .archive ? Color(.systemGray3) : Theme.accent(dark))
+                            .clipShape(Capsule())
+                    }
+                }
+            }
+            .padding(.top, 7)
+            .padding(.bottom, 9)
+        }
+        .padding(.horizontal, 16)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
 }
