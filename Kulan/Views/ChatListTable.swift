@@ -3169,8 +3169,7 @@ struct ChatListDoorRow: View {
                 HStack(alignment: .top, spacing: 4) {
                     ZStack(alignment: .topLeading) {
                         // The same two-line reserve as a chat row, so the row height never moves.
-                        Text(" 
- ").font(.subheadline).hidden().accessibilityHidden(true)
+                        Text(" \n ").font(.subheadline).hidden().accessibilityHidden(true)
                         if door.kind == .requests {
                             Text(door.names).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                         }
