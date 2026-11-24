@@ -1756,20 +1756,20 @@ struct ChatsView: View {
     /// The doors at the top of the list (owner 2026-11-24), only the ones holding something. Not
     /// under a folder, a filter or a search: those narrow the list to chats.
     private var listDoors: [ChatListDoor] {
+        // Shared with Android: on All only, with no folder and no search (and not while selecting).
         guard !folderFilterOn, chatFilter == 0, searchTrimmed.isEmpty, !selecting else { return [] }
         var out: [ChatListDoor] = []
         let archivedChats = (repo.conversations + [OfficialChannelStore.shared.listEntry].compactMap { $0 })
             .filter { $0.isArchived(me) && !$0.isCleared(me) && (Flags.groupsEnabled || !$0.isGroup) }
         if !archivedChats.isEmpty {
-            out.append(ChatListDoor(kind: .archive, count: archivedChats.count,
-                                    unread: archivedChats.filter { $0.hasUnreadMark(me) }.count))
+            out.append(ChatListDoor(kind: .archive, count: archivedChats.count))
         }
         let requests = repo.conversations.filter {
             !$0.isCleared(me) && !$0.isBlockedByMe(me) && MessageRequests.stance($0, myUid: me) == .incoming
         }
         if !requests.isEmpty {
             out.append(ChatListDoor(kind: .requests, count: requests.count,
-                                    unread: requests.filter { $0.hasUnreadMark(me) }.count))
+                                    names: requests.map { $0.displayName(me) }.joined(separator: ", ")))
         }
         return out
     }

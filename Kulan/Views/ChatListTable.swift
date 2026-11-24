@@ -92,8 +92,8 @@ struct ChatListDoor: Equatable {
     let kind: Kind
     /// Chats behind the door.
     let count: Int
-    /// Of those, how many have something unread.
-    let unread: Int
+    /// The requests' senders, joined with ", " (the requests row's second line; "" for the archive).
+    var names: String = ""
     var id: String { "door.\(kind.rawValue)" }
     static func isDoor(_ id: String) -> Bool { id.hasPrefix("door.") }
 }
@@ -3138,21 +3138,15 @@ final class ChatListSectionHeader: UIView {
 
 
 /// One door row (owner 2026-11-24): the same height and two-line reserve as a chat row, so the
-/// in-place refresh stays safe. A grey circle with the page's own glyph, its name, how many chats
-/// wait behind it, and a count of the unread ones (grey for the archive, which never alerts).
+/// in-place refresh stays safe. A grey circle with the page's own glyph and the shared words.
 struct ChatListDoorRow: View {
     let door: ChatListDoor
     let dark: Bool
 
-    private var title: String { door.kind == .archive ? "Archived Chats" : "Message Requests" }
+    // Shared words with Android (2026-11-24): "Message Requests" with the senders' names under it
+    // and the count in an accent badge; "Archived" with no second line and its count in plain grey.
+    private var title: String { door.kind == .archive ? "Archived" : "Message Requests" }
     private var glyph: String { door.kind == .archive ? "ic_archive" : "ic_message_request" }
-    private var line: String {
-        switch door.kind {
-        case .archive:  return door.count == 1 ? "1 chat" : "\(door.count) chats"
-        case .requests: return door.count == 1 ? "1 person is waiting for an answer"
-                                               : "\(door.count) people are waiting for an answer"
-        }
-    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -3165,22 +3159,30 @@ struct ChatListDoorRow: View {
             .frame(width: 56, height: 56)
             .padding(.vertical, 12)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.headline.weight(door.unread > 0 ? .bold : .semibold))
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(title).font(.headline.weight(.semibold)).lineLimit(1)
+                    Spacer(minLength: 8)
+                    if door.kind == .archive {
+                        Text("\(door.count)").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
                 HStack(alignment: .top, spacing: 4) {
                     ZStack(alignment: .topLeading) {
-                        Text(" \n ").font(.subheadline).hidden().accessibilityHidden(true)
-                        Text(line).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                        // The same two-line reserve as a chat row, so the row height never moves.
+                        Text(" 
+ ").font(.subheadline).hidden().accessibilityHidden(true)
+                        if door.kind == .requests {
+                            Text(door.names).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                        }
                     }
                     Spacer(minLength: 8)
-                    if door.unread > 0 {
-                        Text(door.unread > 99 ? "99+" : "\(door.unread)")
+                    if door.kind == .requests {
+                        Text(door.count > 99 ? "99+" : "\(door.count)")
                             .font(.footnote.bold())
-                            .foregroundColor(door.kind == .archive ? .white : Theme.onAccent(dark))
+                            .foregroundColor(Theme.onAccent(dark))
                             .padding(.horizontal, 5)
                             .frame(minWidth: 20, minHeight: 20)
-                            .background(door.kind == .archive ? Color(.systemGray3) : Theme.accent(dark))
+                            .background(Theme.accent(dark))
                             .clipShape(Capsule())
                     }
                 }
