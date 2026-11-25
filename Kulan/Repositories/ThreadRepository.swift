@@ -867,7 +867,12 @@ final class ThreadRepository {
         // first frame and vanished when the first snapshot landed. Same filter, and the burn timer
         // armed for whatever is still counting down.
         let now = Date()
-        messages = cached.filter { m in (m.expiresAt.map { now < $0 } ?? true) && !isClearedHere(m) }
+        // Sealed before this phone had its keys (2026-11-24, both apps): `rebuild` leaves these out,
+        // but the saved rows (above all the phone's own database) skipped that rule, so the first
+        // frame showed old lock bubbles until the live rows replaced them.
+        messages = cached.filter { m in
+            (m.expiresAt.map { now < $0 } ?? true) && !isClearedHere(m) && !m.predatesThisDevice
+        }
         if let first = messages.first?.id, Self.savedWholeFrom(cid) == first { cacheLooksWhole = true }
         didInitialLoad = true
         refreshItems(reason: .initial)
