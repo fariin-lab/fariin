@@ -171,6 +171,27 @@ enum GifStore {
         return m
     }
 
+    /// THE SMALL STILL FIRST (both apps, 2026-11-24). A chat GIF used to sit grey until its WHOLE
+    /// file arrived (1.8 MB in a test) just to show frame one. The GIF provider serves a one-frame
+    /// still beside every media file: same path, "_s.gif" in place of ".gif", about 16 times
+    /// smaller. Nil for any other url (our own storage, stickers, a url that is already the still).
+    static func stillURL(_ url: String) -> String? {
+        guard var c = URLComponents(string: url), c.scheme == "https",
+              let host = c.host?.lowercased(), host == "giphy.com" || host.hasSuffix(".giphy.com"),
+              c.path.contains("/media/"), c.path.hasSuffix(".gif"), !c.path.hasSuffix("_s.gif") else { return nil }
+        c.path = String(c.path.dropLast(4)) + "_s.gif"
+        return c.string
+    }
+
+    /// The still for `url`, through the same cache, disk store and one-job-per-url as any GIF.
+    /// Nil when there is no still url or it failed; the caller just keeps waiting for the whole GIF.
+    @MainActor static func loadStill(_ url: String) async -> GifMovie? {
+        guard let s = stillURL(url) else { return nil }
+        return await load(s)
+    }
+
+    static func cachedStill(_ url: String) -> GifMovie? { stillURL(url).flatMap { cached($0) } }
+
     /// Builds a movie from GIF (or any still image) bytes. Call off the main thread.
     static func movie(data: Data) -> GifMovie? {
         // ⛔ DECODED OFF THE MAIN THREAD, AT A SIZE THE SCREEN CAN USE (owner's cpu report,

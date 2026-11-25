@@ -59,8 +59,17 @@ final class RowGifView: GifPlayerImageView {
         //
         // ⛔ ONE JOB PER URL, AND IT FINISHES WHETHER ANYONE IS STILL LOOKING - chat #43: a gif
         // scrolled past mid-download is still stored, and a view coming back joins the running job.
-        show(nil)
+        // The small still stands in while the whole GIF downloads (2026-11-24). It never marks the
+        // url as shown, so a failed whole GIF still retries on the next configure.
+        if let still = GifStore.cachedStill(url) { show(still) } else { show(nil) }
         inFlight = url
+        if GifStore.cachedStill(url) == nil, GifStore.stillURL(url) != nil {
+            Task { @MainActor [weak self] in
+                let still = await GifStore.loadStill(url)
+                guard let self, self.token == mine, self.displayedURL != url, let still else { return }
+                self.show(still, animated: true)
+            }
+        }
         Task { @MainActor [weak self] in
             let movie = await GifStore.load(url)
             guard let self, self.token == mine else { return }
