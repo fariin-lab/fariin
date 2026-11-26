@@ -9636,6 +9636,23 @@ struct ThreadView: View {
         // A song or a playlist (2026-11-21, design "QA"): the cover thumb on the bar, "Playlist ·
         // N songs" or the song's name under it, and the card's play glyph.
         card.fillMusic(from: m)
+        // ⛔ A POST THAT SHOWS ITS QUOTE'S MEDIA AS ITS OWN (owner 2026-11-26): sent with the quote's
+        // text hidden (`quote.mediaOnly`), its bubble is the quoted post's photo, video or album with
+        // the source channel on a chip. Quoted again it went as the words alone; now the card takes
+        // that media and names the channel it came from (`QuoteCard.viaCid`). The server's snapshot
+        // does the same from its own copy (createQuote), and its answer wins for every reader.
+        if card.kind == "text", m.quoteMediaOnly == true, let iq = m.quoteId,
+           let inner = MessageRowModelBuilder.shownQuote(iq, snap: m.quoteSnap, fixed: nil), inner.state == .ok,
+           ["photo", "video", "album"].contains(inner.kind), !inner.image.isEmpty {
+            card.kind = inner.kind
+            card.image = inner.image
+            card.images = inner.images
+            card.duration = inner.duration
+            card.viaCid = inner.viaCid ?? inner.cid
+            card.viaTitle = inner.viaTitle ?? inner.heading
+            card.viaPhoto = inner.viaCid != nil ? inner.viaPhoto : (inner.photoUrl.isEmpty ? nil : inner.photoUrl)
+            if let v = inner.video, card.holdsFile(v) { card.video = v }
+        }
         let token = QuoteStore.shared.start(cid: cid, mid: m.id, local: card, picture: makePicture)
         // The bar's thumbnail from what this phone already holds (2026-11-21: a video post's bar had
         // none): the picture in memory, else the post's small inline thumbnail.

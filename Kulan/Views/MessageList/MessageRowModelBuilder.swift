@@ -974,8 +974,12 @@ enum MessageRowModelBuilder {
         if !qid.isEmpty, ctx.quoteFixed == nil { QuoteStore.shared.noteHost(qid, cid: ctx.cid, mid: msg.id) }
         guard let c = shownQuote(qid, snap: msg.quoteSnap, fixed: ctx.quoteFixed), c.state == .ok,
               ["photo", "video", "album"].contains(c.kind), !c.image.isEmpty else { return nil }
-        let chip = BubbleBody.QuoteChip(name: c.heading, photoUrl: c.photoUrl.isEmpty ? nil : c.photoUrl,
-                                        verified: sealOf(c, verifiedFor: ctx.channelVerifiedFor))
+        // Media carried from another channel (2026-11-26, `QuoteCard.viaTitle`): the chip names the
+        // channel it came from, as the post it was quoted from did.
+        let viaName = c.viaTitle.flatMap { $0.isEmpty ? nil : $0 }
+        let chip = viaName.map { BubbleBody.QuoteChip(name: $0, photoUrl: c.viaPhoto, verified: false) }
+            ?? BubbleBody.QuoteChip(name: c.heading, photoUrl: c.photoUrl.isEmpty ? nil : c.photoUrl,
+                                    verified: sealOf(c, verifiedFor: ctx.channelVerifiedFor))
         let text = msg.safeText
         let caption: BubbleBody.TextBody? = text.isEmpty ? nil : BubbleBody.TextBody(
             text: text, searchTerm: rowTerm(ctx.searchTerm, in: text),
@@ -1099,10 +1103,13 @@ enum MessageRowModelBuilder {
             return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
                              : String(format: "%d:%02d", s / 60, s % 60)
         } : nil
-        return BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://\(qid)", title: c.heading,
-                                      desc: c.body, host: "", imageUrl: images.first ?? image, imageEnc: nil,
-                                      avatarUrl: c.photoUrl.isEmpty ? nil : c.photoUrl, titleVerified: seal,
-                                      imageUrls: images, quotedVideo: video, videoDuration: length)
+        var card = BubbleBody.LinkPreview(shape: .article, url: "fariin-quote://\(qid)", title: c.heading,
+                                          desc: c.body, host: "", imageUrl: images.first ?? image, imageEnc: nil,
+                                          avatarUrl: c.photoUrl.isEmpty ? nil : c.photoUrl, titleVerified: seal,
+                                          imageUrls: images, quotedVideo: video, videoDuration: length)
+        // The picture came from another channel (2026-11-26): its name goes under the words.
+        if image != nil, let via = c.viaTitle, !via.isEmpty { card.quoteVia = via }
+        return card
     }
 
     /// owner 2026-10-18: a group link's card. What the sender's phone got from the server travels in
