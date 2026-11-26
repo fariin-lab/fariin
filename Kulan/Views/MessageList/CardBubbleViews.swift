@@ -70,6 +70,10 @@ final class LocationBubbleView: UIView {
             let scale = CABasicAnimation(keyPath: "transform.scale"); scale.fromValue = 1; scale.toValue = 1.6
             let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 0.5; fade.toValue = 0
             let g = CAAnimationGroup(); g.animations = [scale, fade]; g.duration = 1.6; g.repeatCount = .infinity
+            // Audit 2026-11-26 (A17): kept on the layer. iOS strips a removable animation when the app
+            // goes to the background, and nothing re-added it, so a live share looked ended. The
+            // model values never change, and the non-live paths still remove it.
+            g.isRemovedOnCompletion = false
             pulse.add(g, forKey: "breathe")
         } else if !live {
             pulse.removeAllAnimations()
@@ -341,6 +345,7 @@ final class LinkPreviewBubbleView: UIView {
                 a.fromValue = 1; a.toValue = 0.45
                 a.duration = 0.8; a.autoreverses = true; a.repeatCount = .infinity
                 a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                a.isRemovedOnCompletion = false   // audit A17: survives backgrounding, as the live ring
                 b.layer.add(a, forKey: "pulse")
             }
         }
