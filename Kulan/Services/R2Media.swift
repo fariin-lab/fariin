@@ -131,6 +131,22 @@ extension R2Media {
     /// The file already at `path` is exactly `bytes` (same length and SHA-256).
     fileprivate static func storedBytesMatch(_ bytes: Data, path: String) async throws -> Bool {
         let link = try await downloadURL("r2:" + path)
+        // 2026-11-26 (audit A48): the size first, from one byte. This downloaded the whole file
+        // there (up to 102 MB) to compare it, on every try, even when it was a stranger's file of
+        // another length. A store that ignores the range sends the whole file: compare that one.
+        var probe = URLRequest(url: link)
+        probe.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        let (head, headResponse) = try await URLSession.shared.data(for: probe)
+        let http = headResponse as? HTTPURLResponse
+        let headCode = http?.statusCode ?? 0
+        if headCode == 200 {
+            return head.count == bytes.count && SHA256.hash(data: head) == SHA256.hash(data: bytes)
+        }
+        guard headCode == 206 else { throw Failure.http(headCode) }
+        if let total = http?.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last.flatMap({ Int($0) }),
+           total != bytes.count {
+            return false
+        }
         let (data, response) = try await URLSession.shared.data(from: link)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else { throw Failure.http(code) }

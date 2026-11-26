@@ -436,7 +436,7 @@ enum ChatService {
                     // still failing after that, the moment the signal is genuinely back.
                     // A send cancelled by hand does not try again, registered task or not.
                     guard attempt < 6, !Task.isCancelled, !SendCancel.isCancelled(progressId),
-                          isRetryableUpload(error) else {
+                          isRetryableUpload(error, attempt: attempt) else {
                         if !Task.isCancelled { Telemetry.event(.error, component: "media", code: "upload_" + Telemetry.code(error), detail: ["attempt": String(attempt)]) }   // owner 2026-10-21
                         throw error
                     }
@@ -618,14 +618,36 @@ enum ChatService {
     /// A refusal is not a network problem. Retrying an unauthorized or over-quota upload only burns
     /// the user's data and delays the error they actually need to see, so those fail immediately.
     /// Anything we cannot identify is treated as transport and retried.
-    private static func isRetryableUpload(_ error: Error) -> Bool {
+    ///
+    /// `attempt` is how many tries have failed so far (1 after the first).
+    private static func isRetryableUpload(_ error: Error, attempt: Int = 1) -> Bool {
         // The background engine talks to the REST endpoint and reports a rules refusal as a plain
         // HTTP status, which fell through to "transport" below: the same create-only denial the SDK
         // path fails on at once spent all six attempts and about two minutes here.
         if case BackgroundUploadError.badStatus(let code)? = error as? BackgroundUploadError {
             return !(code == 401 || code == 403)
         }
+        // 2026-11-26 (audit A48): the R2 path's own errors. Everything outside Storage's domain used
+        // to count as transport, so a refusal (removed from the group, a file over the size limit,
+        // someone else's file at the path) spun the ring through all six tries, over a minute.
+        if let r2 = error as? R2Media.Failure {
+            switch r2 {
+            case .badReply: return false   // the server answered, with nothing usable
+            case .http(let code):
+                // 409 = another file at the path. 403 once: every try signs a fresh link, which
+                // cures a link that ran out on a slow connection; a second 403 is a refusal.
+                if code == 403 { return attempt <= 1 }
+                return code == 0 || code == 408 || code == 429 || code >= 500
+            }
+        }
         let ns = error as NSError
+        if ns.domain == FunctionsErrorDomain {   // mediaSign
+            switch FunctionsErrorCode(rawValue: ns.code) {
+            case .permissionDenied, .unauthenticated, .invalidArgument, .failedPrecondition,
+                 .alreadyExists, .notFound, .cancelled: return false
+            default: return true   // unavailable, deadlineExceeded, internal, resourceExhausted, unknown
+            }
+        }
         guard ns.domain == StorageErrorDomain else { return true }
         switch StorageErrorCode(rawValue: ns.code) {
         case .unauthorized, .unauthenticated, .quotaExceeded, .cancelled, .objectNotFound: return false
