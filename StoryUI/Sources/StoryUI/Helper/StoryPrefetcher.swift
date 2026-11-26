@@ -140,7 +140,8 @@ public enum StoryPrefetcher {
                     // used as it is; only an unrecorded one takes the default (`StoryVideoStream.prefix`).
                     // The very next item is about to be watched: normal priority (see `warmPrefix`).
                     warmVideo(story.mediaURL, allowsCellular: true, window: true,
-                              prefixBytes: StoryVideoStream.prefix(recorded: story.preloadPrefix),
+                              prefixBytes: offset == 0 ? StoryVideoStream.leadPrefix(recorded: story.preloadPrefix)
+                                                       : StoryVideoStream.prefix(recorded: story.preloadPrefix),
                               urgent: offset == 0, frame0: offset < frameLookahead)
                 default:     warmImage(story.mediaURL, poster: false)
                 }
@@ -339,7 +340,7 @@ public enum StoryPrefetcher {
         guard !media.isEmpty, let url = URL(string: media) else { return }
         queue.async {
             warmImage(poster, poster: true)
-            warmVideo(media, allowsCellular: true, prefixBytes: StoryVideoStream.prefix(recorded: prefix),
+            warmVideo(media, allowsCellular: true, prefixBytes: StoryVideoStream.leadPrefix(recorded: prefix),
                       urgent: true, frame0: true)
             StoryVideoStream.expedite(url, onlyIfFlowing: false)
         }

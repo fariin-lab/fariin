@@ -76,6 +76,13 @@ final class StoryVideoStream: NSObject, AVAssetResourceLoaderDelegate {
         recorded > 0 ? max(recorded, minPrefix) : fallback
     }
 
+    /// The story being opened (or the very next one) never fetches less than the full opening: the
+    /// 512KB -> 1.5MB raise (bba7fda7) fixed a slow start, and a one-second prefix must not bring it
+    /// back. Measured prefixes stay for the stories further ahead (2026-11-26 ship check).
+    static func leadPrefix(recorded: Int64) -> Int64 {
+        max(prefix(recorded: recorded), defaultPrefix)
+    }
+
     private let remote: URL
     private let partial: StoryPartialFile
     /// Everything here happens on one queue. A resource loader is called from AVFoundation's own
