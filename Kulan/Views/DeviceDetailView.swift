@@ -64,7 +64,7 @@ struct DeviceDetailView: View {
                     }
                     .font(.headline)
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).frame(height: 52)
+                    .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 52)   // audit 2026-11-26 (A59): grows with Dynamic Type
                     .background(Color.red, in: Capsule())
                 }
                 .buttonStyle(.plain)

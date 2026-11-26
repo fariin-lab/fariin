@@ -281,7 +281,7 @@ struct RestoreMessagesView: View {
                     if working { ProgressView().tint(Color.onFariinAction) }
                 }
                 .font(.body.weight(.semibold)).foregroundStyle(Color.onFariinAction)
-                .frame(maxWidth: .infinity).frame(height: 52)
+                .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 52)   // audit 2026-11-26 (A59): grows with Dynamic Type
                 .background(Capsule().fill(Color.fariinAction))
             }
             .disabled(pin.count < KeyBackup.minDigits || working)

@@ -179,7 +179,7 @@ private struct IncomingGroupCallScreen: View {
                 } label: {
                     Label("Mute", systemImage: muted ? "mic.slash.fill" : "mic.slash")
                         .font(.headline).foregroundStyle(muted ? .black : .white)
-                        .padding(.horizontal, 20).frame(height: 48)
+                        .padding(.horizontal, 20).padding(.vertical, 6).frame(minHeight: 48)   // audit 2026-11-26 (A59): grows with Dynamic Type
                         .background(Capsule().fill(muted ? Color.white : Color.white.opacity(0.08)))
                         .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
                 }
@@ -214,13 +214,13 @@ private struct IncomingGroupCallScreen: View {
                 // same call stops with them and a decline reaches the caller.
                 Button { GroupCallRinging.shared.declineFromScreen(invite) } label: {
                     Text("Ignore").font(.headline).foregroundStyle(.white)
-                        .frame(maxWidth: .infinity).frame(height: 54)
+                        .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 54)   // audit 2026-11-26 (A59): grows with Dynamic Type
                         .background(Capsule().fill(Color.black))
                         .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
                 }
                 Button { GroupCallRinging.shared.acceptFromScreen(invite, muted: muted) } label: {
                     Text("Join").font(.headline).foregroundStyle(.white)
-                        .frame(maxWidth: .infinity).frame(height: 54)
+                        .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 54)   // audit 2026-11-26 (A59): grows with Dynamic Type
                         .background(Capsule().fill(Color(.systemGreen)))
                 }
             }

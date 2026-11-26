@@ -1679,7 +1679,7 @@ struct EditGroupView: View {
                             // The profile's own "Edit Photo" pill (owner 2026-10-29: "add a card like
                             // edit photo in the profile, exactly"; SettingsView's Edit Profile).
                             Text("Set New Photo").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                                .padding(.horizontal, 20).frame(height: 36)
+                                .padding(.horizontal, 20).padding(.vertical, 6).frame(minHeight: 36)   // audit 2026-11-26 (A59): grows with Dynamic Type
                                 .background(Color(.secondarySystemGroupedBackground), in: Capsule())
                                 .contentShape(Capsule())
                         }

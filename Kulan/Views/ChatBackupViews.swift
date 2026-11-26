@@ -629,7 +629,7 @@ struct ChatBackupPage: View {
             Text(runner.busy ? "Cancel" : "Back Up Now")
                 .font(.body.weight(.semibold))
                 .foregroundStyle(runner.busy ? Color.primary : Color.onFariinAction)
-                .frame(maxWidth: .infinity).frame(height: 48)
+                .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 48)   // audit 2026-11-26 (A59): grows with Dynamic Type
                 .background(Capsule().fill(runner.busy ? Color(.tertiarySystemFill) : Color.fariinAction))
                 .contentShape(Capsule())
         }
@@ -746,7 +746,7 @@ struct BackupLockPage: View {
                     Button { save(key) } label: {
                         Text("I Saved It")
                             .font(.body.weight(.semibold)).foregroundStyle(Color.onFariinAction)
-                            .frame(maxWidth: .infinity).frame(height: 50)
+                            .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 50)   // audit 2026-11-26 (A59): grows with Dynamic Type
                             .background(Capsule().fill(Color.fariinAction))
                             .contentShape(Capsule())
                     }
@@ -913,7 +913,7 @@ struct ChatRestoreView: View {
                 if stage == .working { ProgressView().tint(Color.onFariinAction) }
             }
             .font(.body.weight(.semibold)).foregroundStyle(Color.onFariinAction)
-            .frame(maxWidth: .infinity).frame(height: 52)
+            .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 52)   // audit 2026-11-26 (A59): grows with Dynamic Type
             .background(Capsule().fill(Color.fariinAction))
         }
         .disabled(stage == .working || (stage == .secret && !secretReady))

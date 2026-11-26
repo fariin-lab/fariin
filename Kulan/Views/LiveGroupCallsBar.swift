@@ -122,7 +122,8 @@ struct LiveGroupCallRow: View {
                 Text(isMine ? "RETURN" : "JOIN")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(Color.onFariinAction)
-                    .padding(.horizontal, 16).frame(height: 32)
+                    .lineLimit(1).minimumScaleFactor(0.8).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 32)   // audit 2026-11-26 (A59): grows with Dynamic Type
                     .glassEffect(.regular.tint(Color.fariinAction).interactive(), in: Capsule())
             }
             .buttonStyle(.plain)

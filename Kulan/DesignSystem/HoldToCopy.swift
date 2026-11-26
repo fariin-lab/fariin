@@ -31,7 +31,8 @@ struct HoldToCopy: ViewModifier {
                         Text(copied ? "Copied" : "Copy")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
-                            .padding(.horizontal, 16).frame(height: 34)
+                            .lineLimit(1).minimumScaleFactor(0.8).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                            .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 34)   // audit 2026-11-26 (A59): grows with Dynamic Type
                             // A solid backing under the glass (owner 2026-11-20): the clear glass let the
                             // @username and the link pill under it show through, so it read as sitting
                             // behind them.

@@ -646,7 +646,8 @@ struct ExploreJoinPill: View {
             }
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(grey ? Color.secondary : Color.onFariinAction)
-            .padding(.horizontal, 16).frame(height: 34)
+            .lineLimit(1).minimumScaleFactor(0.8).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 34)   // audit 2026-11-26 (A59): grows with Dynamic Type
             .background(Capsule().fill(grey ? Color(.secondarySystemFill) : Color.fariinAction))
             .contentShape(Capsule())
             .animation(.easeOut(duration: 0.25), value: grey)
@@ -1139,7 +1140,7 @@ struct InviteInsteadSheet: View {
                         .font(.body.weight(.semibold))
                         .foregroundStyle(Color.onFariinAction)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 50)
+                        .padding(.vertical, 8).frame(minHeight: 50)   // audit 2026-11-26 (A59): grows with Dynamic Type
                         .background(Color.fariinAction, in: Capsule())
                 }
                 .buttonStyle(.plain)

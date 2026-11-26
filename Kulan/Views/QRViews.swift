@@ -416,7 +416,7 @@ struct ScanQRView: View {
                 if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
             } label: {
                 Text("Open Settings").font(.body.weight(.semibold)).foregroundStyle(.black)
-                    .padding(.horizontal, 28).frame(height: 48)
+                    .padding(.horizontal, 28).padding(.vertical, 6).frame(minHeight: 48)   // audit 2026-11-26 (A59): grows with Dynamic Type
                     .background(Capsule().fill(.white))
             }
             .buttonStyle(.plain)

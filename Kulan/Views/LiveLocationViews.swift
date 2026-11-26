@@ -61,7 +61,7 @@ struct LiveShareSheet: View {
                     Label(fetcher.location == nil ? "Finding your location..." : "Start Sharing",
                           systemImage: "location.fill")
                         .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 44)   // audit 2026-11-26 (A59): grows with Dynamic Type
                 }
                 .buttonStyle(.glassProminent)
                 .tint(Color.fariinAction)
@@ -147,7 +147,7 @@ struct LiveMapPage: View {
                         Text(sharingHere || mine != nil ? "Stop sharing mine" : "Share mine live too")
                             .font(.body.weight(.semibold))
                             .foregroundStyle(sharingHere || mine != nil ? Color.red : Color.onFariinAction)
-                            .frame(maxWidth: .infinity).frame(height: 50)
+                            .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 50)   // audit 2026-11-26 (A59): grows with Dynamic Type
                             .background(Capsule().fill(sharingHere || mine != nil ? Color(.tertiarySystemFill) : Color.fariinAction))
                             .contentShape(Capsule())
                     }
