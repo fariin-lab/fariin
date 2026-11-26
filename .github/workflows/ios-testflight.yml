@@ -117,7 +117,15 @@ jobs:
           # story crash that had already shipped two builds earlier. Rewrite this block before every
           # ship, in the same breath as deciding to ship.
           TF_CHANGELOG: |
-            THIS BUILD: STORY ZOOM, FARIIN NEWS.
+            THIS BUILD: BIG BUG-FIX ROUND (60+ FIXES), SHARPER STORIES, NEW ICONS.
+            Stories open on a sharp picture and start faster. Quote of a quote keeps the photos and says where they came from.
+            Group pins no longer add to everyone's unread count. Sending several photos or a big file no longer freezes the chat.
+            Disappearing messages and edit/delete windows follow server time, not the phone clock.
+            VoiceOver: failed messages can be resent, composer buttons have names. Scheduled channel posts keep bold and links.
+            Bio privacy is checked by the server. New free app icons: Autumn, Glow, Deep Blue. Text files have a close button.
+            PLEASE TEST: open stories from the ring; pin a message in a group (no unread for others); send 5 photos at once; schedule a channel post with bold text; set your bio to Nobody and check from another account; change app icon.
+
+            EARLIER: STORY ZOOM, FARIIN NEWS.
             Story zoom: pinch a photo or video story with two fingers. The whole story grows from where your fingers are, follows them as they move, and springs back when you let go. No more lines or second picture at the top and bottom. Video stories zoom too.
             Settings > Fariin News opens the channel right away on top of Settings; Back returns to Settings.
             PLEASE TEST: zoom a photo story and a video story near a corner, move your fingers, let go; then swipe, tap, hold and swipe down as usual. Tap Fariin News in Settings, then Back.
