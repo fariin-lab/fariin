@@ -7769,7 +7769,8 @@ struct ThreadView: View {
             // The conversation already carries their tall crop, so the header can draw it on the
             // first frame instead of waiting for a fetch. Absent → falls back to the avatar.
             ContactInfoView(cid: cid, name: title, photoUrl: photoUrl,
-                            posterUrl: conversation?.posterUrl(for: me), onSearch: { searchFromInfoPage() })
+                            posterUrl: conversation?.posterUrl(for: me), underItsChat: true,
+                            onSearch: { searchFromInfoPage() })
         }
     }
 
@@ -7779,7 +7780,8 @@ struct ThreadView: View {
     @ViewBuilder private var infoPanelPage: some View {
         if guest == nil, !isGroup {
             ContactInfoView(cid: cid, name: title, photoUrl: photoUrl,
-                            posterUrl: conversation?.posterUrl(for: me), onSearch: { searchFromInfoPage() },
+                            posterUrl: conversation?.posterUrl(for: me), underItsChat: true,
+                            onSearch: { searchFromInfoPage() },
                             onClosePanel: { showInfoPanel = false })
         } else {
             contactInfoPage

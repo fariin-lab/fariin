@@ -41,6 +41,10 @@ struct MediaGalleryView: View {
     /// Set by a caller that knows the chat is a group while it is not in my chat list (a visitor's
     /// public group page). nil = ask the chat list. See `senderFaces`.
     let groupHint: Bool?
+    /// Audit 2026-11-26 (A34): what Go to Chat does, given the message id, when the screen that
+    /// opened this gallery has no chat for `cid` underneath (a profile from Calls, a story, a group
+    /// member...). nil: the `.goToMessage` post, for the chat this gallery sits on.
+    var onGoToChat: ((String) -> Void)? = nil
 
     enum Tab: Hashable, CaseIterable {
         case media, files, voice, links, gifs
@@ -200,11 +204,13 @@ struct MediaGalleryView: View {
     /// 2026-10-17: the cached gallery goes into the page's STATE here, before the first frame. Seeding
     /// it in `.task` came one frame late: the first frame was already the loading state, and that
     /// frame is the flash the owner saw on reopen. `derived` is built here too, for the same reason.
-    init(cid: String, title: String, photoUrl: String?, isGroup: Bool? = nil) {
+    init(cid: String, title: String, photoUrl: String?, isGroup: Bool? = nil,
+         onGoToChat: ((String) -> Void)? = nil) {
         self.cid = cid
         self.title = title
         self.photoUrl = photoUrl
         self.groupHint = isGroup
+        self.onGoToChat = onGoToChat
         let conv = ConversationsRepository.shared.conversations.first { $0.id == cid }
         _faceConv = State(initialValue: conv)
         _isPlainGroup = State(initialValue: Self.plainGroup(cid, conv, hint: isGroup))
@@ -1365,7 +1371,11 @@ struct MediaGalleryView: View {
     private func goToChat(_ m: Message) {
         // An album child jumps to its ALBUM message â€” the chat has one row per album, keyed by the
         // parent id; the synthetic per-item id matches no row.
-        NotificationCenter.default.post(name: .goToMessage, object: GoToMessage(cid: cid, messageId: parentMessageId(m.id)))
+        let mid = parentMessageId(m.id)
+        // No chat underneath (audit 2026-11-26 A34): the post found no ThreadView for this cid and
+        // did nothing, or moved one kept in another tab. The opener takes it instead.
+        if let onGoToChat { onGoToChat(mid); return }
+        NotificationCenter.default.post(name: .goToMessage, object: GoToMessage(cid: cid, messageId: mid))
     }
 
     /// ⛔ ONE DELETE, TWO MECHANISMS, AND HE IS NEVER ASKED WHICH — owner, 2026-08-23: "do not show

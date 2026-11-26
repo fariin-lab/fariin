@@ -55,6 +55,10 @@ struct ContactInfoView: View {
     /// What it changes is that nothing here can be ACTED on — see `isPreview`. Everything is the
     /// real screen, so it can never drift from what it is previewing; it simply cannot be used.
     var previewUid: String? = nil
+    /// Audit 2026-11-26 (A34): this page sits on its own 1:1 chat (pushed from that ThreadView), so
+    /// the gallery's Go to Chat pops back to it. False everywhere else (Calls, a story, a group
+    /// member, Glow, visitors, followers): Go to Chat opens the chat inside this page instead.
+    var underItsChat: Bool = false
     var onSearch: () -> Void = {}   // "search" tile → pop back to the chat and open in-chat search
     /// Non-nil only when this page is the chat's side panel on a wide window (`ThreadView`'s
     /// `.inspector`). There it is the root of the panel's own stack, so `dismiss()` would do nothing:
@@ -87,9 +91,10 @@ struct ContactInfoView: View {
 
     init(cid: String, name: String, photoUrl: String?, posterUrl: String? = nil,
          source: ProfileSource = .chat, isSelf: Bool = false, showsBack: Bool = false,
-         previewUid: String? = nil,
+         previewUid: String? = nil, underItsChat: Bool = false,
          onSearch: @escaping () -> Void = {}, onClosePanel: (() -> Void)? = nil) {
         self.previewUid = previewUid
+        self.underItsChat = underItsChat
         self.cid = cid
         self.name = name
         self.photoUrl = photoUrl
@@ -492,6 +497,32 @@ struct ContactInfoView: View {
     /// creates a 1:1 whole, and the rules are written assuming every route into a chat runs it
     /// first; `ProfileCardDoor` (a username link) already does. A chat that already exists opens
     /// at once, as before.
+    /// Audit 2026-11-26 (A34): the gallery's Go to Chat with no chat underneath. The gallery goes
+    /// without animation, then the chat opens inside this page (`goToChat`, so a chat that does not
+    /// exist yet is made first) at that message: the new ThreadView takes `pendingMessageId` as it
+    /// opens. Back returns here. An id nobody takes is cleared after 10 s, as ChannelPostLink does.
+    private func openChatFromGallery(at mid: String) {
+        let r = AppRouter.shared
+        r.pendingMessageId = mid
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            if AppRouter.shared.pendingMessageId == mid { AppRouter.shared.pendingMessageId = nil }
+        }
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) { showAllMedia = false }
+        // One destination change per update: the push waits for the pop to land.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard !showAllMedia else { return }
+            goToChat()
+        }
+    }
+
+    private var galleryGoToChat: ((String) -> Void)? {
+        guard !underItsChat, !isSelf, !isPreview else { return nil }
+        return { mid in openChatFromGallery(at: mid) }
+    }
+
     private func goToChat() {
         // ⛔ 2026-10-16, REVERSES 10-11 ON HIS WORD: from a story the chat opens INSIDE this sheet
         // again ("open a sheet like the profile, not a full page, exactly like the reference app").
@@ -1277,7 +1308,7 @@ struct ContactInfoView: View {
             // avatar reports its radius as half its width, the story grows out of that circle and
             // lands back into it as a CIRCLE. See `openProfileStory`.)
             .navigationDestination(isPresented: $showAllMedia) {
-                MediaGalleryView(cid: cid, title: shownName, photoUrl: photoUrl)
+                MediaGalleryView(cid: cid, title: shownName, photoUrl: photoUrl, onGoToChat: galleryGoToChat)
             }
             // "Go to Chat" from the gallery: drop the gallery with animations DISABLED, in the same runloop
             // ThreadView drops this profile, so the whole branch collapses instantly to the conversation —
