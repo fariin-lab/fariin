@@ -948,6 +948,7 @@ struct AppIconPage: View {
         ("icon-snow", "Snow"), ("icon-mint", "Mint"), ("icon-tangerine", "Tangerine"),
         // Owner 2026-11-26: the Fariin bubble on yellow autumn leaves, free for everyone.
         ("icon-autumn", "Autumn"),
+        ("icon-glow", "Glow"), ("icon-deepblue", "Deep Blue"),
     ]
     // 4 across, so the set wraps onto a second row rather than being squeezed.
     private let cols = Array(repeating: GridItem(.flexible(), spacing: 18), count: 4)
