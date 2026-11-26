@@ -768,6 +768,9 @@ final class StoryCornerCircle: UIView {
     let avatarView = StoryAvatarUIView()
     private let ringView = StoryRingUIView()
     private let whiteHairline = CAShapeLayer()
+    /// The held open's progress (2026-11-26, plan C): the uploading card's spinner, drawn over the
+    /// story ring while the tapped story's opening comes down. See `setLoading`.
+    private let loadingArc = CAShapeLayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -783,6 +786,13 @@ final class StoryCornerCircle: UIView {
         whiteHairline.lineWidth = 1
         whiteHairline.isHidden = true
         layer.addSublayer(whiteHairline)
+
+        loadingArc.fillColor = nil
+        loadingArc.strokeColor = UIColor.white.withAlphaComponent(0.95).cgColor
+        loadingArc.lineWidth = 2
+        loadingArc.lineCap = .round
+        loadingArc.isHidden = true
+        layer.addSublayer(loadingArc)
 
         // The shadow every circle in this row wears: `.shadow(color: .black.opacity(0.28), radius: 2, y: 1)`.
         layer.shadowColor = UIColor.black.cgColor
@@ -817,6 +827,27 @@ final class StoryCornerCircle: UIView {
 
     override var intrinsicContentSize: CGSize { CGSize(width: Self.avatar, height: Self.avatar) }
 
+    /// Spin over the ring while a tapped story's opening loads; the story ring comes back after.
+    func setLoading(_ on: Bool) {
+        guard on == loadingArc.isHidden else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        loadingArc.isHidden = !on
+        CATransaction.commit()
+        ringView.alpha = on ? 0 : 1
+        if on {
+            let a = CABasicAnimation(keyPath: "transform.rotation.z")
+            a.fromValue = 0
+            a.toValue = 2 * Double.pi
+            a.duration = 0.9
+            a.repeatCount = .infinity
+            a.timingFunction = CAMediaTimingFunction(name: .linear)
+            loadingArc.add(a, forKey: "spin")
+        } else {
+            loadingArc.removeAllAnimations()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         avatarView.frame = bounds
@@ -827,6 +858,12 @@ final class StoryCornerCircle: UIView {
         CATransaction.setDisableActions(true)
         whiteHairline.frame = bounds
         whiteHairline.path = UIBezierPath(ovalIn: bounds.insetBy(dx: 0.5, dy: 0.5)).cgPath
+        // The uploading card's numbers: the 37pt ring inset by 1, trimmed to 0.72 from the top.
+        loadingArc.frame = ringView.frame
+        loadingArc.path = UIBezierPath(arcCenter: CGPoint(x: Self.ring / 2, y: Self.ring / 2),
+                                       radius: Self.ring / 2 - 1,
+                                       startAngle: -.pi / 2, endAngle: -.pi / 2 + 0.72 * 2 * .pi,
+                                       clockwise: true).cgPath
         CATransaction.commit()
         layer.shadowPath = UIBezierPath(ovalIn: bounds).cgPath
     }
@@ -1073,6 +1110,9 @@ final class StoryCardUIView: UIControl {
         touchDownPoint = touch.location(in: self)
         return super.beginTracking(touch, with: event)
     }
+
+    /// The held open's progress on this card's circle (see `StoriesRowUIView.openWhenReady`).
+    func setOpening(_ on: Bool) { corner.setLoading(on) }
 
     @objc private func tapped() {
         // A press that raised the menu must not also open the story when the finger lifts.
@@ -1595,7 +1635,7 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
                 return c
             }()
             card.configureFriend(group: g, seen: displayedSeen(g), animated: animate) { [weak self] in
-                self?.onOpen(g)
+                self?.openWhenReady(g)
             }
         }
         let gone = friendCards.keys.filter { !live.contains($0) }
@@ -1772,6 +1812,71 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
         publishRects()
     }
 
+    /// A scroll means he changed his mind: a held open stops (plan C).
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        cancelHold()
+    }
+
+    // MARK: Hold on the ring
+
+    /// HOLD THE OPEN ON THE RING (2026-11-26, owner: "superfast stories", plan C). The reference
+    /// app does not open a story onto a spinner. When the story a tap opens on (first unseen, else
+    /// the first, as the viewer does) is a video whose sharp frame or poster, or whose opening bytes,
+    /// are not on the phone yet, the card's ring spins (after 0.2 s, so a quick load shows nothing)
+    /// and the viewer opens once both are here or after 4.0 s, whichever comes first. On the timeout
+    /// it opens anyway, onto the poster or blur, as before. A second tap on the same card or a
+    /// scroll cancels; a tap on another card moves the hold there. Anything already local, photos,
+    /// guarded stories and Low Data Mode open at once (`StoryPrefetcher.needsOpenHold`).
+    private var holdGroupId: String?
+    private var holdTask: Task<Void, Never>?
+    private static let holdMax: TimeInterval = 4.0
+    private static let holdShowAfter: TimeInterval = 0.2
+    private static let holdPoll: UInt64 = 100_000_000   // 0.1 s
+
+    private func openWhenReady(_ g: StoryGroup) {
+        if let held = holdGroupId {
+            cancelHold()
+            if held == g.id { return }
+        }
+        guard let s = g.stories.first(where: { !StoryPrefs.isStorySeen($0.id) }) ?? g.stories.first,
+              !s.oneTime, !s.captureProtected,
+              StoryPrefetcher.needsOpenHold(media: s.mediaUrl, poster: s.previewUrl,
+                                            isVideo: s.isVideo, prefix: s.preloadPrefix) else {
+            onOpen(g)
+            return
+        }
+        let media = s.mediaUrl
+        let poster = s.previewUrl
+        let prefix = s.preloadPrefix
+        StoryPrefetcher.warmForOpen(media: media, poster: poster, prefix: prefix)
+        holdGroupId = g.id
+        let started = Date()
+        holdTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: Self.holdPoll)
+                guard !Task.isCancelled, let self, self.holdGroupId == g.id else { return }
+                // Gone from the screen, or a story opened some other way: stand down.
+                guard self.window != nil, !self.doorState.isOpen else { self.cancelHold(); return }
+                let waited = Date().timeIntervalSince(started)
+                if waited >= Self.holdShowAfter { self.friendCards[g.id]?.setOpening(true) }
+                let ready = !StoryPrefetcher.needsOpenHold(media: media, poster: poster,
+                                                           isVideo: true, prefix: prefix)
+                guard ready || waited >= Self.holdMax else { continue }
+                self.cancelHold()
+                self.onOpen(g)
+                return
+            }
+        }
+    }
+
+    private func cancelHold() {
+        guard let id = holdGroupId else { return }
+        holdGroupId = nil
+        holdTask?.cancel()
+        holdTask = nil
+        friendCards[id]?.setOpening(false)
+    }
+
     // MARK: The row follows the story
 
     /// ⚠️ THE ROW FOLLOWS HIM, and this is the other half of the wrong-landing fix.
@@ -1887,7 +1992,8 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
             let s = g.stories.first(where: { !StoryPrefs.isStorySeen($0.id) }) ?? g.stories.first
             // Not the guarded ones (J-46): their picture is fetched only when the story is opened.
             guard let s, !s.mediaUrl.isEmpty, !s.oneTime, !s.captureProtected else { return nil }
-            return StoryPrefetcher.Item(media: s.mediaUrl, poster: s.previewUrl, isVideo: s.isVideo, leading: true)
+            return StoryPrefetcher.Item(media: s.mediaUrl, poster: s.previewUrl, isVideo: s.isVideo, leading: true,
+                                        prefix: s.preloadPrefix)
         }
         StoryPrefetcher.prefetchFirsts(items)
     }

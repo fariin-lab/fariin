@@ -136,10 +136,11 @@ public enum StoryPrefetcher {
                     guard offset < videoDepth else { continue }
                     // The clip's OWN prefix when the uploader recorded one, this file's default when
                     // it did not. Only read when range streaming is on — see `warmVideo`.
-                    // Never below the default: stories posted before 2026-10-12 recorded 512KB.
+                    // 2026-11-26: a recorded prefix is now MEASURED (one second, 256KB..1.5MB) and is
+                    // used as it is; only an unrecorded one takes the default (`StoryVideoStream.prefix`).
                     // The very next item is about to be watched: normal priority (see `warmPrefix`).
                     warmVideo(story.mediaURL, allowsCellular: true, window: true,
-                              prefixBytes: max(story.preloadPrefix, StoryVideoStream.defaultPrefix),
+                              prefixBytes: StoryVideoStream.prefix(recorded: story.preloadPrefix),
                               urgent: offset == 0, frame0: offset < frameLookahead)
                 default:     warmImage(story.mediaURL, poster: false)
                 }
@@ -244,8 +245,11 @@ public enum StoryPrefetcher {
         public let isVideo: Bool
         /// The first unseen story of its person: the one a tap on their card opens.
         public let leading: Bool
-        public init(media: String, poster: String?, isVideo: Bool, leading: Bool = false) {
+        /// The story's recorded `preloadPrefix`, 0 when it has none (see `StoryVideoStream.prefix`).
+        public let prefix: Int64
+        public init(media: String, poster: String?, isVideo: Bool, leading: Bool = false, prefix: Int64 = 0) {
             self.media = media; self.poster = poster; self.isVideo = isVideo; self.leading = leading
+            self.prefix = prefix
         }
     }
 
@@ -254,7 +258,10 @@ public enum StoryPrefetcher {
     /// default auto-download settings keep stories ON for cellular. Ours sent no video at all on
     /// cellular, so every tap on mobile data started from nothing. Only the prefix goes (see
     /// `StoryVideoStream.defaultPrefix`), so the worst case is ten prefixes, not ten clips.
-    private static let cellularLeadingVideos = 10
+    /// ⛔ 20 SLOTS NOW, 2026-11-26 (plan A): a measured one-second prefix (512KB or less) takes one
+    /// slot, an unmeasured or larger one takes two, so twenty small ones or ten 1.5MB ones as before.
+    private static let cellularLeadingVideos = 20
+    private static let smallPrefix: Int64 = 512 * 1024
     /// A person's second and third stories, warmed on arrival: the opening only, as before.
     private static let trailingPrefix: Int64 = 512 * 1024
     /// People whose first story comes down WHOLE on arrival (owner 2026-10-14, see `prefetchFirsts`).
@@ -293,14 +300,48 @@ public enum StoryPrefetcher {
                 }
                 // Wi-Fi: every one, but only a person's first story gets the full opening; the ones
                 // behind it keep the old 512KB, or twenty people x three is ~90MB per arrival.
+                // A measured prefix (2026-11-26) is used for both; unmeasured keeps those two numbers.
                 if !cellular {
-                    warmVideo(item.media, prefixBytes: item.leading ? nil : Self.trailingPrefix, frame0: frame0)
+                    let bytes = StoryVideoStream.prefix(recorded: item.prefix,
+                                                        fallback: item.leading ? StoryVideoStream.defaultPrefix : Self.trailingPrefix)
+                    warmVideo(item.media, prefixBytes: bytes, frame0: frame0)
                     continue
                 }
-                guard item.leading, cellularVideos < cellularLeadingVideos else { continue }
-                cellularVideos += 1
-                warmVideo(item.media, allowsCellular: true, frame0: frame0)
+                let bytes = StoryVideoStream.prefix(recorded: item.prefix)
+                let slots = bytes <= Self.smallPrefix ? 1 : 2
+                guard item.leading, cellularVideos + slots <= cellularLeadingVideos else { continue }
+                cellularVideos += slots
+                warmVideo(item.media, allowsCellular: true, prefixBytes: bytes, frame0: frame0)
             }
+        }
+    }
+
+    // MARK: Hold on the ring
+
+    /// ⛔ HOLD THE OPEN ON THE RING — 2026-11-26, owner: "superfast stories" (plan C). The reference
+    /// app does not open a story onto a spinner: the ring shows progress until the opening picture
+    /// and the first second of the clip are on the phone. True when this story is NOT ready yet and
+    /// a short hold is worth it: a video, a usable connection, and either its picture (the saved
+    /// sharp frame or the poster) or its opening bytes (whole file or measured prefix) missing.
+    /// Photos, Low Data Mode and anything already local open at once, as before. File checks only.
+    public static func needsOpenHold(media: String, poster: String?, isVideo: Bool, prefix: Int64) -> Bool {
+        guard isVideo, !media.isEmpty, let url = URL(string: media) else { return false }
+        if Net.isConstrained { return false }
+        let picture = StoryVideoFrames.hasSavedOpening(url) || isWarm(poster)
+        let bytes = CacheManager.cachedFileIfUsable(for: url) != nil
+            || StoryVideoStream.holdsOpening(url, bytes: StoryVideoStream.prefix(recorded: prefix))
+        return !(picture && bytes)
+    }
+
+    /// Start (or move to the front) what the held open waits for: the poster and the opening bytes,
+    /// at normal priority and on any connection, since the person has asked for this story.
+    public static func warmForOpen(media: String, poster: String?, prefix: Int64) {
+        guard !media.isEmpty, let url = URL(string: media) else { return }
+        queue.async {
+            warmImage(poster, poster: true)
+            warmVideo(media, allowsCellular: true, prefixBytes: StoryVideoStream.prefix(recorded: prefix),
+                      urgent: true, frame0: true)
+            StoryVideoStream.expedite(url)
         }
     }
 

@@ -1022,6 +1022,175 @@ fileprivate struct PreparedStoryPart: Sendable {
     let width: Double
     let height: Double
     let bytes: Int
+    /// What the story document's `preloadPrefix` says: the bytes a viewer needs to start playing.
+    /// See `StoryPrefixMeasure`.
+    let preloadPrefix: Int
+}
+
+/// ⛔ THE MEASURED ONE-SECOND PREFIX — 2026-11-26, owner: "superfast stories" (plan A).
+///
+/// `preloadPrefix` used to be a flat 1.5MB guess. The reference app sends a per-file number instead:
+/// the moov box plus every byte up to the end of the last sample that starts before 1.0 s. That is
+/// what this reads, straight from the faststart mp4's own sample tables (stts, stsc, stsz, stco or
+/// co64) for every track, video and audio both, so the prefix holds one full second of each.
+///
+/// Clamped to 256KB..1.5MB and never past the file. ANY surprise (moov after the media, a compact
+/// stz2 table, a box that runs off the end) returns nil, and the caller writes the old flat value.
+/// The field name and type stay as they were, so the shared contract and Android are untouched.
+fileprivate enum StoryPrefixMeasure {
+    static let floor = 256 * 1024
+    static let ceiling = 1536 * 1024
+    static let seconds = 1.0
+
+    /// The value to write: measured when it can be, the old flat rule when it cannot.
+    static func preloadPrefix(of data: Data) -> Int {
+        let fallback = min(data.count, ceiling)
+        guard let measured = measure(data) else { return fallback }
+        return min(data.count, max(floor, min(ceiling, measured)))
+    }
+
+    static func measure(_ data: Data) -> Int? {
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int? in
+            let r = Reader(raw)
+            // Top level: the moov must come BEFORE the first mdat, or a prefix holds no index at all.
+            guard let top = r.children(0, raw.count) else { return nil }
+            var moovRange: (Int, Int)? = nil
+            for box in top {
+                if box.type == "mdat" { if moovRange == nil { return nil }; break }
+                if box.type == "moov" { moovRange = (box.body, box.end) }
+            }
+            guard let moov = moovRange, let traks = r.children(moov.0, moov.1) else { return nil }
+            var end = moov.1
+            var sawTrack = false
+            for trak in traks where trak.type == "trak" {
+                guard let trackEnd = r.trackEnd(trak.body, trak.end, before: seconds) else { return nil }
+                end = max(end, trackEnd)
+                sawTrack = true
+            }
+            return sawTrack ? end : nil
+        }
+    }
+
+    /// One box: its four-letter type, where its body starts and where it ends.
+    struct Box { let type: String; let body: Int; let end: Int }
+
+    struct Reader {
+        let p: UnsafeRawBufferPointer
+        init(_ p: UnsafeRawBufferPointer) { self.p = p }
+
+        func u32(_ o: Int) -> UInt32? {
+            guard o >= 0, o + 4 <= p.count else { return nil }
+            return UInt32(p[o]) << 24 | UInt32(p[o + 1]) << 16 | UInt32(p[o + 2]) << 8 | UInt32(p[o + 3])
+        }
+
+        func u64(_ o: Int) -> UInt64? {
+            guard let hi = u32(o), let lo = u32(o + 4) else { return nil }
+            return UInt64(hi) << 32 | UInt64(lo)
+        }
+
+        /// The boxes laid end to end inside `from..<to`. Nil when one claims to run past `to`.
+        func children(_ from: Int, _ to: Int) -> [Box]? {
+            var out: [Box] = []
+            var o = from
+            while o + 8 <= to {
+                guard let size32 = u32(o) else { return nil }
+                let type = String(bytes: [p[o + 4], p[o + 5], p[o + 6], p[o + 7]], encoding: .ascii) ?? "????"
+                var header = 8
+                var size = Int(size32)
+                if size32 == 1 {
+                    guard let big = u64(o + 8), big <= UInt64(Int.max) else { return nil }
+                    size = Int(big); header = 16
+                } else if size32 == 0 {
+                    size = to - o
+                }
+                guard size >= header, o + size <= to else { return nil }
+                out.append(Box(type: type, body: o + header, end: o + size))
+                o += size
+            }
+            return out
+        }
+
+        func child(_ type: String, in from: Int, _ to: Int) -> Box? {
+            children(from, to)?.first(where: { $0.type == type })
+        }
+
+        /// The end offset of the last sample of one track whose decode time is before `before`
+        /// seconds. Nil on anything unexpected.
+        func trackEnd(_ from: Int, _ to: Int, before: Double) -> Int? {
+            guard let mdia = child("mdia", in: from, to),
+                  let mdhd = child("mdhd", in: mdia.body, mdia.end),
+                  let minf = child("minf", in: mdia.body, mdia.end),
+                  let stbl = child("stbl", in: minf.body, minf.end),
+                  let stts = child("stts", in: stbl.body, stbl.end),
+                  let stsc = child("stsc", in: stbl.body, stbl.end),
+                  let stsz = child("stsz", in: stbl.body, stbl.end) else { return nil }
+            // mdhd: version 1 has 8-byte times, so the timescale sits 8 bytes further on.
+            let version = mdhd.body < p.count ? p[mdhd.body] : 0
+            guard let scale = u32(mdhd.body + (version == 1 ? 20 : 12)), scale > 0 else { return nil }
+            let limit = UInt64(before * Double(scale))
+
+            // Chunk offsets, 32-bit or 64-bit.
+            var chunkOffsets: [Int] = []
+            if let stco = child("stco", in: stbl.body, stbl.end), let n = u32(stco.body + 4) {
+                guard stco.body + 8 + Int(n) * 4 <= stco.end else { return nil }
+                chunkOffsets.reserveCapacity(Int(n))
+                for i in 0..<Int(n) { guard let v = u32(stco.body + 8 + i * 4) else { return nil }; chunkOffsets.append(Int(v)) }
+            } else if let co64 = child("co64", in: stbl.body, stbl.end), let n = u32(co64.body + 4) {
+                guard co64.body + 8 + Int(n) * 8 <= co64.end else { return nil }
+                chunkOffsets.reserveCapacity(Int(n))
+                for i in 0..<Int(n) {
+                    guard let v = u64(co64.body + 8 + i * 8), v <= UInt64(Int.max) else { return nil }
+                    chunkOffsets.append(Int(v))
+                }
+            } else { return nil }
+
+            // Sample sizes: one fixed size, or a table.
+            guard let fixed = u32(stsz.body + 4), let sampleCount = u32(stsz.body + 8) else { return nil }
+            if fixed == 0 { guard stsz.body + 12 + Int(sampleCount) * 4 <= stsz.end else { return nil } }
+            func size(_ i: Int) -> Int? { fixed != 0 ? Int(fixed) : u32(stsz.body + 12 + i * 4).map { Int($0) } }
+
+            // Sample-to-chunk runs: (first chunk, samples per chunk), first chunk 1-based.
+            guard let runCount = u32(stsc.body + 4), stsc.body + 8 + Int(runCount) * 12 <= stsc.end,
+                  runCount > 0 else { return nil }
+            func run(_ i: Int) -> (first: Int, per: Int)? {
+                guard let f = u32(stsc.body + 8 + i * 12), let s = u32(stsc.body + 12 + i * 12) else { return nil }
+                return (Int(f), Int(s))
+            }
+
+            // Decode times: (count, delta) runs.
+            guard let timeRuns = u32(stts.body + 4), stts.body + 8 + Int(timeRuns) * 8 <= stts.end else { return nil }
+
+            var end = 0
+            var sample = 0
+            var time: UInt64 = 0
+            var timeRun = 0
+            var leftInTimeRun = 0
+            var delta: UInt64 = 0
+            var runIndex = 0
+            for chunk in 0..<chunkOffsets.count {
+                // Which stsc run this chunk (1-based chunk + 1) falls in.
+                while runIndex + 1 < Int(runCount), let next = run(runIndex + 1), chunk + 1 >= next.first { runIndex += 1 }
+                guard let per = run(runIndex)?.per else { return nil }
+                var offset = chunkOffsets[chunk]
+                for _ in 0..<per {
+                    guard sample < Int(sampleCount) else { return end }
+                    while leftInTimeRun == 0 {
+                        guard timeRun < Int(timeRuns), let c = u32(stts.body + 8 + timeRun * 8),
+                              let d = u32(stts.body + 12 + timeRun * 8) else { return end }
+                        leftInTimeRun = Int(c); delta = UInt64(d); timeRun += 1
+                    }
+                    if time >= limit { return end }
+                    guard let s = size(sample) else { return nil }
+                    end = max(end, offset + s)
+                    offset += s
+                    sample += 1
+                    time += delta
+                    leftInTimeRun -= 1
+                }
+            }
+            return end
+        }
+    }
 }
 
 /// The prepared parts on disk that nobody has finished with yet. `close` deletes them all and makes
@@ -2757,7 +2926,8 @@ final class StoriesService {
                                      NSUnderlyingErrorKey: error])
         }
         return PreparedStoryPart(file: file, thumbnail: made.thumbnail, duration: made.duration,
-                                 width: made.width, height: made.height, bytes: made.data.count)
+                                 width: made.width, height: made.height, bytes: made.data.count,
+                                 preloadPrefix: StoryPrefixMeasure.preloadPrefix(of: made.data))
     }
 
     /// The network half of one story from a video: the document, the poster and the mp4, then both
@@ -2827,7 +2997,8 @@ final class StoriesService {
             "width": prepared.width,
             "height": prepared.height,
             "bytes": prepared.bytes,
-            "preloadPrefix": min(prepared.bytes, 1536 * 1024),
+            // 2026-11-26: MEASURED, one second of the clip (see `StoryPrefixMeasure`).
+            "preloadPrefix": prepared.preloadPrefix,
             "caption": caption,
             "audience": ["mode": everyone ? "everyone" : mode, "listId": "my-story"],
             // The label only — the custom name stays on this device. See StoryAudienceTag.
@@ -3062,7 +3233,7 @@ final class StoriesService {
                 fields["width"] = prepared.width
                 fields["height"] = prepared.height
                 fields["bytes"] = prepared.bytes
-                fields["preloadPrefix"] = min(prepared.bytes, 1536 * 1024)
+                fields["preloadPrefix"] = prepared.preloadPrefix
                 // The clip the phone just sent is what the url returns: the viewer plays it at once.
                 if let url = URL(string: u), let bytes = try? Data(contentsOf: file) {
                     StoryVideoSeed.seed(bytes, for: url)
@@ -4679,7 +4850,8 @@ final class StoriesRepository {
                 !StoryPrefs.isStorySeen($0.id) && $0.createdAt > (g.lastViewedAt ?? .distantPast)
             }
             for (n, s) in unseen.prefix(3).enumerated() where !s.mediaUrl.isEmpty {
-                items.append(.init(media: s.mediaUrl, poster: s.previewUrl, isVideo: s.isVideo, leading: n == 0))
+                items.append(.init(media: s.mediaUrl, poster: s.previewUrl, isVideo: s.isVideo, leading: n == 0,
+                                   prefix: s.preloadPrefix))
             }
         }
         let key = items.map(\.media).joined(separator: "|")

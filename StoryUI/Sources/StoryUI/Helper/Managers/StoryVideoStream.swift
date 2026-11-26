@@ -68,6 +68,14 @@ final class StoryVideoStream: NSObject, AVAssetResourceLoaderDelegate {
     /// FLOOR over a story's own recorded prefix (stories posted before this recorded 512KB).
     static let defaultPrefix: Int64 = 1536 * 1024
 
+    /// ⛔ THE STORY'S OWN MEASURED PREFIX WINS — 2026-11-26, owner: "superfast stories" (plan A).
+    /// New uploads record the bytes of their first second (moov plus samples, 256KB..1.5MB), so the
+    /// recorded number is used as it is, never below 256KB. Zero (never recorded) keeps `fallback`.
+    static let minPrefix: Int64 = 256 * 1024
+    static func prefix(recorded: Int64, fallback: Int64 = StoryVideoStream.defaultPrefix) -> Int64 {
+        recorded > 0 ? max(recorded, minPrefix) : fallback
+    }
+
     private let remote: URL
     private let partial: StoryPartialFile
     /// Everything here happens on one queue. A resource loader is called from AVFoundation's own
@@ -176,10 +184,11 @@ final class StoryVideoStream: NSObject, AVAssetResourceLoaderDelegate {
 
     /// Whether a clip's opening (512KB, or the whole clip if shorter) is already in its partial file.
     /// Reads the small range map only. See `StoryItemVideoView.initializeVideoIfReady`.
-    static func holdsOpening(_ remote: URL) -> Bool {
+    /// `bytes`: how much counts as the opening (a story's measured prefix may be under 512KB).
+    static func holdsOpening(_ remote: URL, bytes: Int64 = 512 * 1024) -> Bool {
         guard enabled else { return false }
         let partial = StoryPartialFile(remote: remote)
-        let want = min(512 * 1024, partial.total ?? 512 * 1024)
+        let want = min(bytes, partial.total ?? bytes)
         return want > 0 && partial.holds(0 ..< want)
     }
 
