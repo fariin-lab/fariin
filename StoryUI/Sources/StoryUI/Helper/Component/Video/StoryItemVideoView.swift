@@ -907,6 +907,23 @@ final class StoryItemVideoView: UIView {
     /// ~30px embedded thumbnail is blurred, because at card size that is the only honest thing to do
     /// with it. Blurring the real one is what the owner photographed and called "full blur screen".
     private func resolveCover() {
+        // ⛔ SHARP FIRST, BLUR ONLY AS THE LAST FALLBACK — 2026-11-26, owner: "superfast stories".
+        // The clip's own second zero, saved to disk by the lookahead (`StoryVideoFrames.warmOpening`)
+        // or by an earlier open, is the truest cover there is and is drawn in this same turn. With
+        // it in hand there is nothing to blur and no poster to fetch.
+        if let storyURL, let frame = StoryVideoFrames.savedOpening(storyURL) {
+            setCover(frame, rank: .openingFrame)
+            return
+        }
+        // A POSTER IS A PICTURE. A video url arriving here (the window before `thumb.jpg` exists
+        // hands the mp4 through `previewUrl`) read megabytes off disk on the main thread and then
+        // downloaded the whole clip a second time to decode nothing.
+        let posterURL: URL? = poster.flatMap { URL(string: $0) }.flatMap {
+            ["mp4", "mov", "m4v"].contains($0.pathExtension.lowercased()) ? nil : $0
+        }
+        // 2026-11-26: the cached poster is tried BEFORE the blur too (it used to be drawn after it,
+        // in the same turn), so the blur is only ever set up when nothing sharp is on the phone.
+        if let poster, let u = posterURL, resolveCachedPoster(poster, u) { return }
         if !blurThumb.isEmpty, let data = Data(base64Encoded: blurThumb), let img = UIImage(data: data) {
             blurThumbImage = img
             setCover(img, rank: .blurThumb)
@@ -919,17 +936,17 @@ final class StoryItemVideoView: UIView {
             blurThumbImage = img
             setCover(img, rank: .blurThumb)
         }
-        guard let poster, let u = URL(string: poster) else { openingFrameFallback(); return }
-        // A POSTER IS A PICTURE. A video url arriving here (the window before `thumb.jpg` exists
-        // hands the mp4 through `previewUrl`) read megabytes off disk on the main thread and then
-        // downloaded the whole clip a second time to decode nothing.
-        guard !["mp4", "mov", "m4v"].contains(u.pathExtension.lowercased()) else {
-            openingFrameFallback(); return
-        }
+        // Nothing cached anywhere: only now does the poster go to the network.
+        guard let u = posterURL else { openingFrameFallback(); return }
+        fetchPoster(u)
+    }
+
+    /// The poster from the phone's caches only. True when one was found and set.
+    private func resolveCachedPoster(_ poster: String, _ u: URL) -> Bool {
         // THE APP'S OWN CACHE FIRST. The two below are StoryUI's; the app draws its row through a
         // different one and warms that, so for a story just posted both of these miss and the cover
         // becomes a network fetch — leaving the hide-until-ready rule with nothing to hide behind.
-        if let img = StoryPosterSource.provider?(poster) { posterImage = img; setCover(img, rank: .poster); return }
+        if let img = StoryPosterSource.provider?(poster) { posterImage = img; setCover(img, rank: .poster); return true }
         // ⚠️ ONE DOOR FOR THREE STORES, AND THE DECODED ONE IS NEW HERE. These were two hand-rolled
         // branches — `URLCache` then the disk cache — both building their picture with
         // `UIImage(data:)`, which decodes NOTHING: it defers the work until the image is first
@@ -940,7 +957,12 @@ final class StoryItemVideoView: UIView {
         // it returns something already display-ready and remembers it. This is the reference app's
         // `attemptSynchronous` branch, which its story item view takes for the item that has just
         // become current.
-        if let ready = StoryMemoryCache.decodedNow(for: u) { posterImage = ready; setCover(ready, rank: .poster); return }
+        if let ready = StoryMemoryCache.decodedNow(for: u) { posterImage = ready; setCover(ready, rank: .poster); return true }
+        return false
+    }
+
+    /// The poster from the network, for a story with nothing sharp on the phone yet.
+    private func fetchPoster(_ u: URL) {
         URLSession.shared.dataTask(with: u) { [weak self] data, _, _ in
             guard let data, let img = UIImage(data: data) else { return }
             StoryDiskCache.store(data, for: u)

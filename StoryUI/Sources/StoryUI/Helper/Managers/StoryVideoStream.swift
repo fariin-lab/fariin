@@ -91,6 +91,10 @@ final class StoryVideoStream: NSObject, AVAssetResourceLoaderDelegate {
 
     /// Content-information requests held for a warm that has not learnt the clip's length yet.
     private var awaitingInfo: [AVAssetResourceLoadingRequest] = []
+    /// Set once one of this reader's own replies came back without a length (2026-11-26): from then
+    /// on a content-information request goes straight to the probe instead of waiting on a fetch
+    /// whose reply has already been and gone.
+    private var serverOmitsLength = false
     private var warmToken: NSObjectProtocol?
     /// Set once this reader has started relying on somebody else's warm — see `fetchOrAwait`.
     private var warmDeadlineSet = false
@@ -419,22 +423,52 @@ final class StoryVideoStream: NSObject, AVAssetResourceLoaderDelegate {
                 lean(on: w)
                 return
             }
-            probe { [weak self] total, type in
-                // Back on the one queue: `probe` answers on URLSession's, and everything below
-                // touches state this class serialises.
-                guard let self else { return }
-                guard let total else {
-                    self.live.removeAll { $0 === request }
-                    request.finishLoading(with: URLError(.badServerResponse))
-                    return
-                }
-                self.partial.note(total: total, contentType: type)
-                self.fill(info, total: total)
-                self.finishIfPossible(request)
-            }
+            // ⛔ NO SEPARATE PROBE ROUND TRIP — 2026-11-26, owner: "superfast stories". The real
+            // fetch is started now and its own 206 carries the length (`Content-Range`), which
+            // `answerAwaitingInfo` hands to this request; the `bytes=0-1` probe used to cost a whole
+            // round trip before the first video byte was even asked for. The length still comes
+            // from the server, never from the story document, so it cannot be wrong. A reply with
+            // no length falls back to the probe (`answerAwaitingInfo`).
+            if serverOmitsLength { probeThenAnswer(request, info); return }
+            awaitingInfo.append(request)
+            fetchOrAwait(from: request.dataRequest?.requestedOffset ?? 0)
             return
         }
         finishIfPossible(request)
+    }
+
+    /// The length is known now (or a reply came without one): answer every content-information
+    /// request that was waiting on the reader's own first fetch. On the one queue.
+    private func answerAwaitingInfo(total: Int64?) {
+        let waiting = awaitingInfo.filter { r in live.contains { $0 === r } }
+        awaitingInfo.removeAll()
+        for request in waiting {
+            guard let info = request.contentInformationRequest else { finishIfPossible(request); continue }
+            if let total {
+                fill(info, total: total)
+                finishIfPossible(request)
+                continue
+            }
+            probeThenAnswer(request, info)
+        }
+    }
+
+    /// The old way, kept for a server reply that did not say how long the clip is.
+    private func probeThenAnswer(_ request: AVAssetResourceLoadingRequest,
+                                 _ info: AVAssetResourceLoadingContentInformationRequest) {
+        probe { [weak self] total, type in
+            // Back on the one queue: `probe` answers on URLSession's, and everything below
+            // touches state this class serialises.
+            guard let self else { return }
+            guard let total else {
+                self.live.removeAll { $0 === request }
+                request.finishLoading(with: URLError(.badServerResponse))
+                return
+            }
+            self.partial.note(total: total, contentType: type)
+            self.fill(info, total: total)
+            self.finishIfPossible(request)
+        }
     }
 
     private func fill(_ info: AVAssetResourceLoadingContentInformationRequest, total: Int64) {
@@ -523,7 +557,10 @@ final class StoryVideoStream: NSObject, AVAssetResourceLoaderDelegate {
     /// How long a reader leans on somebody else's warm before taking over. Long enough for a
     /// 1.5MB opening on an ordinary phone connection; a warm that has not finished by then is on a
     /// connection a fresh one is unlikely to beat by much, and nothing it got is lost.
-    private static let warmPatience: TimeInterval = 2.5
+    /// ⛔ 1.0s, NOT 2.5s — 2026-11-26, owner: "superfast stories". The warm being leant on is the
+    /// urgent one, already first in line; a full second without it finishing means the connection
+    /// is the problem, and the reader's own high-priority fetch picks up from whatever it got.
+    private static let warmPatience: TimeInterval = 1.0
 
     /// A warm for this clip moved on: more bytes, its length, or its end. Take in its map and give
     /// every waiting request another go.
@@ -665,10 +702,14 @@ extension StoryVideoStream: URLSessionDataDelegate {
                 stranded.forEach { $0.finishLoading(with: URLError(.badServerResponse)) }
                 return
             }
-            if let total = Self.totalLength(from: http) {
+            let total = Self.totalLength(from: http)
+            if let total {
                 self.partial.note(total: total, contentType: http.mimeType)
             }
             completionHandler(.allow)
+            // 2026-11-26: this fetch stands in for the old probe (see `serve`).
+            if total == nil { self.serverOmitsLength = true }
+            if !self.awaitingInfo.isEmpty { self.answerAwaitingInfo(total: total) }
         }
     }
 

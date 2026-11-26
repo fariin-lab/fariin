@@ -108,10 +108,16 @@ public enum StoryPrefetcher {
             // this whole feature exists to remove.
             let wanted = Set([stories[index].mediaURL] + upcoming.prefix(videoDepth).map(\.mediaURL))
             cancelStaleWindow(keeping: wanted.union(wanted.map { wholeKey($0) }))
+            // ⛔ THE STORY ON SCREEN GOES FIRST — 2026-11-26, owner: "superfast stories". If its
+            // opening is still coming down on a background warm (the chat list's arrival download),
+            // that warm moves to the front of the line now instead of queueing behind the others.
+            if stories[index].config.mediaType == .video, let current = URL(string: stories[index].mediaURL) {
+                StoryVideoStream.expedite(current)
+            }
             // ⛔ THE VERY NEXT CLIP, WHOLE — see `warmWhole`. The prefix warm below still runs for it,
             // so a tap that beats the whole download still finds its opening.
             if let next = upcoming.first, next.config.mediaType == .video, videoDepth > 0 {
-                startWhole(next.mediaURL, window: true)
+                startWhole(next.mediaURL, window: true, frame0: true)
             }
             for (offset, story) in upcoming.enumerated() {
                 // The poster first and always. It is a few KB, it is what the blurred loading state
@@ -134,7 +140,7 @@ public enum StoryPrefetcher {
                     // The very next item is about to be watched: normal priority (see `warmPrefix`).
                     warmVideo(story.mediaURL, allowsCellular: true, window: true,
                               prefixBytes: max(story.preloadPrefix, StoryVideoStream.defaultPrefix),
-                              urgent: offset == 0)
+                              urgent: offset == 0, frame0: offset < frameLookahead)
                 default:     warmImage(story.mediaURL, poster: false)
                 }
             }
@@ -183,9 +189,12 @@ public enum StoryPrefetcher {
 
     private static func wholeKey(_ url: String) -> String { "whole|" + url }
 
-    private static func startWhole(_ urlString: String, window: Bool) {
-        guard !urlString.isEmpty, let url = URL(string: urlString),
-              CacheManager.cachedFileIfUsable(for: url) == nil else { return }
+    private static func startWhole(_ urlString: String, window: Bool, frame0: Bool = false) {
+        guard !urlString.isEmpty, let url = URL(string: urlString) else { return }
+        if CacheManager.cachedFileIfUsable(for: url) != nil {
+            if frame0 { warmFirstFrame(urlString) }
+            return
+        }
         let key = wholeKey(urlString)
         guard claim(key) else { return }
         CacheManager().loadVideo(from: url, speculative: true, allowsCellular: true,
@@ -193,6 +202,7 @@ public enum StoryPrefetcher {
                                  completion: { _ in
                                      lock.lock(); running.removeValue(forKey: key); lock.unlock()
                                      release(key)
+                                     if frame0 { warmFirstFrame(urlString) }
                                      // Owner 2026-10-14: say so, so a prepared neighbour can move
                                      // onto the file BEFORE the turn lands (see `storyWholeFileReady`).
                                      DispatchQueue.main.async {
@@ -273,20 +283,23 @@ public enum StoryPrefetcher {
                 // after a second or two always landed on the stream (~1.5s to start, measured
                 // 2026-10-13) instead of a local file (8-300ms). The reference app downloads statuses
                 // in full before they are opened. Capped: 8 people on Wi-Fi, 3 on mobile data.
+                // 2026-11-26: the first rings also get their sharp opening frame saved (see
+                // `warmFirstFrame`); only the first few, it is a decode per clip.
+                let frame0 = i < frameLookahead
                 if item.leading, wholeLeading < (cellular ? Self.cellularWholeLeading : Self.wifiWholeLeading) {
                     wholeLeading += 1
-                    startWhole(item.media, window: false)
+                    startWhole(item.media, window: false, frame0: frame0)
                     continue
                 }
                 // Wi-Fi: every one, but only a person's first story gets the full opening; the ones
                 // behind it keep the old 512KB, or twenty people x three is ~90MB per arrival.
                 if !cellular {
-                    warmVideo(item.media, prefixBytes: item.leading ? nil : Self.trailingPrefix)
+                    warmVideo(item.media, prefixBytes: item.leading ? nil : Self.trailingPrefix, frame0: frame0)
                     continue
                 }
                 guard item.leading, cellularVideos < cellularLeadingVideos else { continue }
                 cellularVideos += 1
-                warmVideo(item.media, allowsCellular: true)
+                warmVideo(item.media, allowsCellular: true, frame0: frame0)
             }
         }
     }
@@ -333,7 +346,8 @@ public enum StoryPrefetcher {
     /// `allowsCellular`: only the viewer's own next-clip window sets this. `window`: whether this
     /// download belongs to that window, and may therefore be cancelled when the window moves past it.
     private static func warmVideo(_ urlString: String?, allowsCellular: Bool = false,
-                                  window: Bool = false, prefixBytes: Int64? = nil, urgent: Bool = false) {
+                                  window: Bool = false, prefixBytes: Int64? = nil, urgent: Bool = false,
+                                  frame0: Bool = false) {
         guard let urlString, !urlString.isEmpty, let url = URL(string: urlString) else { return }
         guard claim(urlString) else {
             // Already being fetched — usually by the chat list's arrival download, at background
@@ -364,9 +378,26 @@ public enum StoryPrefetcher {
                 onFinish: {
                     lock.lock(); running.removeValue(forKey: urlString); lock.unlock()
                     release(urlString)
+                    if frame0 { warmFirstFrame(urlString) }
                 })
             return
         }
+    }
+
+    /// ⛔ HOW MANY CLIPS AHEAD GET THEIR OPENING FRAME SAVED — 2026-11-26, owner: "superfast
+    /// stories". The reference app's lookahead is three items, and so is this.
+    private static let frameLookahead = 3
+
+    /// SAVE THIS CLIP'S SHARP OPENING FRAME TO DISK, so the viewer opens on it instead of the blur
+    /// (`StoryItemVideoView.resolveCover` reads it first). Runs once the clip's opening bytes are on
+    /// the phone, so the decode reads the disk and never the network. Skipped in Low Power Mode and
+    /// when the frame is already saved; at most two decodes at a time (`StoryVideoFrames`).
+    private static func warmFirstFrame(_ urlString: String) {
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              let url = URL(string: urlString),
+              !StoryVideoFrames.hasSavedOpening(url),
+              CacheManager.cachedFileIfUsable(for: url) != nil || StoryVideoStream.holdsOpening(url) else { return }
+        Task { @MainActor in StoryVideoFrames.warmOpening(url) }
     }
 
     /// `poster` is the few-KB cover, and it keeps cellular. Everything else is the story itself and

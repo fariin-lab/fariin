@@ -652,7 +652,47 @@ public enum StoryVideoFrames {
     public static func warmOpening(_ url: URL) {
         let k = key(url, 0)
         guard full.object(forKey: k as NSString) == nil else { return }
-        _ = generate(url, at: 0, key: k)
+        // 2026-11-26 (owner: "superfast stories"): a lookahead warm, so it stands down in Low Power
+        // Mode, skips a clip whose frame is already saved, and decodes at utility priority. The
+        // two-at-a-time ceiling is `maxConcurrentGenerations`, shared with every other decode here.
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !hasSavedOpening(url) else { return }
+        _ = generate(url, at: 0, key: k, qos: .utility)
+    }
+
+    // MARK: - The opening frame on disk
+
+    /// ⛔ THE SHARP FIRST PICTURE, SAVED — 2026-11-26, owner: "superfast stories". A story opened on
+    /// the 30px blur because the opening frame lived only in memory (`full`), which is empty after a
+    /// launch and was never filled ahead of time. Now every second-zero frame we generate is also
+    /// written as a JPEG (q 0.6, the size `generate` caps an opening at), the way the reference app
+    /// keeps its cached first frame. It goes into `StoryDiskCache` under the clip's own key plus
+    /// `.frame0`, so the two-day sweep and the sign-out wipe (`StoryStorage`) take it with the rest.
+    nonisolated private static func openingFileURL(_ url: URL) -> URL {
+        url.appendingPathExtension("frame0")
+    }
+
+    /// Whether this clip's opening frame is already on disk. A file check only; any thread.
+    nonisolated public static func hasSavedOpening(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: StoryDiskCache.path(openingFileURL(url)).path)
+    }
+
+    /// The saved opening frame, display-ready, or nil. Synchronous on purpose: the item view asks in
+    /// `init`, and a small JPEG read now is what lets the first layout pass draw a sharp picture
+    /// instead of the blur. Remembered in `full`, so `opening` answers the same picture afterwards.
+    public static func savedOpening(_ url: URL) -> UIImage? {
+        let k = key(url, 0)
+        if let hit = full.object(forKey: k as NSString) { return hit }
+        guard let raw = StoryDiskCache.image(openingFileURL(url)) else { return nil }
+        let ready = raw.preparingForDisplay() ?? raw
+        full.setObject(ready, forKey: k as NSString, cost: Int(ready.size.width * ready.size.height * 4))
+        return ready
+    }
+
+    /// Off the main thread, from inside the generator's own background block.
+    nonisolated private static func saveOpening(_ cg: CGImage, for url: URL) {
+        guard !hasSavedOpening(url),
+              let data = UIImage(cgImage: cg).jpegData(compressionQuality: 0.6) else { return }
+        StoryDiskCache.store(data, for: openingFileURL(url))
     }
 
     /// THE COVER THE CLIP IS ABOUT TO HAND OVER TO — second zero, because playback always begins
@@ -724,7 +764,8 @@ public enum StoryVideoFrames {
     /// Returns whether a decode for this key is in flight by the time it returns. The caller registers
     /// a landing only on true — see `frame`.
     @discardableResult
-    private static func generate(_ url: URL, at second: Double, key k: String) -> Bool {
+    private static func generate(_ url: URL, at second: Double, key k: String,
+                                 qos: DispatchQoS.QoSClass = .userInitiated) -> Bool {
         // Already decoding: that run drains the landings, so a new one may join it.
         if running.contains(k) { return true }
         guard !refused.contains(k),
@@ -739,7 +780,7 @@ public enum StoryVideoFrames {
         // carousel evicted each other and regenerated for ever. Only the OPENING frame, which is
         // drawn full-card behind the video, needs the full size.
         let maxSize = second <= 0 ? CGSize(width: 1080, height: 1920) : CGSize(width: 640, height: 1138)
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: qos).async {
             let generator = AVAssetImageGenerator(asset: asset)
             // TURNED THE WAY THE CLIP IS MEANT TO BE SEEN. A phone does not rotate the pixels it
             // records: a portrait capture is a landscape buffer plus a 90° transform, and only some
@@ -753,6 +794,9 @@ public enum StoryVideoFrames {
             generator.requestedTimeToleranceBefore = .zero
             generator.requestedTimeToleranceAfter = .zero
             let cg = try? generator.copyCGImage(at: time, actualTime: nil)
+            // 2026-11-26: an opening frame also goes to disk, so the next open of this clip, even
+            // after a relaunch, draws it at once (see `savedOpening`).
+            if second <= 0, let cg { saveOpening(cg, for: url) }
             DispatchQueue.main.async {
                 running.remove(k)
                 // ⚠️ THE READER IS RELEASED ON BOTH PATHS. `StoryVideoStream.asset` files its delegate
