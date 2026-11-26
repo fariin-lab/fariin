@@ -54,9 +54,15 @@ struct ScreenshotEditorView: View {
     private var planKey: String { "\(removed.count)|\(dark)" }
 
     var body: some View {
-        content(look)
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
-            .frame(maxHeight: .infinity, alignment: .top)
+        // Audit 2026-11-26 (A58): the card is sized from the sheet's own space, not the window's.
+        // On an iPad a regular-width sheet is a form sheet narrower (and shorter) than the window,
+        // and a window-wide card spilled past both of its edges. The reader takes the sheet's whole
+        // size whatever the card asks for; the content's own height still sets the detent.
+        GeometryReader { geo in
+            content(look, sheet: geo.size)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+        }
             // Owner 2026-11-15: Share Picture sits at the sheet's bottom edge like a system bottom
             // bar, not floating over the whole home-indicator height. The sheet is the content plus
             // 8pt (with the button's own 12pt that is 20pt to the edge), and the content may run into
@@ -72,10 +78,26 @@ struct ScreenshotEditorView: View {
             }
     }
 
-    private func content(_ look: ShotLook) -> some View {
-        VStack(spacing: 0) {
+    /// The card's width and height cap for a sheet of `sheet` size (audit 2026-11-26 A58). The
+    /// window's size until the sheet is measured. Its height is used only on an iPad whose sheet is
+    /// narrower than the window (a form sheet, whose size the system fixes): elsewhere the sheet's
+    /// height follows this content, so taking it back in would loop.
+    private func cardSize(_ sheet: CGSize) -> (width: CGFloat, maxHeight: CGFloat) {
+        let window = AppWindow.bounds.size
+        let w = sheet.width > 0 ? sheet.width : window.width
+        let width = max(0, w - Self.side * 2)
+        let formSheet = UIDevice.current.userInterfaceIdiom == .pad
+            && sheet.width > 0 && sheet.height > 0 && sheet.width < window.width - 1
+        let tall = formSheet ? sheet.height : window.height
+        return (width, max(0, min(width + 40, tall * 0.52)))
+    }
+
+    private func content(_ look: ShotLook, sheet: CGSize) -> some View {
+        let card = cardSize(sheet)
+        return VStack(spacing: 0) {
             header
-            ShotCard(rows: rows, look: look, cid: snapshot.cid, covers: $covers, onRemove: remove)
+            ShotCard(rows: rows, look: look, cid: snapshot.cid, covers: $covers, onRemove: remove,
+                     width: card.width, maxHeight: card.maxHeight)
                 .padding(.top, 22)
             ShotThemeRow(cid: snapshot.cid, dark: dark, selected: $theme)
                 .padding(.top, 20)
@@ -186,11 +208,13 @@ private struct ShotCard: View {
     let cid: String
     @Binding var covers: [String: ShotCover]
     let onRemove: (String) -> Void
+    /// From the sheet's own size (audit 2026-11-26 A58; `ScreenshotEditorView.cardSize`). The
+    /// saved picture keeps the window's width (`ScreenshotExporter`).
+    let width: CGFloat
+    let maxHeight: CGFloat
     @State private var messagesHeight: CGFloat = 0
 
     private static let corner: CGFloat = 32
-    private var width: CGFloat { AppWindow.bounds.width - ScreenshotEditorView.side * 2 }
-    private var maxHeight: CGFloat { min(width + 40, AppWindow.bounds.height * 0.52) }
     private var footerBlock: CGFloat {
         ScreenshotExporter.footerHeight + ScreenshotExporter.footerSpacing + ScreenshotExporter.footerBottom
     }
