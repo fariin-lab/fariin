@@ -38,6 +38,9 @@ protocol MessageRowCellDelegate: AnyObject {
     func rowCellDidTapRetry(_ cell: MessageRowCell)
     /// The failed badge's own menu (Resend / Delete), asked for when the badge is tapped.
     func rowCellFailMenuItems(_ cell: MessageRowCell) -> [UIMenuElement]
+    /// Audit 2026-11-26 (A9): Resend (true) or Delete (false) a failed message straight from the
+    /// VoiceOver rotor, which cannot reach the badge under the cell's single element.
+    func rowCellDidChooseFailAction(_ cell: MessageRowCell, resend: Bool)
     func rowCellDidTapCancelUpload(_ cell: MessageRowCell)
     func rowCellDidToggleSelection(_ cell: MessageRowCell)
     func rowCell(_ cell: MessageRowCell, didTapSender uid: String)
@@ -394,6 +397,21 @@ final class MessageRowCell: UICollectionViewCell {
                 return true
             })
         }
+        // Audit 2026-11-26 (A9): the red (!) badge is a subview of this one element, so VoiceOver
+        // never reached its Resend / Delete. Both are offered as actions; they are cheap, so they
+        // are built whether or not VoiceOver runs.
+        if case .bubble(let b) = m.content, b.showsFailedBadge, !m.selecting {
+            actions.append(UIAccessibilityCustomAction(name: "Resend") { [weak self] _ in
+                guard let self else { return false }
+                self.delegate?.rowCellDidChooseFailAction(self, resend: true)
+                return true
+            })
+            actions.append(UIAccessibilityCustomAction(name: "Delete") { [weak self] _ in
+                guard let self else { return false }
+                self.delegate?.rowCellDidChooseFailAction(self, resend: false)
+                return true
+            })
+        }
         // Built only while VoiceOver runs: the link scan is not free on every scroll.
         if !m.selecting, UIAccessibility.isVoiceOverRunning { actions += partActions(m) }
         accessibilityCustomActions = actions.isEmpty ? nil : actions
@@ -463,6 +481,13 @@ final class MessageRowCell: UICollectionViewCell {
         case .notice(let n):
             if let target = n.tapTargetId, n.style == .pill { delegate?.rowCellDidTapPinNotice(self, jumpTo: target) }
         case .bubble(let b):
+            // Audit 2026-11-26 (A9): the label promises options on double tap for a failed
+            // message, so it opens the same Resend / Delete sheet as the badge (which falls back
+            // to a plain retry when the sheet cannot be built).
+            if b.showsFailedBadge {
+                delegate?.rowCellDidTapRetry(self)
+                return true
+            }
             switch b.body {
             case .voice: delegate?.rowCellDidToggleVoice(self)
             case .media:
@@ -513,7 +538,7 @@ final class MessageRowCell: UICollectionViewCell {
             // The tick has no alternative text of its own — it is an image attachment inside an
             // attributed string — so this is the only place the send state can be spoken at all.
             if b.isMe, let state = Self.spokenTick(b.meta.tick) { parts.append(state) }
-            if b.showsFailedBadge { parts.append("Not delivered. Double tap to try again") }
+            if b.showsFailedBadge { parts.append("Not delivered. Double tap for options") }
             if let expires = b.meta.expiresAt, expires > Date() {
                 parts.append("Disappearing message")
             }

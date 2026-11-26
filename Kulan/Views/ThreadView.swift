@@ -15334,6 +15334,8 @@ struct MessageBubble: View, Equatable {
                             .foregroundStyle(Color(BubblePalette.failRed))
                     }
                     .buttonStyle(.plain)
+                    // Audit 2026-11-26 (A9): the icon alone was read as a symbol name.
+                    .accessibilityLabel("Resend")
                     .padding(.top, 1)
                 }
             }

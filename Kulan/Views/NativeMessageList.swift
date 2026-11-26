@@ -8323,6 +8323,17 @@ extension MessageListController: MessageRowCellDelegate {
         return items
     }
 
+    /// Audit 2026-11-26 (A9): the VoiceOver Resend / Delete actions, the same outcomes as the
+    /// badge's menu. With no actions to hand, Resend falls back to the plain retry as the menu does.
+    func rowCellDidChooseFailAction(_ cell: MessageRowCell, resend: Bool) {
+        guard let id = cell.rowId else { return }
+        guard let a = failedActions(id) else {
+            if resend { onTapRetry(id) }
+            return
+        }
+        if resend { a.resend() } else { a.delete() }
+    }
+
     func rowCellDidTapCancelUpload(_ cell: MessageRowCell) {
         guard let id = cell.rowId else { return }
         onCancelUpload(id)
