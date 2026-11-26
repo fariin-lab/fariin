@@ -37,7 +37,7 @@ final class ProfilePhotoURLProtocol: URLProtocol {
     /// completion (the main queue) meet under `lock`.
     private let lock = NSLock()
     private var cancelled = false
-    private var task: StorageDownloadTask?
+    private var storageTask: StorageDownloadTask?   // not `task`: URLProtocol has its own (compile 2026-11-26)
 
     private var isCancelled: Bool {
         lock.lock(); defer { lock.unlock() }
@@ -83,7 +83,7 @@ final class ProfilePhotoURLProtocol: URLProtocol {
         }
         lock.lock()
         let stoppedAlready = cancelled
-        if !stoppedAlready { task = download }
+        if !stoppedAlready { storageTask = download }
         lock.unlock()
         if stoppedAlready { download.cancel() }
     }
@@ -91,8 +91,8 @@ final class ProfilePhotoURLProtocol: URLProtocol {
     override func stopLoading() {
         lock.lock()
         cancelled = true
-        let running = task
-        task = nil
+        let running = storageTask
+        storageTask = nil
         lock.unlock()
         running?.cancel()
     }
