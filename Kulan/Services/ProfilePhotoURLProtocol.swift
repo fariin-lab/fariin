@@ -31,7 +31,18 @@ final class ProfilePhotoURLProtocol: URLProtocol {
         "\(scheme)://\(path)?v=\(version)"
     }
 
+    /// ⛔ THE DOWNLOAD IS KEPT SO IT CAN BE STOPPED (2026-11-26 audit A49). Only a flag used to be
+    /// set: on a weak network every avatar scrolled past went on retrying for minutes and then
+    /// downloaded into a view that was gone. `stopLoading` (the loading thread) and the Storage
+    /// completion (the main queue) meet under `lock`.
+    private let lock = NSLock()
     private var cancelled = false
+    private var task: StorageDownloadTask?
+
+    private var isCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return cancelled
+    }
 
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.scheme == scheme
@@ -44,8 +55,9 @@ final class ProfilePhotoURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        Storage.storage().reference(withPath: path).getData(maxSize: 12 * 1024 * 1024) { [weak self] data, error in
-            guard let self, !self.cancelled else { return }
+        let download = Storage.storage().reference(withPath: path).getData(maxSize: 12 * 1024 * 1024) { [weak self] data, error in
+            // Also the cancelled completion `stopLoading` causes: never passed on after a stop.
+            guard let self, !self.isCancelled else { return }
             if let data, error == nil {
                 // The notification banner's face (see `NotifShared.saveAvatar`). Written only on an
                 // allowed download, so it never holds a photo this viewer may not see.
@@ -69,7 +81,19 @@ final class ProfilePhotoURLProtocol: URLProtocol {
                 self.client?.urlProtocol(self, didFailWithError: error ?? URLError(.unknown))
             }
         }
+        lock.lock()
+        let stoppedAlready = cancelled
+        if !stoppedAlready { task = download }
+        lock.unlock()
+        if stoppedAlready { download.cancel() }
     }
 
-    override func stopLoading() { cancelled = true }
+    override func stopLoading() {
+        lock.lock()
+        cancelled = true
+        let running = task
+        task = nil
+        lock.unlock()
+        running?.cancel()
+    }
 }
