@@ -4240,6 +4240,18 @@ struct ChatsView: View {
             router.pendingChatPhoto = nil
             // The open chat starts the recorder itself (bug hunt K-70).
             if router.pendingVoiceNoteCid == cid { NotificationCenter.default.post(name: .voiceNoteStaged, object: nil) }
+            // Audit 2026-11-26 (A36): the chat on screen (wide layout, an Activity row for the
+            // channel in the right-hand pane) will not appear again to spend what the caller left
+            // for it, so it is handed over now, as the alert path does (PushManager, audit X5).
+            // The Replies / Quotes sheet: ThreadView reads and clears the intent itself.
+            if router.pendingRepliesPost?.cid == cid {
+                NotificationCenter.default.post(name: .openPendingReplies, object: nil)
+            }
+            // The jump to a quoting message, the same one ChannelPostLink uses for an open channel.
+            if let o = router.pendingOpenMid, o.cid == cid {
+                router.pendingOpenMid = nil
+                NotificationCenter.default.post(name: .goToMessage, object: GoToMessage(cid: cid, messageId: o.mid))
+            }
             return
         }
         // Navigate even if the conv isn't cached yet (e.g. a brand-new 1:1 opened from a
