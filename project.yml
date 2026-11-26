@@ -128,6 +128,7 @@ targets:
             icon-snow: { CFBundleIconFiles: [icon-snow] }
             icon-mint: { CFBundleIconFiles: [icon-mint] }
             icon-tangerine: { CFBundleIconFiles: [icon-tangerine] }
+            icon-autumn: { CFBundleIconFiles: [icon-autumn] }
             icon-plus-ocean: { CFBundleIconFiles: [icon-plus-ocean] }
             icon-plus-graphite-line: { CFBundleIconFiles: [icon-plus-graphite-line] }
             icon-plus-grape: { CFBundleIconFiles: [icon-plus-grape] }
@@ -155,6 +156,7 @@ targets:
             icon-snow: { CFBundleIconFiles: [icon-snow] }
             icon-mint: { CFBundleIconFiles: [icon-mint] }
             icon-tangerine: { CFBundleIconFiles: [icon-tangerine] }
+            icon-autumn: { CFBundleIconFiles: [icon-autumn] }
             icon-plus-ocean: { CFBundleIconFiles: [icon-plus-ocean] }
             icon-plus-graphite-line: { CFBundleIconFiles: [icon-plus-graphite-line] }
             icon-plus-grape: { CFBundleIconFiles: [icon-plus-grape] }
