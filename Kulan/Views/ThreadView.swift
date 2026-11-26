@@ -9950,7 +9950,8 @@ struct ThreadView: View {
     private func deleteForEveryoneFromViewer(_ m: Message) {
         let undoable = repo.markDeletedLocally(m.id)
         Task {
-            if await !ChatService.deleteMessage(cid: cid, messageId: m.id) {
+            // The page's own file link, so an album item is found by what it is (audit A25, 2026-11-26).
+            if await !ChatService.deleteMessage(cid: cid, messageId: m.id, albumItemURL: m.videoUrl ?? m.imageUrl) {
                 await MainActor.run {
                     if undoable { repo.restoreAfterFailedDelete(m.id) }
                     showJumpToast("Couldn't delete for everyone. Check your connection and try again.")

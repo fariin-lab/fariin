@@ -4682,8 +4682,12 @@ enum ChatService {
     /// The refusal itself is almost certainly the Firestore rules (the rules are not in this repo; fetch
     /// them with the Rules REST API before assuming otherwise). Surfacing the error is what makes that
     /// diagnosable at all, and a destructive action must never fail silently either way.
+    ///
+    /// `albumItemURL` (2026-11-26, audit A25): for an album page, the page's own stored file link
+    /// (`imageUrl`, or `videoUrl` for a clip), so the album item is found by WHAT it is rather than
+    /// by a place that a delete already in flight may have moved. Ignored for any other message.
     @discardableResult
-    static func deleteMessage(cid: String, messageId: String) async -> Bool {
+    static func deleteMessage(cid: String, messageId: String, albumItemURL: String? = nil) async -> Bool {
         // The chat list's remembered line may be this message's words (LastGoodPreview).
         LastGoodPreview.forget(cid)
         // A "<parentId>-<index>" id is a synthetic ALBUM CHILD (the viewer's album pages, the gallery's
@@ -4696,7 +4700,7 @@ enum ChatService {
         // those, since a UUID tail is never pure digits.
         if let dash = messageId.firstIndex(of: "-"),
            let index = Int(messageId[messageId.index(after: dash)...]) {
-            return await deleteAlbumItem(cid: cid, parentId: String(messageId[..<dash]), index: index)
+            return await deleteAlbumItem(cid: cid, parentId: String(messageId[..<dash]), index: index, itemURL: albumItemURL)
         }
         do {
             // Read the doc BEFORE deleting it: once it's gone there is no way to know which Storage
@@ -5175,56 +5179,93 @@ enum ChatService {
     /// writes it back minus the item — never re-serialized through the client model, so the per-item
     /// encryption dicts survive byte-for-byte. An album emptied by its last deletion deletes the whole
     /// message (the author may; same rule as any own-message delete).
-    private static func deleteAlbumItem(cid: String, parentId: String, index: Int) async -> Bool {
+    ///
+    /// ⛔ FOUND BY WHAT IT IS, INSIDE A TRANSACTION (2026-11-26, audit A25). This was a plain read,
+    /// `album.remove(at: index)` and a whole-array write. Two deletes close together (a second page
+    /// deleted while the first was still on its way, or two of my devices) each wrote back their own
+    /// stale copy: the first photo came back for everyone with its files already gone, or the second
+    /// removed whichever photo had moved into that place and destroyed its files. Now the item is
+    /// matched by its stored file link (`itemURL`; the place is only a fallback for a caller without
+    /// one) against the server copy read inside the transaction, and the files, the cached copy and
+    /// the clip slot shifts below all use the place found there, only after the write committed.
+    private static func deleteAlbumItem(cid: String, parentId: String, index hint: Int, itemURL: String?) async -> Bool {
         let ref = db.collection("conversations").document(cid).collection("messages").document(parentId)
-        do {
-            let snap = try await ref.getDocument()
-            guard var album = snap.data()?["album"] as? [[String: Any]], album.indices.contains(index) else {
-                return false
-            }
-            let removed = album.remove(at: index)
-            if album.isEmpty {
-                // Last item: the whole message goes, and with it the pin/summary cleanup and the
-                // Storage sweep that deleteMessage owns.
-                return await deleteMessage(cid: cid, messageId: parentId)
-            }
-            try await ref.updateData(["album": album])
-            // The removed item's own objects (photo, or a video plus its poster) are now orphaned —
-            // nothing else would ever delete them. Best effort, after the write lands.
-            for key in ["imageUrl", "videoUrl"] {
-                if let s = removed[key] as? String, R2Media.isRef(s) {
-                    try? await R2Media.delete(s)
-                } else if let s = removed[key] as? String, s.hasPrefix("http") {
-                    try? await Storage.storage().safeReference(forURL: s)?.delete()
+        let url = itemURL ?? ""
+        enum Outcome: Sendable { case removed(image: String, video: String, at: Int, remaining: Int), gone, last }
+        // The outcome is the transaction's own result value, so it is the run that committed that
+        // answers (the block may run more than once). nil with an error = refused.
+        let outcome: Outcome? = await withCheckedContinuation { (cont: CheckedContinuation<Outcome?, Never>) in
+            db.runTransaction({ txn, errPtr -> Any? in
+                let snap: DocumentSnapshot
+                do { snap = try txn.getDocument(ref) } catch {
+                    errPtr?.pointee = error as NSError
+                    return nil
                 }
-            }
-            // This phone's decrypted copy of the removed item goes too (audit M12).
-            let removedImage = removed["imageUrl"] as? String ?? ""
-            await MainActor.run {
-                if !removedImage.isEmpty { DiskImageCache.shared.remove(url: removedImage) }
-                VideoCache.remove("\(parentId)-\(index)")
-                MessageSearch.invalidateChat(cid)
-            }
-            // A clip's local copy is keyed by its PLACE in the album ("<id>-<i>"), and every item
-            // after the removed one has just moved up a place: their copies move with them, or the
-            // viewer and a forward would take the wrong clip.
-            for j in (index + 1)..<(album.count + 1) {
-                // Own copies only: moving an alias copy into a slot would make it look like this clip's own.
-                guard let src = VideoCache.ownURL(for: "\(parentId)-\(j)") else { continue }
-                let dst = src.deletingLastPathComponent().appendingPathComponent("\(parentId)-\(j - 1).mp4")
-                try? FileManager.default.removeItem(at: dst)
-                try? FileManager.default.moveItem(at: src, to: dst)
-            }
-            // The chat list draws the newest album's first tiles and its count ("3 Photos"), so it
-            // is rebuilt from the album as it is now, the way a whole-message delete rebuilds it.
-            await clearSummaryIfNewest(cid: cid, deletedId: parentId)
-            return true
-        } catch {
-            #if DEBUG
-            debugLog("[deleteAlbumItem] refused for \(cid)/\(parentId)[\(index)]: \(error)")
-            #endif
-            return false
+                guard var album = snap.data()?["album"] as? [[String: Any]] else { return Outcome.gone }
+                let at: Int?
+                if !url.isEmpty {
+                    at = album.firstIndex { ($0["imageUrl"] as? String) == url || ($0["videoUrl"] as? String) == url }
+                } else {
+                    at = album.indices.contains(hint) ? hint : nil
+                }
+                // Not there any more: an earlier delete (mine, or my other device's) already took it.
+                guard let at else { return Outcome.gone }
+                // Last item: the whole message goes, outside this transaction (see below).
+                guard album.count > 1 else { return Outcome.last }
+                let removed = album.remove(at: at)
+                txn.updateData(["album": album], forDocument: ref)
+                return Outcome.removed(image: removed["imageUrl"] as? String ?? "",
+                                       video: removed["videoUrl"] as? String ?? "",
+                                       at: at, remaining: album.count)
+            }, completion: { result, error in
+                #if DEBUG
+                if let error { debugLog("[deleteAlbumItem] refused for \(cid)/\(parentId)[\(hint)]: \(error)") }
+                #endif
+                cont.resume(returning: error == nil ? (result as? Outcome) : nil)
+            })
         }
+        let removedImage: String, removedVideo: String, index: Int, remaining: Int
+        switch outcome {
+        case nil:
+            return false
+        case .gone?:
+            return true   // already deleted for everyone: what was asked for is true
+        case .last?:
+            // Last item: the whole message goes, and with it the pin/summary cleanup and the
+            // Storage sweep that deleteMessage owns.
+            return await deleteMessage(cid: cid, messageId: parentId)
+        case .removed(let image, let video, let at, let n)?:
+            removedImage = image; removedVideo = video; index = at; remaining = n
+        }
+        // The removed item's own objects (photo, or a video plus its poster) are now orphaned —
+        // nothing else would ever delete them. Best effort, after the write committed.
+        for s in [removedImage, removedVideo] {
+            if R2Media.isRef(s) {
+                try? await R2Media.delete(s)
+            } else if s.hasPrefix("http") {
+                try? await Storage.storage().safeReference(forURL: s)?.delete()
+            }
+        }
+        // This phone's decrypted copy of the removed item goes too (audit M12).
+        await MainActor.run {
+            if !removedImage.isEmpty { DiskImageCache.shared.remove(url: removedImage) }
+            VideoCache.remove("\(parentId)-\(index)")
+            MessageSearch.invalidateChat(cid)
+        }
+        // A clip's local copy is keyed by its PLACE in the album ("<id>-<i>"), and every item
+        // after the removed one has just moved up a place: their copies move with them, or the
+        // viewer and a forward would take the wrong clip.
+        for j in (index + 1)..<(remaining + 1) {
+            // Own copies only: moving an alias copy into a slot would make it look like this clip's own.
+            guard let src = VideoCache.ownURL(for: "\(parentId)-\(j)") else { continue }
+            let dst = src.deletingLastPathComponent().appendingPathComponent("\(parentId)-\(j - 1).mp4")
+            try? FileManager.default.removeItem(at: dst)
+            try? FileManager.default.moveItem(at: src, to: dst)
+        }
+        // The chat list draws the newest album's first tiles and its count ("3 Photos"), so it
+        // is rebuilt from the album as it is now, the way a whole-message delete rebuilds it.
+        await clearSummaryIfNewest(cid: cid, deletedId: parentId)
+        return true
     }
 
     /// ⛔ OFF UNTIL THE ANDROID APP READS `fileNameEnc` (audit M11 check). Android reads only the

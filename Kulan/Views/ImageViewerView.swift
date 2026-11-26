@@ -177,6 +177,9 @@ struct ImageViewerView: View {
     @State private var saveError = false
     @State private var confirmDelete = false
     @State private var deleteFailed = false     // the server refused — say so, like the bubble delete does
+    /// 2026-11-26 (audit A25): a Delete for Everyone is on its way. The viewer stays open until it
+    /// answers, and a second page deleted meanwhile raced the first one's album write.
+    @State private var deletingForEveryone = false
     @State private var shareItems: [Any]?
     @State private var sharingToChats: ForwardShare?
     @State private var loaded: [String: UIImage] = [:]   // page id -> decrypted image (near pages only, see trimLoaded)
@@ -350,11 +353,15 @@ struct ImageViewerView: View {
                     // album-item removal — the raw id used to target a nonexistent doc, which the
                     // server refused, so an album photo could never be deleted for everyone.
                     if let onDeleteForEveryone { onDeleteForEveryone(message); dismiss(); return }
+                    guard !deletingForEveryone else { return }
+                    deletingForEveryone = true
+                    let m = message
                     Task {
-                        if await ChatService.deleteMessage(cid: cid, messageId: message.id) {
+                        // The page's own file link, so an album item is found by what it is (audit A25).
+                        if await ChatService.deleteMessage(cid: cid, messageId: m.id, albumItemURL: m.videoUrl ?? m.imageUrl) {
                             await MainActor.run { dismiss() }
                         } else {
-                            await MainActor.run { deleteFailed = true }
+                            await MainActor.run { deletingForEveryone = false; deleteFailed = true }
                         }
                     }
                 }
@@ -703,7 +710,7 @@ struct ImageViewerView: View {
                     }
                 }
                 if mayDelete {
-                    Button(role: .destructive) { confirmDelete = true } label: { Label("Delete", systemImage: "trash") }
+                    Button(role: .destructive) { if !deletingForEveryone { confirmDelete = true } } label: { Label("Delete", systemImage: "trash") }
                 }
             } label: {
                 Image(systemName: "ellipsis").font(.title3.weight(.semibold)).foregroundStyle(.primary)
@@ -857,7 +864,7 @@ struct ImageViewerView: View {
             }
             Spacer()
             if isMine && mayDelete {
-                barButton("trash", tint: .red) { confirmDelete = true }
+                barButton("trash", tint: .red) { if !deletingForEveryone { confirmDelete = true } }
             } else if !savingLocked {
                 if albumSiblings.count > 1 {
                     // ⛔ AN ALBUM ASKS WHICH (owner, 2026-10-12: "a group of images can only be saved one

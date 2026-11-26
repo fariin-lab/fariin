@@ -338,7 +338,8 @@ struct VideoPlayerScreen: View {
             if isMine && ChatService.ownDeleteForEveryoneOpen(message, cid: cid) {
                 Button("Delete for Everyone", role: .destructive) {
                     Task {
-                        if await ChatService.deleteMessage(cid: cid, messageId: message.id) {
+                        // The clip's own file link, so an album clip is found by what it is (audit A25, 2026-11-26).
+                        if await ChatService.deleteMessage(cid: cid, messageId: message.id, albumItemURL: message.videoUrl ?? message.imageUrl) {
                             await MainActor.run { dismiss() }
                         } else {
                             await MainActor.run { deleteFailed = true }
