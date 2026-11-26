@@ -303,12 +303,14 @@ public enum StoryPrefetcher {
                 // behind it keep the old 512KB, or twenty people x three is ~90MB per arrival.
                 // A measured prefix (2026-11-26) is used for both; unmeasured keeps those two numbers.
                 if !cellular {
-                    let bytes = StoryVideoStream.prefix(recorded: item.prefix,
-                                                        fallback: item.leading ? StoryVideoStream.defaultPrefix : Self.trailingPrefix)
+                    // A person's first story keeps the full opening (1d1e655f7; review 2026-11-26).
+                    let bytes = item.leading ? StoryVideoStream.leadPrefix(recorded: item.prefix)
+                                             : StoryVideoStream.prefix(recorded: item.prefix, fallback: Self.trailingPrefix)
                     warmVideo(item.media, prefixBytes: bytes, frame0: frame0)
                     continue
                 }
-                let bytes = StoryVideoStream.prefix(recorded: item.prefix)
+                let bytes = item.leading ? StoryVideoStream.leadPrefix(recorded: item.prefix)
+                                         : StoryVideoStream.prefix(recorded: item.prefix)
                 let slots = bytes <= Self.smallPrefix ? 1 : 2
                 guard item.leading, cellularVideos + slots <= cellularLeadingVideos else { continue }
                 cellularVideos += slots
@@ -325,7 +327,13 @@ public enum StoryPrefetcher {
     /// a short hold is worth it: a video, a usable connection, and either its picture (the saved
     /// sharp frame or the poster) or its opening bytes (whole file or measured prefix) missing.
     /// Photos, Low Data Mode and anything already local open at once, as before. File checks only.
+    /// OFF for now (review 2026-11-26): a dead network held every tap 4 s, a local clip without its
+    /// picture still held, old stories waited for 1.5MB, and a sheet opened over the ring could get
+    /// the viewer presented under it. Turn on once those are fixed and reviewed.
+    public static let ringHoldEnabled = false
+
     public static func needsOpenHold(media: String, poster: String?, isVideo: Bool, prefix: Int64) -> Bool {
+        guard ringHoldEnabled else { return false }
         guard isVideo, !media.isEmpty, let url = URL(string: media) else { return false }
         if Net.isConstrained { return false }
         let picture = StoryVideoFrames.hasSavedOpening(url) || isWarm(poster)
