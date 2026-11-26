@@ -170,7 +170,8 @@ final class OfficialStories {
     }
 
     private func publish(_ stories: [Story], save: Bool = true) {
-        let live = stories.filter { $0.expiresAt > Date() }.sorted { $0.createdAt < $1.createdAt }
+        // Audit 2026-11-26 (A62): the server's clock, as every other story reader.
+        let live = stories.filter { $0.expiresAt > ServerClock.now }.sorted { $0.createdAt < $1.createdAt }
         if save, let uid = seededFor { Self.save(live, uid: uid) }
         // Somebody who blocked the Fariin chat has said they do not want its news; stories are news.
         let g: StoryGroup? = live.isEmpty || OfficialChannelStore.shared.state.blocked ? nil

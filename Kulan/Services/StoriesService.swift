@@ -2466,7 +2466,11 @@ final class StoriesService {
         // upload finished, so it was stamped to die later than the story it mirrors — by exactly
         // however long the transfer took. On a slow connection that is minutes of a story that has
         // expired everywhere except on the author's public profile.
-        let expiresAt = Date().addingTimeInterval(expiryHours * 3600)
+        // Audit 2026-11-26 (A62): from the SERVER's clock. The rules judge it against
+        // `request.time` (later than now, under now + 54 h) and every viewer against
+        // `ServerClock.now`, so a phone hours fast could not post a 48 h story, and a 6 h story from
+        // it lived about an hour. Same as the phone clock until `ServerClock.sync` has answered.
+        let expiresAt = ServerClock.now.addingTimeInterval(expiryHours * 3600)
 
         // Empty recipients is OK: it's still MY OWN story (the `mine` query loads by authorUid, so I
         // always see it) — just with no other viewers yet (e.g. a brand-new account with no contacts).
@@ -3014,7 +3018,8 @@ final class StoriesService {
         // Made once and used twice — the document and, for an "Everyone" story, the public mirror.
         let cover = Self.blurThumbBase64(prepared.thumbnail)
         // ONE DEADLINE, EVALUATED ONCE — see the photo path for what two of them cost.
-        let expiresAt = Date().addingTimeInterval(expiryHours * 3600)
+        // From the server's clock (audit 2026-11-26, A62): see the photo path.
+        let expiresAt = ServerClock.now.addingTimeInterval(expiryHours * 3600)
 
         let docRef = db.collection("stories").document(storyId)
         var payload: [String: Any] = [
@@ -3901,10 +3906,14 @@ final class StoriesService {
         guard !me.isEmpty else { return }
         let pageSize = 40
         let maxPages = 25
+        // Audit 2026-11-26 (A62): judged on the server's clock, with an hour to spare. On the phone's
+        // own clock a phone running fast deleted the public mirrors of its own LIVE stories, so
+        // strangers stopped seeing them. The margin covers a clock `ServerClock.sync` never corrected.
+        let cutoff = ServerClock.now.addingTimeInterval(-3600)
         for _ in 0..<maxPages {
             guard let snap = try? await db.collection("users").document(me)
                 .collection("publicStories")
-                .whereField("expiresAt", isLessThan: Timestamp(date: Date()))
+                .whereField("expiresAt", isLessThan: Timestamp(date: cutoff))
                 .limit(to: pageSize)
                 .getDocuments(), !snap.documents.isEmpty else { return }
             for d in snap.documents { try? await d.reference.delete() }
@@ -4432,11 +4441,15 @@ final class StoriesRepository {
             // slow round trip cannot delay the row painting.
             // `StoriesService`, not `self` — this call site lives in `StoriesRepository`, and the
             // two share a file but not a type.
-            Task.detached { await StoriesService.shared.sweepExpiredMirrors() }
             // ⚠️ AND WHAT TIME THE SERVER THINKS IT IS, before anything is judged against it. Every
             // expiry test on this device reads `ServerClock.now`; until this lands it is the phone's
             // own clock, which is the behaviour we had. See `ServerClock`.
-            Task.detached { await ServerClock.sync() }
+            // Audit 2026-11-26 (A62): one task, in order. The sweep judges expiry on `ServerClock.now`,
+            // so it waits for the clock instead of racing it.
+            Task.detached {
+                await ServerClock.sync()
+                await StoriesService.shared.sweepExpiredMirrors()
+            }
             // ⛔ AND ANYTHING THAT WAS STILL BEING POSTED WHEN THE APP LAST DIED. See `StoryOutbox`.
             // After `seedFromDisk` so the row is already on screen, and on the main actor because
             // `postStoryBackground` owns the in-flight state the row draws from.

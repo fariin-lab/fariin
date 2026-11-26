@@ -279,7 +279,7 @@ struct PostedStory: Identifiable, Equatable, Codable {
                 let snap = try await db.collection("users").document(uid)
                     .collection("publicStories")
                     // Live only, his requirement: "stories the user has posted that are still active".
-                    .whereField("expiresAt", isGreaterThan: Timestamp(date: Date()))
+                    .whereField("expiresAt", isGreaterThan: Timestamp(date: ServerClock.now))   // audit 2026-11-26 (A62)
                     .order(by: "expiresAt", descending: true)
                     .limit(to: 60)
                     .getDocuments()
@@ -468,7 +468,7 @@ enum GlowStoriesCache {
     static func read() -> [GlowStoryCard]? {
         guard let fileURL, let data = try? Data(contentsOf: fileURL),
               let cards = try? JSONDecoder().decode([GlowStoryCard].self, from: data) else { return nil }
-        let live = cards.filter { $0.story.expiresAt > Date() }
+        let live = cards.filter { $0.story.expiresAt > ServerClock.now }   // audit 2026-11-26 (A62)
         return live.isEmpty ? nil : live
     }
 
