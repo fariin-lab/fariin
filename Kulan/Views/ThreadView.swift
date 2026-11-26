@@ -5812,7 +5812,9 @@ struct ThreadView: View {
         let source = QuoteViewerSource(
             name: c.viaTitle ?? c.heading,
             photoUrl: c.viaTitle != nil ? c.viaPhoto : (c.photoUrl.isEmpty ? nil : c.photoUrl),
-            verified: MessageRowModelBuilder.sealOf(c, verifiedFor: Self.quotedChannelVerified),
+            // The seal follows the NAME (audit 2026-11-26): with the source channel's title shown, the
+            // outer card's seal belongs to another channel. No seal there, as the bubble chip does.
+            verified: c.viaTitle != nil ? false : MessageRowModelBuilder.sealOf(c, verifiedFor: Self.quotedChannelVerified),
             posterOnly: c.kind == "video" && clip == nil,
             open: { [self] in
                 // Once the viewer's close is under way: a chat pushed under a leaving cover is lost.
@@ -7392,8 +7394,11 @@ struct ThreadView: View {
             // ⛔ A CHANNEL POST HAS NO WINDOW (owner 2026-11-05): the owner and admins who post may
             // correct a post at any age, as in the reference app. Only admins post, so only they get
             // here. The rules' `editAllowedNow` drops the window for channels too.
+            // Age on the SERVER's clock (audit 2026-11-26): `createdAt` is a server time and the rules'
+            // `editAllowedNow` judge it by `request.time`, so a slow or fast phone clock offered Edit
+            // the server then refused, or hid it early.
             && (conversation?.isChannel == true
-                || Date().timeIntervalSince(m.createdAt) < Limits.editWindowSeconds)
+                || ServerClock.now.timeIntervalSince(m.createdAt) < Limits.editWindowSeconds)
     }
 
     /// EVERY selected row must be forwardable, not merely one of them.
