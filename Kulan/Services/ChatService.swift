@@ -1490,6 +1490,7 @@ enum ChatService {
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
         if let members {
             try await sendGroupText(cid: cid, members: members, text: t, replyTo: replyTo, clientId: clientId, mentions: mentions, preview: preview, forwarded: forwarded,
+                                    countsAsUnread: countsAsUnread,
                                     clientTs: clientTs, turn: turn, quote: quote, style: style, bold: bold, links: links, fx: fx)
             return
         }
@@ -1764,6 +1765,7 @@ enum ChatService {
     private static func sendGroupText(cid: String, members: [String], text t: String,
                                       replyTo: ReplyRef?, clientId: String?, mentions: [String] = [],
                                       preview: OutgoingLinkPreview? = nil, forwarded: Bool = false,
+                                      countsAsUnread: Bool = true,
                                       clientTs: Double, turn: SendTurn, quote: String? = nil,
                                       style: BubbleStyles.Snapshot, bold: [NSRange] = [],
                                       links: [TextLink] = [], fx: String? = nil) async throws {
@@ -1829,7 +1831,11 @@ enum ChatService {
            let lp = await sealLinkPreview(preview, cid: cid, members: members, msgId: msgRef.documentID) {
             msg["linkPreview"] = lp
         }
-        batch.setData(ServerUnread.mark(msg, group: true), forDocument: msgRef)
+        // 2026-11-26 (audit A1): a notice (a pin line) raises nobody's unread count in a group either.
+        // `countsAsUnread` used to stop at the 1:1 branch, so every group pin wrote sc:1 (the server
+        // then counted it for every member) or bumped every member's count from the phone. The text is
+        // sealed, so the server cannot tell a notice apart; not marking it is the only signal it needs.
+        batch.setData(countsAsUnread ? ServerUnread.mark(msg, group: true) : msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": summary,
             "lastSender": uid,
@@ -1837,7 +1843,7 @@ enum ChatService {
         ]
         // 2026-10-19 groups v2: words in the clear say they are a member's (Conversation.lastPlainTag).
         if !summary.hasPrefix("enc") { convUpdate["lastPlainTag"] = Conversation.plainTag(summary) }
-        ServerUnread.bump(&convUpdate, members: members, me: uid)   // H-6
+        if countsAsUnread { ServerUnread.bump(&convUpdate, members: members, me: uid) }   // H-6
         batch.updateData(convUpdate, forDocument: convRef)
         try await commitTextInTurn(batch, turn: turn, clientId: clientId)
     }
