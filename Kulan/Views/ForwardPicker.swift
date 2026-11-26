@@ -161,6 +161,7 @@ struct ForwardPicker: View {
                         .frame(width: 40, height: 40)
                         .liquidGlass(Circle(), interactive: true, tint: Theme.defaultBubble(scheme == .dark))
                 }
+                .accessibilityLabel("Send")   // audit 2026-11-26 (A10): was read as "Up Arrow"
             }
             .padding(.horizontal, 12)
         }

@@ -654,6 +654,7 @@ struct ChatImageEditor: View {
                     .background(Color(hex: 0x3DA1FD), in: Circle())
                 }
                 .buttonStyle(StoryPressStyle())
+                .accessibilityLabel("Send")   // audit 2026-11-26 (A10): was read as "Up Arrow"
             }
             }   // end else (non-edit-only caption+send)
         }
