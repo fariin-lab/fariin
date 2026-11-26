@@ -677,6 +677,8 @@ struct ThreadView: View {
     // still waiting for the server (their footer shows the sending clock until it answers).
     @State private var editHistoryTarget: MessageRef?   // id only
     @State private var editPendingIds: Set<String> = []
+    /// Files downloading to open (audit 2026-11-26): their bubble spins until the reader opens.
+    @State private var openingFileIds: Set<String> = []
     @HeapState private var forwardTarget: Message? = nil    // forward-to-chat picker
     /// The forward sheet is open for Quote: it picks one chat and sends nothing itself.
     @State private var forwardIsQuote = false
@@ -4578,7 +4580,7 @@ struct ThreadView: View {
         // never redrew. In the key AND in the live row's value (the rule below).
         let liveKey = liveDocs.isEmpty && !repo.items.contains(where: { $0.liveCard != nil }) ? "-"
             : "\(liveDocs.map { "\($0.key)\($0.value.ended)\($0.value.until.timeIntervalSince1970)" }.sorted().joined(separator: ",")):\(Int(liveNow.timeIntervalSince1970 / 60))"
-        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10
+        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(openingFileIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10
         if sigCache.key != key {
             var out: [String: String] = [:]
             out.reserveCapacity(repo.items.count)
@@ -4714,7 +4716,7 @@ struct ThreadView: View {
                     let running = LiveDocState.running(card: live.until, doc: liveDocs[m.authorId], now: liveNow)
                     linkTok += running ? ":LV\(Int(live.until.timeIntervalSince(liveNow) / 60))" : ":LX"
                 }
-                out[m.rowId] = "\(timeTok)|\(mediaTok)|\(linkTok)|\(m.text.hashValue)|\(m.edited)|\(m.deleted)|\(String(describing: m.sendState))|\(read)|\(delivered)|\(pins.contains(m.id))|\(reactions)|\(m.album.count)|\(hiddenTiles)|\(once)|\(match)|\(colorTok)|\(wallTok)|\(dark)|\(cluster)|\(story)|\(unread)|\(call)|\(m.uploading)|\(m.audioUrl?.isEmpty == false)|\(editPendingIds.contains(m.id))|\(m.expiresAt?.timeIntervalSince1970 ?? 0)|\(nameTok)|\(m.isRestrictRequest && m.id == liveRequest)|\(m.views)|\(m.quoteCount)|\(m.quoteFaces.hashValue)|\(m.replyCount)|\(m.replyFaces.hashValue)|\(m.repliesOff(channelDefault: chanRepliesOff))|\(quotesTok)"   // 2026-09-24 feature-audit; expiresAt 2026-09-28 (the timer ring appeared only on rows a reaction happened to redraw)
+                out[m.rowId] = "\(timeTok)|\(mediaTok)|\(linkTok)|\(m.text.hashValue)|\(m.edited)|\(m.deleted)|\(String(describing: m.sendState))|\(read)|\(delivered)|\(pins.contains(m.id))|\(reactions)|\(m.album.count)|\(hiddenTiles)|\(once)|\(match)|\(colorTok)|\(wallTok)|\(dark)|\(cluster)|\(story)|\(unread)|\(call)|\(m.uploading)|\(m.audioUrl?.isEmpty == false)|\(editPendingIds.contains(m.id))|\(openingFileIds.contains(m.id))|\(m.expiresAt?.timeIntervalSince1970 ?? 0)|\(nameTok)|\(m.isRestrictRequest && m.id == liveRequest)|\(m.views)|\(m.quoteCount)|\(m.quoteFaces.hashValue)|\(m.replyCount)|\(m.replyFaces.hashValue)|\(m.repliesOff(channelDefault: chanRepliesOff))|\(quotesTok)"   // 2026-09-24 feature-audit; expiresAt 2026-09-28 (the timer ring appeared only on rows a reaction happened to redraw)
             }
             sigCache.key = key
             sigCache.base = out
@@ -4876,6 +4878,7 @@ struct ThreadView: View {
         add("\(groupCardTick)")   // a group invite card's live answer (`LiveGroupCard`)
         // An edit waiting for the server draws the sending clock; the chat's timer draws its icon.
         add("\(editPendingIds.count):\(editPendingIds.hashValue)")
+        add("\(openingFileIds.count):\(openingFileIds.hashValue)")   // a file's open spinner (audit 2026-11-26)
         add("\(conversation?.disappearSeconds ?? 0)")
         // The day, the sender names and the Role chips.
         add("\(dayTick)"); add("\(conversation?.names.hashValue ?? 0)")
@@ -4971,6 +4974,7 @@ struct ThreadView: View {
                 !storiesRepo.didLoad || storiesRepo.hasLive(storyId: storyId, author: author)
             },
             editPendingIds: editPendingIds,   // 2026-09-24 feature-audit
+            openingFileIds: openingFileIds,   // audit 2026-11-26
             timer: timerSeconds > 0 ? (timerSince, timerSeconds) : nil,
             liveRestrictRequestId: liveRestrictRequestId,
             otherName: isGroup ? "" : personName(otherUid))
@@ -8781,10 +8785,10 @@ struct ThreadView: View {
         guard let s = message.fileUrl, !s.isEmpty, let meta = message.enc else { return }
         // ONE OPEN AT A TIME — owner 2026-10-15: a file sometimes opened 3 times and needed 3 closes.
         // The download takes a moment, nothing showed, so the next taps each started their own open.
-        // Taps while this file is still loading are ignored.
+        // Taps while this file is still loading are ignored; the bubble spins meanwhile (below).
         guard FileOpenGate.begin(message.id) else { return }
         Task {
-            defer { Task { @MainActor in FileOpenGate.end(message.id) } }
+            defer { Task { @MainActor in FileOpenGate.end(message.id); openingFileIds.remove(message.id) } }
             // 2026-09-24 audit: ALREADY HERE? The Documents auto-download setting now fetches files
             // ahead of the tap into this same path (DocumentPrefetch); open that copy, no download.
             // ⛔ MY OWN FILE OPENS FROM MY OWN COPY — owner 2026-10-15: "opening the file takes time".
@@ -8806,6 +8810,10 @@ struct ThreadView: View {
                 await MainActor.run { showDocument(preview, isPDF: isPDF, title: safe) }
                 return
             }
+            // ⛔ SAY IT IS WORKING (audit 2026-11-26): the download below can take many seconds, and
+            // with nothing on screen it looked frozen while the gate dropped the next taps. Only now,
+            // so a copy already here opens without a spinner flash. Cleared in the defer above.
+            await MainActor.run { _ = openingFileIds.insert(message.id) }
             // L-6: a group or channel file on R2 ("r2:") goes through a signed link first.
             guard let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: message.id)),
                   let data = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) else {

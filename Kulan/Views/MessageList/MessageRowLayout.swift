@@ -2371,7 +2371,7 @@ enum MessageRowLayout {
             nameAttr: nameAttr,
             size: CGRect(x: textX, y: stackTop + nameSize.height + 2, width: namesW, height: sizeSize.height),
             sizeAttr: sizeAttr,
-            spinner: f.uploading ? slot : nil)
+            spinner: f.uploading || f.opening ? slot : nil)   // opening: audit 2026-11-26
         innerY += rowH + 4
 
         let metaRect = CGRect(x: hPad + contentW - metaSize.width, y: innerY,

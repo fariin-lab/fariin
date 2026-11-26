@@ -282,6 +282,10 @@ enum BubbleBody: Equatable {
         var previewEnc: EncMeta?
         var localPreview: Data?
         var uploading: Bool
+        /// Being fetched to open (audit 2026-11-26): a tap on a file not on the phone downloaded it
+        /// for seconds with nothing shown, and the next taps were dropped. Only the spinner reads it;
+        /// unlike `uploading` it never blocks a tap.
+        var opening: Bool = false
         /// Set when the file is a song or a playlist (owner 2026-11-21): the row is then the music
         /// row, not the document row. nil for every other file, which draws exactly as before.
         var music: Music? = nil

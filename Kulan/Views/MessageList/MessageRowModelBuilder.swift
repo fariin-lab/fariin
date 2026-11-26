@@ -95,6 +95,9 @@ struct MessageRowContext {
     /// 2026-09-24 feature-audit: my edits the server has not answered yet. Their footer shows the
     /// sending clock, as the reference app does for an edit in flight.
     var editPendingIds: Set<String> = []
+    /// Files being downloaded to open right now (audit 2026-11-26, `ThreadView.openFile`): their
+    /// bubble shows the spinner.
+    var openingFileIds: Set<String> = []
     /// The disappearing timer in force now, and since when (the notice that set it, or nil when that
     /// notice is outside the loaded window). See `provisionalExpiry`.
     var timer: (since: Date?, seconds: Int)? = nil
@@ -1151,6 +1154,7 @@ enum MessageRowModelBuilder {
             name: BidiControls.strip(m.fileName ?? "Document"), sizeLabel: size,
             previewUrl: m.thumbUrl, previewEnc: m.thumbEnc, localPreview: m.localImageData,
             uploading: m.sendState == .sending)
+        body.opening = ctx.openingFileIds.contains(m.id)
         body.music = musicBody(m, isMe: isMe, ctx: ctx)
         return body
     }
