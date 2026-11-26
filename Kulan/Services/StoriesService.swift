@@ -2059,6 +2059,25 @@ final class StoriesService {
                 && ConversationsRepository.shared.expectsChats
         }
         if listMissing { throw PostRefusal.audienceUnavailable }
+        // ⚠️ THE CHAT LIST IS A WINDOW, NOT THE ACCOUNT (audit 2026-11-26, A61). `conversations` holds
+        // the newest 300 chats until the list is scrolled, so a story from an account with 800 people
+        // reached the 300 most recent and nobody else, pinned for good by the immutable
+        // `recipientUids`. Ask the repository for the rest the way search and Archive do, and stop
+        // as soon as there is nothing older or there are already more 1:1 chats than the cap below
+        // can use (the cap keeps the most recent anyway). Bounded: 20 s, then what is here is used.
+        await MainActor.run { ConversationsRepository.shared.needWholeList("storyAudience", true) }
+        var settled = false
+        for _ in 0..<40 {
+            settled = await MainActor.run {
+                let repo = ConversationsRepository.shared
+                return !repo.loadingWholeList
+                    || repo.conversations.lazy.filter { !$0.isGroup }.count >= Self.audienceCap
+            }
+            if settled { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        await MainActor.run { ConversationsRepository.shared.needWholeList("storyAudience", false) }
+        if !settled { DiagLog.add("story audience: older chats still loading after 20s, using the loaded window") }
         let allContacts = await MainActor.run {
             Set(ConversationsRepository.shared.conversations
                 .filter { c in
@@ -2113,9 +2132,43 @@ final class StoriesService {
         }
         let glowReach = await MainActor.run { GlowService.shared.realGlowRelationship }
             .subtracting(blockedEither)
-        if !included.isEmpty { return (included.intersection(allContacts.union(glowReach)), "only") }
-        if !excluded.isEmpty { return (pool.subtracting(excluded), "except") }
-        return (pool, "all")
+        // Audit 2026-11-26 (A61): the rules refuse more than `audienceCap` recipients on a non-group
+        // story, and nothing here checked, so a big account's every post failed with a bare refusal.
+        if !included.isEmpty { return (await cappedAudience(included.intersection(allContacts.union(glowReach)), me: me), "only") }
+        if !excluded.isEmpty { return (await cappedAudience(pool.subtracting(excluded), me: me), "except") }
+        return (await cappedAudience(pool, me: me), "all")
+    }
+
+    /// The rules' fan-out cap on a story that is not a group story (firestore.rules, stories create
+    /// and update: `recipientUids.size() <= 1000`). Keep the two in step.
+    static let audienceCap = 1000
+
+    /// Audit 2026-11-26 (A61): an audience over the cap keeps the people of the most recently active
+    /// 1:1 chats, in the chat list's own server order (`updatedAt`), and only then anyone with no
+    /// chat (a glow), in a fixed order. The same person always makes the cut the same way, so a post
+    /// and a later audience edit agree.
+    private func cappedAudience(_ set: Set<String>, me: String) async -> Set<String> {
+        guard set.count > Self.audienceCap else { return set }
+        let order = await MainActor.run {
+            ConversationsRepository.shared.conversations
+                .filter { !$0.isGroup }
+                .sorted { $0.updatedAtMillis > $1.updatedAtMillis }
+                .map { $0.otherUid(me) }
+        }
+        var keep: [String] = []
+        var seen = Set<String>()
+        for u in order where set.contains(u) && !seen.contains(u) {
+            keep.append(u); seen.insert(u)
+            if keep.count == Self.audienceCap { break }
+        }
+        if keep.count < Self.audienceCap {
+            for u in set.subtracting(seen).sorted() {
+                keep.append(u)
+                if keep.count == Self.audienceCap { break }
+            }
+        }
+        DiagLog.add("story audience: \(set.count) people, kept the \(keep.count) most recent (fan-out cap)")
+        return Set(keep)
     }
 
 
