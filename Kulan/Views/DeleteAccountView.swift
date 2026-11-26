@@ -280,6 +280,8 @@ struct DeleteAccountView: View {
             let due = profile.me?.deletionScheduledFor
                 ?? Calendar.current.date(byAdding: .day, value: ProfileStore.gracePeriodDays, to: Date())
                 ?? Date()
+            // Audit 2026-11-26 (A43): so this phone's copies go once the server has purged it.
+            if let uid = Auth.auth().currentUser?.uid { PendingAccountPurge.remember(uid: uid, deleteAt: due) }
             AccountDeletionNotice.pending =
                 "Deletion scheduled for \(due.formatted(.dateTime.day().month(.wide).year()))"
             await signOut()

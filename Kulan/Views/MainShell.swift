@@ -3858,6 +3858,9 @@ struct ChatsView: View {
             .task(id: "\(repo.conversations.count)|\(ProfileStore.shared.me?.photoUrl ?? "")|\(ProfileStore.shared.me?.posterUrl ?? "")") {
                 await ProfileStore.shared.healMyMirrors()
                 LastAccount.remember()   // 2026-09-25: the saved-account row on Log In
+                // Audit 2026-11-26 (A43): this account is alive (a restore drops its entry); any
+                // other account's purged leftovers go.
+                PendingAccountPurge.sweep(signedIn: AuthService.shared.uid)
                 await DeviceSessionKeys.ensureIssued()   // and its one-tap sign-in key
             }
             .toolbar { homeToolbar }
