@@ -17200,8 +17200,6 @@ extension String {
     }
 }
 
-/// Bumps the day tick on midnight / time zone / locale changes (owner audit 2026-10-06 chat #73).
-/// A modifier of its own so ThreadView's `body` stays inside the type-checker's budget.
 /// Audit round 2, A35 (2026-11-26): the destination for `ThreadView.pushHere`. Only declared on a
 /// chat whose host stack asked for it (`chatPushesInOwnStack`), a value fixed per host, so the view
 /// tree never changes shape. The pushed chat keeps the flag, so it can push the next one too.
@@ -17226,6 +17224,8 @@ private struct InChatPushHost: ViewModifier {
     }
 }
 
+/// Bumps the day tick on midnight / time zone / locale changes (owner audit 2026-10-06 chat #73).
+/// A modifier of its own so ThreadView's `body` stays inside the type-checker's budget.
 private struct DayTickWatcher: ViewModifier {
     @Binding var tick: Int
     func body(content: Content) -> some View {

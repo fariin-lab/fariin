@@ -2810,9 +2810,9 @@ struct GroupMemberSheet: View {
                 // The phone's saved copy first (no network), then the server's (2026-10-20).
                 if profile == nil { profile = await ProfileStore.shared.cachedPeer(member.id) }
                 if let fresh = await ProfileStore.shared.fetch(member.id) { profile = fresh }
-                // Audit round 2, A4 (2026-11-26): the bio from its own document, as ContactInfoView.
-                // "" when the server refuses it (hidden); nil keeps `about` under the client gate.
-                if let b = await ProfileStore.shared.visibleBio(member.id) { profile?.about = b }
+                // Audit round 2, A4 (2026-11-26): the bio doc as an audience gate, as ContactInfoView.
+                // Refused = hidden; allowed or no answer keeps `about` under the client gate.
+                if await ProfileStore.shared.bioVisibleToMe(member.id) == false { profile?.about = "" }
             }
             .onAppear {
                 guard !rightsLoaded else { return }

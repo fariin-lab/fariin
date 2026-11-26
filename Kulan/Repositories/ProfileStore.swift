@@ -686,20 +686,21 @@ final class ProfileStore {
         }
     }
 
-    /// Someone else's bio as the server lets THIS viewer see it.
-    ///   • the doc exists       → its `about` (may be "")
-    ///   • the rule refused it  → "" : the owner hides their bio from me (audience, or I am blocked)
-    ///   • no doc yet / no answer (offline, other error) → nil: use `users/{uid}.about` under the
-    ///     existing client gate (`PrivacyPrefs.allows`), exactly as before stage 1.
-    func visibleBio(_ uid: String) async -> String? {
+    /// May THIS viewer see someone else's bio? The bio doc is used ONLY as an audience gate; the
+    /// text always comes from `users/{uid}.about` (the profile already fetched). The doc's own copy
+    /// is written by our Save only, so a bio saved or deleted from an older build or the Android
+    /// app would read stale from it (round-2 review).
+    ///   • the rule refused the read → false: hide the bio (their audience, or they blocked me)
+    ///   • allowed (doc present or missing) → true: show `users.about`
+    ///   • no answer (offline, other error) → nil: today's client gate (`PrivacyPrefs.allows`) alone
+    func bioVisibleToMe(_ uid: String) async -> Bool? {
         guard !uid.isEmpty, !uid.contains("/") else { return nil }   // see `fetch`
         do {
-            let snap = try await bioDoc(uid).getDocument()
-            guard snap.exists else { return nil }
-            return (snap.get("about") as? String) ?? ""
+            _ = try await bioDoc(uid).getDocument(source: .server)
+            return true
         } catch {
             if (error as NSError).domain == FirestoreErrorDomain,
-               (error as NSError).code == FirestoreErrorCode.permissionDenied.rawValue { return "" }
+               (error as NSError).code == FirestoreErrorCode.permissionDenied.rawValue { return false }
             debugLog("bio doc read failed:", error)
             return nil
         }

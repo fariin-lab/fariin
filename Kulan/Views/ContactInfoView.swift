@@ -2526,12 +2526,12 @@ struct ContactInfoView: View {
         }
         if let p = await ProfileStore.shared.fetch(otherUid) {
             handle = p.handle; about = p.about; targetPrivacy = p.privacy; links = p.links
-            // Audit round 2, A4 (2026-11-26): the bio's own document, whose rule keeps their Bio
-            // audience on the server. A refusal = hidden (""); no doc yet = keep `users.about` under
-            // `gatedAbout` as before. Its own task, after the line above, so nothing here waits on it.
+            // Audit round 2, A4 (2026-11-26): the bio doc's rule keeps their Bio audience on the
+            // server and is used only as a gate. Refused = hidden; allowed or no answer = keep
+            // `users.about` under `gatedAbout` as before. Its own task, so nothing here waits on it.
             let bioUid = otherUid
             Task { @MainActor in
-                if let b = await ProfileStore.shared.visibleBio(bioUid) { about = b }
+                if await ProfileStore.shared.bioVisibleToMe(bioUid) == false { about = "" }
             }
             // ⛔ A PHOTO LEARNED AFTER THE PAGE OPENED IS SHOWN — owner, 2026-09-27, a person with a
             // photo drawn as a silhouette for the whole visit. The layout is decided on the first
