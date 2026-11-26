@@ -604,6 +604,7 @@ final class ProfileStore {
                 guard let self else { return }
                 do {
                     try await self.db.collection("users").document(uid).setData(fields, merge: true)
+                    if fields["about"] != nil { await self.writeBioDoc(uid: uid, bio: bio) }   // A4
                     await self.fanOutName(uid: uid, name: n)
                     let fresh = await self.fetch(uid)
                     await MainActor.run {
@@ -643,6 +644,7 @@ final class ProfileStore {
             if claimed { me = await fetch(uid) ?? me }   // the name did change: show it
             throw error
         }
+        if let bio = fields["about"] as? String { await writeBioDoc(uid: uid, bio: bio) }   // A4
 
         // Fan the new name out to every conversation's names map (mirrors uploadPhoto's
         // photo fan-out) — chat lists read `names`, so contacts kept seeing the old name.
@@ -655,6 +657,52 @@ final class ProfileStore {
         await fanOutName(uid: uid, name: n)
 
         me = await fetch(uid) ?? me   // nil on a failed read must not blank `me` — see refreshMe
+    }
+
+    // MARK: - The bio in its own document (audit round 2, A4, 2026-11-26)
+    //
+    // ⛔ THE BIO'S AUDIENCE IS KEPT BY THE SERVER, NOT BY THE READER'S APP. users/{uid} has to stay
+    // readable by every signed-in account (handles are looked up through it), and a rule cannot hide
+    // one field of a readable document, so Bio > Nobody / My Chats only held in our own app. The bio
+    // now also lives at users/{uid}/profile/bio { about }, whose read rule applies the owner's
+    // privacy.bio audience and their block list (built like presence/state).
+    //
+    // Stage 1, both kept: `about` on users/{uid} is still written exactly as before, so older builds
+    // of either app and the Android app keep showing bios; the copy here is written beside it. A later
+    // admin migration copies `about` across for people who never save again, and only once old builds
+    // are gone does `about` leave the public document.
+
+    private func bioDoc(_ uid: String) -> DocumentReference {
+        db.collection("users").document(uid).collection("profile").document("bio")
+    }
+
+    /// Best effort: a refusal (the rule not live yet, a bad connection) must not fail Save, because
+    /// `users/{uid}.about` already holds the new bio and readers fall back to it.
+    private func writeBioDoc(uid: String, bio: String) async {
+        do {
+            try await bioDoc(uid).setData(["about": bio], merge: true)
+        } catch {
+            debugLog("bio doc write failed:", error)
+        }
+    }
+
+    /// Someone else's bio as the server lets THIS viewer see it.
+    ///   • the doc exists       → its `about` (may be "")
+    ///   • the rule refused it  → "" : the owner hides their bio from me (audience, or I am blocked)
+    ///   • no doc yet / no answer (offline, other error) → nil: use `users/{uid}.about` under the
+    ///     existing client gate (`PrivacyPrefs.allows`), exactly as before stage 1.
+    func visibleBio(_ uid: String) async -> String? {
+        guard !uid.isEmpty, !uid.contains("/") else { return nil }   // see `fetch`
+        do {
+            let snap = try await bioDoc(uid).getDocument()
+            guard snap.exists else { return nil }
+            return (snap.get("about") as? String) ?? ""
+        } catch {
+            if (error as NSError).domain == FirestoreErrorDomain,
+               (error as NSError).code == FirestoreErrorCode.permissionDenied.rawValue { return "" }
+            debugLog("bio doc read failed:", error)
+            return nil
+        }
     }
 
     /// The names-map copy chat lists read. Best effort, 450 per batch (see `updateProfile`).
