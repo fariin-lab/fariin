@@ -1928,6 +1928,9 @@ private final class PaddedToastLabel: UILabel {
 /// when a child page is pushed on top, which dropped the group's listener while Permissions was
 /// open: its switches read a stale group, snapped back and were written twice. Held in `@State`,
 /// the box goes (and removes the listener) only when the page itself leaves the stack.
+/// ⚠️ Only when the listener's closure does NOT capture the page (audit 2026-11-26): a closure that
+/// reads the view's @State holds the view, the view holds this box, and Firestore holds the closure
+/// until `remove()`, so this deinit never runs. Such a page must drop `reg` itself when it leaves.
 final class ListenerBox {
     var reg: ListenerRegistration?
     // ⛔ NEVER `remove()` HERE DIRECTLY (crash builds 1010 + 1011, 2026-10-23, SIGABRT on the

@@ -3045,6 +3045,7 @@ struct ThreadView: View {
             if quiet {
                 repo.stop()
                 groupCallListener?.remove(); groupCallListener = nil
+                dropOwnGroupDoc()
                 return
             }
             // HAND THE REST OF THE RUN TO THE ENGINE BEFORE ANYTHING ELSE HERE. The auto-advance chain
@@ -3061,6 +3062,7 @@ struct ThreadView: View {
             // 2026-11-21). Its cut stays, so the next open draws nothing old.
             LeaveGroupUndo.shared.commitClear(of: cid)
             groupCallListener?.remove(); groupCallListener = nil
+            dropOwnGroupDoc()
             // Only when it is still ours: a chat pushed over this one has already claimed it.
             if AppRouter.shared.activeChatId == cid { AppRouter.shared.activeChatId = nil }
             broadcastTyping(false)
@@ -3326,6 +3328,18 @@ struct ThreadView: View {
         // start() keeps the rows it holds; it adds the group document listener a visitor had not.
         if !groupModHidesChat && !repoOpened { repo.reclaimLive(); repo.open(); repoOpened = true }
         memberOpenPass()
+    }
+
+    /// ⛔ STOPPED HERE, NOT IN THE BOX'S DEINIT (audit 2026-11-26). The listener's closure holds this
+    /// view (it reads `cachedConv`), the view holds the box, and Firestore holds the closure until
+    /// `remove()`, so the deinit never ran: every visit to a group left one more live listener and
+    /// that visit's state behind. `onAppear` starts it again (guarded on `reg == nil`), so coming back
+    /// from a page pushed over this chat listens again; the gap only delays a `cachedConv` refresh.
+    /// `drop`, never `remove()` directly (crash builds 1010/1011).
+    private func dropOwnGroupDoc() {
+        guard ownGroupDoc.reg != nil else { return }
+        FirestoreHub.drop([ownGroupDoc.reg])
+        ownGroupDoc.reg = nil
     }
 
     private func startOwnGroupDoc() {
