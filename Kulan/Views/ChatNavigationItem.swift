@@ -498,3 +498,20 @@ extension EnvironmentValues {
         set { self[CloseSplitDetailKey.self] = newValue }
     }
 }
+
+/// Audit round 2, A35 (2026-11-26): true for a chat hosted on a stack that is NOT the Chats tab's
+/// (the Calls tab's group chat, the Stories tab, the Fariin news chat on Settings). There an in-chat
+/// "open another chat" tap (forwarded-from, a quote's source, a channel post card) pushes that chat
+/// on THIS chat's own stack, so Back returns here. Before, every such tap switched to the Chats tab
+/// and pushed onto whatever chat was left there. False everywhere else, which keeps today's path
+/// (`AppRouter.pendingChatPush`) for the Chats tab, a chat over a story, sheets and notification taps.
+private struct ChatPushesInOwnStackKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    var chatPushesInOwnStack: Bool {
+        get { self[ChatPushesInOwnStackKey.self] }
+        set { self[ChatPushesInOwnStackKey.self] = newValue }
+    }
+}

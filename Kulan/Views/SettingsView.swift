@@ -326,7 +326,9 @@ struct SettingsView: View {
                         Group {
                             switch d {
                             case .chat(let t):
+                                // Audit round 2, A35 (2026-11-26): its in-chat opens push on this stack.
                                 ThreadView(cid: t.id, title: t.name, photoUrl: t.photo).id(t.id)
+                                    .environment(\.chatPushesInOwnStack, true)
                             case .page(let t):
                                 PublicGroupSheet(target: t, pushed: true, openInStack: { chat in
                                     newsDoor = .chat(chat)

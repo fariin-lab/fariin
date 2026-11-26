@@ -679,6 +679,9 @@ struct ThreadView: View {
     @State private var editPendingIds: Set<String> = []
     /// Files downloading to open (audit 2026-11-26): their bubble spins until the reader opens.
     @State private var openingFileIds: Set<String> = []
+    /// Audit round 2, A35 (2026-11-26): a chat this one pushes on its own stack (`pushHere`).
+    @Environment(\.chatPushesInOwnStack) private var pushesInOwnStack
+    @State private var pushedHere: ChatTarget?
     @HeapState private var forwardTarget: Message? = nil    // forward-to-chat picker
     /// The forward sheet is open for Quote: it picks one chat and sends nothing itself.
     @State private var forwardIsQuote = false
@@ -3166,6 +3169,8 @@ struct ThreadView: View {
         // and a locale or 12/24-hour change move every day label and time on the page while nothing
         // in the data does. One tick re-keys the grouping, signature and row-model caches.
         .modifier(DayTickWatcher(tick: $dayTick))
+        // Audit round 2, A35: in-chat opens on a non-Chats stack push here. Named, as above.
+        .modifier(InChatPushHost(enabled: pushesInOwnStack, target: $pushedHere))
         // 2026-10-19: a timed member mute ends by the clock, not by a document change, so nothing
         // redrew the composer when it ran out. Sleep until `restrictedUntil[me]`, then bump a tick
         // `iAmMuted` reads. A new value (lifted early, extended) restarts the wait.
@@ -5675,6 +5680,24 @@ struct ThreadView: View {
         return await Self.quotePicture(m).flatMap { UIImage(data: $0) }
     }
 
+    /// Audit round 2, A35 (2026-11-26): push `id` over THIS chat, on the stack this chat is in, when
+    /// that stack is not the Chats tab's (`chatPushesInOwnStack`). Only for a chat already in my
+    /// list or a channel I follow: anything else (a visitor page, a chat the list has not loaded)
+    /// still goes through `AppRouter`, whose door knows those cases. False = not taken here; the
+    /// caller then makes today's request. Waits for any sheet still sliding away, as the Chats
+    /// stack does (`clearCovers`), so the chat is never pushed under a leaving sheet.
+    private func pushHere(_ id: String, name: String?, photo: String?) -> Bool {
+        guard pushesInOwnStack, !id.isEmpty, id != cid else { return false }
+        let conv = ConversationsRepository.shared.conversations.first { $0.id == id }
+        let followed = conv == nil ? ChannelFollows.shared.conversations.first { $0.id == id } : nil
+        guard conv != nil || followed != nil else { return false }
+        let title = conv?.displayName(me) ?? name ?? followed?.title ?? "Chat"
+        let pic = conv?.displayPhoto(me) ?? photo ?? followed?.avatarUrl
+        let target = ChatTarget(id: id, name: title, photo: pic)
+        PresentationGate.whenClear { pushedHere = target }
+        return true
+    }
+
     private func openQuoteSource(_ it: QuotedInItem) {
         inputFocused = false
         if it.cid == cid {
@@ -5688,9 +5711,10 @@ struct ThreadView: View {
             || ChannelFollows.shared.conversations.contains { $0.id == it.cid }
         if !known, !it.username.isEmpty, let u = URL(string: "https://fariin.com/\(it.username)"), openGroupLink(u) { return }
         let r = AppRouter.shared
+        r.pendingMessageId = it.mid
+        if pushHere(it.cid, name: it.title, photo: it.photoUrl) { return }   // A35
         r.pendingChatName = it.title
         r.pendingChatPhoto = it.photoUrl
-        r.pendingMessageId = it.mid
         r.pendingChatPush = true
         r.pendingChatId = it.cid
     }
@@ -5723,6 +5747,7 @@ struct ThreadView: View {
             let r = AppRouter.shared
             r.pendingMessageId = f.mid
             if mine {
+                if pushHere(f.cid, name: f.title, photo: f.photo) { return }   // A35
                 r.pendingChatName = f.title
                 r.pendingChatPhoto = f.photo
                 r.pendingChatPush = true
@@ -5935,9 +5960,10 @@ struct ThreadView: View {
                 || ChannelFollows.shared.conversations.contains { $0.id == c.cid }
             if !known, !c.username.isEmpty, let u = URL(string: "https://fariin.com/\(c.username)"), openGroupLink(u) { return }
             let r = AppRouter.shared
+            r.pendingMessageId = c.mid
+            if pushHere(c.cid, name: c.title, photo: c.photoUrl) { return }   // A35
             r.pendingChatName = c.title
             r.pendingChatPhoto = c.photoUrl
-            r.pendingMessageId = c.mid
             r.pendingChatPush = true
             r.pendingChatId = c.cid
         case .deleted: showJumpToast("This post was deleted")
@@ -17160,6 +17186,30 @@ extension String {
 
 /// Bumps the day tick on midnight / time zone / locale changes (owner audit 2026-10-06 chat #73).
 /// A modifier of its own so ThreadView's `body` stays inside the type-checker's budget.
+/// Audit round 2, A35 (2026-11-26): the destination for `ThreadView.pushHere`. Only declared on a
+/// chat whose host stack asked for it (`chatPushesInOwnStack`), a value fixed per host, so the view
+/// tree never changes shape. The pushed chat keeps the flag, so it can push the next one too.
+private struct InChatPushHost: ViewModifier {
+    let enabled: Bool
+    @Binding var target: ChatTarget?
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+            content.navigationDestination(item: $target) { t in
+                // Same rule as every chat stack: the official channel is its own screen.
+                if OfficialChannel.isOfficial(t.id) {
+                    OfficialChatView().id(t.id)
+                } else {
+                    ThreadView(cid: t.id, title: t.name, photoUrl: t.photo)
+                        .id(t.id)
+                        .environment(\.chatPushesInOwnStack, true)
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
 private struct DayTickWatcher: ViewModifier {
     @Binding var tick: Int
     func body(content: Content) -> some View {
