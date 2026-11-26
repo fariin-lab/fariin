@@ -82,6 +82,16 @@ final class MediaDownloads {
         /// An "r2:" job's presigned link (R2Media), asked for once per start.
         var signed: URL?
         var signing = false
+        /// When the presigned link of this job's last task stops working (2026-11-26 audit A46):
+        /// resume data made on it is resumed as it is while it has more than a minute left.
+        var linkExpires: Date?
+        /// An r2 403 already got one fresh signature (2026-11-26 audit A47); a second 403 is real.
+        var resignedFor403 = false
+        /// The cached link must not be reused: the next signing drops it first (audit A47).
+        var dropCachedLink = false
+        /// The resume data the running task started from, kept until it moves (audit A47): a task
+        /// stopped while still waiting for a network path may hand back none of its own.
+        var startedFrom: Data?
         /// Downloads that arrived whole but would not decrypt or store. See `didComplete`.
         var finishFailures = 0
         /// The last failure was the bytes not opening, not the network. The network-back and
@@ -103,7 +113,9 @@ final class MediaDownloads {
             self.url = url; self.finish = finish; self.priority = priority; self.autoLimit = autoLimit
         }
     }
-    private enum StopReason { case user, overLimit, background }
+    /// `noPath` (2026-11-26 audit A47): an r2 task parked waiting for a network path, stopped so it
+    /// never goes out later on a signature that has died meanwhile.
+    private enum StopReason { case user, overLimit, background, noPath }
 
     private var jobs: [String: Job] = [:]
     /// Automatic jobs waiting for a slot, oldest first; the newest is taken first.
@@ -368,21 +380,38 @@ final class MediaDownloads {
     private func start(_ job: Job) {
         pending.removeAll { $0 == job.url }
         // R2 (2026-11-12): "r2:" is not a web address. Ask the server for a short link first, then
-        // start again with it. A presigned link expires, so an r2 job never resumes old bytes.
+        // start again with it.
+        // ⛔ RESUME WHILE THE LINK LIVES (2026-11-26 audit A46): every retry used to sign again and
+        // throw the resume data away, so a 100 MB group video on a link that drops every few minutes
+        // restarted from byte 0 each time and never finished. The resume data holds the link it was
+        // made on; while that link has more than a minute left it is resumed as it is. Only an
+        // expired (or unknown) one signs again and starts over.
         if R2Media.isRef(job.url), job.signed == nil {
-            guard !job.signing else { return }
-            job.signing = true
-            Task { @MainActor [weak self] in
-                let link = try? await R2Media.downloadURL(job.url)
-                job.signing = false
-                guard let self, self.jobs[job.url] === job, job.task == nil else { return }
-                guard let link else { self.finishJob(job, .failed(permanent: false)); return }
-                job.signed = link
-                job.resumeData = nil
-                self.removeResume(job.url)
-                self.start(job)
+            if job.resumeData == nil, let saved = loadResume(job.url) {
+                job.resumeData = saved
+                job.linkExpires = loadResumeExpiry(job.url)
             }
-            return
+            let resumable = job.resumeData != nil && (job.linkExpires?.timeIntervalSinceNow ?? 0) > 60
+            if !resumable {
+                guard !job.signing else { return }
+                job.signing = true
+                Task { @MainActor [weak self] in
+                    if job.dropCachedLink {
+                        job.dropCachedLink = false
+                        await R2Media.forget(job.url)
+                    }
+                    let link = try? await R2Media.signedLink(job.url)
+                    job.signing = false
+                    guard let self, self.jobs[job.url] === job, job.task == nil else { return }
+                    guard let link else { self.finishJob(job, .failed(permanent: false)); return }
+                    job.signed = link.url
+                    job.linkExpires = link.expires
+                    job.resumeData = nil
+                    self.removeResume(job.url)
+                    self.start(job)
+                }
+                return
+            }
         }
         let signedLink = job.signed
         job.signed = nil   // the next start asks again (it may have expired by then)
@@ -401,9 +430,11 @@ final class MediaDownloads {
         let task: URLSessionDownloadTask
         if let data = job.resumeData {
             task = session.downloadTask(withResumeData: data)
+            job.startedFrom = data
             job.resumeData = nil
             removeResume(job.url)
         } else {
+            job.startedFrom = nil
             task = session.downloadTask(with: u)
         }
         task.taskDescription = job.url
@@ -417,10 +448,13 @@ final class MediaDownloads {
     }
 
     private func pause(_ task: URLSessionDownloadTask, _ job: Job) {
+        // A task that never moved keeps the data it started from (audit A47), taken now, before
+        // anything can start the job again.
+        let fallback = job.startedFrom
         task.cancel(byProducingResumeData: { data in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let data else { return }
+                    guard let data = data ?? fallback else { return }
                     job.resumeData = data
                     // Written to disk so the next launch continues too (rule 5).
                     MediaDownloads.shared.saveResume(data, for: job.url)
@@ -456,7 +490,20 @@ final class MediaDownloads {
                 return
             }
         }
+        job.startedFrom = nil   // it moved: its own resume data is the newer one
         set(job, .downloading(received: written, total: total))
+    }
+
+    /// An r2 task waiting for a network path (2026-11-26 audit A47). Left parked, it would go out
+    /// when the signal came back on a link signed up to an hour earlier, get a 403 and be marked
+    /// gone for good. It is stopped instead, as a retryable failure; the network coming back
+    /// (`retryStalled`) starts it again, resuming or signing as `start` decides.
+    fileprivate func isWaitingForPath(_ task: URLSessionTask) {
+        guard let url = task.taskDescription, let job = jobs[url], job.task === task,
+              R2Media.isRef(url), job.stopReason == nil,
+              let download = task as? URLSessionDownloadTask else { return }
+        job.stopReason = .noPath
+        pause(download, job)
     }
 
     fileprivate func didLand(_ task: URLSessionDownloadTask, at location: URL) {
@@ -484,14 +531,16 @@ final class MediaDownloads {
                 job.heldForTap = true
                 set(job, .waitingTap(total: job.total))
                 resumeWaiters(job, false)
-            case .background:
-                // Parked, not failed: the next foreground restarts it from its resume data.
+            case .background, .noPath:
+                // Parked, not failed: the next foreground (or the network coming back) restarts it
+                // from its resume data.
                 set(job, .failed(permanent: false))
             }
             return
         }
 
         if error == nil, let arrival, (200..<300).contains(arrival.status) {
+            job.resignedFor403 = false
             let finish = job.finish
             let file = arrival.file
             Task.detached(priority: job.priority == .user ? .userInitiated : .utility) {
@@ -521,6 +570,19 @@ final class MediaDownloads {
         }
         if let f = arrival?.file { try? FileManager.default.removeItem(at: f) }
 
+        // ⛔ AN R2 403 IS AN EXPIRED LINK FIRST (2026-11-26 audit A47). A Storage token URL that
+        // answers 403 is deleted or forbidden; a presigned R2 link answers 403 when its 15 minutes
+        // ran out (a parked request, a link from the cache), and the bubble said "unavailable" for
+        // good over a file that was fine. Signed again once, from scratch; a refusal to sign is
+        // already a retryable failure, and a 403 on the fresh link is real.
+        if R2Media.isRef(job.url), arrival?.status == 403, !job.resignedFor403 {
+            job.resignedFor403 = true
+            job.dropCachedLink = true
+            job.linkExpires = nil
+            removeResume(job.url)
+            retryOrFail(job, resumeData: nil)
+            return
+        }
         if let status = arrival?.status, status == 403 || status == 404 {
             // Gone from the server. For a delivered 1:1 video that is the mailman model working.
             finishJob(job, .failed(permanent: true))
@@ -607,8 +669,30 @@ final class MediaDownloads {
         return resumeDir.appendingPathComponent(String(safe.suffix(120)) + ".resume")
     }
     private func loadResume(_ url: String) -> Data? { try? Data(contentsOf: resumeFile(url)) }
-    fileprivate func saveResume(_ d: Data, for url: String) { try? d.write(to: resumeFile(url), options: .atomic) }
-    private func removeResume(_ url: String) { try? FileManager.default.removeItem(at: resumeFile(url)) }
+    fileprivate func saveResume(_ d: Data, for url: String) {
+        try? d.write(to: resumeFile(url), options: .atomic)
+        // An r2 job's link end goes beside it (2026-11-26 audit A46), so a resume after a relaunch
+        // knows whether the link inside the data still works. None known: none written, and the
+        // next start signs again from 0, as before.
+        let expiry = expiryFile(url)
+        if let until = jobs[url]?.linkExpires {
+            try? Data(String(until.timeIntervalSince1970).utf8).write(to: expiry, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: expiry)
+        }
+    }
+    private func removeResume(_ url: String) {
+        try? FileManager.default.removeItem(at: resumeFile(url))
+        try? FileManager.default.removeItem(at: expiryFile(url))
+    }
+    private func expiryFile(_ url: String) -> URL {
+        resumeFile(url).deletingPathExtension().appendingPathExtension("until")
+    }
+    private func loadResumeExpiry(_ url: String) -> Date? {
+        guard let d = try? Data(contentsOf: expiryFile(url)),
+              let t = Double(String(decoding: d, as: UTF8.self)) else { return nil }
+        return Date(timeIntervalSince1970: t)
+    }
 }
 
 /// URLSession holds its delegate strongly and calls it on `.main` (the session's delegate queue), so
@@ -638,6 +722,10 @@ private final class SessionDelegate: NSObject, URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         MainActor.assumeIsolated { owner?.didComplete(task, error: error) }
+    }
+
+    func urlSession(_ session: URLSession, taskIsWaitingForConnectivity task: URLSessionTask) {
+        MainActor.assumeIsolated { owner?.isWaitingForPath(task) }
     }
 }
 
