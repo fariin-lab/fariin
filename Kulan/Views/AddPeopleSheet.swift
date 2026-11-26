@@ -374,21 +374,42 @@ struct AddPeopleSheet: View {
         }
     }
 
-    /// Second lines from the on-disk profile cache only, as the forward picker does: no network
-    /// read per row, and no about = a one-line row.
+    /// Second lines from the on-disk profile cache, shown at once when the person's own bio audience
+    /// allows it (`PrivacyPrefs`). Then the server's audience gate (`bioVisibleToMe`: blocked, or a
+    /// "Nobody" the cache has not seen yet) is asked for those rows in parallel, 8 at a time, and any
+    /// it refuses is taken off (triple check 2026-11-26: one read after another made 150 chats wait
+    /// 10-30 s). Leaving the sheet cancels the reads.
     private func loadAbouts() async {
         var out: [String: String] = [:]
         for p in people where out[p.uid] == nil {
             if let prof = await ProfileStore.shared.cachedPeer(p.uid) {
                 let a = prof.about.trimmingCharacters(in: .whitespacesAndNewlines)
-                // The bio's audience, as the profile pages apply it (triple check 2026-11-26: a bio
-                // set to Nobody, or of someone who blocked me, still showed here from the cache).
                 guard !a.isEmpty,
-                      PrivacyPrefs.allows(prof.privacy, "bio", contactOfMine: PrivacyPrefs.isContact(p.uid)),
-                      await ProfileStore.shared.bioVisibleToMe(p.uid) != false else { continue }
+                      PrivacyPrefs.allows(prof.privacy, "bio", contactOfMine: PrivacyPrefs.isContact(p.uid)) else { continue }
                 out[p.uid] = a
             }
         }
-        if !out.isEmpty { abouts = out }
+        guard !out.isEmpty else { return }
+        abouts = out
+        let uids = Array(out.keys)
+        let hidden: [String] = await withTaskGroup(of: (String, Bool).self) { group in
+            var refused: [String] = []
+            var next = 0
+            while next < min(8, uids.count) {
+                let uid = uids[next]; next += 1
+                group.addTask { (uid, await ProfileStore.shared.bioVisibleToMe(uid) == false) }
+            }
+            while let (uid, no) = await group.next() {
+                if no { refused.append(uid) }
+                if Task.isCancelled { group.cancelAll(); break }
+                if next < uids.count {
+                    let more = uids[next]; next += 1
+                    group.addTask { (more, await ProfileStore.shared.bioVisibleToMe(more) == false) }
+                }
+            }
+            return refused
+        }
+        guard !hidden.isEmpty, !Task.isCancelled else { return }
+        for uid in hidden { abouts[uid] = nil }
     }
 }

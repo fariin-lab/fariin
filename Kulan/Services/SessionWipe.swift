@@ -474,14 +474,12 @@ enum SessionWipe {
 ///
 /// So the uid and its date are kept here, in the Keychain (which outlives a reinstall, as the
 /// leftovers do; `SessionWipe` never touches it). A launch or a signed-in session after the date
-/// plus a margin (a fast phone clock, the purge job's lag) destroys that uid's copies and drops the
-/// entry. The entry goes, without wiping, whenever that uid is signed in again (a restore). Never
-/// for the signed-in uid. Wiping by date needs no server call; the worst case, a restore made on
-/// another phone, costs only this phone's local copy (the server history and Backup PIN stay).
+/// plus a margin, with an account signed in, asks the server and destroys that uid's copies only
+/// once users/{uid} is confirmed gone (see `sweep`). The entry goes, without wiping, whenever that
+/// uid is signed in again (a restore). Never for the signed-in uid; never by date alone.
 enum PendingAccountPurge {
     private static let key = "accountPurge.pending.v1"
     private static let margin: TimeInterval = 2 * 86_400
-    /// While no account is signed in (no server check possible): 30 days past the purge date.
 
     private struct Entry: Codable, Equatable {
         let uid: String
@@ -514,8 +512,7 @@ enum PendingAccountPurge {
     /// ⛔ NEVER BY DATE ALONE (review 2026-11-26): the account may have been restored on another
     /// phone, or this phone may be on another account. A due entry is wiped only after the server
     /// answers that users/{uid} no longer exists; any error, a cached answer or a live doc keeps it,
-    /// and the next sweep asks again. The one exception is a phone with no account signed in, which
-    /// cannot ask: there an entry goes by date, 30 days past the purge (see below).
+    /// and the next sweep asks again. With no account signed in nothing is wiped (see below).
     static func sweep(signedIn current: String?) {
         let list = load()
         guard !list.isEmpty else { return }
