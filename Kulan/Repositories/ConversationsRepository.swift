@@ -1383,7 +1383,7 @@ enum LastGoodPreview {
                 if let n = newest, n.lastId != mid { return nil }            // no longer the newest
             }
             let expires = (e["x"] as? NSNumber)?.doubleValue ?? 0
-            if expires > 0, expires <= Date().timeIntervalSince1970 * 1000 { return nil }   // ran out
+            if expires > 0, expires <= ServerClock.now.timeIntervalSince1970 * 1000 { return nil }   // ran out (server time, triple check 2026-11-26)
             return (text, e["f"] as? Bool ?? false)
         }
     }

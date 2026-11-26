@@ -381,7 +381,12 @@ struct AddPeopleSheet: View {
         for p in people where out[p.uid] == nil {
             if let prof = await ProfileStore.shared.cachedPeer(p.uid) {
                 let a = prof.about.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !a.isEmpty { out[p.uid] = a }
+                // The bio's audience, as the profile pages apply it (triple check 2026-11-26: a bio
+                // set to Nobody, or of someone who blocked me, still showed here from the cache).
+                guard !a.isEmpty,
+                      PrivacyPrefs.allows(prof.privacy, "bio", contactOfMine: PrivacyPrefs.isContact(p.uid)),
+                      await ProfileStore.shared.bioVisibleToMe(p.uid) != false else { continue }
+                out[p.uid] = a
             }
         }
         if !out.isEmpty { abouts = out }

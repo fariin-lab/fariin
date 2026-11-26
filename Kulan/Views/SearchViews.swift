@@ -460,7 +460,7 @@ enum MessageSearch {
                         if HiddenMessages.isHidden(doc.documentID) { return nil }
                         if data["deleted"] as? Bool == true { return nil }
                         // Nor a disappearing message whose time is up (bug hunt J-32).
-                        if let e = data["expiresAt"] as? Timestamp, e.dateValue() <= Date() { return nil }
+                        if let e = data["expiresAt"] as? Timestamp, e.dateValue() <= ServerClock.now { return nil }   // server time (triple check 2026-11-26)
                         let author = data["authorId"] as? String ?? ""
                         let text = isGroup
                             ? Crypto.shared.decrypt(data["text"] as? String ?? "", cid: c.id, authorId: author)
@@ -575,7 +575,7 @@ extension MessageSearch {
             if data["deleted"] as? Bool == true { return nil }
             // A disappearing message whose time is up has left the chat (bug hunt J-32).
             let expires = (data["expiresAt"] as? Timestamp)?.dateValue()
-            if let expires, expires <= Date() { return nil }
+            if let expires, expires <= ServerClock.now { return nil }   // server time (triple check 2026-11-26)
             let date = (data["createdAt"] as? Timestamp)?.dateValue() ?? Date()
             if date.timeIntervalSince1970 * 1000 <= clearedMs { return nil }
             // Same raw-marker guard as the global corpus: index/display the safe label.

@@ -482,7 +482,6 @@ enum PendingAccountPurge {
     private static let key = "accountPurge.pending.v1"
     private static let margin: TimeInterval = 2 * 86_400
     /// While no account is signed in (no server check possible): 30 days past the purge date.
-    private static let signedOutMargin: TimeInterval = 30 * 86_400
 
     private struct Entry: Codable, Equatable {
         let uid: String
@@ -525,24 +524,12 @@ enum PendingAccountPurge {
         if keep != list { save(keep) }
         let due = keep.filter { now >= $0.deleteAtMs + margin * 1000 }
         guard !due.isEmpty else { return }
-        // ⛔ SIGNED OUT: BY DATE, BUT ONLY LONG AFTER (triple check 2026-11-26). The server check
-        // below needs a signed-in user (users/{uid} is readable only then), so a phone that stays
-        // signed out after Delete Account kept that account's message database and keys forever.
-        // With no account signed in, an entry is wiped once deleteAt + 30 days has passed. The
-        // server purges at deleteAt, so a restore can only happen before then, and a person who
-        // restored would have signed in here (which drops the entry) or on another phone long
-        // before 30 more days ran out. Signed in, the server-confirmed path below stays the rule.
-        if Auth.auth().currentUser == nil {
-            let stale = due.filter { now >= $0.deleteAtMs + signedOutMargin * 1000 }
-            guard !stale.isEmpty else { return }
-            for e in stale {
-                Crypto.shared.destroyLeftoverIdentity(uid: e.uid)
-                ChatPin.forgetLocalCopy(uid: e.uid)
-            }
-            let gone = Set(stale.map(\.uid))
-            save(load().filter { !gone.contains($0.uid) })
-            return
-        }
+        // ⛔ SIGNED OUT: NOTHING IS WIPED (triple check 2026-11-26). A wipe by date while signed out
+        // destroyed an account that was RESTORED on another phone (nothing on this phone learns of
+        // that), and with a new key pair there, this phone held the only key to the old history. The
+        // entry waits: the next sign-in here can ask the server (below). Closing the signed-out gap
+        // needs a server answer that works without signing in; until then, keeping is the safe side.
+        guard Auth.auth().currentUser != nil else { return }
         Task {
             for e in due {
                 guard let snap = try? await FirestoreHub.db.collection("users").document(e.uid)
