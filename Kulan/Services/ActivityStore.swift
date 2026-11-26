@@ -189,7 +189,27 @@ final class ActivityStore {
     /// The limit the items now in `items` were read under (a larger `limit` is on its way after `loadMore`).
     @ObservationIgnored private var itemsLimit = ActivityStore.pageSize
 
-    private init() {}
+    private init() {
+        // Audit 2026-11-26 (A38): a swapped Firestore client (`FirestoreHub.swap`) left both
+        // listeners on the stuck one, and `start(uid:)` took "a handle exists" for "listening", so
+        // the row and the page froze until the app was killed. Same as BlockList: let the old
+        // handles go off-main and attach again on the fresh client. What they held stays.
+        NotificationCenter.default.addObserver(forName: FirestoreHub.swapped, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ActivityStore.shared.reattachAfterSwap() }
+        }
+    }
+
+    private func reattachAfterSwap() {
+        guard let uid, summaryListener != nil || listListener != nil,
+              Auth.auth().currentUser?.uid == uid else { return }
+        FirestoreHub.drop([summaryListener, listListener])
+        // Both nil before attaching: `attachList` calls `remove()` on the old handle on main.
+        summaryListener = nil
+        listListener = nil
+        attachSummary(uid)
+        attachList(uid)
+        ActivityMute.shared.reattachAfterSwap()
+    }
 
     /// THE COLD-LAUNCH ROW (2026-11-17, same as Android b89c1e3d and our official row): the row
     /// only existed once the items listener answered, so it landed a beat after the chats and
@@ -317,8 +337,16 @@ final class ActivityStore {
         guard Auth.auth().currentUser?.uid == uid else { return }
         self.uid = uid
         pinned = UserDefaults.standard.bool(forKey: Self.pinKey(uid))
-        let me = FirestoreHub.db.collection("users").document(uid)
-        summaryListener = me.collection("activityMeta").document("summary")
+        attachSummary(uid)
+        limit = Self.pageSize
+        itemsLimit = Self.pageSize
+        attachList(uid)
+        ActivityMute.shared.start(uid: uid)   // audit 2026-11-26 (A40): the bell, live
+    }
+
+    private func attachSummary(_ uid: String) {
+        summaryListener = FirestoreHub.db.collection("users").document(uid)
+            .collection("activityMeta").document("summary")
             .addSnapshotListener { [weak self] snap, _ in
                 Task { @MainActor in
                     guard let self, self.uid == uid else { return }
@@ -327,9 +355,6 @@ final class ActivityStore {
                     if self.summary != s { self.summary = s }
                 }
             }
-        limit = Self.pageSize
-        itemsLimit = Self.pageSize
-        attachList(uid)
     }
 
     private func attachList(_ uid: String) {
@@ -380,6 +405,7 @@ final class ActivityStore {
     func stop() {
         summaryListener?.remove(); summaryListener = nil
         listListener?.remove(); listListener = nil
+        ActivityMute.shared.stop()
         uid = nil
         pinned = false
         summary = nil
@@ -543,31 +569,72 @@ final class ActivityStore {
 final class ActivityMute {
     static let shared = ActivityMute()
     private(set) var muted = false
-    private var loadedFor = ""
+    // Audit 2026-11-26 (A40): this was one getDocument per account per process, latched before it
+    // answered. A change from another device never showed, and a failed read set "not muted" for
+    // the whole session. Now a listener, started and stopped with ActivityStore and attached again
+    // on a client swap. `muted` only moves on a real answer; an error keeps the last value.
+    @ObservationIgnored private var listener: ListenerRegistration?
+    @ObservationIgnored private var uid: String?
+    /// The last value the server confirmed (what a failed `set` goes back to).
+    @ObservationIgnored private var confirmed = false
+    /// Bumped by every `set`, so only the newest tap's failure may roll the switch back.
+    @ObservationIgnored private var writeSeq = 0
 
-    /// Reads the switch once per signed-in account.
-    func loadIfNeeded() {
-        guard let uid = Auth.auth().currentUser?.uid, loadedFor != uid else { return }
-        loadedFor = uid
-        muted = false
-        Firestore.firestore().document("users/\(uid)/activityMeta/prefs").getDocument { [weak self] snap, _ in
-            Task { @MainActor in
-                guard let self, Auth.auth().currentUser?.uid == uid else { return }
-                self.muted = snap?.data()?["muted"] as? Bool ?? false
-            }
-        }
+    func start(uid: String) {
+        if self.uid == uid, listener != nil { return }
+        stop()
+        self.uid = uid
+        attach(uid)
     }
 
-    /// Flips at once; goes back if the server says no.
+    func stop() {
+        listener?.remove(); listener = nil
+        uid = nil
+        muted = false
+        confirmed = false
+    }
+
+    /// The chat list asks when it shows the row: starts the listener if ActivityStore has not yet.
+    func loadIfNeeded() {
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        start(uid: uid)
+    }
+
+    fileprivate func reattachAfterSwap() {
+        guard let uid, listener != nil else { return }
+        FirestoreHub.drop([listener])
+        listener = nil
+        attach(uid)
+    }
+
+    private func attach(_ uid: String) {
+        listener = FirestoreHub.db.collection("users").document(uid)
+            .collection("activityMeta").document("prefs")
+            .addSnapshotListener { [weak self] snap, error in
+                // No document, or no field, really is "not muted"; an error is no answer at all.
+                let value: Bool? = (error == nil && snap != nil) ? (snap?.data()?["muted"] as? Bool ?? false) : nil
+                Task { @MainActor in
+                    guard let self, self.uid == uid, let value else { return }
+                    self.confirmed = value
+                    if self.muted != value { self.muted = value }
+                }
+            }
+    }
+
+    /// Flips at once; goes back to the server's last word if the server says no. Success needs
+    /// nothing: the listener brings the new value.
     func set(_ on: Bool) {
-        let was = muted
+        writeSeq += 1
+        let seq = writeSeq
         muted = on
         Task {
             do {
                 _ = try await Functions.functions(region: "me-central1")
                     .httpsCallable("setActivityMute").call(["muted": on])
             } catch {
-                await MainActor.run { self.muted = was }
+                await MainActor.run {
+                    if seq == self.writeSeq { self.muted = self.confirmed }
+                }
                 DiagLog.add("activity: setActivityMute failed \(error.localizedDescription)")
             }
         }

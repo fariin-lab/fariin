@@ -2023,7 +2023,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         let summary = host?.parent.activity
         let dark = host?.parent.dark ?? false
         configuredActivity = summary
-        ActivityMute.shared.loadIfNeeded()   // the muted bell (one read per account)
+        ActivityMute.shared.loadIfNeeded()   // the muted bell (a live listener per account, audit 2026-11-26)
         cell.contentConfiguration = UIHostingConfiguration {
             ActivityChatRow(summary: summary, dark: dark)
         }
