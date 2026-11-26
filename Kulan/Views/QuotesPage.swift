@@ -339,12 +339,23 @@ struct QuotesPage: View {
 /// layout the page is about to show (photo and name, a line of words, the outlined card with its
 /// picture and lines), pulsing softly until the answer lands. Top-aligned like the real rows.
 private struct QuotesSkeleton: View {
-    @State private var dim = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     // ⛔ MINIMAL AND LIGHT (owner 2026-11-07: "too dark, make it minimalist, clear and simple"). No
     // solid background (the sheet's glass shows through), no boxed cards, no dividers: four quiet
     // rows of a channel photo, a name line and one line of words, softly pulsing.
     var body: some View {
+        // ⛔ A TIMELINE DRIVES THE PULSE, NEVER repeatForever (audit 2026-11-26 A15; build 959's
+        // iOS 26 freeze, audit H3): this shows over the post sheet that holds the reply field.
+        // The same 1 to 0.5 to 1 in 1.8 s; still under Reduce Motion.
+        TimelineView(.animation(minimumInterval: nil, paused: reduceMotion)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            rows.opacity(reduceMotion ? 0.75 : 0.75 + 0.25 * cos(2 * .pi * t / 1.8))
+        }
+        .accessibilityLabel("Loading quotes")
+    }
+
+    private var rows: some View {
         VStack(alignment: .leading, spacing: 22) {
             ForEach(0..<4, id: \.self) { i in
                 HStack(alignment: .top, spacing: 12) {
@@ -360,11 +371,6 @@ private struct QuotesSkeleton: View {
         }
         .padding(.horizontal, 20).padding(.top, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)   // against the left edge, like real rows (owner 2026-11-07)
-        .opacity(dim ? 0.5 : 1)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dim = true }
-        }
-        .accessibilityLabel("Loading quotes")
     }
 
     private var fill: Color { Color.primary.opacity(0.08) }

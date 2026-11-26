@@ -540,7 +540,7 @@ private struct ScanTarget: View {
     var locked: Bool
     /// The corners breathe while the camera looks (owner 2026-10-31: "blinks slowly, so the user feels
     /// it is scanning"): a slow fade and a slight pull inward, held still once a code is in hand.
-    @State private var breathing = false
+    /// ⛔ The frame clock drives it, never repeatForever (audit 2026-11-26 A16; build 959, audit H3).
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -557,19 +557,20 @@ private struct ScanTarget: View {
                             }
                             .compositingGroup()
                     }
-                ScanCorners()
-                    .stroke(locked ? Color.green : .white,
-                            style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                    .frame(width: side, height: side)
-                    .opacity(breathing && !locked ? 0.45 : 1)
-                    .scaleEffect(breathing && !locked && !reduceMotion ? 0.96 : 1)
-                    .animation(locked ? .easeOut(duration: 0.2)
-                                      : .easeInOut(duration: 1.1).repeatForever(autoreverses: true),
-                               value: breathing)
-                    .animation(.easeOut(duration: 0.2), value: locked)
+                // The same breath as before: 1.1 s in, 1.1 s out, eased; paused and at rest once locked
+                // (the 0.2 s ease on `locked` settles it). Reduce Motion keeps the fade, not the pull.
+                TimelineView(.animation(minimumInterval: nil, paused: locked)) { ctx in
+                    let t = ctx.date.timeIntervalSinceReferenceDate
+                    let b = locked ? 0 : 0.5 - 0.5 * cos(2 * .pi * t / 2.2)   // 0 ... 1 ... 0
+                    ScanCorners()
+                        .stroke(locked ? Color.green : .white,
+                                style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .frame(width: side, height: side)
+                        .opacity(1 - 0.55 * b)
+                        .scaleEffect(reduceMotion ? 1 : 1 - 0.04 * b)
+                        .animation(.easeOut(duration: 0.2), value: locked)
+                }
             }
-            .onAppear { breathing = true }
-            .onChange(of: locked) { _, now in breathing = !now }
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .allowsHitTesting(false)   // the buttons underneath must still take taps

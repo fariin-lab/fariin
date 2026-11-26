@@ -225,18 +225,24 @@ struct LivePhotoPin: View {
     let url: String?
     var live: Bool = true
     @State private var image: UIImage?
-    @State private var breathe = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
             if live {
-                Circle().fill(Color(red: 0x34/255, green: 0xC7/255, blue: 0x59/255))
-                    .frame(width: 44, height: 44)
-                    .scaleEffect(breathe ? 1.6 : 1)
-                    .opacity(breathe ? 0 : 0.5)
-                    .onAppear {
-                        withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) { breathe = true }
-                    }
+                // ⛔ The frame clock drives the ring, never repeatForever (audit 2026-11-26 A16;
+                // build 959, audit H3): the share sheet's map sits beside the note field, and a
+                // repeating SwiftUI animation during the keyboard's is what hung iOS 26. The same
+                // 1.6 s eased-out ring; still (behind the photo) under Reduce Motion.
+                TimelineView(.animation(minimumInterval: nil, paused: reduceMotion)) { ctx in
+                    let p = reduceMotion ? 0
+                        : ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
+                    let e = 1 - (1 - p) * (1 - p)   // ease out
+                    Circle().fill(Color(red: 0x34/255, green: 0xC7/255, blue: 0x59/255))
+                        .frame(width: 44, height: 44)
+                        .scaleEffect(1 + 0.6 * e)
+                        .opacity(0.5 * (1 - e))
+                }
             }
             Group {
                 if let image { Image(uiImage: image).resizable().scaledToFill() } else { Color(.systemGray4) }

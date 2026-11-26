@@ -1020,17 +1020,17 @@ struct BackupBadge: View {
 }
 
 /// The arrow inside the cloud while a backup runs: rises and fades, again and again.
+/// ⛔ The frame clock drives it, never repeatForever (audit 2026-11-26 A16; build 959, audit H3).
+/// The same 0.9 s linear rise; it is only shown with Reduce Motion off.
 private struct RisingArrow: View {
-    @State private var up = false
-
     var body: some View {
-        Image(systemName: "arrow.up")
-            .font(.system(size: 12, weight: .heavy))
-            .foregroundStyle(Color.fariinAction)
-            .offset(y: up ? -6 : 4)
-            .opacity(up ? 0 : 1)
-            .onAppear {
-                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { up = true }
-            }
+        TimelineView(.animation) { ctx in
+            let p = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9
+            Image(systemName: "arrow.up")
+                .font(.system(size: 12, weight: .heavy))
+                .foregroundStyle(Color.fariinAction)
+                .offset(y: 4 - 10 * p)
+                .opacity(1 - p)
+        }
     }
 }
