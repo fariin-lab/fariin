@@ -1676,6 +1676,9 @@ enum ChatService {
         if let knockPreview, let lp = await sealLinkPreview(knockPreview, cid: cid, members: nil, msgId: msgRef.documentID) {
             msg["linkPreview"] = lp
         }
+        // 2026-11-26 (audit A1 follow-up): a notice says so in the clear, `nc: 1` ("does not count"),
+        // so the server's uncount on delete/expiry skips it. It never added 1, so it must not take 1 off.
+        if !countsAsUnread { msg["nc"] = 1 }
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": summary,
@@ -1859,6 +1862,9 @@ enum ChatService {
         // `countsAsUnread` used to stop at the 1:1 branch, so every group pin wrote sc:1 (the server
         // then counted it for every member) or bumped every member's count from the phone. The text is
         // sealed, so the server cannot tell a notice apart; not marking it is the only signal it needs.
+        // Follow-up: the sealed text hides the notice from the server's uncount on delete/expiry too,
+        // so a notice carries a plain `nc: 1` ("does not count") that the uncount skips.
+        if !countsAsUnread { msg["nc"] = 1 }
         batch.setData(countsAsUnread ? ServerUnread.mark(msg, group: true) : msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": summary,
