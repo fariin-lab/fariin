@@ -2949,7 +2949,7 @@ struct ThreadView: View {
         }
         .onAppear {
             cachedConv = openingConversation()
-            startOwnGroupDoc()
+            showOwnGroupDoc()
             noteHistoryStart()
             // A preview owns its repository; a real chat shares the live one (`forChat`), so it
             // counts itself in and out rather than stopping a run another screen may be using.
@@ -3179,6 +3179,9 @@ struct ThreadView: View {
     /// composer obeys is taken, so ordinary messages (which touch the doc) do not redraw the chat.
     /// A class box in @State: a pointer on the stack (the build 990 stack note).
     @State private var ownGroupDoc = ListenerBox()
+    /// Whether this chat is on screen (onAppear/onDisappear), so nothing restarts the listener above
+    /// while it is hidden (audit 2026-11-26 follow-up).
+    @State private var ownGroupDocOnScreen = false
     /// Owner, 2026-10-14: arriving from the No answer page's "Record voice message", the recorder
     /// starts at once, locked hands-free. Also when this chat was already open (`.voiceNoteStaged`).
     /// Bug hunt K-70: only a fresh intent; an old one is dropped, never started later.
@@ -3340,9 +3343,16 @@ struct ThreadView: View {
     /// from a page pushed over this chat listens again; the gap only delays a `cachedConv` refresh.
     /// `drop`, never `remove()` directly (crash builds 1010/1011).
     private func dropOwnGroupDoc() {
+        ownGroupDocOnScreen = false
         guard ownGroupDoc.reg != nil else { return }
         FirestoreHub.drop([ownGroupDoc.reg])
         ownGroupDoc.reg = nil
+    }
+
+    /// onAppear's start: the chat is on screen again, so the listener may run.
+    private func showOwnGroupDoc() {
+        ownGroupDocOnScreen = true
+        startOwnGroupDoc()
     }
 
     private func startOwnGroupDoc() {
@@ -3358,6 +3368,11 @@ struct ThreadView: View {
         // false: no sender names, the person profile, sends down the 1:1 path. Its own doc is read now
         // and fills the conversation in. A 1:1 chat's id is "uidA_uidB"; a group's never has "_".
         let unknownGroup = cachedConv == nil && !cid.contains("_")
+        // ⛔ NOT WHILE HIDDEN (audit 2026-11-26 follow-up). conversationsChanged (every new message),
+        // becameMember and firestoreSwapped all call this. With a page pushed over the chat, a start
+        // here would outlive a pop to the root that skips this chat's onDisappear, and the closure
+        // below holds the view. onAppear starts it again on return.
+        guard ownGroupDocOnScreen else { return }
         guard ownGroupDoc.reg == nil, guest == nil, (cachedConv?.isGroup ?? false) || unknownGroup else { return }
         ownGroupDoc.reg = FirestoreHub.db.collection("conversations").document(cid)
             .addSnapshotListener { snap, _ in
