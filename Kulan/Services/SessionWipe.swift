@@ -481,6 +481,8 @@ enum SessionWipe {
 enum PendingAccountPurge {
     private static let key = "accountPurge.pending.v1"
     private static let margin: TimeInterval = 2 * 86_400
+    /// While no account is signed in (no server check possible): 30 days past the purge date.
+    private static let signedOutMargin: TimeInterval = 30 * 86_400
 
     private struct Entry: Codable, Equatable {
         let uid: String
@@ -513,7 +515,8 @@ enum PendingAccountPurge {
     /// ⛔ NEVER BY DATE ALONE (review 2026-11-26): the account may have been restored on another
     /// phone, or this phone may be on another account. A due entry is wiped only after the server
     /// answers that users/{uid} no longer exists; any error, a cached answer or a live doc keeps it,
-    /// and the next sweep asks again.
+    /// and the next sweep asks again. The one exception is a phone with no account signed in, which
+    /// cannot ask: there an entry goes by date, 30 days past the purge (see below).
     static func sweep(signedIn current: String?) {
         let list = load()
         guard !list.isEmpty else { return }
@@ -521,7 +524,25 @@ enum PendingAccountPurge {
         let keep = list.filter { $0.uid != current }   // signed in again: restored, nothing to wipe
         if keep != list { save(keep) }
         let due = keep.filter { now >= $0.deleteAtMs + margin * 1000 }
-        guard !due.isEmpty, Auth.auth().currentUser != nil else { return }
+        guard !due.isEmpty else { return }
+        // ⛔ SIGNED OUT: BY DATE, BUT ONLY LONG AFTER (triple check 2026-11-26). The server check
+        // below needs a signed-in user (users/{uid} is readable only then), so a phone that stays
+        // signed out after Delete Account kept that account's message database and keys forever.
+        // With no account signed in, an entry is wiped once deleteAt + 30 days has passed. The
+        // server purges at deleteAt, so a restore can only happen before then, and a person who
+        // restored would have signed in here (which drops the entry) or on another phone long
+        // before 30 more days ran out. Signed in, the server-confirmed path below stays the rule.
+        if Auth.auth().currentUser == nil {
+            let stale = due.filter { now >= $0.deleteAtMs + signedOutMargin * 1000 }
+            guard !stale.isEmpty else { return }
+            for e in stale {
+                Crypto.shared.destroyLeftoverIdentity(uid: e.uid)
+                ChatPin.forgetLocalCopy(uid: e.uid)
+            }
+            let gone = Set(stale.map(\.uid))
+            save(load().filter { !gone.contains($0.uid) })
+            return
+        }
         Task {
             for e in due {
                 guard let snap = try? await FirestoreHub.db.collection("users").document(e.uid)
