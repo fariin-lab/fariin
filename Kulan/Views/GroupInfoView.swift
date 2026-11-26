@@ -99,10 +99,12 @@ struct GroupInfoView: View {
     /// The channel's Followers page, from its own row (owner 2026-10-30: Add Followers was hidden
     /// inside Channel Settings, he could not find it).
     @State private var showFollowers = false
-    /// People asking to join, for the admins' Join Requests row (owner 2026-10-20). A class box in
-    /// @State, so the listener lives as long as the page.
-    @State private var joinReqs: [JoinRequest] = []
-    @State private var joinReqBox = ListenerBox()
+    /// People asking to join, for the admins' Join Requests row (owner 2026-10-20). Its listener
+    /// lives in `feeds`, as long as the page (audit 2026-11-26 A23).
+    private var joinReqs: [JoinRequest] { feeds.joinReqs }
+    /// The call and join-request listeners, owned by a model whose callbacks never hold this page,
+    /// so they go when it is popped (audit 2026-11-26 A23; they used to stay for good).
+    @State private var feeds = GroupPageFeeds()
     @State private var showJoinRequests = false
     @State private var showEdit = false
     @State private var editAtDescription = false   // Edit Group opened from "Add group description..."
@@ -461,30 +463,14 @@ struct GroupInfoView: View {
                     setMedia(media, hint: media.count)
                 }
             }
-            // 2026-10-20 (owner): after `FirestoreHub.swap` the call and requests listeners belong
-            // to the stuck client. Let go of them off-main and attach again on the fresh one (the
-            // group document follows by itself, `LiveGroupDoc`).
-            .onReceive(NotificationCenter.default.publisher(for: FirestoreHub.swapped)) { _ in
-                guard callListener.reg != nil || joinReqBox.reg != nil else { return }
-                let hadCall = callListener.reg != nil
-                let hadReqs = joinReqBox.reg != nil
-                FirestoreHub.drop([callListener.reg, joinReqBox.reg])
-                callListener.reg = nil
-                joinReqBox.reg = nil
-                if hadCall { followGroupCall() }
-                if hadReqs { followJoinRequests() }
-            }
+            // After a `FirestoreHub.swap` the call and requests listeners follow by themselves
+            // (`GroupPageFeeds`), as the group document does (`LiveGroupDoc`).
     }
 
     /// The group call's live flag, for the Call button; started once per page.
     private func followGroupCall() {
-        guard callListener.reg == nil, CallFeatures.groupCalls else { return }
-        callListener.reg = FirestoreHub.db.collection("groupCalls").document(cid)
-            .addSnapshotListener { snap, _ in
-                let d = snap?.data()
-                // B11 (2026-10-23): no 4-hour phone-clock guard; the server's sweep closes zombies.
-                callLive = (d?["active"] as? Bool) ?? false
-            }
+        guard CallFeatures.groupCalls else { return }
+        feeds.followCall(cid)   // once; a no-op when already following (audit 2026-11-26 A23)
     }
 
     /// `core` with its loads and the member-order cache, apart so neither chain grows too long for
@@ -1041,8 +1027,7 @@ struct GroupInfoView: View {
     /// Ended by its owner (audit 2026-10-26 item 4): the page reads as closed, nothing to call or edit.
     private var groupEnded: Bool { conv?.groupMod.state == "ended" }
     /// This group's call is going (its own call doc), so the circles join it.
-    @State private var callLive = false
-    @State private var callListener = ListenerBox()
+    private var callLive: Bool { feeds.callLive }
 
     /// On a 1:1 call, or on another group's call. This group's own running call is not "busy":
     /// the tile joins it.
@@ -1533,12 +1518,10 @@ struct GroupInfoView: View {
 
     /// The requests listener, for admins who may answer them; started once per page.
     private func followJoinRequests() {
-        guard joinReqBox.reg == nil, can(.inviteUsers) else { return }
+        guard can(.inviteUsers) else { return }
         // In an animation, so the row's .opacity transition plays when the first request lands
-        // (owner 2026-10-30: it popped in).
-        joinReqBox.reg = GroupInviteService.joinRequests(cid: cid) { reqs in
-            withAnimation(.easeInOut(duration: 0.25)) { joinReqs = reqs }
-        }
+        // (owner 2026-10-30: it popped in). Held by `feeds` (audit 2026-11-26 A23).
+        feeds.followJoinRequests(cid, animated: true)
     }
 
     /// The person profile's flat card colour and separator (ContactInfoView `cardColor`,
