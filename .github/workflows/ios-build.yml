@@ -35,6 +35,17 @@ jobs:
           fi
           echo "clean"
 
+      # Audit 2026-11-26 (A15/A16): a SwiftUI repeatForever animation next to a keyboard froze
+      # iOS 26 (build 959, audit H3), and five came back after the sweep because only comments
+      # held the rule. Comment lines are skipped; they mention the word in their warnings.
+      - name: No SwiftUI repeatForever animations
+        run: |
+          if grep -rnE 'repeatForever\(' --include='*.swift' Kulan | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
+            echo "::error::Use TimelineView(.animation) (or a Core Animation layer), never repeatForever."
+            exit 1
+          fi
+          echo "clean"
+
       - name: Select latest Xcode (need iOS 26 SDK for .glassEffect etc.)
         run: |
           LATEST=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n1)
