@@ -341,7 +341,7 @@ public enum StoryPrefetcher {
             warmImage(poster, poster: true)
             warmVideo(media, allowsCellular: true, prefixBytes: StoryVideoStream.prefix(recorded: prefix),
                       urgent: true, frame0: true)
-            StoryVideoStream.expedite(url)
+            StoryVideoStream.expedite(url, onlyIfFlowing: false)
         }
     }
 
@@ -394,6 +394,9 @@ public enum StoryPrefetcher {
             // Already being fetched — usually by the chat list's arrival download, at background
             // priority behind everybody else's. The very next story's gets moved to the front.
             if urgent { StoryVideoStream.expedite(url) }
+            // Its opening may already be here from that warm: save the sharp frame now (review of
+            // ba21a13fb), since that warm may not have asked for one.
+            if frame0, StoryVideoStream.holdsOpening(url) { warmFirstFrame(urlString) }
             return
         }
         // ⚠️ A PREFIX, NOT THE WHOLE CLIP — and this is the largest single saving available in the

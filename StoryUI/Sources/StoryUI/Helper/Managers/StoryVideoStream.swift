@@ -247,9 +247,15 @@ final class StoryVideoStream: NSObject, AVAssetResourceLoaderDelegate {
 
     /// The very next story's opening is ALREADY being fetched by an earlier, background warm (the
     /// chat list's arrival download): move it to the front rather than start a second one.
-    static func expedite(_ remote: URL) {
+    ///
+    /// `onlyIfFlowing` (the default, review of ba21a13fb): only a warm that has ALREADY received bytes
+    /// is made urgent. One still queued behind other low-priority warms stays non-urgent, so a reader
+    /// that arrives cancels it at once and fetches at high priority itself, instead of leaning on it
+    /// for `warmPatience`. The held ring open passes false: no reader exists yet, the warm is all.
+    static func expedite(_ remote: URL, onlyIfFlowing: Bool = true) {
         warmLock.lock(); defer { warmLock.unlock() }
         guard let w = warmsByURL[remote.absoluteString] else { return }
+        if onlyIfFlowing, w.task.countOfBytesReceived <= 0 { return }
         w.urgent = true
         w.task.priority = URLSessionTask.highPriority
     }
