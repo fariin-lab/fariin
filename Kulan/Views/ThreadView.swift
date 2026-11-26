@@ -7161,6 +7161,7 @@ struct ThreadView: View {
         // the server calls run four at a time behind a selection that has already closed.
         var serverIds: [String] = []
         var pastWindow = 0   // my own, too old to go for everyone (remote limit deleteForEveryoneHours)
+        var hideIds: [String] = []   // delivered ones hidden for me, all in one store + one rebuild
         for id in selectedIds {
             guard let m = repo.items.first(where: { $0.id == id }) else { continue }
             if everyone, m.authorId == me, m.sendState == nil, !m.deleted, !m.isCall,
@@ -7171,9 +7172,14 @@ struct ThreadView: View {
                 serverIds.append(id)
             } else if !isGroup || m.sendState != nil {
                 // A group has no Delete for Me (owner 2026-10-26): what I may not delete for all stays.
-                deleteForMe(m)   // also cancels unsent messages properly
+                if m.sendState != nil {
+                    deleteForMe(m)   // also cancels unsent messages properly
+                } else {
+                    hideIds.append(id)
+                }
             }
         }
+        if !hideIds.isEmpty { repo.hideForMe(hideIds) }
         // Tombstone locally FIRST, the same as the single-message path.
         // `let` copies: the Task below must not capture a mutable local.
         let toServer = serverIds

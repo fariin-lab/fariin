@@ -1194,17 +1194,24 @@ final class ThreadRepository {
     }
     // "Delete for me" — hide a single message locally (the doc stays for the other person). Deleting
     // "for everyone" removes the Firestore doc instead (ChatService.deleteMessage).
-    func hideForMe(_ id: String) {
+    func hideForMe(_ id: String) { hideForMe([id]) }
+    /// 2026-11-26 (audit A21 follow-up): the chat's own multi-select hides all of its picks in one
+    /// go. One by one, each id re-stored the whole hidden set and rebuilt the list twice (here and in
+    /// the change observer) on the main thread: 100 picks, about 200 rebuilds.
+    func hideForMe(_ ids: [String]) {
+        let picked = Set(ids.filter { !$0.isEmpty })
+        guard !picked.isEmpty else { return }
         // The chat list's line (owner 2026-11-13, same as Android): deleting the NEWEST message for
-        // me shows the one before it there, until a newer message arrives.
+        // me shows the newest one left there, until a newer message arrives.
         let visible = items.filter { !$0.deleted && !HiddenMessages.isHidden($0.id) }
-        if let last = visible.last, last.id == id,
-           let conv = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) {
-            let before = visible.dropLast().last
-            HiddenLast.set(cid: cid, at: conv.updatedAtMillis, text: before?.text ?? "")
+        if let last = visible.last, picked.contains(last.id) {
+            if let conv = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) {
+                let before = visible.last(where: { !picked.contains($0.id) })
+                HiddenLast.set(cid: cid, at: conv.updatedAtMillis, text: before?.text ?? "")
+            }
+            LastGoodPreview.forget(cid)
         }
-        if visible.last?.id == id { LastGoodPreview.forget(cid) }
-        HiddenMessages.hide(id); refreshItems()
+        HiddenMessages.hide(picked); refreshItems()
         MessageSearch.invalidateChat(cid)   // the kept search copy must not find it again (bug hunt J-33)
     }
 
