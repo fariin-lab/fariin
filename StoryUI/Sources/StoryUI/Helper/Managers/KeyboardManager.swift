@@ -59,6 +59,14 @@ final class KeyboardManager: ObservableObject {
             name: UIResponder.keyboardWillShowNotification,
             object: nil
         )
+        // Audit 2026-11-26 (A57): a docked keyboard pulled into a floating one (iPad) only posts a
+        // frame change. Without this the bar stayed lifted over a keyboard that had moved away.
+        notificationCenter.addObserver(
+            self,
+            selector: #selector(keyBoardWillChangeFrame(notification:)),
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil
+        )
         notificationCenter.addObserver(
             self,
             selector: #selector(keyBoardWillHide(notification:)),
@@ -84,9 +92,25 @@ final class KeyboardManager: ObservableObject {
         if let keyboardSize = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
             animationDuration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
             animationCurve = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 7
-            currentHeight = keyboardSize.height - UIApplication.bottomSafeAreaHeight
+            // Audit 2026-11-26 (A57): was the raw height less `windows.first`'s inset, whatever the
+            // keyboard's position: a floating iPad keyboard lifted the bar its full height, and a
+            // zero frame made the value negative. Now the docked overlap of our own window.
+            currentHeight = StoryWindowSize.keyboardLift(keyboardSize)
             isKeyboardOpen = true
         }
+    }
+
+    /// Only while open: the show itself is still `keyBoardWillShow`'s, so `isKeyboardOpen` and
+    /// everything hung off it move exactly as before.
+    @objc func keyBoardWillChangeFrame(notification: Notification) {
+        guard isKeyboardOpen,
+              let end = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+        else { return }
+        let lift = StoryWindowSize.keyboardLift(end)
+        guard abs(lift - currentHeight) > 0.5 else { return }
+        animationDuration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        animationCurve = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 7
+        currentHeight = lift
     }
 
     @objc func keyBoardWillHide(notification: Notification) {

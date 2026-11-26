@@ -656,7 +656,10 @@ final class StoryViewersPanelView: UIView {
         if hiding || !composerVisible || search.isFirstResponder || window == nil {
             lift = 0
         } else {
-            lift = max(0, bounds.height - convert(end, from: nil).minY)
+            // Audit 2026-11-26 (A57): `end` is screen space (not window space, which `from: nil`
+            // assumed) and on an iPad need not be docked. The docked overlap of this view; 0 for a
+            // floating keyboard.
+            lift = AppWindow.keyboardOverlap(end, in: self)
         }
         if abs(lift - composerLift) > 0.5 {
             composerLift = lift
@@ -672,7 +675,8 @@ final class StoryViewersPanelView: UIView {
             overlap = 0
         } else {
             // `from: nil` means the window, which is the space the keyboard frame is published in.
-            let keyboardTop = convert(end, from: nil).minY
+            // Audit 2026-11-26 (A57): screen space, docked only (see the composer above).
+            let keyboardTop = AppWindow.dockedKeyboardTop(end, in: self) ?? .infinity
             let listBottom = convert(table.bounds, from: table).maxY
             overlap = max(0, listBottom - keyboardTop)
         }
