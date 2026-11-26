@@ -82,8 +82,14 @@ final class PhotoPrivacy {
         guard PrivacyPrefs.mine("photo") == .everyone else { return false }
         // F-25: nor while I block anybody: a blocked account can read the user record too.
         guard BlockList.shared.isLoaded, BlockList.shared.entries.isEmpty else { return false }
-        if !loaded || loadedFor != Auth.auth().currentUser?.uid { await load() }
-        return loaded && hidden.isEmpty
+        // ⛔ ASKS THE SERVER ITSELF, EVERY TIME (2026-11-26 audit A39). `loaded` is also set by the
+        // display seed (`seedFromCache`), so a list another device had filled since read as empty
+        // here and the cover went public to the very people hidden. A failed read, or one answered
+        // from the cache, publishes nothing: fail closed. The seed stays for drawing the page only.
+        guard let uid = Auth.auth().currentUser?.uid,
+              let snap = try? await col(uid).limit(to: 1).getDocuments(source: .server),
+              !snap.metadata.isFromCache else { return false }
+        return snap.documents.isEmpty
     }
 
     /// Sign-out: the next account starts with nothing.
