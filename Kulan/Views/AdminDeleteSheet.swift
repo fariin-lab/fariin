@@ -227,7 +227,7 @@ struct AdminDeleteSheet: View {
             .safeAreaInset(edge: .bottom) {
                 Button(action: proceed) {
                     Text("Proceed").font(.body.weight(.semibold)).foregroundStyle(Color.onFariinAction)
-                        .frame(maxWidth: .infinity).frame(height: 50)
+                        .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 50)   // audit 2026-11-26 (A59): grows with Dynamic Type
                         .background(Color.fariinAction, in: Capsule())
                         .contentShape(Capsule())
                 }

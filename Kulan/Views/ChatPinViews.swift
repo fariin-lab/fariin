@@ -495,14 +495,14 @@ struct ChatPinPage: View {
                                 } label: {
                                     Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
                                         .font(.subheadline.weight(.semibold))
-                                        .frame(maxWidth: .infinity).frame(height: 40)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 40)   // audit 2026-11-26 (A59): grows with Dynamic Type
                                 }
                                 .buttonStyle(.plain)
                                 .background(Color(.secondarySystemFill), in: Capsule())
                                 ShareLink(item: "My Chat Key on Fariin is \(mine). Enter it to message me directly.") {
                                     Label { Text("Share") } icon: { Image("ic_link_share").renderingMode(.template) }
                                         .font(.subheadline.weight(.semibold))
-                                        .frame(maxWidth: .infinity).frame(height: 40)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 40)   // audit 2026-11-26 (A59): grows with Dynamic Type
                                 }
                                 .buttonStyle(.plain)
                                 .background(Color(.secondarySystemFill), in: Capsule())

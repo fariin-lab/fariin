@@ -430,6 +430,18 @@ final class Crypto {
         wipeIdentity()
     }
 
+    /// Audit 2026-11-26 (A43): an account deleted by the server after this phone signed out of it
+    /// (`PendingAccountPurge`). Another account may be signed in now, so only THIS uid's own
+    /// copies go: its Keychain key pair, its since-date and its message database. The in-memory
+    /// identity and the legacy (pre-per-uid) entries belong to whoever is signed in and stay.
+    func destroyLeftoverIdentity(uid: String) {
+        guard !uid.isEmpty else { return }
+        Keychain.delete(Self.skKeychainKey(uid))
+        Keychain.delete(Self.pkKeychainKey(uid))
+        Keychain.delete(Self.sinceKeychainKey(uid))
+        LocalMessageDB.shared.wipe(uid: uid)
+    }
+
     // MARK: - Backup PIN (owner 2026-11-12, same format as Android, see KeyBackup.swift)
 
     /// This account's keypair and when it was made (ms, 0 unknown), for a Backup PIN save.

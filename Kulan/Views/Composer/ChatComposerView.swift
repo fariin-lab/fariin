@@ -449,6 +449,12 @@ final class ChatComposerView: UIView {
         container.contentView.addSubview(trashButton)
         container.contentView.addSubview(pill)
         container.contentView.addSubview(sendButton)
+        // Audit 2026-11-26 (A10): these are image-only, so VoiceOver read an asset name or
+        // "Up Arrow". The send label follows the glyph in `syncSendGlyph`. The bin is never shown
+        // today (the locked strip has its own), labelled anyway so a later layout cannot leave it bare.
+        plusButton.accessibilityLabel = "Attach"
+        trashButton.accessibilityLabel = "Delete recording"
+        sendButton.accessibilityLabel = "Send"
         // ⛔ THE ATTACH BUTTON TAPS BACK — his report, 2026-09-16: "when i click attach button there's
         // not haptic". It had none, and neither does anything else on this bar.
         //
@@ -1044,6 +1050,7 @@ final class ChatComposerView: UIView {
         if plusShowsBusy != s.attachBusy {
             let first = plusShowsBusy == nil
             plusShowsBusy = s.attachBusy
+            plusButton.accessibilityLabel = s.attachBusy ? "Sending attachment" : "Attach"   // audit A10
             let img = s.attachBusy ? UIImage(systemName: "ellipsis") : UIImage(named: "ic_composer_plus")
             if !first, window != nil, !plusButton.isHidden, plusButton.alpha > 0.01,
                let glyph = plusButton.imageView {
@@ -1189,6 +1196,7 @@ final class ChatComposerView: UIView {
             switch menuKind {
             case .none:
                 sendButton.menu = nil
+                sendButton.accessibilityHint = nil   // audit 2026-11-26 (A10)
             case .schedule:
                 sendButton.menu = UIMenu(children: [
                     UIAction(title: "Schedule Post", image: UIImage(systemName: "calendar.badge.clock")) { [weak self] _ in
@@ -1214,6 +1222,8 @@ final class ChatComposerView: UIView {
                 ])
             }
             sendButton.showsMenuAsPrimaryAction = false
+            // Audit 2026-11-26 (A10): the menu is a long press, which VoiceOver cannot guess.
+            if menuKind != .none { sendButton.accessibilityHint = "Touch and hold for more options" }
         }
         // The mic sits ABOVE the pill now, so it must go when the locked strip takes the pill (the "1"
         // lives in its slot then). While a finger holds it only the glyph fades — the view stays, so
@@ -1265,6 +1275,9 @@ final class ChatComposerView: UIView {
     /// Assigned only on a change — this runs on every keystroke.
     private func syncSendGlyph() {
         let want = shown.editing && !shown.recordLocked ? "checkmark" : "arrow.up"
+        // Audit 2026-11-26 (A10): set before the early returns, so the spoken name follows the
+        // edit state even while the glyph swap waits for the button to come back.
+        sendButton.accessibilityLabel = want == "checkmark" ? "Save edit" : "Send"
         guard want != sendGlyph else { return }
         let onScreen = window != nil && !sendButton.isHidden
         if onScreen && targetAlpha(for: sendButton) == 0 { return }

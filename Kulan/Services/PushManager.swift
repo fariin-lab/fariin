@@ -67,6 +67,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         // Feature flags (2026-11-13): the launch snapshot of the signed-in account's cached values,
         // taken now so nextLaunch switches never move during this run. See ConfigClient.
         ConfigClient.shared.takeLaunchSnapshot()
+        // Audit 2026-11-26 (A43): a deleted account's leftovers, once the server has purged it.
+        PendingAccountPurge.sweep(signedIn: Auth.auth().currentUser?.uid)
         // Production monitoring (owner 2026-10-21): Crashlytics keys, Telemetry, MetricKit reports.
         Telemetry.start()
         HealthReports.shared.start()

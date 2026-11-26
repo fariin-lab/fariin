@@ -193,8 +193,31 @@ struct DiscoverChannelsView: View {
     /// and it takes me to the chat list instead of back where I came from"). A row opened inside this
     /// sheet's own stack, the way the contact page opens a chat inside itself, so Back and Leave come
     /// back to the list. Only when the caller asks for it (`opensInPlace`); otherwise `onOpen` as before.
-    @State private var openFollowed: ChatTarget?
-    @State private var openVisitor: PublicGroupTarget?
+    ///
+    /// ⛔ ONE DESTINATION FOR BOTH (audit 2026-11-26 A33): Follow or Join on a visitor page opened
+    /// here swaps that page for its chat in place (`openInStack`), the way Settings' Fariin News door
+    /// does. With two destinations and no `openInStack`, the page asked MainShell to swap the top of
+    /// its path, which was Explore itself: Explore went, and Back and Leave ended on the chat list.
+    @State private var door: ExploreDoor?
+    enum ExploreDoor: Hashable, Identifiable {
+        case chat(ChatTarget), page(PublicGroupTarget)
+        var id: String {
+            switch self { case .chat(let t): return "c|" + t.id; case .page(let p): return "p|" + p.id }
+        }
+    }
+    /// The chat the door has open, when it is a chat.
+    private var openChatId: String? {
+        if case .chat(let t)? = door { return t.id }
+        return nil
+    }
+    /// The group or channel the door has open, chat or page.
+    private var doorCid: String? {
+        switch door {
+        case .some(.chat(let t)): return t.id
+        case .some(.page(let p)): return p.cid
+        case .none: return nil
+        }
+    }
     var opensInPlace = false
     @State private var follows = ChannelFollows.shared
 
@@ -314,34 +337,40 @@ struct DiscoverChannelsView: View {
             // AT THE TAP, while the info page was still on top: SwiftUI ignored that pop, and the
             // chat's own close (ThreadView) and the hidden-set watcher below then found nothing left
             // to close. A channel being left is closed by those two, in order.
-            .onChange(of: openFollowed.map { isMine($0.id) }) { _, now in
-                guard now == false, let open = openFollowed?.id,
+            // Only a real change from mine to not mine (audit 2026-11-26 A33): a chat just handed
+            // over by Follow or Join is not in the follow list yet, and closing it then would pop it
+            // the moment it was pushed.
+            .onChange(of: openChatId.map { isMine($0) }) { old, now in
+                guard old == true, now == false, let open = openChatId,
                       !LeaveGroupUndo.shared.hiddenIds.contains(open) else { return }
-                openFollowed = nil
+                door = nil
             }
-            .navigationDestination(item: $openFollowed) { t in
-                ThreadView(cid: t.id, title: t.name, photoUrl: t.photo)
-            }
-            .navigationDestination(item: $openVisitor) { t in
-                PublicGroupSheet(target: t, pushed: true)
+            .navigationDestination(item: $door) { d in
+                switch d {
+                case .chat(let t):
+                    ThreadView(cid: t.id, title: t.name, photoUrl: t.photo).id(t.id)
+                case .page(let t):
+                    PublicGroupSheet(target: t, pushed: true, openInStack: { chat in
+                        door = .chat(chat)
+                    }).id(t.id)
+                }
             }
             // ⛔ LEAVE FROM A CHAT OPENED HERE COMES BACK HERE (owner 2026-11-11), same scroll, in one
             // move: this page closes the chat (and its info page above it), and MainShell, told by
             // `ExploreStack.openCid`, leaves its stack alone instead of emptying it to the chat list.
-            .onChange(of: openFollowed?.id ?? openVisitor?.cid) { _, cid in
+            .onChange(of: doorCid) { _, cid in
                 if opensInPlace { ExploreStack.openCid = cid }
             }
             .onChange(of: LeaveGroupUndo.shared.hiddenIds) { old, new in
                 let gone = new.subtracting(old)
                 justJoined.subtract(gone)
                 justFollowed.subtract(gone)
-                guard let open = openFollowed?.id ?? openVisitor?.cid, gone.contains(open) else { return }
+                guard let open = doorCid, gone.contains(open) else { return }
                 // After the chat has closed its own info page (ThreadView, 0.45 s): clearing these
                 // while that page is still on top is ignored by SwiftUI and left him on it (11-19).
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 500_000_000)
-                    if openFollowed?.id == open { openFollowed = nil }
-                    if openVisitor?.cid == open { openVisitor = nil }
+                    if doorCid == open { door = nil }
                 }
             }
     }
@@ -379,9 +408,9 @@ struct DiscoverChannelsView: View {
             Button {
                 if opensInPlace {
                     if inGroup(g.cid) {
-                        openFollowed = ChatTarget(id: g.cid, name: g.title, photo: g.photoUrl)
+                        door = .chat(ChatTarget(id: g.cid, name: g.title, photo: g.photoUrl))
                     } else {
-                        openVisitor = PublicGroupTarget(cid: g.cid, name: g.handle.isEmpty ? nil : g.handle)
+                        door = .page(PublicGroupTarget(cid: g.cid, name: g.handle.isEmpty ? nil : g.handle))
                     }
                 } else {
                     onOpen(g.cid, g.handle.isEmpty ? nil : g.handle)
@@ -466,9 +495,9 @@ struct DiscoverChannelsView: View {
             Button {
                 if opensInPlace {
                     if isMine(c.cid) {
-                        openFollowed = ChatTarget(id: c.cid, name: c.title, photo: c.photoUrl)
+                        door = .chat(ChatTarget(id: c.cid, name: c.title, photo: c.photoUrl))
                     } else {
-                        openVisitor = PublicGroupTarget(cid: c.cid, name: c.handle.isEmpty ? nil : c.handle)
+                        door = .page(PublicGroupTarget(cid: c.cid, name: c.handle.isEmpty ? nil : c.handle))
                     }
                 } else {
                     onOpen(c.cid, c.handle.isEmpty ? nil : c.handle)
@@ -617,7 +646,8 @@ struct ExploreJoinPill: View {
             }
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(grey ? Color.secondary : Color.onFariinAction)
-            .padding(.horizontal, 16).frame(height: 34)
+            .lineLimit(1).minimumScaleFactor(0.8).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 34)   // audit 2026-11-26 (A59): grows with Dynamic Type
             .background(Capsule().fill(grey ? Color(.secondarySystemFill) : Color.fariinAction))
             .contentShape(Capsule())
             .animation(.easeOut(duration: 0.25), value: grey)
@@ -1110,7 +1140,7 @@ struct InviteInsteadSheet: View {
                         .font(.body.weight(.semibold))
                         .foregroundStyle(Color.onFariinAction)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 50)
+                        .padding(.vertical, 8).frame(minHeight: 50)   // audit 2026-11-26 (A59): grows with Dynamic Type
                         .background(Color.fariinAction, in: Capsule())
                 }
                 .buttonStyle(.plain)

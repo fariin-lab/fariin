@@ -464,3 +464,65 @@ enum SessionWipe {
         StoryPrefs.dropCaches()   // the in-memory mirror of the story keys above
     }
 }
+
+/// ⛔ A DELETED ACCOUNT'S LEFTOVERS GO WHEN THE SERVER PURGES IT (audit 2026-11-26 A43).
+/// Delete Account schedules the deletion and signs out. The key pair, chat-key digits and the
+/// decrypted message database are kept on purpose, so a restore inside the 30 days can still read
+/// old messages. But nothing remembered that the uid was waiting, and once the server purged it no
+/// sign-in or recovery path ever ran for it again: its history stayed on the phone for good (and the
+/// Keychain half even survives deleting the app).
+///
+/// So the uid and its date are kept here, in the Keychain (which outlives a reinstall, as the
+/// leftovers do; `SessionWipe` never touches it). A launch or a signed-in session after the date
+/// plus a margin (a fast phone clock, the purge job's lag) destroys that uid's copies and drops the
+/// entry. The entry goes, without wiping, whenever that uid is signed in again (a restore). Never
+/// for the signed-in uid. Wiping by date needs no server call; the worst case, a restore made on
+/// another phone, costs only this phone's local copy (the server history and Backup PIN stay).
+enum PendingAccountPurge {
+    private static let key = "accountPurge.pending.v1"
+    private static let margin: TimeInterval = 2 * 86_400
+
+    private struct Entry: Codable, Equatable {
+        let uid: String
+        let deleteAtMs: Double
+    }
+
+    private static func load() -> [Entry] {
+        guard let raw = Keychain.get(key), let data = raw.data(using: .utf8),
+              let list = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
+        return list
+    }
+
+    private static func save(_ list: [Entry]) {
+        guard !list.isEmpty else { Keychain.delete(key); return }
+        guard let data = try? JSONEncoder().encode(list), let raw = String(data: data, encoding: .utf8) else { return }
+        Keychain.set(key, raw)
+    }
+
+    /// Delete Account, right after the server scheduled it.
+    static func remember(uid: String, deleteAt: Date) {
+        guard !uid.isEmpty else { return }
+        var list = load().filter { $0.uid != uid }
+        list.append(Entry(uid: uid, deleteAtMs: deleteAt.timeIntervalSince1970 * 1000))
+        save(list)
+    }
+
+    /// At launch and whenever an account is signed in: that account is alive, so its entry goes;
+    /// every other entry past its date (plus the margin) has its copies destroyed and goes too.
+    static func sweep(signedIn current: String?) {
+        let list = load()
+        guard !list.isEmpty else { return }
+        let now = Date().timeIntervalSince1970 * 1000
+        var keep: [Entry] = []
+        for e in list {
+            if e.uid == current { continue }   // signed in again: restored, nothing to wipe
+            if now >= e.deleteAtMs + margin * 1000 {
+                Crypto.shared.destroyLeftoverIdentity(uid: e.uid)
+                ChatPin.forgetLocalCopy(uid: e.uid)
+            } else {
+                keep.append(e)
+            }
+        }
+        if keep != list { save(keep) }
+    }
+}

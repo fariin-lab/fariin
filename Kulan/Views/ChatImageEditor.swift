@@ -654,6 +654,7 @@ struct ChatImageEditor: View {
                     .background(Color(hex: 0x3DA1FD), in: Circle())
                 }
                 .buttonStyle(StoryPressStyle())
+                .accessibilityLabel("Send")   // audit 2026-11-26 (A10): was read as "Up Arrow"
             }
             }   // end else (non-edit-only caption+send)
         }
@@ -686,29 +687,47 @@ struct ChatImageEditor: View {
         guard !sent else { return }
         sent = true
         whenSettled {
-            let data = flatten()
-            onSend(data, caption.trimmingCharacters(in: .whitespacesAndNewlines), hd, viewOnce)
-            if selfDismissOnSend { dismiss() }
+            // Audit 2026-11-26 (A56): the JPEG is made off the main thread. A camera original
+            // (12 MP or more, decoded lazily) used to be decoded and encoded inside this tap, and
+            // the editor froze with Send held. The spinner the settle already uses shows meanwhile,
+            // and the editor closes once the bytes exist (`onSend` may close it itself).
+            let picture = flattenImage()
+            let quality: CGFloat = hd ? 0.95 : 0.85
+            let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sendHD = hd, sendViewOnce = viewOnce
+            settling = true
+            Task { @MainActor in
+                let data = await Task.detached(priority: .userInitiated) {
+                    EditorImageOps.jpeg(picture.image, composed: picture.composed, quality: quality)
+                }.value
+                settling = false
+                onSend(data, text, sendHD, sendViewOnce)
+                if selfDismissOnSend { dismiss() }
+            }
         }
     }
 
     // Edit-only: hand the flattened (cropped + drawn) image back to the multi-image screen.
+    // Audit 2026-11-26 (A56): the picture itself, with no JPEG round trip on the main thread (it
+    // cost a hitch on every Done and some quality); the send path encodes it later.
     @MainActor private func returnEdited() {
         guard !settling else { return }
         whenSettled {
-            onReturn?(UIImage(data: flatten()) ?? edited)
+            onReturn?(flattenImage().image)
             close()   // inline overlay → onClose; presented cover → dismiss
         }
     }
 
-    @MainActor private func flatten() -> Data {
+    /// The picture to send. `composed` is true when it is the drawing's canvas-sized composite
+    /// (already small); false for the edited image itself, which `EditorImageOps.jpeg` bounds
+    /// before encoding.
+    @MainActor private func flattenImage() -> (image: UIImage, composed: Bool) {
         let base = edited
-        let quality: CGFloat = hd ? 0.95 : 0.85
-        // No drawing overlay → send the FULL-RESOLUTION edited image. (The ImageRenderer path
-        // below rasterizes at screen size, which silently downscaled every sent photo so the
-        // "HD" toggle did nothing.) The drawing path must still composite at canvas size.
+        // No drawing overlay → the edited image at its full size, up to the HD cap. (The
+        // ImageRenderer path below rasterizes at screen size, which silently downscaled every sent
+        // photo so the "HD" toggle did nothing.) The drawing path must still composite at canvas size.
         if drawing.bounds.isEmpty {
-            return base.jpegData(compressionQuality: quality) ?? Data()
+            return (base, false)
         }
         let size = canvasSize == .zero ? AppWindow.bounds.size : canvasSize
         let composed = ZStack {
@@ -719,7 +738,8 @@ struct ChatImageEditor: View {
         }
         .frame(width: size.width, height: size.height)
         let r = ImageRenderer(content: composed); r.scale = UIScreen.main.scale
-        return r.uiImage?.jpegData(compressionQuality: quality) ?? (base.jpegData(compressionQuality: quality) ?? Data())
+        if let img = r.uiImage { return (img, true) }
+        return (base, false)
     }
 }
 
@@ -732,6 +752,14 @@ enum EditorImageOps {
     private static let ctx = CIContext()
 
     /// Upright, decoded, and at most the largest send size on its long side.
+    /// Audit 2026-11-26 (A56): the editor's send bytes, off the main thread. The edited image is
+    /// bounded first (the HD cap the send path keeps anyway), so a camera original is never encoded
+    /// at full size; a composite is already canvas-sized.
+    static func jpeg(_ image: UIImage, composed: Bool, quality: CGFloat) -> Data {
+        let src = composed ? image : bounded(image)
+        return src.jpegData(compressionQuality: quality) ?? Data()
+    }
+
     static func bounded(_ image: UIImage) -> UIImage {
         let maxSide = PhotoQuality.high.maxSide
         let px = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)

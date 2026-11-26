@@ -556,7 +556,8 @@ struct OfficialChatView: View {
             if !searchMatches.isEmpty || searchQuery.trimmingCharacters(in: .whitespaces).count >= 2 {
                 Text(searchMatches.isEmpty ? "No results" : "\(searchIndex + 1) of \(searchMatches.count)")
                     .font(.subheadline).foregroundStyle(.secondary)
-                    .padding(.horizontal, 18).frame(height: 44)
+                    .lineLimit(1).minimumScaleFactor(0.8).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .padding(.horizontal, 18).padding(.vertical, 6).frame(minHeight: 44)   // audit 2026-11-26 (A59): grows with Dynamic Type
                     .liquidGlass(Capsule(), interactive: false)
             }
         }

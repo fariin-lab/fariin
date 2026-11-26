@@ -7793,7 +7793,8 @@ struct ThreadView: View {
             // The conversation already carries their tall crop, so the header can draw it on the
             // first frame instead of waiting for a fetch. Absent → falls back to the avatar.
             ContactInfoView(cid: cid, name: title, photoUrl: photoUrl,
-                            posterUrl: conversation?.posterUrl(for: me), onSearch: { searchFromInfoPage() })
+                            posterUrl: conversation?.posterUrl(for: me), underItsChat: true,
+                            onSearch: { searchFromInfoPage() })
         }
     }
 
@@ -7803,7 +7804,8 @@ struct ThreadView: View {
     @ViewBuilder private var infoPanelPage: some View {
         if guest == nil, !isGroup {
             ContactInfoView(cid: cid, name: title, photoUrl: photoUrl,
-                            posterUrl: conversation?.posterUrl(for: me), onSearch: { searchFromInfoPage() },
+                            posterUrl: conversation?.posterUrl(for: me), underItsChat: true,
+                            onSearch: { searchFromInfoPage() },
                             onClosePanel: { showInfoPanel = false })
         } else {
             contactInfoPage
@@ -7892,7 +7894,7 @@ struct ThreadView: View {
         guard let until = slowModeUntil() else { return nil }
         // m:ss over a minute, seconds under it (audit: 61 to 119 s read "2 min").
         let n = until.timeIntervalSinceNow.rounded(.up).safeInt   // H-119
-        let wait = n >= 60 ? String(format: "%d:%02d", n / 60, n % 60) : "\(n) second\(n == 1 ? "" : "s")"
+        let wait = Conversation.slowWaitText(n)   // audit A13: one shared wording
         return "Slow mode is on. You can send again in \(wait)."
     }
 
@@ -15419,6 +15421,8 @@ struct MessageBubble: View, Equatable {
                             .foregroundStyle(Color(BubblePalette.failRed))
                     }
                     .buttonStyle(.plain)
+                    // Audit 2026-11-26 (A9): the icon alone was read as a symbol name.
+                    .accessibilityLabel("Resend")
                     .padding(.top, 1)
                 }
             }

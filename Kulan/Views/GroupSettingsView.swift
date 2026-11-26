@@ -74,8 +74,9 @@ struct GroupSettingsView: View {
     private var me: String { AuthService.shared.uid ?? "" }
     init(cid: String) { self.cid = cid }
 
-    @State private var joinReqs: [JoinRequest] = []
-    @State private var reqListener = ListenerBox()
+    /// The page's listeners (audit 2026-11-26 A23): owned by a model, so they go with the page.
+    @State private var feeds = GroupPageFeeds()
+    private var joinReqs: [JoinRequest] { feeds.joinReqs }
     @State private var actionError: String?
     @State private var held = HeldConversation()
 
@@ -90,8 +91,7 @@ struct GroupSettingsView: View {
         if let live = repo.conversations.first(where: { $0.id == cid }) { held.conv = live; return live }
         return held.conv
     }
-    @State private var ownConv: Conversation?
-    @State private var convListener = ListenerBox()
+    private var ownConv: Conversation? { feeds.confirmedConv }
     /// ⛔ A CLOSED GROUP IS READ-ONLY HERE (audit 2026-10-26 item 4): ended by its owner, or
     /// suspended / disabled by Fariin. The rules refuse every change, so no switch, link, type or
     /// request row offers one; the members and admins stay readable.
@@ -223,7 +223,7 @@ struct GroupSettingsView: View {
         .contentMargins(.top, 12, for: .scrollContent)
         .navigationTitle(conv?.isChannel == true ? "Channel Settings" : "Group Settings")
         .navigationBarTitleDisplayMode(.inline)
-        // Started once and kept while a child page is pushed; removed with the page (`ListenerBox`).
+        // Started once and kept while a child page is pushed; removed with the page (`GroupPageFeeds`).
         .onAppear {
             attachListeners()
             // Again on every return: the link page may have reset or turned off the link.
@@ -232,21 +232,12 @@ struct GroupSettingsView: View {
                 GroupLinksCache.warm(cid)   // the Invite Link page then opens filled (owner 2026-10-21)
             }
         }
-        // 2026-10-20 (owner): after `FirestoreHub.swap` both listeners belong to the stuck client.
-        // Let go of them off-main and attach again on the fresh one; what is on screen stays.
-        .onReceive(NotificationCenter.default.publisher(for: FirestoreHub.swapped)) { _ in
-            guard convListener.reg != nil || reqListener.reg != nil else { return }
-            FirestoreHub.drop([convListener.reg, reqListener.reg])
-            convListener.reg = nil
-            reqListener.reg = nil
-            attachListeners()
-        }
+        // A `FirestoreHub.swap` is followed by `GroupPageFeeds` itself (audit 2026-11-26 A23).
         // Rights can arrive with the group's own document, after the first appearance.
         .onChange(of: can(.inviteUsers)) { _, now in
             guard now else { return }
             Task { await loadShareCode() }
-            guard reqListener.reg == nil else { return }
-            reqListener.reg = GroupInviteService.joinRequests(cid: cid) { joinReqs = $0 }
+            feeds.followJoinRequests(cid, animated: false)   // once; a no-op when already following
         }
         .alert("Could not do that", isPresented: Binding(get: { actionError != nil },
                                                           set: { if !$0 { actionError = nil } })) {
@@ -379,20 +370,12 @@ struct GroupSettingsView: View {
         do { shareCode = try await GroupInviteService.shareCode(cid: cid) ?? "" } catch { shareCode = nil }
     }
 
-    /// Started once and kept while a child page is pushed (`ListenerBox`); again after a swap.
+    /// Started once and kept while a child page is pushed (`GroupPageFeeds`, which also follows a
+    /// swap). The callbacks hold the model, never this page (audit 2026-11-26 A23).
     private func attachListeners() {
-        if convListener.reg == nil {
-            // Server-confirmed copies only (audit 2026-10-26 item 20): a write still waiting in the
-            // local cache is not shown as the group's state. The metadata changes are what bring
-            // the confirmed copy in when the server acknowledges a write.
-            convListener.reg = FirestoreHub.db.collection("conversations").document(cid)
-                .addSnapshotListener(includeMetadataChanges: true) { snap, _ in
-                    guard let snap, snap.exists, !snap.metadata.hasPendingWrites, let data = snap.data() else { return }
-                    ownConv = Conversation(id: snap.documentID, data: data)
-                }
-        }
-        guard reqListener.reg == nil, can(.inviteUsers) else { return }
-        reqListener.reg = GroupInviteService.joinRequests(cid: cid) { joinReqs = $0 }
+        feeds.followConfirmedConv(cid)
+        guard can(.inviteUsers) else { return }
+        feeds.followJoinRequests(cid, animated: false)
     }
 
     // MARK: People
@@ -1696,7 +1679,7 @@ struct EditGroupView: View {
                             // The profile's own "Edit Photo" pill (owner 2026-10-29: "add a card like
                             // edit photo in the profile, exactly"; SettingsView's Edit Profile).
                             Text("Set New Photo").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                                .padding(.horizontal, 20).frame(height: 36)
+                                .padding(.horizontal, 20).padding(.vertical, 6).frame(minHeight: 36)   // audit 2026-11-26 (A59): grows with Dynamic Type
                                 .background(Color(.secondarySystemGroupedBackground), in: Capsule())
                                 .contentShape(Capsule())
                         }
@@ -1938,6 +1921,98 @@ final class ListenerBox {
     // block being released ON FIRESTORE'S OWN QUEUE, and remove() from there trips its assertion.
     // `FirestoreHub.drop` removes on a utility queue instead.
     deinit { FirestoreHub.drop([reg]) }
+}
+
+/// ⛔ A GROUP PAGE'S OTHER LISTENERS, OWNED BY A MODEL (audit 2026-11-26 A23). Group Info and
+/// Group Settings kept their call, join-request and confirmed-group listeners in `ListenerBox`es
+/// and wrote `@State` from the callbacks. Each callback held a copy of the page, the copy held the
+/// boxes, and Firestore held the callback: the boxes never died, so their `deinit` never removed
+/// anything, and every visit added another set of listeners. Here the callbacks hold this model
+/// weakly and nothing holds the page, so popping the page frees the model and its `deinit` lets
+/// go of them all. A pushed child page keeps the parent (and this) alive, as before (2026-10-19).
+/// It follows a `FirestoreHub.swap` by itself, as `LiveGroupDoc` does.
+@MainActor @Observable
+final class GroupPageFeeds {
+    /// This group's call is going (its own call doc).
+    private(set) var callLive = false
+    /// People asking to join, for the admins.
+    private(set) var joinReqs: [JoinRequest] = []
+    /// The group's server-confirmed copy (Group Settings, audit 2026-10-26 item 20).
+    private(set) var confirmedConv: Conversation?
+    @ObservationIgnored private var callReg: ListenerRegistration?
+    @ObservationIgnored private var reqReg: ListenerRegistration?
+    @ObservationIgnored private var convReg: ListenerRegistration?
+    @ObservationIgnored private var cid = ""
+    @ObservationIgnored private var animatesRequests = false
+    @ObservationIgnored private var swapObserver: NSObjectProtocol?
+
+    init() {
+        swapObserver = NotificationCenter.default.addObserver(
+            forName: FirestoreHub.swapped, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reattach() }
+        }
+    }
+
+    /// After `FirestoreHub.swap` the listeners belong to the stuck client: let go of them off-main
+    /// and attach again on the fresh one. What is on screen stays meanwhile.
+    private func reattach() {
+        let hadCall = callReg != nil, hadReqs = reqReg != nil, hadConv = convReg != nil
+        guard hadCall || hadReqs || hadConv else { return }
+        FirestoreHub.drop([callReg, reqReg, convReg])
+        callReg = nil; reqReg = nil; convReg = nil
+        if hadCall { followCall(cid) }
+        if hadReqs { followJoinRequests(cid, animated: animatesRequests) }
+        if hadConv { followConfirmedConv(cid) }
+    }
+
+    /// Started once per page; a no-op while already following.
+    func followCall(_ cid: String) {
+        guard callReg == nil, !cid.isEmpty else { return }
+        self.cid = cid
+        callReg = FirestoreHub.db.collection("groupCalls").document(cid)
+            .addSnapshotListener { [weak self] snap, _ in
+                // B11 (2026-10-23): no 4-hour phone-clock guard; the server's sweep closes zombies.
+                let active = (snap?.data()?["active"] as? Bool) ?? false
+                MainActor.assumeIsolated { self?.callLive = active }
+            }
+    }
+
+    /// `animated`: Group Info's row .opacity transition plays when the first request lands
+    /// (owner 2026-10-30: it popped in). Started once per page; a no-op while already following.
+    func followJoinRequests(_ cid: String, animated: Bool) {
+        guard reqReg == nil, !cid.isEmpty else { return }
+        self.cid = cid
+        animatesRequests = animated
+        reqReg = GroupInviteService.joinRequests(cid: cid) { [weak self] reqs in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if animated {
+                    withAnimation(.easeInOut(duration: 0.25)) { self.joinReqs = reqs }
+                } else {
+                    self.joinReqs = reqs
+                }
+            }
+        }
+    }
+
+    /// Server-confirmed copies only (audit 2026-10-26 item 20): a write still waiting in the local
+    /// cache is not shown as the group's state. The metadata changes are what bring the confirmed
+    /// copy in when the server acknowledges a write.
+    func followConfirmedConv(_ cid: String) {
+        guard convReg == nil, !cid.isEmpty else { return }
+        self.cid = cid
+        convReg = FirestoreHub.db.collection("conversations").document(cid)
+            .addSnapshotListener(includeMetadataChanges: true) { [weak self] snap, _ in
+                guard let snap, snap.exists, !snap.metadata.hasPendingWrites, let data = snap.data() else { return }
+                let c = Conversation(id: snap.documentID, data: data)
+                MainActor.assumeIsolated { self?.confirmedConv = c }
+            }
+    }
+
+    deinit {
+        FirestoreHub.drop([callReg, reqReg, convReg])   // never remove() directly in a deinit: see ListenerBox
+        if let swapObserver { NotificationCenter.default.removeObserver(swapObserver) }
+    }
 }
 
 /// ⛔ THE GROUP'S OWN DOCUMENT, LIVE (owner 2026-10-20: "made admin, the page did not show it until I

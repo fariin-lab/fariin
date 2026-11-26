@@ -518,7 +518,7 @@ struct SendContactSheet: View {
         if let c = repo.conversations.first(where: { $0.id == id }), c.slowsMember(me) {
             let wait = c.slowWaitFromSummary(me, now: Date().timeIntervalSince1970 * 1000)
             if forwardMessages.count > 1 { slowNote = "Slow mode is on in \(c.displayName(me)). Forward one message at a time."; return }
-            if wait > 0 { slowNote = "Slow mode is on in \(c.displayName(me)). You can send your next message in \(wait) seconds."; return }
+            if wait > 0 { slowNote = "Slow mode is on in \(c.displayName(me)). You can send your next message in \(Conversation.slowWaitText(wait))."; return }   // audit A13
         }
         selected.insert(id)
     }

@@ -180,6 +180,9 @@ final class ShimmerView: UIView {
         anim.toValue = [1.0, 1.5, 2.0]
         anim.duration = 1.15
         anim.repeatCount = .infinity
+        // Audit 2026-11-26 (A17): added once here, so kept on the layer; a removable one is stripped
+        // when the app goes to the background and the shimmer would stand still after.
+        anim.isRemovedOnCompletion = false
         gradient.add(anim, forKey: "shimmer")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

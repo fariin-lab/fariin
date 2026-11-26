@@ -842,6 +842,7 @@ final class StoryCornerCircle: UIView {
             a.duration = 0.9
             a.repeatCount = .infinity
             a.timingFunction = CAMediaTimingFunction(name: .linear)
+            a.isRemovedOnCompletion = false   // audit 2026-11-26 (A17): survives backgrounding; `off` removes it
             loadingArc.add(a, forKey: "spin")
         } else {
             loadingArc.removeAllAnimations()
@@ -1405,6 +1406,7 @@ final class StoryUploadingCardUIView: UIView {
         a.duration = 0.9
         a.repeatCount = .infinity
         a.timingFunction = CAMediaTimingFunction(name: .linear)
+        a.isRemovedOnCompletion = false   // audit 2026-11-26 (A17): survives backgrounding, not only a window change
         spinner.add(a, forKey: "spin")
     }
 }

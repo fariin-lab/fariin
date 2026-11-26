@@ -551,7 +551,7 @@ struct ReportSheet: View {
                     Text("Submit report").font(.body.weight(.semibold))
                 }
                 // Apple's large button in red liquid glass (owner 2026-11-08), like Log Out.
-                .frame(maxWidth: .infinity).frame(height: 50)
+                .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 50)   // audit 2026-11-26 (A59): grows with Dynamic Type
                 .foregroundStyle(.white)
                 .liquidGlass(Capsule(), interactive: !sending, tint: .red)
                 .contentShape(Capsule())
@@ -668,7 +668,7 @@ struct ReportSheet: View {
             }
             Button { dismiss() } label: {
                 Text("Done").font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity).frame(height: 50)
+                    .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 50)   // audit 2026-11-26 (A59): grows with Dynamic Type
                     .foregroundStyle(Color.onFariinAction)
                     .liquidGlass(Capsule(), interactive: true, tint: Color.fariinAction)
                     .contentShape(Capsule())

@@ -62,7 +62,8 @@ struct PDFViewerSheet: View {
             Spacer(minLength: 8)
             Text(title)
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                .padding(.horizontal, 16).frame(height: 40)
+                .lineLimit(1).minimumScaleFactor(0.8).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 40)   // audit 2026-11-26 (A59): grows with Dynamic Type
                 .liquidGlass(Capsule(), interactive: false)
             Spacer(minLength: 8)
             if canShare {
@@ -82,7 +83,8 @@ struct PDFViewerSheet: View {
     private var pageBar: some View {
         Text("\(page) of \(pageCount)")
             .font(.footnote.weight(.semibold)).foregroundStyle(.primary)
-            .padding(.horizontal, 16).frame(height: 34)
+            .lineLimit(1).minimumScaleFactor(0.8).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 34)   // audit 2026-11-26 (A59): grows with Dynamic Type
             .liquidGlass(Capsule(), interactive: false)
             .padding(.bottom, 10)
     }

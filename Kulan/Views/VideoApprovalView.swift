@@ -674,6 +674,7 @@ struct VideoApprovalView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain).disabled(exporting || !clipReady)   // nothing to send until the file is playable
+            .accessibilityLabel("Send")   // audit 2026-11-26 (A10): was read as "Up Arrow"
         }
         .padding(.leading, Self.barLeading)
         .padding(.trailing, Self.barTrailing)

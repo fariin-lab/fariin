@@ -280,7 +280,7 @@ struct ChatTransferPage: View {
         Button(action: action) {
             Text(title)
                 .font(.body.weight(.semibold)).foregroundStyle(.primary)
-                .frame(maxWidth: .infinity).frame(height: 50)
+                .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 50)   // audit 2026-11-26 (A59): grows with Dynamic Type
                 .overlay(Capsule().stroke(Color.primary.opacity(0.25), lineWidth: 1))
                 .contentShape(Capsule())
         }
@@ -310,7 +310,7 @@ struct ChatTransferPage: View {
         Button(action: action) {
             Text(title)
                 .font(.body.weight(.semibold)).foregroundStyle(Color.onFariinAction)
-                .frame(maxWidth: .infinity).frame(height: 50)
+                .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 50)   // audit 2026-11-26 (A59): grows with Dynamic Type
                 .background(Capsule().fill(Color.fariinAction))
                 .contentShape(Capsule())
         }
@@ -479,7 +479,7 @@ struct ChatReceiveView: View {
         Button(action: action) {
             Text(title)
                 .font(.body.weight(.semibold)).foregroundStyle(Color.onFariinAction)
-                .frame(maxWidth: .infinity).frame(height: 52)
+                .frame(maxWidth: .infinity).padding(.vertical, 8).frame(minHeight: 52)   // audit 2026-11-26 (A59): grows with Dynamic Type
                 .background(Capsule().fill(Color.fariinAction))
                 .contentShape(Capsule())
         }
@@ -583,7 +583,7 @@ struct TransferScanView: View {
                 if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
             } label: {
                 Text("Open Settings").font(.body.weight(.semibold)).foregroundStyle(.black)
-                    .padding(.horizontal, 28).frame(height: 48)
+                    .padding(.horizontal, 28).padding(.vertical, 6).frame(minHeight: 48)   // audit 2026-11-26 (A59): grows with Dynamic Type
                     .background(Capsule().fill(.white))
             }
             .buttonStyle(.plain)

@@ -3858,6 +3858,9 @@ struct ChatsView: View {
             .task(id: "\(repo.conversations.count)|\(ProfileStore.shared.me?.photoUrl ?? "")|\(ProfileStore.shared.me?.posterUrl ?? "")") {
                 await ProfileStore.shared.healMyMirrors()
                 LastAccount.remember()   // 2026-09-25: the saved-account row on Log In
+                // Audit 2026-11-26 (A43): this account is alive (a restore drops its entry); any
+                // other account's purged leftovers go.
+                PendingAccountPurge.sweep(signedIn: AuthService.shared.uid)
                 await DeviceSessionKeys.ensureIssued()   // and its one-tap sign-in key
             }
             .toolbar { homeToolbar }
@@ -3910,7 +3913,7 @@ struct ChatsView: View {
             .alert("That's today's limit", isPresented: $storyLimitReached) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("You've posted \(StoriesService.dailyStoryLimit) stories today. You can post again in about \(storyBudget.dailyLimitHoursLeft) hours.")
+                Text("You've posted \(StoriesService.dailyStoryLimit) stories today. You can post again in \(storyBudget.dailyLimitWaitText).")
             }
             // Ask once when the row appears, so the button already knows the answer when it is
             // pressed. Posting keeps the count moving from there without another read.
@@ -4240,6 +4243,18 @@ struct ChatsView: View {
             router.pendingChatPhoto = nil
             // The open chat starts the recorder itself (bug hunt K-70).
             if router.pendingVoiceNoteCid == cid { NotificationCenter.default.post(name: .voiceNoteStaged, object: nil) }
+            // Audit 2026-11-26 (A36): the chat on screen (wide layout, an Activity row for the
+            // channel in the right-hand pane) will not appear again to spend what the caller left
+            // for it, so it is handed over now, as the alert path does (PushManager, audit X5).
+            // The Replies / Quotes sheet: ThreadView reads and clears the intent itself.
+            if router.pendingRepliesPost?.cid == cid {
+                NotificationCenter.default.post(name: .openPendingReplies, object: nil)
+            }
+            // The jump to a quoting message, the same one ChannelPostLink uses for an open channel.
+            if let o = router.pendingOpenMid, o.cid == cid {
+                router.pendingOpenMid = nil
+                NotificationCenter.default.post(name: .goToMessage, object: GoToMessage(cid: cid, messageId: o.mid))
+            }
             return
         }
         // Navigate even if the conv isn't cached yet (e.g. a brand-new 1:1 opened from a
@@ -5907,22 +5922,12 @@ struct ChatRow: View, Equatable {
         .animation(.easeInOut(duration: 0.2), value: tickState)
     }
 
+    /// Audit 2026-11-26 (A11): one copy of the chat list's format, `ActivityTime.listTime` (which
+    /// already names itself as this row's format), so the two cannot drift again. It counts
+    /// calendar days; this copy counted 24-hour blocks and put today's weekday on a 6-day-old row.
+    /// The year rule for an earlier year (audit L16) lives there too.
     private var timeStr: String {
-        let ms = conv.displayUpdatedAt(me)   // frozen at block time for blocked chats
-        guard ms > 0 else { return "" }
-        let d = Date(timeIntervalSince1970: ms / 1000)
-        let cal = Calendar.current
-        if cal.isDateInToday(d) { return d.formatted(date: .omitted, time: .shortened) }
-        if cal.isDateInYesterday(d) { return "Yesterday" }
-        if let days = cal.dateComponents([.day], from: d, to: Date()).day, days < 7 {
-            return d.formatted(.dateTime.weekday(.abbreviated))
-        }
-        // A date from an earlier year needs the year on it too (audit L16), or "Jan 5" from last
-        // year reads as this year's Jan 5.
-        if cal.component(.year, from: d) != cal.component(.year, from: Date()) {
-            return d.formatted(.dateTime.month(.abbreviated).day().year())
-        }
-        return d.formatted(.dateTime.month(.abbreviated).day())
+        ActivityTime.listTime(conv.displayUpdatedAt(me))   // frozen at block time for blocked chats
     }
 
     var body: some View {

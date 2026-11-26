@@ -2364,10 +2364,26 @@ private struct ReplyComposer: View {
 
 /// Skeleton rows in the replies' own shape while the first page loads.
 private struct RepliesSkeleton: View {
-    @State private var dim = false
     /// Shown only after 0.3 s (owner 2026-11-10): a fast answer paints the replies with no flash.
     @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
+        // ⛔ A TIMELINE DRIVES THE PULSE, NEVER repeatForever (audit 2026-11-26 A15; build 959's
+        // iOS 26 freeze, audit H3). The reply field sits in this sheet, and a repeating SwiftUI
+        // animation during the keyboard's animation is the pattern that hung the main thread.
+        // The same 1 to 0.5 to 1 in 1.8 s; paused while hidden, still under Reduce Motion.
+        TimelineView(.animation(minimumInterval: nil, paused: !shown || reduceMotion)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            rows.opacity(reduceMotion ? 0.75 : 0.75 + 0.25 * cos(2 * .pi * t / 1.8))
+        }
+        .opacity(shown ? 1 : 0)
+        .task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            withAnimation(.easeOut(duration: 0.2)) { shown = true }
+        }
+        .accessibilityLabel("Loading replies")
+    }
+    private var rows: some View {
         // Light and plain like the Quotes one (owner 2026-11-07): no solid background, faint shapes
         // in the reply row's own layout (name over a bubble, the photo beside it).
         VStack(alignment: .leading, spacing: 20) {
@@ -2385,15 +2401,6 @@ private struct RepliesSkeleton: View {
         }
         .padding(.horizontal, 16).padding(.top, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)   // against the left edge, like real rows (owner 2026-11-07)
-        .opacity(dim ? 0.5 : 1)
-        .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: dim)
-        .onAppear { dim = true }
-        .opacity(shown ? 1 : 0)
-        .task {
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            withAnimation(.easeOut(duration: 0.2)) { shown = true }
-        }
-        .accessibilityLabel("Loading replies")
     }
     private var fill: Color { Color.primary.opacity(0.08) }
 }
