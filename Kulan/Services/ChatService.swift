@@ -4689,7 +4689,8 @@ enum ChatService {
     static func ownDeleteForEveryoneOpen(_ m: Message, cid: String) -> Bool {
         // 0 (the default, owner 2026-11-13) = no window: always open, as before the limit existed.
         let window = Limits.deleteForEveryoneSeconds
-        if window <= 0 || Date().timeIntervalSince(m.createdAt) < window { return true }
+        // Server clock (audit 2026-11-26): the rules judge this window by `request.time`.
+        if window <= 0 || ServerClock.now.timeIntervalSince(m.createdAt) < window { return true }
         guard let c = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) else { return false }
         return c.isChannel || (c.isGroup && c.adminCan(uid, .deleteMessages))
     }

@@ -677,6 +677,8 @@ struct ThreadView: View {
     // still waiting for the server (their footer shows the sending clock until it answers).
     @State private var editHistoryTarget: MessageRef?   // id only
     @State private var editPendingIds: Set<String> = []
+    /// Files downloading to open (audit 2026-11-26): their bubble spins until the reader opens.
+    @State private var openingFileIds: Set<String> = []
     @HeapState private var forwardTarget: Message? = nil    // forward-to-chat picker
     /// The forward sheet is open for Quote: it picks one chat and sends nothing itself.
     @State private var forwardIsQuote = false
@@ -841,6 +843,7 @@ struct ThreadView: View {
                         do {
                             try await ChannelService.schedule(cid: cid, text: words, at: date)
                             input = ""
+                            mentionMap = [:]   // as a send does (audit 2026-11-26)
                             ToastNotice.show("Scheduled for \(date.formatted(date: .abbreviated, time: .shortened)).")
                         } catch { ToastNotice.show(error.localizedDescription) }
                     }
@@ -3045,6 +3048,7 @@ struct ThreadView: View {
             if quiet {
                 repo.stop()
                 groupCallListener?.remove(); groupCallListener = nil
+                dropOwnGroupDoc()
                 return
             }
             // HAND THE REST OF THE RUN TO THE ENGINE BEFORE ANYTHING ELSE HERE. The auto-advance chain
@@ -3061,6 +3065,7 @@ struct ThreadView: View {
             // 2026-11-21). Its cut stays, so the next open draws nothing old.
             LeaveGroupUndo.shared.commitClear(of: cid)
             groupCallListener?.remove(); groupCallListener = nil
+            dropOwnGroupDoc()
             // Only when it is still ours: a chat pushed over this one has already claimed it.
             if AppRouter.shared.activeChatId == cid { AppRouter.shared.activeChatId = nil }
             broadcastTyping(false)
@@ -3326,6 +3331,18 @@ struct ThreadView: View {
         // start() keeps the rows it holds; it adds the group document listener a visitor had not.
         if !groupModHidesChat && !repoOpened { repo.reclaimLive(); repo.open(); repoOpened = true }
         memberOpenPass()
+    }
+
+    /// ⛔ STOPPED HERE, NOT IN THE BOX'S DEINIT (audit 2026-11-26). The listener's closure holds this
+    /// view (it reads `cachedConv`), the view holds the box, and Firestore holds the closure until
+    /// `remove()`, so the deinit never ran: every visit to a group left one more live listener and
+    /// that visit's state behind. `onAppear` starts it again (guarded on `reg == nil`), so coming back
+    /// from a page pushed over this chat listens again; the gap only delays a `cachedConv` refresh.
+    /// `drop`, never `remove()` directly (crash builds 1010/1011).
+    private func dropOwnGroupDoc() {
+        guard ownGroupDoc.reg != nil else { return }
+        FirestoreHub.drop([ownGroupDoc.reg])
+        ownGroupDoc.reg = nil
     }
 
     private func startOwnGroupDoc() {
@@ -4564,7 +4581,7 @@ struct ThreadView: View {
         // never redrew. In the key AND in the live row's value (the rule below).
         let liveKey = liveDocs.isEmpty && !repo.items.contains(where: { $0.liveCard != nil }) ? "-"
             : "\(liveDocs.map { "\($0.key)\($0.value.ended)\($0.value.until.timeIntervalSince1970)" }.sorted().joined(separator: ",")):\(Int(liveNow.timeIntervalSince1970 / 60))"
-        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10
+        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(openingFileIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10
         if sigCache.key != key {
             var out: [String: String] = [:]
             out.reserveCapacity(repo.items.count)
@@ -4700,7 +4717,7 @@ struct ThreadView: View {
                     let running = LiveDocState.running(card: live.until, doc: liveDocs[m.authorId], now: liveNow)
                     linkTok += running ? ":LV\(Int(live.until.timeIntervalSince(liveNow) / 60))" : ":LX"
                 }
-                out[m.rowId] = "\(timeTok)|\(mediaTok)|\(linkTok)|\(m.text.hashValue)|\(m.edited)|\(m.deleted)|\(String(describing: m.sendState))|\(read)|\(delivered)|\(pins.contains(m.id))|\(reactions)|\(m.album.count)|\(hiddenTiles)|\(once)|\(match)|\(colorTok)|\(wallTok)|\(dark)|\(cluster)|\(story)|\(unread)|\(call)|\(m.uploading)|\(m.audioUrl?.isEmpty == false)|\(editPendingIds.contains(m.id))|\(m.expiresAt?.timeIntervalSince1970 ?? 0)|\(nameTok)|\(m.isRestrictRequest && m.id == liveRequest)|\(m.views)|\(m.quoteCount)|\(m.quoteFaces.hashValue)|\(m.replyCount)|\(m.replyFaces.hashValue)|\(m.repliesOff(channelDefault: chanRepliesOff))|\(quotesTok)"   // 2026-09-24 feature-audit; expiresAt 2026-09-28 (the timer ring appeared only on rows a reaction happened to redraw)
+                out[m.rowId] = "\(timeTok)|\(mediaTok)|\(linkTok)|\(m.text.hashValue)|\(m.edited)|\(m.deleted)|\(String(describing: m.sendState))|\(read)|\(delivered)|\(pins.contains(m.id))|\(reactions)|\(m.album.count)|\(hiddenTiles)|\(once)|\(match)|\(colorTok)|\(wallTok)|\(dark)|\(cluster)|\(story)|\(unread)|\(call)|\(m.uploading)|\(m.audioUrl?.isEmpty == false)|\(editPendingIds.contains(m.id))|\(openingFileIds.contains(m.id))|\(m.expiresAt?.timeIntervalSince1970 ?? 0)|\(nameTok)|\(m.isRestrictRequest && m.id == liveRequest)|\(m.views)|\(m.quoteCount)|\(m.quoteFaces.hashValue)|\(m.replyCount)|\(m.replyFaces.hashValue)|\(m.repliesOff(channelDefault: chanRepliesOff))|\(quotesTok)"   // 2026-09-24 feature-audit; expiresAt 2026-09-28 (the timer ring appeared only on rows a reaction happened to redraw)
             }
             sigCache.key = key
             sigCache.base = out
@@ -4862,6 +4879,7 @@ struct ThreadView: View {
         add("\(groupCardTick)")   // a group invite card's live answer (`LiveGroupCard`)
         // An edit waiting for the server draws the sending clock; the chat's timer draws its icon.
         add("\(editPendingIds.count):\(editPendingIds.hashValue)")
+        add("\(openingFileIds.count):\(openingFileIds.hashValue)")   // a file's open spinner (audit 2026-11-26)
         add("\(conversation?.disappearSeconds ?? 0)")
         // The day, the sender names and the Role chips.
         add("\(dayTick)"); add("\(conversation?.names.hashValue ?? 0)")
@@ -4957,6 +4975,7 @@ struct ThreadView: View {
                 !storiesRepo.didLoad || storiesRepo.hasLive(storyId: storyId, author: author)
             },
             editPendingIds: editPendingIds,   // 2026-09-24 feature-audit
+            openingFileIds: openingFileIds,   // audit 2026-11-26
             timer: timerSeconds > 0 ? (timerSince, timerSeconds) : nil,
             liveRestrictRequestId: liveRestrictRequestId,
             otherName: isGroup ? "" : personName(otherUid))
@@ -5812,7 +5831,9 @@ struct ThreadView: View {
         let source = QuoteViewerSource(
             name: c.viaTitle ?? c.heading,
             photoUrl: c.viaTitle != nil ? c.viaPhoto : (c.photoUrl.isEmpty ? nil : c.photoUrl),
-            verified: MessageRowModelBuilder.sealOf(c, verifiedFor: Self.quotedChannelVerified),
+            // The seal follows the NAME (audit 2026-11-26): with the source channel's title shown, the
+            // outer card's seal belongs to another channel. No seal there, as the bubble chip does.
+            verified: c.viaTitle != nil ? false : MessageRowModelBuilder.sealOf(c, verifiedFor: Self.quotedChannelVerified),
             posterOnly: c.kind == "video" && clip == nil,
             open: { [self] in
                 // Once the viewer's close is under way: a chat pushed under a leaving cover is lost.
@@ -7392,8 +7413,11 @@ struct ThreadView: View {
             // ⛔ A CHANNEL POST HAS NO WINDOW (owner 2026-11-05): the owner and admins who post may
             // correct a post at any age, as in the reference app. Only admins post, so only they get
             // here. The rules' `editAllowedNow` drops the window for channels too.
+            // Age on the SERVER's clock (audit 2026-11-26): `createdAt` is a server time and the rules'
+            // `editAllowedNow` judge it by `request.time`, so a slow or fast phone clock offered Edit
+            // the server then refused, or hid it early.
             && (conversation?.isChannel == true
-                || Date().timeIntervalSince(m.createdAt) < Limits.editWindowSeconds)
+                || ServerClock.now.timeIntervalSince(m.createdAt) < Limits.editWindowSeconds)
     }
 
     /// EVERY selected row must be forwardable, not merely one of them.
@@ -8196,7 +8220,7 @@ struct ThreadView: View {
                     // Selected via checkboxes + captioned inline: 1 photo → send as one (caption + optional
                     // view-once); 2+ → send as one album with the caption (view-once is single-photo only).
                     Task {
-                        if imgs.count == 1, let d = imgs[0].jpegData(compressionQuality: 0.9) {
+                        if imgs.count == 1, let d = await Self.jpegsOffMain(imgs, quality: 0.9).first ?? nil {
                             await sendPhoto(d, viewOnce: viewOnce, caption: caption, quality: PhotoQuality(hd: hd))
                         } else if imgs.count >= 2 {
                             await sendAlbum(imgs, caption: caption, hd: hd)
@@ -8762,10 +8786,10 @@ struct ThreadView: View {
         guard let s = message.fileUrl, !s.isEmpty, let meta = message.enc else { return }
         // ONE OPEN AT A TIME — owner 2026-10-15: a file sometimes opened 3 times and needed 3 closes.
         // The download takes a moment, nothing showed, so the next taps each started their own open.
-        // Taps while this file is still loading are ignored.
+        // Taps while this file is still loading are ignored; the bubble spins meanwhile (below).
         guard FileOpenGate.begin(message.id) else { return }
         Task {
-            defer { Task { @MainActor in FileOpenGate.end(message.id) } }
+            defer { Task { @MainActor in FileOpenGate.end(message.id); openingFileIds.remove(message.id) } }
             // 2026-09-24 audit: ALREADY HERE? The Documents auto-download setting now fetches files
             // ahead of the tap into this same path (DocumentPrefetch); open that copy, no download.
             // ⛔ MY OWN FILE OPENS FROM MY OWN COPY — owner 2026-10-15: "opening the file takes time".
@@ -8787,6 +8811,10 @@ struct ThreadView: View {
                 await MainActor.run { showDocument(preview, isPDF: isPDF, title: safe) }
                 return
             }
+            // ⛔ SAY IT IS WORKING (audit 2026-11-26): the download below can take many seconds, and
+            // with nothing on screen it looked frozen while the gate dropped the next taps. Only now,
+            // so a copy already here opens without a spinner flash. Cleared in the defer above.
+            await MainActor.run { _ = openingFileIds.insert(message.id) }
             // L-6: a group or channel file on R2 ("r2:") goes through a signed link first.
             guard let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: message.id)),
                   let data = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) else {
@@ -8970,8 +8998,14 @@ struct ThreadView: View {
         // cleared since is simply left out.
         var picked: [ChatService.PlaylistSong] = []
         var pickedFrom: [PlaylistComposeSheet.Choice.Song] = []
-        for pick in picks {
-            guard let data = try? Data(contentsOf: pick.file), data.count <= Limits.fileUploadBytes else { continue }
+        // Every song read off the main thread (audit 2026-11-26): this view is main-actor, and a
+        // loop of whole-file reads here froze the chat. Same order as `picks`.
+        let files = picks.map(\.file)
+        let reads = await Task.detached(priority: .userInitiated) { () -> [Data?] in
+            files.map { try? Data(contentsOf: $0) }
+        }.value
+        for (pick, read) in zip(picks, reads) {
+            guard let data = read, data.count <= Limits.fileUploadBytes else { continue }
             picked.append(ChatService.PlaylistSong(data: data, name: pick.file.lastPathComponent,
                                                    title: pick.title, artist: pick.artist))
             pickedFrom.append(pick)
@@ -8989,11 +9023,15 @@ struct ThreadView: View {
         // My own copies: my songs play without downloading my own upload (`MusicTrackRef.ownCopy`),
         // and a failed send can go again from them (`resend`).
         let tmp = FileManager.default.temporaryDirectory
-        for (i, song) in picked.enumerated() {
-            try? song.data.write(to: tmp.appendingPathComponent("sent-file-\(clientId)-t\(i)"))
-            FileRecents.note(name: song.name, data: song.data, chat: title)
-        }
         let songs = picked
+        let chatTitle = title
+        // The copies are full-size writes: off the main thread too (audit 2026-11-26).
+        await Task.detached(priority: .userInitiated) {
+            for (i, song) in songs.enumerated() {
+                try? song.data.write(to: tmp.appendingPathComponent("sent-file-\(clientId)-t\(i)"))
+                FileRecents.note(name: song.name, data: song.data, chat: chatTitle)
+            }
+        }.value
         await MainActor.run {
             var pending = Message(localFileName: songs[0].name, fileSize: songs[0].data.count, authorId: me,
                                   clientId: clientId, sendState: .sending)
@@ -9055,13 +9093,17 @@ struct ThreadView: View {
            size > Limits.fileUploadBytes {
             await MainActor.run { sendError = "File too large (max \(Limits.fileUploadBytes / (1024*1024)) MB)." }; return nil
         }
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        // ⛔ THE FILE WORK RUNS OFF THE MAIN THREAD (audit 2026-11-26). This view is main-actor, so
+        // the whole read, the two full copies and the PDF page render below all ran there: a 20 MB
+        // PDF froze the chat and the Files sheet's dismissal. Only the bubble and errors stay here.
+        // The security-scoped access above stays open until this function returns, after the read.
+        let read = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: url) }.value
+        guard let data = read else { return nil }
         guard data.count <= Limits.fileUploadBytes else {
             await MainActor.run { sendError = "File too large (max \(Limits.fileUploadBytes / (1024*1024)) MB)." }; return nil
         }
         let name = url.lastPathComponent
-        // The Add files page's "Recent" (owner 2026-10-15): a copy, so the row can send it again.
-        FileRecents.note(name: name, data: data, chat: title)
+        let chatTitle = title
         // Optimistic bubble FIRST (instant feedback) — the encrypt+upload then runs in the background and
         // the server echo reconciles it by clientId. Was: awaited the whole upload before anything showed.
         // Several files picked at once: the reply rides the first, the bar is closed after it.
@@ -9070,7 +9112,11 @@ struct ThreadView: View {
         // Persist the document bytes keyed by clientId so a failed send can actually retry (the old
         // retry path had nothing to re-send for files).
         let retryURL = FileManager.default.temporaryDirectory.appendingPathComponent("pending-file-\(clientId)")
-        try? data.write(to: retryURL)
+        await Task.detached(priority: .userInitiated) {
+            // The Add files page's "Recent" (owner 2026-10-15): a copy, so the row can send it again.
+            FileRecents.note(name: name, data: data, chat: chatTitle)
+            try? data.write(to: retryURL)
+        }.value
         // A song carries its cover as the file's preview tile (owner 2026-11-21), so the music row and
         // an older build's document row both show the album art before the song is downloaded.
         var audioArt: Data?
@@ -9082,6 +9128,15 @@ struct ThreadView: View {
         let art = audioArt
         let caption = extras?.caption ?? ""
         let songTitle = extras?.title, songArtist = extras?.artist
+        // The page render, off the main thread (audit 2026-11-26). Only when there is no cover, as
+        // the `??` below always did.
+        var tile = art
+        if tile == nil {
+            tile = await Task.detached(priority: .userInitiated) { () -> Data? in
+                ChatService.documentPreviewJPEG(fileName: name, data: data)
+            }.value
+        }
+        let tileData = tile
         await MainActor.run {
             var pending = Message(localFileName: name, fileSize: data.count, authorId: me,
                                   clientId: clientId, sendState: .sending)
@@ -9093,7 +9148,7 @@ struct ThreadView: View {
             // a PDF's first page / an image file's pixels), so the pending bubble can show the exact
             // tile the echo will carry. Without it the bubble was a 26pt spinner while sending and a
             // 44x58 page tile once it landed, so it visibly resized mid-send (owner report).
-            pending.localImageData = art ?? ChatService.documentPreviewJPEG(fileName: name, data: data)
+            pending.localImageData = tileData
             pending.replyTo = reply
             repo.addPending(pending)
         }
@@ -10288,17 +10343,27 @@ struct ThreadView: View {
     /// view: the album screen, the pager, the media gallery and the chat-list preview all count the same
     /// ten without each needing their own clamp. The caption rides the FIRST chunk only, the way a
     /// caption belongs to one message.
+    /// ⛔ OFF THE MAIN THREAD (audit 2026-11-26): this view is main-actor, so every `jpegData` here
+    /// ran there, and each one decodes a 12-48 MP original first. Eight camera photos froze the chat
+    /// for seconds after Send (no scrolling, no keyboard). Same move `sendPhoto` and `quotePicture`
+    /// already make. Results keep the input's order and length (nil = that one failed to encode).
+    private static func jpegsOffMain(_ images: [UIImage], quality: CGFloat) async -> [Data?] {
+        await Task.detached(priority: .userInitiated) { () -> [Data?] in
+            images.map { $0.jpegData(compressionQuality: quality) }
+        }.value
+    }
+
     private func sendAlbum(_ images: [UIImage], caption: String, hd: Bool) async {
         // While editing, the first photo alone replaces the message's media (owner 2026-11-20).
         if editingMessage != nil {
-            if let d = images.first?.jpegData(compressionQuality: hd ? 0.95 : 0.85) {
+            if let d = await Self.jpegsOffMain(Array(images.prefix(1)), quality: hd ? 0.95 : 0.85).first ?? nil {
                 if images.count > 1 { await MainActor.run { showJumpToast("Only the first one replaces the message's media") } }
                 await sendPhoto(d, caption: caption, quality: PhotoQuality(hd: hd))
             }
             return
         }
         await takeAttachDraft(caption: caption)
-        let datas = images.compactMap { $0.jpegData(compressionQuality: hd ? 0.95 : 0.85) }
+        let datas = await Self.jpegsOffMain(images, quality: hd ? 0.95 : 0.85).compactMap { $0 }
         guard !datas.isEmpty else { return }
         let quote = await takeQuoteForMedia()   // rides the first album, like the caption
         let reply = await takeReplyForMedia()   // and so does the reply
@@ -10314,7 +10379,10 @@ struct ThreadView: View {
                               reply: ReplyRef? = nil) async {
         // Demo: as sendPhoto — no local representation for media, so no-op (audit).
         if DemoMode.isDemoConversation(cid) { return }
-        let previews = datas.map { ChatService.downscaledJPEG($0) }
+        // A decode, resize and encode per photo: off the main thread too (audit 2026-11-26).
+        let previews = await Task.detached(priority: .userInitiated) { () -> [Data] in
+            datas.map { ChatService.downscaledJPEG($0) }
+        }.value
         let clientId = UUID().uuidString
         await MainActor.run {
             var pending = Message(localAlbum: previews, caption: caption, authorId: me,
@@ -10436,7 +10504,7 @@ struct ThreadView: View {
             if let posted { await MainActor.run { repo.removePending(clientId: posted) } }
             switch ordered[0] {
             case .image(let ui):
-                if let d = ui.jpegData(compressionQuality: hd ? 0.95 : 0.85) {
+                if let d = await Self.jpegsOffMain([ui], quality: hd ? 0.95 : 0.85).first ?? nil {
                     await sendPhoto(d, caption: caption, quality: PhotoQuality(hd: hd))
                 }
             case .video(let url, _, _):
@@ -10456,20 +10524,21 @@ struct ThreadView: View {
         // paint was half of the delay the user timed. The sheet's grid thumbnails render the same grid.
         let clientId = posted ?? UUID().uuidString
         if posted == nil {
-            var previews: [Data] = []
+            var thumbs: [UIImage] = []
             var isVideoFlags: [Bool] = []
             for item in ordered {
-                let (thumb, isVid): (UIImage, Bool) = {
-                    switch item {
-                    case .image(let ui): return (ui, false)
-                    case .video(_, let t, _): return (t, true)
-                    }
-                }()
-                let jpeg = thumb.jpegData(compressionQuality: 0.7).map { ChatService.downscaledJPEG($0) }
-                    ?? Data()   // keep a placeholder so the index stays in lockstep with the flags
-                previews.append(jpeg)
-                isVideoFlags.append(isVid)
+                switch item {
+                case .image(let ui): thumbs.append(ui); isVideoFlags.append(false)
+                case .video(_, let t, _): thumbs.append(t); isVideoFlags.append(true)
+                }
             }
+            // Off the main thread (audit 2026-11-26), one entry per item in order.
+            let previews = await Task.detached(priority: .userInitiated) { () -> [Data] in
+                thumbs.map { t in
+                    t.jpegData(compressionQuality: 0.7).map { ChatService.downscaledJPEG($0) }
+                        ?? Data()   // keep a placeholder so the index stays in lockstep with the flags
+                }
+            }.value
             await MainActor.run {
                 repo.addPending(Message(localAlbum: previews, caption: caption, authorId: me,
                                         clientId: clientId, sendState: .sending, localAlbumIsVideo: isVideoFlags))
@@ -10488,10 +10557,14 @@ struct ThreadView: View {
         // ANY item fails to prepare, fail the WHOLE group (don't silently drop an item — the album
         // would ship with fewer items than the bubble showed).
         var sendItems: [ChatService.AlbumSendItem] = []
-        for item in ordered {
+        // Every photo's encode in one go, off the main thread (audit 2026-11-26), indexed like
+        // `ordered`; a video's slot is unused.
+        let photoJPEGs = await Self.jpegsOffMain(ordered.map { if case .image(let ui) = $0 { ui } else { UIImage() } },
+                                                 quality: hd ? 0.95 : 0.85)
+        for (at, item) in ordered.enumerated() {
             switch item {
-            case .image(let ui):
-                guard let d = ui.jpegData(compressionQuality: hd ? 0.95 : 0.85) else {
+            case .image:
+                guard let d = photoJPEGs[at] else {
                     await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't prepare one of the photos. Remove it and try again." }
                     return
                 }
@@ -13088,7 +13161,10 @@ struct ThreadView: View {
         if conversation?.isChannel == true && conversation?.users.contains(me) == true {
             ChannelPosting.shared.load(cid)   // once per launch; the answer lands a moment later
             s.channelSilent = ChannelPosting.shared.isSilent(cid)
-            s.canSchedule = true
+            // ⛔ NOT WITH A REPLY, A LINK CARD OR A QUOTE STAGED (audit 2026-11-26): a scheduled post
+            // carries only its words (`ChannelService.schedule`), so these were dropped without a
+            // word and the reply bar stayed up for the next message. Close the card to schedule.
+            s.canSchedule = replyingTo == nil && linkDraft == nil && quoting == nil
         } else {
             s.channelSilent = nil
             s.canSchedule = false
@@ -13359,7 +13435,15 @@ struct ThreadView: View {
         a.sendRecording = { sendRecording() }
         a.togglePreview = { togglePreview() }
         a.pauseOrResumeRecording = { if reviewingNote { resumeRecording() } else { beginPreview() } }
-        a.schedulePost = { showSchedulePost = true }
+        a.schedulePost = {
+            // Bold and named links do not survive scheduling yet (audit 2026-11-26): the server keeps
+            // only the words. Say so instead of posting it plain at the chosen time.
+            if !ComposerFormat.bold(for: input).isEmpty || !ComposerFormat.links(for: input).isEmpty {
+                ToastNotice.show("Bold and links can't be scheduled yet. Post now, or remove them.")
+                return
+            }
+            showSchedulePost = true
+        }
         a.sendWithEffect = { effect in if editingMessage == nil { send(effect: effect) } }
         // Locked sendEffects: that feature's Plus sheet (owner 2026-11-20).
         a.openPlus = { inputFocused = false; PlusStore.presentLocked(feature: "sendEffects", after: 0.3) }
