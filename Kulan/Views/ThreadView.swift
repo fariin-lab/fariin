@@ -8220,7 +8220,7 @@ struct ThreadView: View {
                     // Selected via checkboxes + captioned inline: 1 photo → send as one (caption + optional
                     // view-once); 2+ → send as one album with the caption (view-once is single-photo only).
                     Task {
-                        if imgs.count == 1, let d = imgs[0].jpegData(compressionQuality: 0.9) {
+                        if imgs.count == 1, let d = await Self.jpegsOffMain(imgs, quality: 0.9).first ?? nil {
                             await sendPhoto(d, viewOnce: viewOnce, caption: caption, quality: PhotoQuality(hd: hd))
                         } else if imgs.count >= 2 {
                             await sendAlbum(imgs, caption: caption, hd: hd)
@@ -10315,17 +10315,27 @@ struct ThreadView: View {
     /// view: the album screen, the pager, the media gallery and the chat-list preview all count the same
     /// ten without each needing their own clamp. The caption rides the FIRST chunk only, the way a
     /// caption belongs to one message.
+    /// ⛔ OFF THE MAIN THREAD (audit 2026-11-26): this view is main-actor, so every `jpegData` here
+    /// ran there, and each one decodes a 12-48 MP original first. Eight camera photos froze the chat
+    /// for seconds after Send (no scrolling, no keyboard). Same move `sendPhoto` and `quotePicture`
+    /// already make. Results keep the input's order and length (nil = that one failed to encode).
+    private static func jpegsOffMain(_ images: [UIImage], quality: CGFloat) async -> [Data?] {
+        await Task.detached(priority: .userInitiated) { () -> [Data?] in
+            images.map { $0.jpegData(compressionQuality: quality) }
+        }.value
+    }
+
     private func sendAlbum(_ images: [UIImage], caption: String, hd: Bool) async {
         // While editing, the first photo alone replaces the message's media (owner 2026-11-20).
         if editingMessage != nil {
-            if let d = images.first?.jpegData(compressionQuality: hd ? 0.95 : 0.85) {
+            if let d = await Self.jpegsOffMain(Array(images.prefix(1)), quality: hd ? 0.95 : 0.85).first ?? nil {
                 if images.count > 1 { await MainActor.run { showJumpToast("Only the first one replaces the message's media") } }
                 await sendPhoto(d, caption: caption, quality: PhotoQuality(hd: hd))
             }
             return
         }
         await takeAttachDraft(caption: caption)
-        let datas = images.compactMap { $0.jpegData(compressionQuality: hd ? 0.95 : 0.85) }
+        let datas = await Self.jpegsOffMain(images, quality: hd ? 0.95 : 0.85).compactMap { $0 }
         guard !datas.isEmpty else { return }
         let quote = await takeQuoteForMedia()   // rides the first album, like the caption
         let reply = await takeReplyForMedia()   // and so does the reply
@@ -10341,7 +10351,10 @@ struct ThreadView: View {
                               reply: ReplyRef? = nil) async {
         // Demo: as sendPhoto — no local representation for media, so no-op (audit).
         if DemoMode.isDemoConversation(cid) { return }
-        let previews = datas.map { ChatService.downscaledJPEG($0) }
+        // A decode, resize and encode per photo: off the main thread too (audit 2026-11-26).
+        let previews = await Task.detached(priority: .userInitiated) { () -> [Data] in
+            datas.map { ChatService.downscaledJPEG($0) }
+        }.value
         let clientId = UUID().uuidString
         await MainActor.run {
             var pending = Message(localAlbum: previews, caption: caption, authorId: me,
@@ -10463,7 +10476,7 @@ struct ThreadView: View {
             if let posted { await MainActor.run { repo.removePending(clientId: posted) } }
             switch ordered[0] {
             case .image(let ui):
-                if let d = ui.jpegData(compressionQuality: hd ? 0.95 : 0.85) {
+                if let d = await Self.jpegsOffMain([ui], quality: hd ? 0.95 : 0.85).first ?? nil {
                     await sendPhoto(d, caption: caption, quality: PhotoQuality(hd: hd))
                 }
             case .video(let url, _, _):
@@ -10483,20 +10496,21 @@ struct ThreadView: View {
         // paint was half of the delay the user timed. The sheet's grid thumbnails render the same grid.
         let clientId = posted ?? UUID().uuidString
         if posted == nil {
-            var previews: [Data] = []
+            var thumbs: [UIImage] = []
             var isVideoFlags: [Bool] = []
             for item in ordered {
-                let (thumb, isVid): (UIImage, Bool) = {
-                    switch item {
-                    case .image(let ui): return (ui, false)
-                    case .video(_, let t, _): return (t, true)
-                    }
-                }()
-                let jpeg = thumb.jpegData(compressionQuality: 0.7).map { ChatService.downscaledJPEG($0) }
-                    ?? Data()   // keep a placeholder so the index stays in lockstep with the flags
-                previews.append(jpeg)
-                isVideoFlags.append(isVid)
+                switch item {
+                case .image(let ui): thumbs.append(ui); isVideoFlags.append(false)
+                case .video(_, let t, _): thumbs.append(t); isVideoFlags.append(true)
+                }
             }
+            // Off the main thread (audit 2026-11-26), one entry per item in order.
+            let previews = await Task.detached(priority: .userInitiated) { () -> [Data] in
+                thumbs.map { t in
+                    t.jpegData(compressionQuality: 0.7).map { ChatService.downscaledJPEG($0) }
+                        ?? Data()   // keep a placeholder so the index stays in lockstep with the flags
+                }
+            }.value
             await MainActor.run {
                 repo.addPending(Message(localAlbum: previews, caption: caption, authorId: me,
                                         clientId: clientId, sendState: .sending, localAlbumIsVideo: isVideoFlags))
@@ -10515,10 +10529,14 @@ struct ThreadView: View {
         // ANY item fails to prepare, fail the WHOLE group (don't silently drop an item — the album
         // would ship with fewer items than the bubble showed).
         var sendItems: [ChatService.AlbumSendItem] = []
-        for item in ordered {
+        // Every photo's encode in one go, off the main thread (audit 2026-11-26), indexed like
+        // `ordered`; a video's slot is unused.
+        let photoJPEGs = await Self.jpegsOffMain(ordered.map { if case .image(let ui) = $0 { ui } else { UIImage() } },
+                                                 quality: hd ? 0.95 : 0.85)
+        for (at, item) in ordered.enumerated() {
             switch item {
-            case .image(let ui):
-                guard let d = ui.jpegData(compressionQuality: hd ? 0.95 : 0.85) else {
+            case .image:
+                guard let d = photoJPEGs[at] else {
                     await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't prepare one of the photos. Remove it and try again." }
                     return
                 }
