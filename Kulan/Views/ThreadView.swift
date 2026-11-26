@@ -843,6 +843,7 @@ struct ThreadView: View {
                         do {
                             try await ChannelService.schedule(cid: cid, text: words, at: date)
                             input = ""
+                            mentionMap = [:]   // as a send does (audit 2026-11-26)
                             ToastNotice.show("Scheduled for \(date.formatted(date: .abbreviated, time: .shortened)).")
                         } catch { ToastNotice.show(error.localizedDescription) }
                     }
@@ -13114,7 +13115,10 @@ struct ThreadView: View {
         if conversation?.isChannel == true && conversation?.users.contains(me) == true {
             ChannelPosting.shared.load(cid)   // once per launch; the answer lands a moment later
             s.channelSilent = ChannelPosting.shared.isSilent(cid)
-            s.canSchedule = true
+            // ⛔ NOT WITH A REPLY, A LINK CARD OR A QUOTE STAGED (audit 2026-11-26): a scheduled post
+            // carries only its words (`ChannelService.schedule`), so these were dropped without a
+            // word and the reply bar stayed up for the next message. Close the card to schedule.
+            s.canSchedule = replyingTo == nil && linkDraft == nil && quoting == nil
         } else {
             s.channelSilent = nil
             s.canSchedule = false
@@ -13385,7 +13389,15 @@ struct ThreadView: View {
         a.sendRecording = { sendRecording() }
         a.togglePreview = { togglePreview() }
         a.pauseOrResumeRecording = { if reviewingNote { resumeRecording() } else { beginPreview() } }
-        a.schedulePost = { showSchedulePost = true }
+        a.schedulePost = {
+            // Bold and named links do not survive scheduling yet (audit 2026-11-26): the server keeps
+            // only the words. Say so instead of posting it plain at the chosen time.
+            if !ComposerFormat.bold(for: input).isEmpty || !ComposerFormat.links(for: input).isEmpty {
+                ToastNotice.show("Bold and links can't be scheduled yet. Post now, or remove them.")
+                return
+            }
+            showSchedulePost = true
+        }
         a.sendWithEffect = { effect in if editingMessage == nil { send(effect: effect) } }
         // Locked sendEffects: that feature's Plus sheet (owner 2026-11-20).
         a.openPlus = { inputFocused = false; PlusStore.presentLocked(feature: "sendEffects", after: 0.3) }
