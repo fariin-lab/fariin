@@ -8998,8 +8998,14 @@ struct ThreadView: View {
         // cleared since is simply left out.
         var picked: [ChatService.PlaylistSong] = []
         var pickedFrom: [PlaylistComposeSheet.Choice.Song] = []
-        for pick in picks {
-            guard let data = try? Data(contentsOf: pick.file), data.count <= Limits.fileUploadBytes else { continue }
+        // Every song read off the main thread (audit 2026-11-26): this view is main-actor, and a
+        // loop of whole-file reads here froze the chat. Same order as `picks`.
+        let files = picks.map(\.file)
+        let reads = await Task.detached(priority: .userInitiated) { () -> [Data?] in
+            files.map { try? Data(contentsOf: $0) }
+        }.value
+        for (pick, read) in zip(picks, reads) {
+            guard let data = read, data.count <= Limits.fileUploadBytes else { continue }
             picked.append(ChatService.PlaylistSong(data: data, name: pick.file.lastPathComponent,
                                                    title: pick.title, artist: pick.artist))
             pickedFrom.append(pick)
@@ -9017,11 +9023,15 @@ struct ThreadView: View {
         // My own copies: my songs play without downloading my own upload (`MusicTrackRef.ownCopy`),
         // and a failed send can go again from them (`resend`).
         let tmp = FileManager.default.temporaryDirectory
-        for (i, song) in picked.enumerated() {
-            try? song.data.write(to: tmp.appendingPathComponent("sent-file-\(clientId)-t\(i)"))
-            FileRecents.note(name: song.name, data: song.data, chat: title)
-        }
         let songs = picked
+        let chatTitle = title
+        // The copies are full-size writes: off the main thread too (audit 2026-11-26).
+        await Task.detached(priority: .userInitiated) {
+            for (i, song) in songs.enumerated() {
+                try? song.data.write(to: tmp.appendingPathComponent("sent-file-\(clientId)-t\(i)"))
+                FileRecents.note(name: song.name, data: song.data, chat: chatTitle)
+            }
+        }.value
         await MainActor.run {
             var pending = Message(localFileName: songs[0].name, fileSize: songs[0].data.count, authorId: me,
                                   clientId: clientId, sendState: .sending)
@@ -9083,13 +9093,17 @@ struct ThreadView: View {
            size > Limits.fileUploadBytes {
             await MainActor.run { sendError = "File too large (max \(Limits.fileUploadBytes / (1024*1024)) MB)." }; return nil
         }
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        // ⛔ THE FILE WORK RUNS OFF THE MAIN THREAD (audit 2026-11-26). This view is main-actor, so
+        // the whole read, the two full copies and the PDF page render below all ran there: a 20 MB
+        // PDF froze the chat and the Files sheet's dismissal. Only the bubble and errors stay here.
+        // The security-scoped access above stays open until this function returns, after the read.
+        let read = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: url) }.value
+        guard let data = read else { return nil }
         guard data.count <= Limits.fileUploadBytes else {
             await MainActor.run { sendError = "File too large (max \(Limits.fileUploadBytes / (1024*1024)) MB)." }; return nil
         }
         let name = url.lastPathComponent
-        // The Add files page's "Recent" (owner 2026-10-15): a copy, so the row can send it again.
-        FileRecents.note(name: name, data: data, chat: title)
+        let chatTitle = title
         // Optimistic bubble FIRST (instant feedback) — the encrypt+upload then runs in the background and
         // the server echo reconciles it by clientId. Was: awaited the whole upload before anything showed.
         // Several files picked at once: the reply rides the first, the bar is closed after it.
@@ -9098,7 +9112,11 @@ struct ThreadView: View {
         // Persist the document bytes keyed by clientId so a failed send can actually retry (the old
         // retry path had nothing to re-send for files).
         let retryURL = FileManager.default.temporaryDirectory.appendingPathComponent("pending-file-\(clientId)")
-        try? data.write(to: retryURL)
+        await Task.detached(priority: .userInitiated) {
+            // The Add files page's "Recent" (owner 2026-10-15): a copy, so the row can send it again.
+            FileRecents.note(name: name, data: data, chat: chatTitle)
+            try? data.write(to: retryURL)
+        }.value
         // A song carries its cover as the file's preview tile (owner 2026-11-21), so the music row and
         // an older build's document row both show the album art before the song is downloaded.
         var audioArt: Data?
@@ -9110,6 +9128,15 @@ struct ThreadView: View {
         let art = audioArt
         let caption = extras?.caption ?? ""
         let songTitle = extras?.title, songArtist = extras?.artist
+        // The page render, off the main thread (audit 2026-11-26). Only when there is no cover, as
+        // the `??` below always did.
+        var tile = art
+        if tile == nil {
+            tile = await Task.detached(priority: .userInitiated) { () -> Data? in
+                ChatService.documentPreviewJPEG(fileName: name, data: data)
+            }.value
+        }
+        let tileData = tile
         await MainActor.run {
             var pending = Message(localFileName: name, fileSize: data.count, authorId: me,
                                   clientId: clientId, sendState: .sending)
@@ -9121,7 +9148,7 @@ struct ThreadView: View {
             // a PDF's first page / an image file's pixels), so the pending bubble can show the exact
             // tile the echo will carry. Without it the bubble was a 26pt spinner while sending and a
             // 44x58 page tile once it landed, so it visibly resized mid-send (owner report).
-            pending.localImageData = art ?? ChatService.documentPreviewJPEG(fileName: name, data: data)
+            pending.localImageData = tileData
             pending.replyTo = reply
             repo.addPending(pending)
         }
