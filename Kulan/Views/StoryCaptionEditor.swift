@@ -92,9 +92,10 @@ struct StoryCaptionEditor: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let info = note.userInfo,
                   let end = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else { return }
-            let screen = UIApplication.shared.connectedScenes
-                .compactMap { ($0 as? UIWindowScene)?.screen.bounds.height }.first ?? end.maxY
-            let h = max(0, screen - end.minY)
+            // Audit 2026-11-26 (A57): was screen height minus the frame's top, so a floating iPad
+            // keyboard (or a zero frame) lifted the caption off the top. The docked overlap of our
+            // own window; the same number as before on an iPhone.
+            let h = AppWindow.keyboardOverlap(end)
             let dur = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
             withAnimation(.easeOut(duration: dur)) { keyboard = h }
         }

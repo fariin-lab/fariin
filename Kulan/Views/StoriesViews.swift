@@ -7047,11 +7047,15 @@ struct StoryForwardSheet: View {
     @State private var query = ""
     @State private var selected = Set<String>()
     @State private var sending = false
+    /// Audit 2026-11-26 (A50): some sends failed; the sheet stays open on just those chats.
+    @State private var failNote: String?
     private var me: String { AuthService.shared.uid ?? "" }
 
     private var people: [Conversation] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let list = repo.conversations.filter { ((Flags.groupsEnabled && $0.isGroup) || !$0.otherUid(me).isEmpty) && !$0.isCleared(me) && (Flags.groupsEnabled || !$0.isGroup) }
+        // Audit 2026-11-26 (A50): `canPostHere`, as ForwardPicker and SendContactSheet do; a group
+        // that only lets admins post, or a channel, was offered and the send was sure to fail.
+        let list = repo.conversations.filter { ((Flags.groupsEnabled && $0.isGroup) || !$0.otherUid(me).isEmpty) && !$0.isCleared(me) && (Flags.groupsEnabled || !$0.isGroup) && $0.canPostHere(me) }
         return (q.isEmpty ? list : list.filter { $0.displayName(me).lowercased().contains(q) })
             .sorted { $0.displayUpdatedAt(me) > $1.displayUpdatedAt(me) }
     }
@@ -7085,16 +7089,37 @@ struct StoryForwardSheet: View {
                         .disabled(selected.isEmpty || sending).fontWeight(.semibold)
                 }
             }
+            .alert("Not sent", isPresented: Binding(get: { failNote != nil }, set: { if !$0 { failNote = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(failNote ?? "")
+            }
         }
     }
 
+    // Audit 2026-11-26 (A50): every error was thrown away by `try?` and "Sent" showed even when no
+    // chat got the photo. Now "Sent" only when all of them did; otherwise the sheet stays open with
+    // only the failed chats still picked, so Send again does not send twice to the ones that worked.
     private func send() {
-        guard let data = image.jpegData(compressionQuality: 0.9), !selected.isEmpty else { return }
+        guard !sending, let data = image.jpegData(compressionQuality: 0.9), !selected.isEmpty else { return }
         sending = true
         let ids = Array(selected)
         Task {
-            for cid in ids { try? await ChatService.sendImage(cid: cid, data: data) }
-            await MainActor.run { dismiss(); onSent() }
+            var failedIds: [String] = []
+            for cid in ids {
+                do { try await ChatService.sendImage(cid: cid, data: data) }
+                catch {
+                    failedIds.append(cid)
+                    DiagLog.add("story forward: send failed \(error.localizedDescription)")
+                }
+            }
+            await MainActor.run {
+                if failedIds.isEmpty { dismiss(); onSent(); return }
+                sending = false
+                selected = Set(failedIds)
+                let n = failedIds.count
+                failNote = "Couldn't send to \(n) \(n == 1 ? "chat" : "chats"). Check your connection and try again."
+            }
         }
     }
 }

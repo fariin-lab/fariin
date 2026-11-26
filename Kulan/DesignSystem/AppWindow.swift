@@ -63,4 +63,29 @@ enum AppWindow {
     }
 
     static var size: CGSize { bounds.size }
+
+    /// THE KEYBOARD'S TOP EDGE, IN `view`'S OWN SPACE (the key window when nil), OR NIL WHEN IT
+    /// COVERS NOTHING AT THE BOTTOM (audit 2026-11-26, A57).
+    ///
+    /// `keyboardFrameEndUserInfoKey` is in SCREEN space, and on an iPad it need not be docked: a
+    /// floating or split keyboard sits mid-screen, and a Stage Manager window need not reach the
+    /// screen's bottom. Measuring "screen height minus the frame's top" lifted the story composers
+    /// by hundreds of points over a keyboard that covered nothing. Same docked test as
+    /// NativeMessageList.keyboardFrameIsDocked, same conversion as PlaylistComposeSheet. On an iPhone
+    /// screen, window and view all agree, so the numbers there do not change.
+    @MainActor static func dockedKeyboardTop(_ end: CGRect, in view: UIView? = nil) -> CGFloat? {
+        guard end.width > 0, end.height > 0,
+              let space: UIView = view ?? keyWindow,
+              let window = space.window ?? (space as? UIWindow) else { return nil }
+        guard end.maxY >= window.screen.bounds.maxY - 1 else { return nil }   // floating / undocked
+        return space.convert(end, from: window.screen.coordinateSpace).minY
+    }
+
+    /// How much of the bottom of `view` (the key window when nil) the keyboard covers; 0 for a
+    /// floating, split or hidden keyboard. See `dockedKeyboardTop`.
+    @MainActor static func keyboardOverlap(_ end: CGRect, in view: UIView? = nil) -> CGFloat {
+        guard let top = dockedKeyboardTop(end, in: view),
+              let space: UIView = view ?? keyWindow else { return 0 }
+        return max(0, space.bounds.maxY - top)
+    }
 }

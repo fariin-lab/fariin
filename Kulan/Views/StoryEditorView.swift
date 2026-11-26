@@ -96,9 +96,14 @@ final class KeyboardWatcher: ObservableObject {
                 #endif
                 // ⚠️ ONLY A REAL CHANGE. `@Published` announces every assignment, equal or not, and each
                 // announcement rebuilds the whole editor from inside the keyboard's own layout pass.
-                let newHeight = max(0, AppWindow.bounds.height - f.origin.y)
+                // Audit 2026-11-26 (A57): measured against the window, and only for a DOCKED keyboard.
+                // A floating iPad keyboard covers nothing at the bottom, so it reads as down (0 and
+                // `.infinity`). On an iPhone both numbers are what they were.
+                let top = MainActor.assumeIsolated { AppWindow.dockedKeyboardTop(f) }
+                let newHeight = MainActor.assumeIsolated { AppWindow.keyboardOverlap(f) }
+                let newTop = top ?? .infinity
                 if self.height != newHeight { self.height = newHeight }
-                if self.topOnScreen != f.origin.y { self.topOnScreen = f.origin.y }
+                if self.topOnScreen != newTop { self.topOnScreen = newTop }
         })
         tokens.append(NotificationCenter.default.addObserver(
             forName: UIResponder.keyboardWillHideNotification, object: nil, queue: nil) { [weak self] n in
@@ -2662,10 +2667,11 @@ struct StoryEditorView: View {
         guard n.name != UIResponder.keyboardWillHideNotification,
               let f = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
         else { return 0 }
-        let win = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-        let screenH = win?.bounds.height ?? AppWindow.bounds.height
-        return max(0, screenH - f.origin.y - (win?.safeAreaInsets.bottom ?? 0))
+        // Audit 2026-11-26 (A57): the docked overlap of the key window, 0 for a floating keyboard
+        // (it was window height minus a screen-space top, with no docked check).
+        let lift = AppWindow.keyboardOverlap(f)
+        guard lift > 0 else { return 0 }
+        return max(0, lift - (AppWindow.keyWindow?.safeAreaInsets.bottom ?? 0))
     }
 
     private var captionLayer: some View {
