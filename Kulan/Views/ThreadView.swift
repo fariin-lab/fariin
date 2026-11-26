@@ -5805,10 +5805,13 @@ struct ThreadView: View {
         // Not held back while my message is still sending: the files are the post's, already there.
         guard let c = MessageRowModelBuilder.shownQuote(qid, snap: m.quoteSnap, fixed: nil), c.state == .ok,
               ["photo", "video", "album"].contains(c.kind), !c.image.isEmpty else { openQuote(qid); return }
-        let clip: String? = c.kind == "video" ? c.video.flatMap { QuoteCard.isPostFile($0, cid: c.cid) ? $0 : nil } : nil
+        // A carried clip (quote of a hidden-text quote) sits in the SOURCE channel's folder (review
+        // 2026-11-26): accept it and play it as that channel's file, named after that channel.
+        let clip: String? = c.kind == "video" ? c.video.flatMap { c.holdsFile($0) ? $0 : nil } : nil
+        let clipCid: String = clip.flatMap { QuoteCard.isPostFile($0, cid: c.cid) ? nil : c.viaCid } ?? c.cid
         let source = QuoteViewerSource(
-            name: c.heading,
-            photoUrl: c.photoUrl.isEmpty ? nil : c.photoUrl,
+            name: c.viaTitle ?? c.heading,
+            photoUrl: c.viaTitle != nil ? c.viaPhoto : (c.photoUrl.isEmpty ? nil : c.photoUrl),
             verified: MessageRowModelBuilder.sealOf(c, verifiedFor: Self.quotedChannelVerified),
             posterOnly: c.kind == "video" && clip == nil,
             open: { [self] in
@@ -5835,9 +5838,9 @@ struct ThreadView: View {
             var d: [String: Any] = ["type": "video", "videoUrl": clip, "enc": EncMeta.plain.asDict,
                                     "thumbUrl": c.image, "authorId": m.authorId]
             if let length = c.duration { d["duration"] = length }
-            var page = Message(id: pageId, data: d, cid: c.cid, crypto: Crypto.shared)
+            var page = Message(id: pageId, data: d, cid: clipCid, crypto: Crypto.shared)
             page.createdAt = m.createdAt
-            openVideo(page, rectKey: key, quote: QuotedVideoOpen(messageId: pageId, cid: c.cid, source: source))
+            openVideo(page, rectKey: key, quote: QuotedVideoOpen(messageId: pageId, cid: clipCid, source: source))
         } else {
             // A photo, or a video's poster with "Open original".
             let page = quotedPage(m, id: pageId, url: c.image)

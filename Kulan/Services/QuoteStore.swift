@@ -345,9 +345,10 @@ struct QuoteCard: Equatable, Codable {
         if let verified { w["verified"] = verified }
         writeMusic(&w)
         if let viaCid, !viaCid.isEmpty {
+            // Only the id travels in the copy (review 2026-11-26): the source may be a private channel,
+            // and its name and photo come from the server, which leaves them out for a reader who may
+            // not see it.
             w["via"] = viaCid
-            if let viaTitle, !viaTitle.isEmpty { w["viaTitle"] = viaTitle }
-            if let viaPhoto, !viaPhoto.isEmpty { w["viaPhotoUrl"] = viaPhoto }
         }
         if kind == "video", let video, holdsFile(video) { w["video"] = video }
         return w
