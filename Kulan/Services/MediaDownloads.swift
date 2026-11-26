@@ -107,6 +107,9 @@ final class MediaDownloads {
         var failedAt: Date?
         /// Why the running task is being cancelled, so its completion knows it was on purpose.
         var stopReason: StopReason?
+        /// A restart was asked for (`retryStalled`) while this job's stop was still landing: its
+        /// completion starts it again instead of leaving it failed (triple check 2026-11-26).
+        var restartWhenStopped = false
         var retryWork: DispatchWorkItem?
         var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
         init(url: String, finish: @escaping Finisher, priority: Priority, autoLimit: Int64?) {
@@ -442,6 +445,7 @@ final class MediaDownloads {
         task.priority = job.priority == .user ? URLSessionTask.highPriority : URLSessionTask.defaultPriority
         job.task = task
         job.stopReason = nil
+        job.restartWhenStopped = false
         set(job, .downloading(received: 0, total: job.total ?? knownSizes[job.url]))
         task.resume()
         updateBackgroundTime()
@@ -466,7 +470,13 @@ final class MediaDownloads {
     /// Everything that failed for a reason time can fix, restarted: the signal came back, or the app
     /// is in front again (which also picks up jobs the background time ran out on).
     func retryStalled() {
-        for job in jobs.values where job.task == nil && !job.failedOnFinish {
+        for job in jobs.values where !job.failedOnFinish {
+            // Still stopping (a parked r2 task or the background stop, its cancel not landed yet):
+            // skipped here, it stayed failed with nothing left to restart it. Its completion does.
+            if job.task != nil {
+                if job.stopReason == .noPath || job.stopReason == .background { job.restartWhenStopped = true }
+                continue
+            }
             if case .failed(false) = job.state {
                 job.attempts = 0
                 enqueueOrStart(job)
@@ -534,7 +544,19 @@ final class MediaDownloads {
             case .background, .noPath:
                 // Parked, not failed: the next foreground (or the network coming back) restarts it
                 // from its resume data.
-                set(job, .failed(permanent: false))
+                // ⛔ A NO-PATH STOP RETRIES BY ITSELF TOO (triple check 2026-11-26). The network-back
+                // notice comes only when the path goes from unsatisfied to satisfied, so Wi-Fi with
+                // no internet, a VPN or a DNS stall never sent one and the file sat failed. The
+                // usual backoff restarts it (`start` resumes or signs again); after the last attempt
+                // it is failed as before and the notice or the foreground picks it up.
+                // `job.resumeData` may still be on its way from `pause`; the backoff gives it time,
+                // and `start` also reads the copy saved to disk.
+                if reason == .noPath || job.restartWhenStopped {
+                    if job.restartWhenStopped { job.restartWhenStopped = false; job.attempts = 0 }
+                    retryOrFail(job, resumeData: job.resumeData)
+                } else {
+                    set(job, .failed(permanent: false))
+                }
             }
             return
         }
