@@ -213,7 +213,7 @@ final class InAppBrowserViewController: UIViewController {
         }
         setUp(backButton, "chevron.backward", "Back", in: backGlass) { [weak self] in
             guard let self else { return }
-            // A file's page has no close circle (see `layoutBars`): Back with nothing behind closes it.
+            // On a file's page Back with nothing behind closes it too (as the close circle does).
             if self.document != nil, !self.webView.canGoBack { self.dismiss(animated: true); return }
             self.webView.goBack()
         }
@@ -311,9 +311,10 @@ final class InAppBrowserViewController: UIViewController {
 
         // The page fills the sheet and is inset so its top and bottom clear the floating glass.
         webView.frame = view.bounds
-        // ⛔ A FILE'S PAGE HAS NO TOP BAR (owner 2026-11-11: "showing 2 bars, please remove the top
-        // one"). Its text starts just under the safe area; Back in the bottom row closes it.
-        let topInset = document != nil ? safe.top + 12 : topPad + control + 8
+        // ⛔ A FILE'S PAGE HAS NO TITLE BAR (owner 2026-11-11: "showing 2 bars, please remove the top
+        // one"), but it DOES have the close circle (owner 2026-11-26, screenshot of a .md page: "x
+        // button is not appearing, add"). Its text starts below the circle, as on a web page.
+        let topInset = topPad + control + 8
         let inset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomPad + toolbarHeight + 8, right: 0)
         let sv = webView.scrollView
         if sv.contentInset != inset {
@@ -330,7 +331,7 @@ final class InAppBrowserViewController: UIViewController {
         closeGlass.transform = CGAffineTransform(scaleX: 1 - 0.35 * f, y: 1 - 0.35 * f)
         closeGlass.alpha = 1 - f
         closeGlass.isUserInteractionEnabled = f < 0.5
-        closeGlass.isHidden = document != nil
+        closeGlass.isHidden = false
 
         // The file title capsule is no longer shown (owner 2026-11-11: the bottom capsule already
         // carries the title). Kept built, hidden, per the hide-don't-delete rule.
