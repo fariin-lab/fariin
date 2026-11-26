@@ -236,9 +236,25 @@ enum ChannelService {
     /// A text post waiting to go out (functions-groups scheduleChannelPost).
     struct ScheduledPost: Identifiable, Equatable { let id: String; let text: String; let at: Date }
 
-    static func schedule(cid: String, text: String, at: Date) async throws {
-        _ = try await fn.httpsCallable("scheduleChannelPost")
-            .call(["cid": cid, "text": text, "at": (at.timeIntervalSince1970 * 1000).rounded()])
+    /// Audit round 2, A7 (2026-11-26): `fmt` is the post's bold and named links in the plain wire
+    /// form a channel post carries (`TextFormat.json`); the server checks it and copies it onto the
+    /// post it publishes. Nil = plain text, the call an older app makes. Answers the post's id.
+    @discardableResult
+    static func schedule(cid: String, text: String, at: Date, fmt: String? = nil) async throws -> String {
+        var data: [String: Any] = ["cid": cid, "text": text, "at": (at.timeIntervalSince1970 * 1000).rounded()]
+        if let fmt { data["fmt"] = fmt }
+        let r = try await fn.httpsCallable("scheduleChannelPost").call(data)
+        return (r.data as? [String: Any])?["id"] as? String ?? ""
+    }
+
+    /// Audit round 2, A7: did the server keep `fmt` on scheduled post `id`? A server from before
+    /// the change takes the call and drops the field without a word, so the app asks. False = the
+    /// post is there without it; nil = not known (the read failed, or the post is not listed).
+    static func scheduledKeepsFormat(cid: String, id: String) async -> Bool? {
+        guard !id.isEmpty, let r = try? await fn.httpsCallable("listScheduledPosts").call(["cid": cid]) else { return nil }
+        let rows = (r.data as? [String: Any])?["posts"] as? [[String: Any]] ?? []
+        guard let row = rows.first(where: { $0["id"] as? String == id }) else { return nil }
+        return !((row["fmt"] as? String) ?? "").isEmpty
     }
 
     static func scheduled(cid: String) async throws -> [ScheduledPost] {

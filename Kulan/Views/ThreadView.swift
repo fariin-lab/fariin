@@ -842,12 +842,31 @@ struct ThreadView: View {
             .sheet(isPresented: $showSchedulePost) {
                 SchedulePostSheet(text: input) { date in
                     let words = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                    // Audit round 2, A7 (2026-11-26): the bold and named links ride the scheduled
+                    // post, in the plain form a channel post carries (as `sealedFormat` makes for a
+                    // plain channel). Read now, while the field still holds these words.
+                    let n = (words as NSString).length
+                    let fmt = TextFormat.json(TextFormat.normalized(ComposerFormat.bold(for: input), length: n),
+                                              links: TextFormat.normalizedLinks(ComposerFormat.links(for: input), length: n))
                     Task {
                         do {
-                            try await ChannelService.schedule(cid: cid, text: words, at: date)
+                            let id = try await ChannelService.schedule(cid: cid, text: words, at: date, fmt: fmt)
+                            var note = "Scheduled for \(date.formatted(date: .abbreviated, time: .shortened))."
+                            // A server from before the change drops `fmt` silently: the post would go
+                            // out plain. It is taken back and the words stay in the field, as the
+                            // round-1 block did; if taking it back fails, the toast says so.
+                            if fmt != nil, await ChannelService.scheduledKeepsFormat(cid: cid, id: id) == false {
+                                do {
+                                    try await ChannelService.cancelScheduled(id: id)
+                                    ToastNotice.show("Bold and links can't be scheduled yet. Post now, or remove them.")
+                                    return
+                                } catch {
+                                    note = "Scheduled without bold and links for \(date.formatted(date: .abbreviated, time: .shortened))."
+                                }
+                            }
                             input = ""
                             mentionMap = [:]   // as a send does (audit 2026-11-26)
-                            ToastNotice.show("Scheduled for \(date.formatted(date: .abbreviated, time: .shortened)).")
+                            ToastNotice.show(note)
                         } catch { ToastNotice.show(error.localizedDescription) }
                     }
                 }
@@ -13537,12 +13556,9 @@ struct ThreadView: View {
         a.togglePreview = { togglePreview() }
         a.pauseOrResumeRecording = { if reviewingNote { resumeRecording() } else { beginPreview() } }
         a.schedulePost = {
-            // Bold and named links do not survive scheduling yet (audit 2026-11-26): the server keeps
-            // only the words. Say so instead of posting it plain at the chosen time.
-            if !ComposerFormat.bold(for: input).isEmpty || !ComposerFormat.links(for: input).isEmpty {
-                ToastNotice.show("Bold and links can't be scheduled yet. Post now, or remove them.")
-                return
-            }
+            // Audit round 2, A7 (2026-11-26): bold and named links are scheduled with the post now
+            // (`fmt` on scheduleChannelPost). The round-1 block moved to the schedule step, which
+            // takes the post back only when the server turns out not to keep them.
             showSchedulePost = true
         }
         a.sendWithEffect = { effect in if editingMessage == nil { send(effect: effect) } }
