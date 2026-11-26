@@ -428,6 +428,9 @@ enum BubbleBody: Equatable {
         /// nil = a music-note square) with a play glyph, the name over its line. nil for every
         /// other card.
         var quotedMusic: QuotedMusic? = nil
+        /// A quoted post whose picture, video or album came from another channel (owner 2026-11-26,
+        /// `QuoteCard.viaTitle`): that channel's name, drawn under the post's words. nil otherwise.
+        var quoteVia: String? = nil
     }
 
     /// The music row inside a quote card. `track` is the song its play glyph plays (a playlist's

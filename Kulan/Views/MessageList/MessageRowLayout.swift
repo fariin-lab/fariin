@@ -2890,8 +2890,20 @@ enum MessageRowLayout {
             var subtitleAttr: NSAttributedString?
             var hero: CGRect?
             var heroTiles: [CGRect] = []
-            let words: NSAttributedString? = p.desc.isEmpty ? nil : NSAttributedString(string: p.desc, attributes: [
+            var words: NSAttributedString? = p.desc.isEmpty ? nil : NSAttributedString(string: p.desc, attributes: [
                 .font: UIFont.systemFont(ofSize: 16), .foregroundColor: textColor])   // 16pt, near the post's own 17 (owner 2026-11-07)
+            // The picture came from another channel (owner 2026-11-26, `quoteVia`): "From <name>" on
+            // its own line under the words, quieter, so the source channel is still named.
+            if let via = p.quoteVia, !via.isEmpty {
+                let line = NSMutableAttributedString(attributedString: words ?? NSAttributedString())
+                if line.length > 0 { line.append(NSAttributedString(string: "\n")) }
+                let quiet = textColor.withAlphaComponent(0.6)
+                line.append(NSAttributedString(string: "From ", attributes: [
+                    .font: UIFont.systemFont(ofSize: 13), .foregroundColor: quiet]))
+                line.append(NSAttributedString(string: via, attributes: [
+                    .font: UIFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: quiet]))
+                words = line
+            }
             if p.imageUrl != nil, compactQuote {
                 // ⛔ COMPACT WITH A PICTURE (owner 2026-11-07, his own mockup): the picture on the left,
                 // the words beside it, at most 4 lines then "...", both from the same top line. The

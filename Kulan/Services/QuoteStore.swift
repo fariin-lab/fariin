@@ -55,8 +55,33 @@ struct QuoteCard: Equatable, Codable {
     /// carried in the message's copy; the server's answer has none. nil = only the poster is known.
     /// Optional so cards saved by older builds still decode.
     var video: String? = nil
+    /// ⛔ MEDIA CARRIED FROM ANOTHER CHANNEL (owner 2026-11-26). A post sent while quoting with the
+    /// quote's text hidden (`quote.mediaOnly`) shows the quoted post's photo, video or album as its
+    /// own. Quoted again, this card keeps that media (the server's snapshot takes it from the inner
+    /// quote) and names the channel it came from: its id, name and photo. The server sends the name
+    /// only to a reader who may see that channel. nil for every other card; optional so cards saved
+    /// by older builds still decode.
+    var viaCid: String? = nil
+    var viaTitle: String? = nil
+    var viaPhoto: String? = nil
 
     init(state: State) { self.state = state }
+
+    /// A file stored in the folder of this card's channel, or of the channel its media came from.
+    func holdsFile(_ s: String) -> Bool {
+        Self.isPostFile(s, cid: cid) || (viaCid.map { Self.isPostFile(s, cid: $0) } ?? false)
+    }
+
+    /// The via fields of a card answer or a message's copy, held to their shape and limits.
+    fileprivate mutating func readVia(_ d: [String: Any]) {
+        guard let v = d["via"] as? String, !v.isEmpty, v.count <= 128, !v.contains("_"), !v.contains("/"),
+              ["photo", "video", "album"].contains(kind) else { return }
+        viaCid = v
+        let t = (d["viaTitle"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        viaTitle = t.isEmpty ? nil : String(t.prefix(128))
+        let ph = d["viaPhotoUrl"] as? String ?? ""
+        viaPhoto = ph.isEmpty || ph.count > 2048 || !(ph.hasPrefix("https://") || ph.hasPrefix("fariin-photo://")) ? nil : ph
+    }
 
     /// A playlist (two songs or more), not a single song.
     var isPlaylist: Bool { kind == "music" && (count ?? 0) >= 2 }
@@ -109,7 +134,7 @@ struct QuoteCard: Equatable, Codable {
 
     /// A video card's clip (`video`), only a file in its own channel's folder (`isPostFile`).
     fileprivate mutating func readVideo(_ d: [String: Any]) {
-        guard kind == "video", let v = d["video"] as? String, Self.isPostFile(v, cid: cid) else { return }
+        guard kind == "video", let v = d["video"] as? String, holdsFile(v) else { return }
         video = v
     }
 
@@ -204,7 +229,7 @@ struct QuoteCard: Equatable, Codable {
         }
         if c.kind == "video", c.duration == nil { c.duration = other.duration }
         // The clip itself (2026-11-21), only a file in this post's own channel folder.
-        if c.kind == "video", c.video == nil, let v = other.video, Self.isPostFile(v, cid: c.cid) { c.video = v }
+        if c.kind == "video", c.video == nil, let v = other.video, c.holdsFile(v) { c.video = v }
         if c.verified == nil { c.verified = other.verified }
         // A song's line as this phone read it from the tags ("<artist> · 3:07"), over the server's
         // "Song"; the file when the answer has none (an R2 file only).
@@ -239,6 +264,7 @@ struct QuoteCard: Equatable, Codable {
         duration = Self.cleanDuration(d["dur"])
         verified = d["verified"] as? Bool
         readMusic(d, url: Self.cardUrl)
+        readVia(d)
         readVideo(d)
     }
 
@@ -293,6 +319,7 @@ struct QuoteCard: Equatable, Codable {
         verified = nil
         unconfirmed = true
         readMusic(d, url: url)
+        readVia(d)
         readVideo(d)
         guard !title.isEmpty || !text.isEmpty || !image.isEmpty || kind == "music" else { return nil }
     }
@@ -317,7 +344,13 @@ struct QuoteCard: Equatable, Codable {
         if kind == "video", let duration, duration > 0 { w["dur"] = Int(duration.rounded()) }
         if let verified { w["verified"] = verified }
         writeMusic(&w)
-        if kind == "video", let video, Self.isPostFile(video, cid: cid) { w["video"] = video }
+        if let viaCid, !viaCid.isEmpty {
+            // Only the id travels in the copy (review 2026-11-26): the source may be a private channel,
+            // and its name and photo come from the server, which leaves them out for a reader who may
+            // not see it.
+            w["via"] = viaCid
+        }
+        if kind == "video", let video, holdsFile(video) { w["video"] = video }
         return w
     }
 
@@ -738,6 +771,7 @@ struct QuoteCard: Equatable, Codable {
         card.images = d["images"] as? [String]
         card.verified = d["verified"] as? Bool
         card.readMusic(d, url: QuoteCard.cardUrl)
+        card.readVia(d)   // media carried from another channel (2026-11-26)
         await MainActor.run { shared.seed(qid, card) }
         return (qid, card)
     }
