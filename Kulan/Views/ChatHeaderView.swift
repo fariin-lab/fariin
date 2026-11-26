@@ -507,8 +507,20 @@ final class HeaderFacesView: UIView {
         heightAnchor.constraint(equalToConstant: Self.side).isActive = true
         isHidden = true
         isAccessibilityElement = false
+        // Audit 2026-11-26 (A14): a CGColor is fixed when made, so the ring kept the old style
+        // after a light/dark switch. Re-resolved on every style change this view inherits,
+        // including the header text rows' own override.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: HeaderFacesView, _) in
+            v.applyBorderColor()
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// The ring colour, resolved against this view's own traits (not the screen's).
+    private func applyBorderColor() {
+        let c = UIColor.systemBackground.withAlphaComponent(0.8).resolvedColor(with: traitCollection).cgColor
+        views.forEach { $0.layer.borderColor = c }
+    }
 
     func set(_ new: [String]) {
         let list = Array(new.prefix(3))
@@ -524,7 +536,6 @@ final class HeaderFacesView: UIView {
             v.clipsToBounds = true
             v.layer.cornerRadius = Self.side / 2
             v.layer.borderWidth = 1
-            v.layer.borderColor = UIColor.systemBackground.withAlphaComponent(0.8).cgColor
             v.backgroundColor = .systemGray4
             // The first face on top, as on the group page.
             insertSubview(v, at: 0)
@@ -541,6 +552,7 @@ final class HeaderFacesView: UIView {
                 }
             }
         }
+        applyBorderColor()   // audit A14
     }
 }
 

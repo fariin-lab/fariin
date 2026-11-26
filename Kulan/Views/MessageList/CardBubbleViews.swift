@@ -1016,7 +1016,12 @@ final class StoryReplyCardView: UIView {
         thumb.layer.cornerRadius = 14
         thumb.layer.cornerCurve = .continuous
         thumb.layer.borderWidth = 1
-        thumb.layer.borderColor = UIColor.label.withAlphaComponent(0.08).cgColor
+        thumb.layer.borderColor = UIColor.label.withAlphaComponent(0.08).resolvedColor(with: traitCollection).cgColor
+        // Audit 2026-11-26 (A14): the CGColor is fixed when made, so re-resolve it on a light/dark
+        // switch or the hairline keeps the old style.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: StoryReplyCardView, _) in
+            v.thumb.layer.borderColor = UIColor.label.withAlphaComponent(0.08).resolvedColor(with: v.traitCollection).cgColor
+        }
         addSubview(thumb)
         unavailable.lineBreakMode = .byTruncatingTail
         addSubview(unavailable)
