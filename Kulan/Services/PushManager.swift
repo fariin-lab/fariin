@@ -92,6 +92,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         // pictures all had the same ten-minute silence waiting for them.
         Storage.storage().maxUploadRetryTime = 120
         Storage.storage().maxOperationRetryTime = 60   // downloadURL, delete, metadata
+        // Downloads too (2026-11-26 audit A49): left at the 600 s default, a private avatar on a weak
+        // network retried for ten minutes before its fallback showed. 120 s matches uploads; it
+        // bounds only the retry wait, not a large file that is still moving.
+        Storage.storage().maxDownloadRetryTime = 120
 
         // Transfers the SYSTEM was still carrying for a process that no longer exists. Nobody is
         // waiting on them and nothing will attach their result to a message, so they are cancelled
@@ -531,9 +535,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
             // sheet, and says the post was deleted, instead of a sheet saying "Couldn't load replies".
             let postValid = isReply && !mid.isEmpty && !mid.contains("/")
             let gate = await OpenGate.check(cid: cid, mid: postValid ? mid : nil)
+            // ⛔ A PUBLIC CHANNEL I DO NOT FOLLOW (2026-11-26 audit A32): an answer, mention or
+            // reaction to my comment there came back `.visitor` from the 11-21 gate and the guard
+            // below dropped the tap without a word. Its visitor page opens at the post instead, the
+            // way the postQuote branch above does (the visitor page has no Replies sheet).
+            if gate == .visitor {
+                await MainActor.run {
+                    AppRouter.shared.pendingRepliesPost = nil
+                    AppRouter.shared.pendingReplyTarget = nil
+                }
+                _ = await ChannelPostLink.open(ChannelPostLink.Target(name: nil, cid: cid, mid: postValid ? mid : ""), push: false)
+                return
+            }
             guard gate == .open || gate == .postGone else {
+                // Any alert a refusal has a word for says it (2026-11-26 audit A32), not only a reply alert.
                 let note = OpenGate.notice(gate)
-                if isReply, !note.isEmpty { await MainActor.run { ToastNotice.show(note) } }
+                if !note.isEmpty { await MainActor.run { ToastNotice.show(note) } }
                 return
             }
             // On a reply alert `aid` is the answer, when the alert is about one.

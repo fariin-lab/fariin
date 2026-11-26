@@ -1082,7 +1082,8 @@ enum ChannelAdminInvites {
         guard isNumber(t.mid), let n = Int(t.mid) else { return t.mid }
         if let m = local.first(where: { $0.postSeq == n }) { return m.id }
         guard KulanApp.safeSegment(cid) else { return nil }
-        let q = Firestore.firestore().collection("conversations").document(cid).collection("messages")
+        // Through the one door (2026-11-26 audit A37), not the default client a swap leaves stuck.
+        let q = FirestoreHub.db.collection("conversations").document(cid).collection("messages")
             .whereField("postSeq", isEqualTo: n).limit(to: 1)
         guard let snap = try? await q.getDocuments(), let d = snap.documents.first else { return nil }
         return d.documentID
@@ -1099,7 +1100,7 @@ enum ChannelAdminInvites {
         guard let cid = await Self.cid(for: t), StoryPostLink.segmentOK(cid) else { return nil }
         var channel = Conversation.Right.isChannel(cid) || ChannelFollows.shared.follows(cid)
         if !channel,
-           let snap = try? await Firestore.firestore().collection("conversations").document(cid).getDocument() {
+           let snap = try? await FirestoreHub.db.collection("conversations").document(cid).getDocument() {   // 2026-11-26 audit A37
             channel = snap.data()?["channel"] as? Bool == true
         }
         guard channel else { return nil }

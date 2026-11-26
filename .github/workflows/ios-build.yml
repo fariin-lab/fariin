@@ -46,6 +46,16 @@ jobs:
           fi
           echo "clean"
 
+      # 2026-11-26 audit A37: FirestoreHub is the one door to Firestore. A direct default-client call
+      # stays on the stuck client after `FirestoreHub.swap` (live location froze that way).
+      - name: No Firestore client outside FirestoreHub
+        run: |
+          if grep -rnE 'Firestore\.firestore\(\)' --include='*.swift' Kulan | grep -v '^Kulan/Services/FirestoreHub.swift:' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
+            echo "::error::Use FirestoreHub.db, read at the moment of use, not the default Firestore client."
+            exit 1
+          fi
+          echo "clean"
+
       - name: Select latest Xcode (need iOS 26 SDK for .glassEffect etc.)
         run: |
           LATEST=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n1)
