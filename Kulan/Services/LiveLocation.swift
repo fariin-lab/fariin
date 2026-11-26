@@ -184,7 +184,7 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
             LiveDocs.ref(cid: c, uid: uid).setData([
                 "msgId": e.msgId, "until": Timestamp(date: e.until), "ended": true,
                 "updatedAt": FieldValue.serverTimestamp(),
-            ])
+            ], completion: nil)   // fire-and-forget; the explicit completion keeps the non-async overload
         }
         heartbeat()
     }
