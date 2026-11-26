@@ -91,7 +91,7 @@ final class ThreadMessageCache {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .secondsSince1970
             encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")   // H-94
-            let now = Date()
+            let now = ServerClock.now   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
             var gone: [Message] = []
             for url in files {
                 guard let data = try? Data(contentsOf: url) else { continue }

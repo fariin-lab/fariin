@@ -807,7 +807,7 @@ enum NotificationCleaner {
         lastDeletedCheck = Date()
         let center = UNUserNotificationCenter.current()
         center.getDeliveredNotifications { notes in
-            let nowMs = Date().timeIntervalSince1970 * 1000
+            let nowMs = ServerClock.now.timeIntervalSince1970 * 1000   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
             let items = notes.prefix(20).compactMap { note -> (id: String, cid: String, mid: String, expired: Bool)? in
                 let info = note.request.content.userInfo
                 guard let cid = info["cid"] as? String, let mid = info["mid"] as? String else { return nil }

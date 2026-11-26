@@ -7598,7 +7598,7 @@ struct ThreadView: View {
     /// up is dropped on every run (J-32), since the corpus is loaded once per search.
     nonisolated private static func searchMatching(corpus: [InChatMessage], live: [Message],
                                                    terms: [String]) -> [InChatMessage] {
-        let now = Date()
+        let now = ServerClock.now   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
         var seen = Set<String>()
         var pool: [InChatMessage] = []
         for m in live {

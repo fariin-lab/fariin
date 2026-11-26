@@ -514,7 +514,7 @@ final class MessageRowCell: UICollectionViewCell {
             // attributed string — so this is the only place the send state can be spoken at all.
             if b.isMe, let state = Self.spokenTick(b.meta.tick) { parts.append(state) }
             if b.showsFailedBadge { parts.append("Not delivered. Double tap to try again") }
-            if let expires = b.meta.expiresAt, expires > Date() {
+            if let expires = b.meta.expiresAt, expires > ServerClock.now {   // server time (audit A60, 2026-11-26)
                 parts.append("Disappearing message")
             }
             for chip in b.reactions where !chip.isAdd {

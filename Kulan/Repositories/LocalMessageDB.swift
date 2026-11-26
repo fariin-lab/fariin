@@ -218,7 +218,7 @@ final class LocalMessageDB {
     func purgeExpired(uid: String) {
         queue.async {
             guard let db = self.handle(uid) else { return }
-            let now = Self.ms(Date())
+            let now = Self.ms(ServerClock.now)   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
             // D5 (owner 2026-11-12): the chats losing a message get their list row worked out again.
             let touched = self.cids(db, "SELECT DISTINCT cid FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?", now)
             guard !touched.isEmpty else { return }
@@ -435,7 +435,7 @@ final class LocalMessageDB {
         } else {
             sqlite3_bind_int64(stmt, 2, Int64(limit))
         }
-        let now = Date()
+        let now = ServerClock.now   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let c = sqlite3_column_text(stmt, 0) else { continue }
             let s = String(cString: c)

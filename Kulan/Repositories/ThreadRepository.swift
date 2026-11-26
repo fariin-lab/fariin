@@ -871,7 +871,7 @@ final class ThreadRepository {
         // while the chat was closed. This path skipped `rebuild`'s expiry filter, so they drew on the
         // first frame and vanished when the first snapshot landed. Same filter, and the burn timer
         // armed for whatever is still counting down.
-        let now = Date()
+        let now = ServerClock.now   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
         // Sealed before this phone had its keys (2026-11-24, both apps): `rebuild` leaves these out,
         // but the saved rows (above all the phone's own database) skipped that rule, so the first
         // frame showed old lock bubbles until the live rows replaced them.
@@ -2552,7 +2552,7 @@ final class ThreadRepository {
                         // In a 1:1 only a doc that is there with deleted == true changes a row, and
                         // a missing one goes only when its disappearing timer has run out.
                         let oneToOne = cidLocal.contains("_")
-                        let now = Date()
+                        let now = ServerClock.now   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
                         var changed = false
                         for id in chunk where !present.contains(id) && !liveIds.contains(id)
                             && self.byId[id] != nil && self.rawReactions[id] == sigsBefore[id] {
@@ -2632,7 +2632,9 @@ final class ThreadRepository {
     // moved.
     private func scheduleNextBurn() {
         burnTimer?.invalidate(); burnTimer = nil
-        let now = Date()
+        // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock). On the phone's own clock a phone running
+        // fast hid and wiped a message the moment it arrived, before the other person's timer began.
+        let now = ServerClock.now
         guard let next = byId.values.compactMap({ $0.expiresAt }).filter({ $0 > now }).min() else { return }
         // A fifth of a second past the mark, so the message is genuinely due when it is looked at
         // rather than a millisecond short of it.
@@ -2730,7 +2732,7 @@ final class ThreadRepository {
 
     /// Everything due right now: off the screen first, then gone for both people.
     private func burnDue() {
-        let now = Date()
+        let now = ServerClock.now   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
         // A disappearing message leaves the phone's database at the same moment (agreed with Android).
         if let me = Auth.auth().currentUser?.uid { LocalMessageDB.shared.purgeExpired(uid: me) }
         let due = byId.values.filter { m in m.expiresAt.map { now >= $0 } ?? false }.map(\.id)
@@ -2754,7 +2756,7 @@ final class ThreadRepository {
     // that never fired: a phone that was asleep, a clock that moved, or a message paged in from
     // history that was already due before this chat was opened.
     private func sweepExpired() {
-        let now = Date()
+        let now = ServerClock.now   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
         // ⛔ ADVANCE THE COUNTDOWNS EVERY SWEEP, not only when something is due. The footer's
         // disappearing-message ring shows how much of a message's life is left, and a ring is only
         // honest if it moves — but a row is rebuilt from a cache key made of content, and a message
@@ -2881,7 +2883,7 @@ final class ThreadRepository {
         // minutes to the next sweep. A message without one is not expiring — it was sent before the
         // timer was turned on, or before any of this existed — and it stays visible, which is the
         // honest answer even though it shows more than the old code did.
-        let now = Date()
+        let now = ServerClock.now   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
         msgs = msgs.filter { m in m.expiresAt.map { now < $0 } ?? true }
         // Also silence reactions from anybody I block (their activity is hidden), in a group too.
         let blocks = BlockList.snapshot

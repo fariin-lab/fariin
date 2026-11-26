@@ -1248,7 +1248,7 @@ struct MediaGalleryView: View {
     /// Hidden by me, or past its disappearing time (audit 2026-10-20: expired media stayed in every
     /// tab until the server's purge).
     static func isGone(_ m: Message) -> Bool {
-        HiddenMessages.isHidden(m.id) || (m.expiresAt.map { $0 <= Date() } ?? false)
+        HiddenMessages.isHidden(m.id) || (m.expiresAt.map { $0 <= ServerClock.now } ?? false)   // server time (audit A60, 2026-11-26)
             || m.predatesThisDevice   // sealed before this phone's keys: never opens here (owner 2026-11-10)
     }
     /// The real message behind a tile. A text message's id is its client id, a UUID full of

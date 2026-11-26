@@ -1041,7 +1041,7 @@ final class ConversationsRepository {
     /// publish rather than remembered, so it ends by itself when the server rewrites the summary (which
     /// moves or clears `lastExpiresAt`) and never hides a message that is still alive.
     private static func burnedIfDue(_ c: Conversation) -> Conversation {
-        guard let due = c.lastExpiresAt, due <= Date() else { return c }
+        guard let due = c.lastExpiresAt, due <= ServerClock.now else { return c }   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
         var m = c
         m.lastMessageCipher = ""
         m.lastImageUrl = nil
@@ -1055,7 +1055,7 @@ final class ConversationsRepository {
     /// gets a retry every 30s, so a chat is never left half-burned.
     private func scheduleListBurn() {
         listBurnTimer?.invalidate(); listBurnTimer = nil
-        let now = Date()
+        let now = ServerClock.now   // 2026-11-26 (audit A60): server time, as `expiresAt` is (ServerClock)
         let due = lastPublished.filter { c in c.lastExpiresAt.map { $0 <= now } ?? false }
         if !due.isEmpty { burnList(due) }
         var next = lastPublished.compactMap(\.lastExpiresAt).filter { $0 > now }.min()
@@ -1216,7 +1216,7 @@ extension ConversationsRepository {
     /// "" with a sender: a chat that has messages and lost its line. A summary blanked here because
     /// its timer ran out (`burnedIfDue`) is not one: that line is meant to be empty.
     static func blankLine(_ c: Conversation) -> Bool {
-        c.lastMessageCipher.isEmpty && !c.lastSender.isEmpty && !(c.lastExpiresAt.map { $0 <= Date() } ?? false)
+        c.lastMessageCipher.isEmpty && !c.lastSender.isEmpty && !(c.lastExpiresAt.map { $0 <= ServerClock.now } ?? false)
     }
 
     /// The D5 overlay itself; nil = the server's row stands. `blank` lifts the "phone has the newest

@@ -1134,7 +1134,8 @@ private final class CMActionRow: UIView {
 
     private func refreshCountdown() {
         guard let end = action.countdownTo else { return }
-        let text = Self.remaining(end.timeIntervalSinceNow)
+        // Only a disappearing message's `expiresAt` counts down here: server time (audit A60, 2026-11-26).
+        let text = Self.remaining(end.timeIntervalSince(ServerClock.now))
         countdown?.text = text
         accessibilityLabel = "\(action.title), \(text)"
     }
