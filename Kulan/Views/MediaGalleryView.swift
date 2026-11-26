@@ -1223,10 +1223,16 @@ struct MediaGalleryView: View {
         openingFile = m.id
         Task {
             let url = await Self.shareFile(m, cid: cid)
-            // Kept where the chat's own open looks first, so the next tap opens at once.
-            if let url, DocumentPrefetch.cached(id: m.id, fileName: m.fileName) == nil,
-               let data = try? Data(contentsOf: url) {
-                DocumentPrefetch.write(data, to: DocumentPrefetch.localURL(id: m.id, fileName: m.fileName))
+            // Kept where the chat's own open looks first, so the next tap opens at once. Off the
+            // main thread (audit A55 follow-up, 2026-11-26): a whole file read and written again.
+            if let url {
+                let id = m.id, name = m.fileName
+                await Task.detached(priority: .userInitiated) {
+                    if DocumentPrefetch.cached(id: id, fileName: name) == nil,
+                       let data = try? Data(contentsOf: url) {
+                        DocumentPrefetch.write(data, to: DocumentPrefetch.localURL(id: id, fileName: name))
+                    }
+                }.value
             }
             await MainActor.run {
                 openingFile = nil
@@ -1531,17 +1537,24 @@ struct MediaGalleryView: View {
     /// Not private: the chat's multi-action swipe saves a document to Files through it (2026-11-08).
     static func shareFile(_ m: Message, cid: String) async -> URL? {
         let safe = DocumentPrefetch.safeName(m.fileName)
+        // The copy and the write below run off the main thread (audit A55 follow-up, 2026-11-26).
+        let id = m.id
         if let local = DocumentPrefetch.cached(id: m.id, fileName: m.fileName) {
-            return copyForShare(local, name: safe, id: m.id)
+            return await Task.detached(priority: .userInitiated) {
+                Self.copyForShare(local, name: safe, id: id)
+            }.value
         }
         // L-6: an "r2:" group or channel file goes through a signed link first.
         guard let s = m.fileUrl, !s.isEmpty, let meta = m.enc,
               let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: m.id)),
               let data = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) else { return nil }
         let box = FileManager.default.temporaryDirectory.appendingPathComponent("share-\(m.id)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: box, withIntermediateDirectories: true)
         let dest = box.appendingPathComponent(safe)
-        return (try? data.write(to: dest)) != nil ? dest : nil
+        let wrote = await Task.detached(priority: .userInitiated) { () -> Bool in
+            try? FileManager.default.createDirectory(at: box, withIntermediateDirectories: true)
+            return (try? data.write(to: dest)) != nil
+        }.value
+        return wrote ? dest : nil
     }
 
     /// A GIF as a .gif file, so it stays animated where it lands. GIFs are public URLs (not E2EE):
@@ -1561,7 +1574,8 @@ struct MediaGalleryView: View {
     }
 
     /// A copy in tmp under the readable name, so the receiving app never sees our cache path.
-    private static func copyForShare(_ src: URL, name: String, id: String) -> URL? {
+    /// `nonisolated`: `shareFile` runs it off the main thread.
+    nonisolated private static func copyForShare(_ src: URL, name: String, id: String) -> URL? {
         let box = FileManager.default.temporaryDirectory.appendingPathComponent("share-\(id)", isDirectory: true)
         try? FileManager.default.createDirectory(at: box, withIntermediateDirectories: true)
         let dest = box.appendingPathComponent(name)

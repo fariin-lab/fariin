@@ -8820,12 +8820,17 @@ struct ThreadView: View {
             // Every first open downloaded and decrypted the file, even one this phone had just sent,
             // and nothing showed meanwhile. The bytes kept at send (`sendDocument`) become the open
             // copy at once; later opens find that copy below.
-            if DocumentPrefetch.cached(id: message.id, fileName: message.fileName) == nil,
-               let ck = message.clientId,
-               let mine = try? Data(contentsOf: FileManager.default.temporaryDirectory
-                                        .appendingPathComponent("sent-file-\(ck)")) {
-                DocumentPrefetch.write(mine, to: DocumentPrefetch.localURL(id: message.id, fileName: message.fileName))
-            }
+            // 2026-11-26 (audit A55 follow-up): off the main thread, as `prepareDocument` does. The
+            // kept copy is up to 25 MB; read and written here, it froze the chat on the tap.
+            let mid = message.id, fileName = message.fileName, keptId = message.clientId
+            await Task.detached(priority: .userInitiated) {
+                if DocumentPrefetch.cached(id: mid, fileName: fileName) == nil,
+                   let ck = keptId,
+                   let mine = try? Data(contentsOf: FileManager.default.temporaryDirectory
+                                            .appendingPathComponent("sent-file-\(ck)")) {
+                    DocumentPrefetch.write(mine, to: DocumentPrefetch.localURL(id: mid, fileName: fileName))
+                }
+            }.value
             if let local = DocumentPrefetch.cached(id: message.id, fileName: message.fileName),
                let head = try? FileHandle(forReadingFrom: local).read(upToCount: 4) {
                 let safe = DocumentPrefetch.safeName(message.fileName)
@@ -8860,9 +8865,13 @@ struct ThreadView: View {
             if safe.isEmpty || safe == "." || safe == ".." { safe = "file" }
             let box = FileManager.default.temporaryDirectory
                 .appendingPathComponent("open-\(message.id)", isDirectory: true)
-            try? FileManager.default.createDirectory(at: box, withIntermediateDirectories: true)
             let tmp = box.appendingPathComponent(safe)
-            guard (try? data.write(to: tmp)) != nil else {
+            // The decrypted file is written off the main thread too (audit A55 follow-up).
+            let wrote = await Task.detached(priority: .userInitiated) { () -> Bool in
+                try? FileManager.default.createDirectory(at: box, withIntermediateDirectories: true)
+                return (try? data.write(to: tmp)) != nil
+            }.value
+            guard wrote else {
                 await MainActor.run { sendError = "Couldn't open the file. It may be damaged, or in a format this phone can't open." }; return
             }
             // PDFs open in the custom PDFKit reader (Liquid Glass); everything else uses QuickLook.
@@ -10180,14 +10189,11 @@ struct ThreadView: View {
             // in `text` (the text branch).
             let tmp = FileManager.default.temporaryDirectory
             let tracks = m.tracks ?? []
-            var songs: [ChatService.PlaylistSong] = []
-            for (i, t) in tracks.enumerated() {
-                if let d = try? Data(contentsOf: tmp.appendingPathComponent("sent-file-\(clientId)-t\(i)")) {
-                    songs.append(ChatService.PlaylistSong(data: d, name: t.fileName,
-                                                          title: t.title, artist: t.artist))
-                }
-            }
-            guard songs.count == tracks.count, songs.count >= 2 else {
+            // 2026-11-26 (audit A55 follow-up): only checked here; the songs are read off the main
+            // thread in the send task below (several whole songs read here froze the chat).
+            let trackURLs = tracks.indices.map { tmp.appendingPathComponent("sent-file-\(clientId)-t\($0)") }
+            guard tracks.count >= 2,
+                  trackURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else {
                 repo.addPending(m)
                 repo.markFailed(clientId: clientId)
                 sendError = "This playlist can't be re-sent. Please pick the songs again."
@@ -10204,6 +10210,23 @@ struct ThreadView: View {
             // Every resend below is registered too, so Cancel stops a retried upload (2026-11-22).
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
+                let read = await Task.detached(priority: .userInitiated) {
+                    trackURLs.map { try? Data(contentsOf: $0) }
+                }.value
+                var songs: [ChatService.PlaylistSong] = []
+                for (d, t) in zip(read, tracks) {
+                    if let d {
+                        songs.append(ChatService.PlaylistSong(data: d, name: t.fileName,
+                                                              title: t.title, artist: t.artist))
+                    }
+                }
+                guard songs.count == tracks.count else {
+                    await MainActor.run {
+                        repo.markFailed(clientId: clientId)
+                        sendError = "This playlist can't be re-sent. Please pick the songs again."
+                    }
+                    return
+                }
                 await runRegisteredSend(clientId) {
                     _ = try await ChatService.sendPlaylist(cid: cid, songs: songs, title: name, cover: cover,
                                                            caption: caption,
@@ -10215,8 +10238,8 @@ struct ThreadView: View {
             // purged tmp / relaunch), DO NOT fall through to the image branch — localImageData holds
             // only the POSTER thumbnail, so that path would silently send a still photo instead of the
             // video. Re-mark failed and surface it instead.
-            guard let path = m.localMediaURL,
-                  let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+            // 2026-11-26 (audit A55 follow-up): only checked here; read off the main thread below.
+            guard let path = m.localMediaURL, FileManager.default.fileExists(atPath: path) else {
                 repo.addPending(m)   // keep the failed video bubble; the payload is unrecoverable
                 repo.markFailed(clientId: clientId)
                 sendError = "This video can't be re-sent — please pick it again."
@@ -10232,6 +10255,16 @@ struct ThreadView: View {
             handedOff = mediaRetry
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
+                let read = await Task.detached(priority: .userInitiated) {
+                    try? Data(contentsOf: URL(fileURLWithPath: path))
+                }.value
+                guard let data = read else {
+                    await MainActor.run {
+                        repo.markFailed(clientId: clientId)
+                        sendError = "This video can't be re-sent. Please pick it again."
+                    }
+                    return
+                }
                 await runRegisteredSend(clientId) {
                     try await ChatService.sendVideo(cid: cid, video: data, thumbnail: m.localImageData ?? Data(),
                                                     duration: m.duration ?? 0, width: m.width ?? 1, height: m.height ?? 1,
@@ -10281,9 +10314,10 @@ struct ThreadView: View {
                                                     quote: quote, replyTo: m.replyTo)
                 }
             }
-        } else if m.isFile, let path = m.localMediaURL,
-                  let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
-            var p = Message(localFileName: m.fileName ?? "Document", fileSize: m.fileSize ?? data.count,
+        } else if m.isFile, let path = m.localMediaURL, FileManager.default.fileExists(atPath: path) {
+            // 2026-11-26 (audit A55 follow-up): the file is read off the main thread in the task below.
+            let onDisk = (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            var p = Message(localFileName: m.fileName ?? "Document", fileSize: m.fileSize ?? onDisk,
                             authorId: me, clientId: clientId, sendState: .sending)
             p.localMediaURL = path
             // A song keeps what the send sheet gave it (owner 2026-11-21): caption, cover, renamed title.
@@ -10298,6 +10332,16 @@ struct ThreadView: View {
             let caption = isSong ? m.text : "", songTitle = m.songTitle, songArtist = m.songArtist
             Task {
                 defer { if mediaRetry { SendQueue.endSending(clientId) } }
+                let read = await Task.detached(priority: .userInitiated) {
+                    try? Data(contentsOf: URL(fileURLWithPath: path))
+                }.value
+                guard let data = read else {
+                    await MainActor.run {
+                        repo.markFailed(clientId: clientId)
+                        sendError = "This file can't be re-sent. Please pick it again."
+                    }
+                    return
+                }
                 await runRegisteredSend(clientId) {
                     try await ChatService.sendFile(cid: cid, data: data, fileName: m.fileName ?? "Document",
                                                    clientId: clientId, group: isGroup ? groupMembers : nil,
