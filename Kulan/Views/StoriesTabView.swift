@@ -271,7 +271,7 @@ struct StoriesTabView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("You've posted \(StoriesService.dailyStoryLimit) stories today. "
-                 + "You can post again in about \(storyBudget.dailyLimitHoursLeft) hours.")
+                 + "You can post again in \(storyBudget.dailyLimitWaitText).")
         }
         // ⛔ THE STRIP'S HIDE CONFIRMATION, SAID IN SwiftUI — the grids' Hide entry raises this
         // rather than hiding on the spot, because the strip has asked first since it was built and

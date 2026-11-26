@@ -2374,6 +2374,12 @@ struct Conversation: Identifiable, Equatable, Hashable {
         let left = Double(slowModeSeconds) - (now - updatedAtMillis) / 1000
         return left > 0 ? Int(left.rounded(.up)) : 0
     }
+    /// Audit 2026-11-26 (A13): the one wording for a slow-mode wait, m:ss over a minute and
+    /// "1 second" / "N seconds" under it (the chat's own rule). Forward and Send Contact printed
+    /// raw seconds ("in 3412 seconds", "1 seconds").
+    static func slowWaitText(_ n: Int) -> String {
+        n >= 60 ? String(format: "%d:%02d", n / 60, n % 60) : "\(n) second\(n == 1 ? "" : "s")"
+    }
 
     /// Group Settings "Start group call" (2026-10-18): with Admins only, a member may join a call
     /// that is going but not start one (the server's `groupCallToken` and the rules say the same).

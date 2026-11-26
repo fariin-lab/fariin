@@ -366,7 +366,7 @@ struct ForwardPicker: View {
         if c.slowsMember(me) {
             if messages.count > 1 { return "Slow mode is on in \(c.displayName(me)). Forward one message at a time." }
             let wait = c.slowWaitFromSummary(me, now: now)
-            if wait > 0 { return "Slow mode is on in \(c.displayName(me)). You can send your next message in \(wait) seconds." }
+            if wait > 0 { return "Slow mode is on in \(c.displayName(me)). You can send your next message in \(Conversation.slowWaitText(wait))." }   // audit A13
         }
         guard !isShare else { return nil }
         for m in messages {

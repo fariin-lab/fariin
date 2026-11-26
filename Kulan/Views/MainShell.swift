@@ -3910,7 +3910,7 @@ struct ChatsView: View {
             .alert("That's today's limit", isPresented: $storyLimitReached) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("You've posted \(StoriesService.dailyStoryLimit) stories today. You can post again in about \(storyBudget.dailyLimitHoursLeft) hours.")
+                Text("You've posted \(StoriesService.dailyStoryLimit) stories today. You can post again in \(storyBudget.dailyLimitWaitText).")
             }
             // Ask once when the row appears, so the button already knows the answer when it is
             // pressed. Posting keeps the count moving from there without another read.

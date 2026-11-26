@@ -7868,7 +7868,7 @@ struct ThreadView: View {
         guard let until = slowModeUntil() else { return nil }
         // m:ss over a minute, seconds under it (audit: 61 to 119 s read "2 min").
         let n = until.timeIntervalSinceNow.rounded(.up).safeInt   // H-119
-        let wait = n >= 60 ? String(format: "%d:%02d", n / 60, n % 60) : "\(n) second\(n == 1 ? "" : "s")"
+        let wait = Conversation.slowWaitText(n)   // audit A13: one shared wording
         return "Slow mode is on. You can send again in \(wait)."
     }
 

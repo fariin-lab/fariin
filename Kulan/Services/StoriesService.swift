@@ -1898,7 +1898,7 @@ final class StoriesService {
         let budget = StoriesService.shared
         if budget.dailyLimitReached {
             return "You've posted \(dailyStoryLimit) stories today, which is the daily limit. "
-                 + "You can post again in about \(budget.dailyLimitHoursLeft) hours."
+                 + "You can post again in \(budget.dailyLimitWaitText)."
         }
         // The day is not spent, so the hour is what refused it — that is the reasoning above, and it
         // is why the number can be named. It is read from the same place the rule reads its own, so
@@ -2232,6 +2232,13 @@ final class StoriesService {
         guard let start = dailyWindowStart else { return 0 }
         let left = 86_400 - ServerClock.now.timeIntervalSince(start)
         return max(1, Int(ceil(left / 3600)))
+    }
+
+    /// Audit 2026-11-26 (A13): the wait in words, "about 1 hour" / "about N hours", for the three
+    /// limit sentences (they said "about 1 hours" for the whole last hour).
+    var dailyLimitWaitText: String {
+        let h = dailyLimitHoursLeft
+        return h == 1 ? "about 1 hour" : "about \(h) hours"
     }
 
     /// Read the day's counter. Cheap, one document, and worth doing whenever the story row appears
