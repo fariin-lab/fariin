@@ -656,7 +656,7 @@ struct RejoinGroupBar: View {
                 Text("You were removed from this group")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .frame(height: 44)
+                    .padding(.vertical, 8).frame(minHeight: 44)   // grows with Dynamic Type (audit 2026-11-26)
             } else if let joinError {
                 Text(joinError)
                     .font(.system(size: 14))
