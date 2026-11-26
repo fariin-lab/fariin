@@ -643,9 +643,11 @@ enum ChatService {
         let ns = error as NSError
         if ns.domain == FunctionsErrorDomain {   // mediaSign
             switch FunctionsErrorCode(rawValue: ns.code) {
+            // resourceExhausted = the server's hourly/daily upload budget is spent (review
+            // 2026-11-26): retrying inside a minute cannot help, so it fails at once.
             case .permissionDenied, .unauthenticated, .invalidArgument, .failedPrecondition,
-                 .alreadyExists, .notFound, .cancelled: return false
-            default: return true   // unavailable, deadlineExceeded, internal, resourceExhausted, unknown
+                 .alreadyExists, .notFound, .cancelled, .resourceExhausted: return false
+            default: return true   // unavailable, deadlineExceeded, internal, unknown
             }
         }
         guard ns.domain == StorageErrorDomain else { return true }

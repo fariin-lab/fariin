@@ -509,20 +509,32 @@ enum PendingAccountPurge {
 
     /// At launch and whenever an account is signed in: that account is alive, so its entry goes;
     /// every other entry past its date (plus the margin) has its copies destroyed and goes too.
+    ///
+    /// ⛔ NEVER BY DATE ALONE (review 2026-11-26): the account may have been restored on another
+    /// phone, or this phone may be on another account. A due entry is wiped only after the server
+    /// answers that users/{uid} no longer exists; any error, a cached answer or a live doc keeps it,
+    /// and the next sweep asks again.
     static func sweep(signedIn current: String?) {
         let list = load()
         guard !list.isEmpty else { return }
         let now = Date().timeIntervalSince1970 * 1000
-        var keep: [Entry] = []
-        for e in list {
-            if e.uid == current { continue }   // signed in again: restored, nothing to wipe
-            if now >= e.deleteAtMs + margin * 1000 {
-                Crypto.shared.destroyLeftoverIdentity(uid: e.uid)
-                ChatPin.forgetLocalCopy(uid: e.uid)
-            } else {
-                keep.append(e)
+        let keep = list.filter { $0.uid != current }   // signed in again: restored, nothing to wipe
+        if keep != list { save(keep) }
+        let due = keep.filter { now >= $0.deleteAtMs + margin * 1000 }
+        guard !due.isEmpty, Auth.auth().currentUser != nil else { return }
+        Task {
+            for e in due {
+                guard let snap = try? await FirestoreHub.db.collection("users").document(e.uid)
+                        .getDocument(source: .server),
+                      !snap.metadata.isFromCache, !snap.exists else { continue }
+                await MainActor.run {
+                    // Signed into this very account while the read was out: it is alive.
+                    guard Auth.auth().currentUser?.uid != e.uid else { return }
+                    Crypto.shared.destroyLeftoverIdentity(uid: e.uid)
+                    ChatPin.forgetLocalCopy(uid: e.uid)
+                    save(load().filter { $0.uid != e.uid })
+                }
             }
         }
-        if keep != list { save(keep) }
     }
 }

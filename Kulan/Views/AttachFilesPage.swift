@@ -86,8 +86,13 @@ enum FileRecents {
     }
 
     /// Records a sent file (newest first; the same name and size moves to the top instead of doubling).
+    /// File sends now note their file off the main thread (audit 2026-11-26), so two at once must
+    /// not both read the list, each add one, and the second save drop the first.
+    private static let noteLock = NSLock()
+
     static func note(name: String, data: Data, chat: String) {
         guard data.count <= maxBytes, !name.isEmpty else { return }
+        noteLock.lock(); defer { noteLock.unlock() }
         var list = all()
         if let old = list.first(where: { $0.name == name && $0.size == data.count }) {
             list.removeAll { $0.id == old.id }
