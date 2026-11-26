@@ -96,6 +96,8 @@ private extension MessageView {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // Audit 2026-11-26: a custom asset has no spoken name, VoiceOver read the file name.
+        .accessibilityLabel("Repost")
     }
 
     var likeButton: some View  {
@@ -129,6 +131,9 @@ private extension MessageView {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
+        // Audit 2026-11-26: say what it does and whether it is on, not the heart symbol's name.
+        .accessibilityLabel("Like")
+        .accessibilityAddTraits(likeButtonTapped ? .isSelected : [])
     }
     
     /// The closed reply bar: the host's sentence and Apple's lock, dimmed, in a hairline capsule the

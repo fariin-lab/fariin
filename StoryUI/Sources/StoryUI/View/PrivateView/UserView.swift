@@ -313,6 +313,8 @@ struct UserView: View {
                 // Tap it → the same native dropdown anchored under the button. Only the MENU moved
                 // to UIKit, never the button — see `StoryMoreMenu` for the one reason it had to.
                 StoryMoreGlyph()
+                    // Audit 2026-11-26: only the UIButton laid over it is announced ("More").
+                    .accessibilityHidden(true)
                     .frame(width: 32, height: 32)
                     .storyHeaderIconShadow()
                     .frame(width: 44, height: 44)                      // keep the 44pt tap target
@@ -335,6 +337,14 @@ struct UserView: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
                 .onTapGesture {
+                    NotificationCenter.default.post(name: .pauseStory, object: nil)
+                    isPresented = false
+                }
+                // Audit 2026-11-26: VoiceOver read this as an image. Same pattern as the mute
+                // control above, so nothing on screen or in the hit area changes.
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("Close")
+                .accessibilityAction {
                     NotificationCenter.default.post(name: .pauseStory, object: nil)
                     isPresented = false
                 }
@@ -532,6 +542,8 @@ struct StoryMoreMenu: UIViewRepresentable {
         let b = StoryMenuButton(type: .custom)
         b.showsMenuAsPrimaryAction = true
         b.backgroundColor = .clear
+        // Audit 2026-11-26: no title and no image, so VoiceOver said only "Button".
+        b.accessibilityLabel = "More"
         // ⛔ THE MENU'S OWN TWO MOMENTS, AND NOTHING ELSE — see `StoryMenuButton`. Everything that
         // used to be here was an attempt to guess these: control events that a menu button need not
         // send, a zero-delay long-press recognizer, and window-key notifications to guess the close.
