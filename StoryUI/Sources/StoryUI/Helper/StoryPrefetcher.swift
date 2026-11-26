@@ -396,7 +396,7 @@ public enum StoryPrefetcher {
             if urgent { StoryVideoStream.expedite(url) }
             // Its opening may already be here from that warm: save the sharp frame now (review of
             // ba21a13fb), since that warm may not have asked for one.
-            if frame0, StoryVideoStream.holdsOpening(url) { warmFirstFrame(urlString) }
+            if frame0, StoryVideoStream.holdsOpening(url, bytes: StoryVideoStream.minPrefix) { warmFirstFrame(urlString) }
             return
         }
         // ⚠️ A PREFIX, NOT THE WHOLE CLIP — and this is the largest single saving available in the
@@ -437,10 +437,16 @@ public enum StoryPrefetcher {
     /// the phone, so the decode reads the disk and never the network. Skipped in Low Power Mode and
     /// when the frame is already saved; at most two decodes at a time (`StoryVideoFrames`).
     private static func warmFirstFrame(_ urlString: String) {
+        guard let url = URL(string: urlString) else { return }
+        // Already saved (an earlier session): decode it into memory off the main thread, so the
+        // item view finds it there (review of ba21a13fb).
+        if StoryVideoFrames.hasSavedOpening(url) {
+            Task { @MainActor in StoryVideoFrames.loadSavedOpening(url) }
+            return
+        }
         guard !ProcessInfo.processInfo.isLowPowerModeEnabled,
-              let url = URL(string: urlString),
-              !StoryVideoFrames.hasSavedOpening(url),
-              CacheManager.cachedFileIfUsable(for: url) != nil || StoryVideoStream.holdsOpening(url) else { return }
+              CacheManager.cachedFileIfUsable(for: url) != nil
+                || StoryVideoStream.holdsOpening(url, bytes: StoryVideoStream.minPrefix) else { return }
         Task { @MainActor in StoryVideoFrames.warmOpening(url) }
     }
 

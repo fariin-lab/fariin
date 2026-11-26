@@ -656,6 +656,9 @@ public enum StoryVideoFrames {
         // Mode, skips a clip whose frame is already saved, and decodes at utility priority. The
         // two-at-a-time ceiling is `maxConcurrentGenerations`, shared with every other decode here.
         guard !ProcessInfo.processInfo.isLowPowerModeEnabled, !hasSavedOpening(url) else { return }
+        // ⚠️ ONLY WHEN NOTHING ELSE IS DECODING (review of ba21a13fb). A lookahead warm that took one
+        // of the two slots could make the on-screen item's opening, frozen frame or card be refused.
+        guard running.isEmpty else { return }
         _ = generate(url, at: 0, key: k, qos: .utility)
     }
 
@@ -676,16 +679,37 @@ public enum StoryVideoFrames {
         FileManager.default.fileExists(atPath: StoryDiskCache.path(openingFileURL(url)).path)
     }
 
-    /// The saved opening frame, display-ready, or nil. Synchronous on purpose: the item view asks in
-    /// `init`, and a small JPEG read now is what lets the first layout pass draw a sharp picture
-    /// instead of the blur. Remembered in `full`, so `opening` answers the same picture afterwards.
+    /// The opening frame if it is already decoded in memory, or nil. MEMORY ONLY (review of
+    /// ba21a13fb): reading and decoding a 1080x1920 JPEG here cost the main thread on every item
+    /// `init`. `loadSavedOpening` brings a saved one up off the main thread.
     public static func savedOpening(_ url: URL) -> UIImage? {
+        full.object(forKey: key(url, 0) as NSString)
+    }
+
+    private static var loadingSaved = Set<String>()
+    private static var savedLandings: [String: [(UIImage) -> Void]] = [:]
+
+    /// Read and decode the SAVED opening frame into memory, off the main thread; `then` lands on the
+    /// main thread with it. Nothing happens when nothing is saved. The prefetcher calls it for the
+    /// clips just ahead, so by the time their item view asks `savedOpening` the answer is in memory.
+    public static func loadSavedOpening(_ url: URL, then: ((UIImage) -> Void)? = nil) {
         let k = key(url, 0)
-        if let hit = full.object(forKey: k as NSString) { return hit }
-        guard let raw = StoryDiskCache.image(openingFileURL(url)) else { return nil }
-        let ready = raw.preparingForDisplay() ?? raw
-        full.setObject(ready, forKey: k as NSString, cost: Int(ready.size.width * ready.size.height * 4))
-        return ready
+        if let hit = full.object(forKey: k as NSString) { then?(hit); return }
+        guard hasSavedOpening(url) else { return }
+        if let then { savedLandings[k, default: []].append(then) }
+        guard loadingSaved.insert(k).inserted else { return }
+        let file = openingFileURL(url)
+        DispatchQueue.global(qos: .utility).async {
+            let raw = StoryDiskCache.image(file)
+            let ready = raw.map { $0.preparingForDisplay() ?? $0 }
+            DispatchQueue.main.async {
+                loadingSaved.remove(k)
+                let landings = savedLandings.removeValue(forKey: k) ?? []
+                guard let ready else { return }
+                full.setObject(ready, forKey: k as NSString, cost: Int(ready.size.width * ready.size.height * 4))
+                landings.forEach { $0(ready) }
+            }
+        }
     }
 
     /// Off the main thread, from inside the generator's own background block.

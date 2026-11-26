@@ -911,9 +911,16 @@ final class StoryItemVideoView: UIView {
         // The clip's own second zero, saved to disk by the lookahead (`StoryVideoFrames.warmOpening`)
         // or by an earlier open, is the truest cover there is and is drawn in this same turn. With
         // it in hand there is nothing to blur and no poster to fetch.
+        // Memory only here (review of ba21a13fb): a frame saved on disk but not yet decoded is
+        // brought up off the main thread and replaces whatever cover the lines below put up.
         if let storyURL, let frame = StoryVideoFrames.savedOpening(storyURL) {
             setCover(frame, rank: .openingFrame)
             return
+        }
+        if let storyURL, StoryVideoFrames.hasSavedOpening(storyURL) {
+            StoryVideoFrames.loadSavedOpening(storyURL) { [weak self] image in
+                self?.setCover(image, rank: .openingFrame)
+            }
         }
         // A POSTER IS A PICTURE. A video url arriving here (the window before `thumb.jpg` exists
         // hands the mp4 through `previewUrl`) read megabytes off disk on the main thread and then
