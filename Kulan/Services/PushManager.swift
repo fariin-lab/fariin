@@ -790,7 +790,9 @@ enum NotificationCleaner {
     /// burn tick and when the app comes to the front.
     static func pruneExpired() {
         let center = UNUserNotificationCenter.current()
-        let now = Date().timeIntervalSince1970 * 1000
+        // 2026-11-26 (audit A60): the push's `expiresAt` is server time; a fast phone clock pulled
+        // a disappearing message's banner the moment it arrived.
+        let now = ServerClock.now.timeIntervalSince1970 * 1000
         center.getDeliveredNotifications { notes in
             let dayAgo = Date().addingTimeInterval(-86_400)
             let ids = notes.filter { note in

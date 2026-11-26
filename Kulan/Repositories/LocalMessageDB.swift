@@ -934,7 +934,7 @@ extension LocalMessageDB {
     func refreshSummary(_ db: OpaquePointer, cid: String, uid: String) {
         guard LocalSummaries.enabled else { return }
         let group = !cid.contains("_")   // the server's own test (ChatService.summaryOfNewest)
-        let now = Self.ms(Date())
+        let now = Self.ms(ServerClock.now)   // 2026-11-26 (audit A60): `expires_at` is server time (ServerClock)
         let existing = chatRow(db, cid: cid)
         var body = existing.body
         let readAt = (body["readAt"] as? NSNumber)?.int64Value

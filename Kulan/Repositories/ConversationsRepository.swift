@@ -1238,7 +1238,7 @@ extension ConversationsRepository {
         if !blank, !LocalLineMatch.same(c, s, uid: me) { return nil }
         guard s.lastAt > (c.clearedAt[me] ?? 0) else { return nil }   // cleared for me
         if let start = c.historyStart(for: me), s.lastAt < start.timeIntervalSince1970 * 1000 { return nil }
-        if let e = s.expiresAt, e <= Date().timeIntervalSince1970 * 1000 { return nil }   // ran out
+        if let e = s.expiresAt, e <= ServerClock.now.timeIntervalSince1970 * 1000 { return nil }   // ran out (server time, audit A60)
         var o = c
         o.lastMessageCipher = s.text   // plain words: the row's decrypt passes them through untouched
         o.lastSender = s.authorId
