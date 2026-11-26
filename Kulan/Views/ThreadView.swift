@@ -8675,7 +8675,8 @@ struct ThreadView: View {
     /// bottom as for any send (see the note at the picker sheet); `sendMarker` is the optimistic row.
     private func listenLive() {
         guard liveListener == nil, !cid.isEmpty else { return }
-        liveListener = Firestore.firestore().collection("conversations").document(cid).collection("live")
+        // Through the one door (2026-11-26 audit A37): the default client is the stuck one after a swap.
+        liveListener = FirestoreHub.db.collection("conversations").document(cid).collection("live")
             .addSnapshotListener { snap, _ in
                 var next: [String: LiveDocState] = [:]
                 for d in snap?.documents ?? [] {
@@ -9983,6 +9984,13 @@ struct ThreadView: View {
             FirestoreHub.drop([ownGroupDoc.reg])
             ownGroupDoc.reg = nil
             startOwnGroupDoc()
+        }
+        // The live-location docs too (2026-11-26 audit A37): left on the stuck client, the other
+        // person's live card never saw a stop or an end.
+        if liveListener != nil {
+            FirestoreHub.drop([liveListener])
+            liveListener = nil
+            listenLive()
         }
         guard !quiet else { return }
         Task { @MainActor in

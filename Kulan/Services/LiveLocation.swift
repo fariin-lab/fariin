@@ -50,7 +50,10 @@ extension LiveDocState {
 
 enum LiveDocs {
     static func ref(cid: String, uid: String) -> DocumentReference {
-        Firestore.firestore().collection("conversations").document(cid).collection("live").document(uid)
+        // Through the one door, read at the moment of use (2026-11-26 audit A37): the default
+        // client this used to name is the stuck one after `FirestoreHub.swap`, so every position,
+        // heartbeat and "ended" write stayed on the phone and the share froze on the other side.
+        FirestoreHub.db.collection("conversations").document(cid).collection("live").document(uid)
     }
 
     /// One live doc read into a spot, or nil when it is over or cannot be opened.
@@ -90,9 +93,22 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
     private var lastSent: [String: Date] = [:]
     private var stopTimer: Timer?
     private var beat: Timer?
+    /// Shares stopped lately, by cid (2026-11-26 audit A37): their "ended" write may still be queued
+    /// on a client that `FirestoreHub.swap` then abandons, so a swap writes it again on the fresh one.
+    private var recentStops: [String: (uid: String, msgId: String, until: Date, at: Date)] = [:]
+    /// When the rules first refused this share's position writes in the current streak, by cid
+    /// (2026-11-26 audit A52). Cleared by any write that lands.
+    private var refusedSince: [String: Date] = [:]
+    private var swapObserver: NSObjectProtocol?
 
     private override init() {
         super.init()
+        // 2026-11-26 audit A37: after a client swap the live doc is written again on the fresh
+        // client, because whatever the stuck one still held queued never leaves the phone.
+        swapObserver = NotificationCenter.default.addObserver(
+            forName: FirestoreHub.swapped, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.rewriteAfterSwap() }
+        }
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters   // balanced, not GPS-max
         manager.distanceFilter = 20
@@ -108,6 +124,8 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
     /// Starts sharing in `cid` until `until`. The card message is sent by the caller (ThreadView).
     func start(cid: String, msgId: String, until: Date, first: CLLocation?) {
         shares[cid] = Share(cid: cid, msgId: msgId, until: until)
+        recentStops[cid] = nil
+        refusedSince[cid] = nil
         if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
         manager.allowsBackgroundLocationUpdates = true
         manager.showsBackgroundLocationIndicator = true
@@ -132,7 +150,10 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
             let msgId = shares[c]?.msgId ?? ""
             let end = shares[c]?.until ?? Date()   // the share's own end, as Android writes it
             shares[c] = nil
+            lastSent[c] = nil
+            refusedSince[c] = nil
             guard let uid else { continue }
+            recentStops[c] = (uid, msgId, end, Date())
             LiveDocs.ref(cid: c, uid: uid).setData([
                 "msgId": msgId, "until": Timestamp(date: end), "ended": true,
                 "updatedAt": FieldValue.serverTimestamp(),
@@ -148,6 +169,37 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
     func endBeforeLeaving(cid: String) {
         guard shares[cid] != nil else { return }
         stop(cid: cid)
+    }
+
+    /// After `FirestoreHub.swap` (2026-11-26 audit A37): a running share sends its spot at once on
+    /// the fresh client, and a share stopped in the last 15 minutes writes its "ended" again (the
+    /// same doc, so a second copy that does land changes nothing).
+    private func rewriteAfterSwap() async {
+        recentStops = recentStops.filter { Date().timeIntervalSince($0.value.at) < 15 * 60 }
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        // The fresh client's sign-in first, or the rules see nobody and refuse these writes.
+        _ = await FirestoreHub.waitForMirroredAuth(uid)
+        guard Auth.auth().currentUser?.uid == uid else { return }
+        for (c, e) in recentStops where shares[c] == nil && e.uid == uid {
+            LiveDocs.ref(cid: c, uid: uid).setData([
+                "msgId": e.msgId, "until": Timestamp(date: e.until), "ended": true,
+                "updatedAt": FieldValue.serverTimestamp(),
+            ])
+        }
+        heartbeat()
+    }
+
+    /// The rules refused this share's writes (2026-11-26 audit A52): removed from the group, or the
+    /// chat is gone. The share ends HERE only, GPS and timers included; no "ended" write, because
+    /// the rules refuse that too and the server's member trigger and liveSweep clean the doc. The
+    /// note stays neutral.
+    private func endRefused(cid: String) {
+        guard shares[cid] != nil else { return }
+        shares[cid] = nil
+        lastSent[cid] = nil
+        refusedSince[cid] = nil
+        if shares.isEmpty { quiet() } else { scheduleStop() }
+        ToastNotice.show("Live location stopped")
     }
 
     private func quiet() {
@@ -215,10 +267,25 @@ final class LiveLocationSharer: NSObject, CLLocationManagerDelegate {
             }
             if let sealedPos { pos = sealedPos } else { pos = posMap }
         }
-        try? await LiveDocs.ref(cid: cid, uid: uid).setData([
-            "msgId": s.msgId, "until": Timestamp(date: s.until), "ended": false,
-            "updatedAt": FieldValue.serverTimestamp(), "pos": pos,
-        ])
+        // ⛔ NOT `try?` (2026-11-26 audit A52): a member removed from a group had every update
+        // refused and swallowed, so the GPS, the blue pill and the "sharing" card ran for up to 8 h
+        // while nothing went out. Refusals (permission denied 7, chat not found 5) with nothing
+        // landing for 10 s end the share on this phone; not the first one, so a refusal while a
+        // swapped client's sign-in is still settling does not end a good share. Any other error
+        // (offline) is left to the next update.
+        do {
+            try await LiveDocs.ref(cid: cid, uid: uid).setData([
+                "msgId": s.msgId, "until": Timestamp(date: s.until), "ended": false,
+                "updatedAt": FieldValue.serverTimestamp(), "pos": pos,
+            ])
+            refusedSince[cid] = nil
+        } catch {
+            let ns = error as NSError
+            guard ns.domain == FirestoreErrorDomain, ns.code == 7 || ns.code == 5,
+                  shares[cid]?.msgId == s.msgId else { return }
+            guard let since = refusedSince[cid] else { refusedSince[cid] = Date(); return }
+            if Date().timeIntervalSince(since) >= 10 { endRefused(cid: cid) }
+        }
     }
 
     /// A still phone sends nothing new by itself; this keeps "Updated" fresh (every 2 min).

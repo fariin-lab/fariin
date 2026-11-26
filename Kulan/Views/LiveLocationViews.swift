@@ -176,12 +176,21 @@ struct LiveMapPage: View {
         }
         .onAppear { listen() }
         .onDisappear { listener?.remove(); listener = nil }
+        // 2026-11-26 audit A37: after `FirestoreHub.swap` the listener belongs to the stuck client;
+        // let go of it and attach again on the fresh one, or the map freezes on the last spots.
+        .onReceive(NotificationCenter.default.publisher(for: FirestoreHub.swapped)) { _ in
+            guard listener != nil else { return }
+            FirestoreHub.drop([listener])
+            listener = nil
+            listen()
+        }
         .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { tick = $0 }
     }
 
     private func listen() {
         guard listener == nil else { return }
-        listener = Firestore.firestore().collection("conversations").document(cid).collection("live")
+        // Through the one door (2026-11-26 audit A37): the default client is the stuck one after a swap.
+        listener = FirestoreHub.db.collection("conversations").document(cid).collection("live")
             .addSnapshotListener { snap, _ in
                 let now = (snap?.documents ?? []).compactMap { LiveDocs.spot($0, cid: cid) }
                 let first = spots.isEmpty

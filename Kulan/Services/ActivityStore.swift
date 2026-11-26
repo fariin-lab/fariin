@@ -550,7 +550,8 @@ final class ActivityMute {
         guard let uid = Auth.auth().currentUser?.uid, loadedFor != uid else { return }
         loadedFor = uid
         muted = false
-        Firestore.firestore().document("users/\(uid)/activityMeta/prefs").getDocument { [weak self] snap, _ in
+        // Through the one door (2026-11-26 audit A37), not the default client a swap leaves stuck.
+        FirestoreHub.db.document("users/\(uid)/activityMeta/prefs").getDocument { [weak self] snap, _ in
             Task { @MainActor in
                 guard let self, Auth.auth().currentUser?.uid == uid else { return }
                 self.muted = snap?.data()?["muted"] as? Bool ?? false
