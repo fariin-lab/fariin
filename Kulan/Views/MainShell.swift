@@ -5907,22 +5907,12 @@ struct ChatRow: View, Equatable {
         .animation(.easeInOut(duration: 0.2), value: tickState)
     }
 
+    /// Audit 2026-11-26 (A11): one copy of the chat list's format, `ActivityTime.listTime` (which
+    /// already names itself as this row's format), so the two cannot drift again. It counts
+    /// calendar days; this copy counted 24-hour blocks and put today's weekday on a 6-day-old row.
+    /// The year rule for an earlier year (audit L16) lives there too.
     private var timeStr: String {
-        let ms = conv.displayUpdatedAt(me)   // frozen at block time for blocked chats
-        guard ms > 0 else { return "" }
-        let d = Date(timeIntervalSince1970: ms / 1000)
-        let cal = Calendar.current
-        if cal.isDateInToday(d) { return d.formatted(date: .omitted, time: .shortened) }
-        if cal.isDateInYesterday(d) { return "Yesterday" }
-        if let days = cal.dateComponents([.day], from: d, to: Date()).day, days < 7 {
-            return d.formatted(.dateTime.weekday(.abbreviated))
-        }
-        // A date from an earlier year needs the year on it too (audit L16), or "Jan 5" from last
-        // year reads as this year's Jan 5.
-        if cal.component(.year, from: d) != cal.component(.year, from: Date()) {
-            return d.formatted(.dateTime.month(.abbreviated).day().year())
-        }
-        return d.formatted(.dateTime.month(.abbreviated).day())
+        ActivityTime.listTime(conv.displayUpdatedAt(me))   // frozen at block time for blocked chats
     }
 
     var body: some View {

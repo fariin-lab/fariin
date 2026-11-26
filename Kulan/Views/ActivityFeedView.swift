@@ -479,7 +479,11 @@ enum ActivityTime {
         let cal = Calendar.current
         if cal.isDateInToday(d) { return d.formatted(date: .omitted, time: .shortened) }
         if cal.isDateInYesterday(d) { return "Yesterday" }
-        if let days = cal.dateComponents([.day], from: d, to: Date()).day, days < 7 {
+        // Audit 2026-11-26 (A11): calendar days, start of day to start of day, as the other time
+        // labels already count (owner audit 2026-10-06 #39). Elapsed 24-hour blocks put today's
+        // weekday on a message 6 days 19 hours old, which read as today.
+        if let days = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: Date())).day,
+           days < 7 {
             return d.formatted(.dateTime.weekday(.abbreviated))
         }
         if cal.component(.year, from: d) != cal.component(.year, from: Date()) {
