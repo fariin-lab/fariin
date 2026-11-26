@@ -366,9 +366,9 @@ struct ChatStorageView: View {
     /// before the picture it points at does.
     private func deleteSelected() {
         let gone = items.filter { selected.contains($0.id) }
+        HiddenMessages.hide(gone.map(\.message.id))   // one store + one post (audit A21, 2026-11-26)
         for item in gone {
             let m = item.message
-            HiddenMessages.hide(m.id)
             AudioCache.remove(m.id)
             VideoCache.remove(m.id)
             for (i, a) in m.album.enumerated() where a.isVideo { VideoCache.remove("\(m.id)-\(i)") }

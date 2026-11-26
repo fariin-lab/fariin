@@ -1401,7 +1401,7 @@ struct MediaGalleryView: View {
         let theirs = ChatService.deletesOnlyForEveryone(cid: cid) ? Set<String>() : Set(picked.map(\.id)).subtracting(mine)
         // Hidden BEFORE the awaits, so the grid can drop everything in one pass below rather than
         // theirs vanishing a beat ahead of mine.
-        for id in theirs { HiddenMessages.hide(id) }
+        HiddenMessages.hide(theirs)   // one store + one post for the whole pick (audit A21, 2026-11-26)
         let ids = mine.union(theirs)
         let kept = Set(picked.map(\.id)).subtracting(ids).count
         Task {

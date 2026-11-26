@@ -163,11 +163,16 @@ enum HiddenMessages {
     private static var cache = Set<String>((UserDefaults.standard.string(forKey: "hiddenMessages") ?? "")
         .split(separator: " ").map(String.init))
     static func isHidden(_ id: String) -> Bool { cache.contains(id) }
-    static func hide(_ id: String) {
-        guard !id.isEmpty, !cache.contains(id) else { return }
-        cache.insert(id)
+    static func hide(_ id: String) { hide([id]) }
+    /// 2026-11-26 (audit A21): many at once (a gallery or Storage page selection). One by one, each
+    /// id re-joined and re-stored the whole set and posted its own change, and the open chat rebuilt
+    /// its list once per id on the main thread. Now: one store, one post (object: the Set of new ids).
+    static func hide<S: Sequence>(_ ids: S) where S.Element == String {
+        var added = Set<String>()
+        for id in ids where !id.isEmpty && !cache.contains(id) { cache.insert(id); added.insert(id) }
+        guard !added.isEmpty else { return }
         UserDefaults.standard.set(cache.joined(separator: " "), forKey: "hiddenMessages")
-        NotificationCenter.default.post(name: .hiddenMessagesChanged, object: id)
+        NotificationCenter.default.post(name: .hiddenMessagesChanged, object: added)
     }
     /// Sign-out: the stored key is cleared by SessionWipe, but this in-memory copy would keep
     /// hiding the previous account's ids until relaunch.
@@ -1516,7 +1521,9 @@ final class ThreadRepository {
         if hiddenObserver == nil {
             hiddenObserver = NotificationCenter.default.addObserver(
                 forName: .hiddenMessagesChanged, object: nil, queue: .main) { [weak self] n in
-                    guard let self, let id = n.object as? String, self.byId[id] != nil else { return }
+                    // A Set of ids since 2026-11-26 (audit A21, HiddenMessages.hide batch); one rebuild per post.
+                    guard let self, let ids = n.object as? Set<String>,
+                          ids.contains(where: { self.byId[$0] != nil }) else { return }
                     self.refreshItems()
                 }
         }
