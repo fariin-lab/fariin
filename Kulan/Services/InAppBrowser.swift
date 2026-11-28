@@ -322,13 +322,23 @@ final class InAppBrowserViewController: UIViewController {
         // one"), but it DOES have the close circle (owner 2026-11-26, screenshot of a .md page: "x
         // button is not appearing, add"). Its text starts below the circle, as on a web page.
         let topInset = topPad + control + 8
-        let inset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomPad + toolbarHeight + 8, right: 0)
+        // ⛔ A FILE'S TOP GAP LIVES IN THE PAGE, NOT IN THE SCROLL INSET (owner 2026-11-28, build 1269
+        // screenshot: the .md title still opened hidden under the close circle). WebKit puts the scroll
+        // back to 0 after it lays the page out, later than didFinish, so an inset-based gap was lost and
+        // the first heading sat under the circle. The page itself now starts `topInset` lower (body
+        // padding, `applyDocumentTopGap`), which no scroll reset can undo. Web pages keep the inset.
+        let scrollTop: CGFloat = document == nil ? topInset : 0
+        let inset = UIEdgeInsets(top: scrollTop, left: 0, bottom: bottomPad + toolbarHeight + 8, right: 0)
         let sv = webView.scrollView
         if sv.contentInset != inset {
             let atTop = sv.contentOffset.y <= -sv.contentInset.top + 1
             sv.contentInset = inset
-            sv.verticalScrollIndicatorInsets = inset
+            sv.verticalScrollIndicatorInsets = UIEdgeInsets(top: topInset, left: 0, bottom: inset.bottom, right: 0)
             if atTop { sv.contentOffset.y = -inset.top }
+        }
+        if document != nil, documentTopGap != topInset {
+            documentTopGap = topInset
+            applyDocumentTopGap()
         }
 
         // The band behind the circle: solid down to the circle's middle, clear by the page's top inset.
@@ -740,6 +750,15 @@ extension InAppBrowserViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // Only a page still at (or above) its top: a reload of a page read halfway stays put.
         if webView.scrollView.contentOffset.y <= 1 { startAtTop() }
+        applyDocumentTopGap()
+    }
+
+    /// The file page's top gap (see `layoutBars`), as padding on the page's own body.
+    private var documentTopGap: CGFloat = 0
+    private func applyDocumentTopGap() {
+        guard document != nil, documentTopGap > 0 else { return }
+        webView.evaluateJavaScript("document.body && (document.body.style.paddingTop='\(Int(documentTopGap.rounded()))px')",
+                                   completionHandler: nil)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
