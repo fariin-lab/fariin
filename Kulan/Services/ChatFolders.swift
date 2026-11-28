@@ -1,5 +1,7 @@
 import Foundation
 import FirebaseFunctions
+import FirebaseCore
+import FirebaseAuth
 import SwiftUI
 
 /// FARIIN PLUS: CHAT FOLDERS (feature `chatFolders`, owner 2026-11-19).
@@ -16,9 +18,13 @@ import SwiftUI
 /// kept on this phone per account for an instant start; the server's copy wins unless this phone has
 /// a change it could not send yet.
 ///
-/// WHO SEES THEM: only while Plus is visible to this account and `chatFolders` is "on". The server
-/// checks it again on every save. When Plus ends nothing is deleted: the chips hide, the chat list
-/// shows today's filter again, and the same folders come back when Plus does.
+/// WHO SEES THEM (owner 2026-11-28: "users can use this for free, but when they want to make their
+/// own custom folder, that is premium"): EVERYONE may open Chat Folders, add the suggested folders,
+/// see and use the tabs, reorder and delete. Making a folder of one's own and changing which chats a
+/// folder holds needs Plus (`featureOn`). The server takes saves only from Plus (`plusFoldersSet`
+/// refuses everyone else), so for anyone else the list lives in this phone's copy only and goes up
+/// when Plus is on (merged by folder id, see `mergeRemote`). When Plus ends nothing is deleted: the
+/// person's own folders stay on the tabs, read-only, and are editable again when Plus comes back.
 struct ChatFolder: Codable, Equatable, Hashable, Identifiable {
     /// Only `.all` and `.custom` are made now. The other kinds are folders saved before round 2;
     /// `normalized()` turns each into the custom folder it meant, on every read.
@@ -262,20 +268,34 @@ final class ChatFoldersStore {
     @ObservationIgnored private var lastFetchAt: Date?
     @ObservationIgnored private var fetching = false
 
-    private init() {}
+    private init() {
+        // The tabs on the FIRST frame (owner 2026-11-28: "the folder bar appears late after the app
+        // opens"). The phone's copy was only read on the first `refresh()` (a `.task`, after the
+        // first frame) and the tabs also waited for PlusStore's first server answer. Like the
+        // reference app, which draws its folder tabs from its cached state: the signed-in account's
+        // copy is read here, before the chat list draws; the server answer then corrects it quietly.
+        if FirebaseApp.app() != nil, let me = Auth.auth().currentUser?.uid, !me.isEmpty { switchTo(me) }
+    }
 
     // MARK: - Who sees them
 
     private var plus: PlusStore { PlusStore.shared }
 
-    /// The Settings row and the page: Plus visible and the feature not "off" (locked shows the page
-    /// with the way to Plus; "on" lets the person build folders).
-    var settingsShown: Bool { plus.visible && plus.state("chatFolders") != .off }
-    /// Folders may be made, changed and shown.
+    /// Own folders may be made and any folder's chats changed (Plus, or the panel's "free").
+    /// Suggested folders, tabs, order and delete need none of this (owner 2026-11-28).
     var featureOn: Bool { plus.visible && plus.state("chatFolders") == .on }
-    /// The person has folders to show: the feature is on and there is more than All Chats. The
-    /// Chats menu then offers Show / Hide Folder Tabs in place of its filter list.
-    var hasFolders: Bool { featureOn && folders.count > 1 }
+    /// Plus is shown to this account and own folders are locked: "Create a Folder" opens the locked
+    /// Plus sheet. When Plus is not shown to the account at all the row is hidden instead (owner
+    /// 2026-11-28: no gate for something they cannot buy).
+    var customLocked: Bool { plus.visible && plus.state("chatFolders") == .locked }
+    /// The server knows this account's folders (`plusFoldersGet` answers only while Plus is shown
+    /// and the feature is not "off"). Everyone else keeps them on this phone only.
+    var serverSync: Bool { plus.visible && plus.state("chatFolders") != .off }
+    /// Changes when what may be done with the server changes: the chat list asks again then.
+    var syncKey: Int { featureOn ? 2 : (serverSync ? 1 : 0) }
+    /// The person has folders to show: more than All Chats (free for everyone, owner 2026-11-28).
+    /// The Chats menu then offers Show / Hide Folder Tabs in place of its filter list.
+    var hasFolders: Bool { folders.count > 1 }
     /// The tab row is on the chat list: folders to show and the tabs not hidden from the Chats menu
     /// (owner 2026-11-20: tabs come by themselves with the first folder; the menu only shows or
     /// hides them).
@@ -324,8 +344,8 @@ final class ChatFoldersStore {
     /// The folders a chat can be added to or taken out of (all but All Chats).
     var customFolders: [ChatFolder] { folders.filter { $0.kind != .all } }
 
-    /// Room for one more folder.
-    var canAddFolder: Bool { featureOn && max(folders.count, 1) < ChatFolder.maxFolders }
+    /// Room for one more folder (a suggested one is free; own folders also check `featureOn`).
+    var canAddFolder: Bool { max(folders.count, 1) < ChatFolder.maxFolders }
 
     // MARK: - Account
 
@@ -334,7 +354,8 @@ final class ChatFoldersStore {
     func refresh(maxAge: TimeInterval = 300) {
         guard let me = AuthService.shared.uid, !me.isEmpty else { return }
         if uid != me { switchTo(me) }
-        guard settingsShown else { return }
+        // Not known to the server for this account (owner 2026-11-28): the phone's copy is the list.
+        guard serverSync else { return }
         if let at = lastFetchAt, Date().timeIntervalSince(at) < maxAge, !dirty { return }
         fetch()
     }
@@ -610,9 +631,10 @@ final class ChatFoldersStore {
                 refusedSeq = seq
                 writeCache()
             case .permissionDenied?, .notFound?:
-                // Plus ended or the feature went away: keep the folders, stop trying. The page and
-                // the chips follow PlusStore and hide.
-                dirty = false
+                // Plus ended or the feature went away: keep the folders, stop trying until the next
+                // refresh. Still marked unsent (owner 2026-11-28): suggested folders added for free
+                // live only in this phone's copy, and a clean flag would let the next server answer
+                // replace them with the server's list.
                 writeCache()
             default:
                 break   // offline or server trouble: still dirty, sent on the next refresh
