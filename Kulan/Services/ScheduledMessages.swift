@@ -32,7 +32,12 @@ final class ScheduleCapture: @unchecked Sendable {
               mid: String? = nil, conv: [String: Any]? = nil) {
         var out = m
         for k in ["authorId", "createdAt", "clientTs", "clientId", "expiresAt", "uploading",
-                  "sc", "nc", "silent", "scheduled", "viewOnce"] { out.removeValue(forKey: k) }
+                  "sc", "nc", "silent", "scheduled", "viewOnce", "storyMention"] { out.removeValue(forKey: k) }
+        // The server takes a reply as {id, authorId, text} only (SERVER-DONE 2026-11-28).
+        if var r = out["replyTo"] as? [String: Any] {
+            for k in ["isStatus", "isReaction", "storyThumb"] { r.removeValue(forKey: k) }
+            out["replyTo"] = r
+        }
         self.mid = mid
         self.conv = conv
         msg = out
@@ -220,9 +225,22 @@ final class ScheduledMessages {
 
     func sendNow(_ ids: [String], cid: String) async throws {
         guard !ids.isEmpty else { return }
-        _ = try await fn.httpsCallable("sendScheduledNow").call(["ids": ids])
-        setItems(cid, (items[cid] ?? []).filter { !ids.contains($0.id) })
+        let r = try await fn.httpsCallable("sendScheduledNow").call(["ids": ids])
+        let d = r.data as? [String: Any] ?? [:]
+        // {sent: [id], failed: [{id, reason, message?}]}: a refusal leaves its row as it was.
+        let failed = d["failed"] as? [[String: Any]] ?? []
+        let sent = (d["sent"] as? [String]).map(Set.init) ?? Set(ids).subtracting(failed.compactMap { $0["id"] as? String })
+        setItems(cid, (items[cid] ?? []).filter { !sent.contains($0.id) })
         Task { await refresh(cid, force: true) }
+        if let f = failed.first {
+            throw SendNowRefused(text: (f["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                                 ?? "This message can't be sent now.")
+        }
+    }
+
+    struct SendNowRefused: LocalizedError {
+        let text: String
+        var errorDescription: String? { text }
     }
 
     func reschedule(_ item: ScheduledItem, at: Date?, whenOnline: Bool) async throws {
@@ -286,6 +304,7 @@ final class ScheduledMessages {
     /// usual offline line, and the server's own reason for anything it refused on purpose.
     static func message(for error: Error) -> String {
         if let e = error as? ScheduleError { return e.errorDescription ?? "Couldn't schedule this message." }
+        if let e = error as? SendNowRefused { return e.text }
         let ns = error as NSError
         if ns.domain == FunctionsErrorDomain {
             let details = ns.userInfo[FunctionsErrorDetailsKey] as? [String: Any]

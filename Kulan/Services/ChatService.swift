@@ -2282,7 +2282,9 @@ enum ChatService {
                           capture: ScheduleCapture? = nil) async throws {
         // owner 2026-11-28 (Scheduled Messages): with `capture` the photo is sealed and uploaded as
         // always, and the finished message goes to `capture` instead of the chat.
-        let upTok = UploadActivity.begin(cid, .photo); defer { UploadActivity.end(cid, upTok) }   // "sending a photo…"
+        // A scheduled send (owner 2026-11-28) shows no "sending a photo…": nothing is being sent now.
+        let upTok = capture == nil ? UploadActivity.begin(cid, .photo) : nil
+        defer { if let upTok { UploadActivity.end(cid, upTok) } }   // "sending a photo…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload — order is when send was tapped
         let tap = Date(), trace = UploadTrace()             // PHOTO# timings, 2026-10-17
         let data = prepared ? rawData : sendJPEG(rawData, quality: quality)
@@ -3170,7 +3172,9 @@ enum ChatService {
                           capture: ScheduleCapture? = nil) async throws {
         // owner 2026-11-28 (Scheduled Messages): with `capture` the WHOLE clip is uploaded first
         // and the finished message (with its videoUrl) goes to `capture`, not the chat.
-        let upTok = UploadActivity.begin(cid, .video); defer { UploadActivity.end(cid, upTok) }   // "sending a video…"
+        // A scheduled send (owner 2026-11-28) shows no "sending a video…": nothing is being sent now.
+        let upTok = capture == nil ? UploadActivity.begin(cid, .video) : nil
+        defer { if let upTok { UploadActivity.end(cid, upTok) } }   // "sending a video…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
@@ -3323,7 +3327,9 @@ enum ChatService {
                          capture: ScheduleCapture? = nil) async throws {
         // owner 2026-11-28 (Scheduled Messages): with `capture` the whole file is uploaded first and
         // the finished message (with its fileUrl) goes to `capture`, not the chat.
-        let upTok = UploadActivity.begin(cid, .file); defer { UploadActivity.end(cid, upTok) }   // "sending a file…"
+        // A scheduled send (owner 2026-11-28) shows no "sending a file…": nothing is being sent now.
+        let upTok = capture == nil ? UploadActivity.begin(cid, .file) : nil
+        defer { if let upTok { UploadActivity.end(cid, upTok) } }   // "sending a file…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
