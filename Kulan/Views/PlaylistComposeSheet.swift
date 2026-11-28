@@ -739,7 +739,7 @@ private struct SongEditRow: View {
 /// screen points and is converted here, so it holds in a sheet and in any window size. If the
 /// system has already lifted the view above the keys, its bottom is the keys' top and this is 0,
 /// so the room is never counted twice.
-private struct KeyboardOverlapProbe: UIViewRepresentable {
+struct KeyboardOverlapProbe: UIViewRepresentable {
     @Binding var overlap: CGFloat
 
     func makeUIView(context: Context) -> OverlapProbeView {
@@ -757,7 +757,7 @@ private struct KeyboardOverlapProbe: UIViewRepresentable {
     }
 }
 
-private final class OverlapProbeView: UIView {
+final class OverlapProbeView: UIView {
     var onChange: ((CGFloat) -> Void)?
     /// The keys' last end frame, in screen points. nil = hidden.
     private var keys: CGRect?

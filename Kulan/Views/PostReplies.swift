@@ -1559,6 +1559,23 @@ struct PostThreadSheet: View {
     }
 
     private var repliesTab: some View {
+        repliesColumn
+            // ⛔ THE FIELD RIDES THE KEYS, NOT THE SHEET (owner 2026-11-28, screen recording 5-38-02:
+            // tapping "Add a reply" threw the bar far above the keys, then it slid down onto them).
+            // The system lifted the field for the keys while it was also growing the sheet, and the
+            // two moves overshot. The keys' reach over this page's bottom is measured here (screen
+            // points converted into the page, so the sheet's own growth cannot count twice) and the
+            // page makes exactly that much room, on the keys' timing.
+            .padding(.bottom, keysOverlap)
+            .animation(.easeOut(duration: 0.25), value: keysOverlap)
+            .background(KeyboardOverlapProbe(overlap: $keysOverlap))
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+    }
+
+    /// How far the keys reach over the Replies page's bottom (0 = down). See `repliesTab`.
+    @State private var keysOverlap: CGFloat = 0
+
+    private var repliesColumn: some View {
         VStack(spacing: 0) {
             sortBar
             ScrollViewReader { proxy in
