@@ -271,6 +271,7 @@ struct VideoPlayerScreen: View {
             OrientationLock.allowLandscape(true)   // rotate to watch (owner 2026-11-14)
             if heldPoster == nil { heldPoster = message.thumbUrl.flatMap { DiskImageCache.shared.memoryImage($0) } }
             pip.viewerAppeared()   // a clip still floating from the last viewer stops: one plays at a time
+            pip.reopenTarget = (message, cid)   // the window's full-screen button reopens this clip
             guard !chromeEntered else { return }
             withAnimation(.linear(duration: 0.15)) { chromeEntered = true }
         }
@@ -814,7 +815,7 @@ struct VideoPlayerScreen: View {
                 // Picture in Picture (owner 2026-11-28): a round glass button at the left, across
                 // from the speed circle, over the Share button. Greyed until the window can start.
                 if pipAllowed {
-                    panelButton("pip.enter", label: "Picture in Picture", enabled: pip.possible && !pipStarting) {
+                    panelButton("ic_pip", label: "Picture in Picture", enabled: pip.possible && !pipStarting) {
                         startPiP(orClose: false)
                     }
                 }
@@ -1250,6 +1251,10 @@ struct VideoPlayerScreen: View {
         // waits for the session exactly as the voice player's does.
         let p = AVPlayer(playerItem: item)
         p.defaultRate = speed   // a reload keeps the chosen speed
+        // Reopened from the floating window: carry on where it was (owner 2026-11-28).
+        if let t = pip.takeResume(for: message.id) {
+            p.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
         player = p
         refreshLocalURL()   // a downloaded clip is on disk by now
         let life = lifetime
@@ -1538,6 +1543,15 @@ final class VideoPiP: NSObject, ObservableObject {
     var viewerOpen = false
     /// Run once when the window has closed for good (the viewer's stream release).
     var onEnd: (() -> Void)?
+    /// The clip the window shows, so its full-screen button can open the viewer again (owner
+    /// 2026-11-28), and where to carry on from once it does.
+    var reopenTarget: (message: Message, cid: String)?
+    private var resume: (id: String, time: CMTime)?
+    func takeResume(for id: String) -> CMTime? {
+        guard let r = resume, r.id == id else { return nil }
+        resume = nil
+        return r.time
+    }
 
     /// Starting or up: the viewer must not pause the clip for leaving the app.
     var engaged: Bool { active || starting || controller?.isPictureInPictureActive == true }
@@ -1667,7 +1681,27 @@ extension VideoPiP: AVPictureInPictureControllerDelegate {
     func pictureInPictureController(_ controller: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler
                                     completionHandler: @escaping (Bool) -> Void) {
-        completionHandler(controller === self.controller && viewerOpen)
+        guard controller === self.controller else { completionHandler(false); return }
+        if viewerOpen { completionHandler(true); return }
+        // ⛔ THE WINDOW'S FULL-SCREEN BUTTON OPENS THE VIDEO AGAIN (owner 2026-11-28, screenshot:
+        // "when I click that button it is not going full"). The viewer that floated it is gone, so a
+        // new one opens over whatever is on screen, at the same moment of the clip, and the window
+        // closes into it. Nothing to reopen: the window just closes, as before.
+        guard let target = reopenTarget else { completionHandler(false); return }
+        if let t = layer?.player?.currentTime(), t.isValid { resume = (target.message.id, t) }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { Self.presentViewer(message: target.message, cid: target.cid) }
+            completionHandler(true)
+        }
+    }
+
+    /// Opens the video viewer over the top screen (the floating window's way back in).
+    @MainActor private static func presentViewer(message: Message, cid: String) {
+        guard let top = WebLink.topViewController() else { return }
+        let host = UIHostingController(rootView: VideoPlayerScreen(message: message, cid: cid))
+        host.modalPresentationStyle = .overFullScreen
+        host.view.backgroundColor = .black
+        top.present(host, animated: false)
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
