@@ -79,7 +79,7 @@ enum SettingsIndex {
 
         // ── The Settings page's cards, in its order ─────────────────────────────────────────
         // Same gate as the Settings row (release audit L2): @v alone, never in an App Store build.
-        if DemoStoryMedia.isAvailable, ProfileStore.shared.me?.handle.lowercased() == "v" {
+        if DemoStoryMedia.isAvailable, ChatService.ownerHandles.contains(ProfileStore.shared.me?.handle.lowercased() ?? "") {
             card("Subscriptions", "star.circle", system: true, "subscription premium plan pay") { SubscriptionsView() }
         }
         if AppFeatures.myProfileCard {

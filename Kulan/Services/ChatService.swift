@@ -103,8 +103,11 @@ enum ChatService {
     /// Me: the admin account, under either of its names.
     static var iAmOwnerAccount: Bool {
         let h = (ProfileStore.shared.me?.handle ?? "").lowercased()
-        return h == "realwarya" || h == ownerShortHandle
+        return ownerHandles.contains(h)
     }
+    /// Every name the admin account has gone by (owner 2026-11-28: @v became @nan). The account's
+    /// owner-only extras (demo mode, Glow demo, demo group call) follow any of them.
+    static let ownerHandles: Set<String> = ["realwarya", ownerShortHandle, "nan"]
 
     /// Create (or touch) a 1:1 conversation. Only writes photo keys we actually have,
     /// so re-opening never wipes an existing photo (parity with the RN fix).

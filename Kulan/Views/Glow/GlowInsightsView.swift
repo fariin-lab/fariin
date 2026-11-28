@@ -217,7 +217,7 @@ struct GlowInsightsView: View {
     /// Accounts whose Insights are never locked, at any Glower count (owner, 2026-09-30:
     /// "dont lock insights this user @realwarya"). ⚠️ Keyed by handle: if this account ever
     /// changes its username, update the name here.
-    static let alwaysOpen: Set<String> = ["realwarya", "v"]   // both of the admin's names (2026-10-07)
+    static let alwaysOpen: Set<String> = ChatService.ownerHandles   // the admin's names (2026-10-07; @nan 2026-11-28)
 
     /// The one answer both the profile card and this page use.
     static func isUnlocked(glowers: Int, handle: String) -> Bool {
