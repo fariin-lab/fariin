@@ -89,12 +89,20 @@ final class CustomEmojiGlyphView: UIView {
     }
 
     fileprivate func refresh() {
-        if wantsMotion { CustomEmojiMotion.request(self) } else { stop() }
+        if wantsMotion { CustomEmojiMotion.request(self) } else {
+            if !key.isEmpty, !isHidden {
+                CEMODiag.log("still key=\(key.suffix(8)) win=\(window != nil) on=\(onScreen) src=\(player.source != nil) w=\(Int(bounds.width)) rm=\(UIAccessibility.isReduceMotionEnabled)")
+            }
+            stop()
+        }
     }
 
     /// Called by `CustomEmojiMotion` when it hands this view a slot.
     fileprivate func begin() {
         moving = true
+        CEMODiag.log("begin key=\(key.suffix(8)) box=\(player.pixelBox)")
+        let k = key
+        player.onFirstFrame = { CEMODiag.log("frame key=\(k.suffix(8))") }
         player.play()
     }
 
@@ -227,6 +235,7 @@ final class CustomEmojiGlyphs {
         guard !items.isEmpty else { reset(); return attr }
 
         let rects = Self.rects(attr, at: items.map { $0.index }, in: label.bounds.size)
+        CEMODiag.log("apply items=\(items.count) placed=\(rects.compactMap { $0 }.count) label=\(Int(label.bounds.width))x\(Int(label.bounds.height))")
         let out = NSMutableAttributedString(attributedString: attr)
         var used = 0
         for (n, it) in items.enumerated() {
@@ -273,5 +282,19 @@ final class CustomEmojiGlyphs {
             guard r.width > 0, r.height > 0, r.minY < size.height else { return nil }
             return r
         }
+    }
+}
+
+
+/// ⚠️ TEMPORARY (owner 2026-11-28: custom emoji still not moving on build 1271). CEMO# lines say
+/// where a moving emoji stops: not placed, file not loaded, no slot, or no frame drawn. The first
+/// lines flag the log for upload. Remove once the cause is found.
+enum CEMODiag {
+    private static var count = 0
+    static func log(_ line: String) {
+        guard count < 60 else { return }
+        count += 1
+        DiagLog.add("CEMO# " + line)
+        if count == 1 { DiagLog.flagForUpload(after: 20) }
     }
 }
