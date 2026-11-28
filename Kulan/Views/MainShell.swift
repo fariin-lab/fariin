@@ -1764,7 +1764,12 @@ struct ChatsView: View {
         let archivedChats = (repo.conversations + [OfficialChannelStore.shared.listEntry].compactMap { $0 })
             .filter { $0.isArchived(me) && !$0.isCleared(me) && (Flags.groupsEnabled || !$0.isGroup) }
         if !archivedChats.isEmpty {
-            out.append(ChatListDoor(kind: .archive, count: archivedChats.count))
+            // Owner 2026-11-28 (the reference app's archive row): the names of the archived chats,
+            // newest first, as the second line, and a grey badge with how many of them are unread.
+            let newest = archivedChats.sorted { $0.updatedAtMillis > $1.updatedAtMillis }
+            out.append(ChatListDoor(kind: .archive, count: archivedChats.count,
+                                    names: newest.prefix(12).map { $0.displayName(me) }.joined(separator: ", "),
+                                    unreadChats: archivedChats.filter { $0.unread(me) > 0 }.count))
         }
         let requests = repo.conversations.filter {
             !$0.isCleared(me) && !$0.isBlockedByMe(me) && MessageRequests.stance($0, myUid: me) == .incoming

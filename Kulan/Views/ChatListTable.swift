@@ -92,8 +92,10 @@ struct ChatListDoor: Equatable {
     let kind: Kind
     /// Chats behind the door.
     let count: Int
-    /// The requests' senders, joined with ", " (the requests row's second line; "" for the archive).
+    /// The second line: the requests' senders, or the archived chats' names (newest first), ", "-joined.
     var names: String = ""
+    /// Archive only: how many archived chats have unread messages (its grey badge; 0 = no badge).
+    var unreadChats: Int = 0
     var id: String { "door.\(kind.rawValue)" }
     static func isDoor(_ id: String) -> Bool { id.hasPrefix("door.") }
 }
@@ -3144,8 +3146,9 @@ struct ChatListDoorRow: View {
     let dark: Bool
 
     // Shared words with Android (2026-11-24): "Message Requests" with the senders' names under it
-    // and the count in an accent badge; "Archived" with no second line and its count in plain grey.
-    private var title: String { door.kind == .archive ? "Archived" : "Message Requests" }
+    // and the count in an accent badge. Owner 2026-11-28 (the reference app's archive row): "Archived
+    // Chats" with the archived chats' names under it and a GREY badge with how many are unread.
+    private var title: String { door.kind == .archive ? "Archived Chats" : "Message Requests" }
     private var glyph: String { door.kind == .archive ? "ic_archive" : "ic_message_request" }
 
     var body: some View {
@@ -3162,19 +3165,23 @@ struct ChatListDoorRow: View {
                 HStack(spacing: 6) {
                     Text(title).font(.headline.weight(.semibold)).lineLimit(1)
                     Spacer(minLength: 8)
-                    if door.kind == .archive {
-                        Text("\(door.count)").font(.subheadline).foregroundStyle(.secondary)
-                    }
                 }
-                HStack(alignment: .top, spacing: 4) {
+                HStack(alignment: .center, spacing: 4) {
                     ZStack(alignment: .topLeading) {
                         // The same two-line reserve as a chat row, so the row height never moves.
                         Text(" \n ").font(.subheadline).hidden().accessibilityHidden(true)
-                        if door.kind == .requests {
-                            Text(door.names).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                        }
+                        Text(door.names).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
                     Spacer(minLength: 8)
+                    if door.kind == .archive, door.unreadChats > 0 {
+                        Text(door.unreadChats > 99 ? "99+" : "\(door.unreadChats)")
+                            .font(.footnote.bold())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 5)
+                            .frame(minWidth: 20, minHeight: 20)
+                            .background(Color(.systemGray3))
+                            .clipShape(Capsule())
+                    }
                     if door.kind == .requests {
                         Text(door.count > 99 ? "99+" : "\(door.count)")
                             .font(.footnote.bold())
