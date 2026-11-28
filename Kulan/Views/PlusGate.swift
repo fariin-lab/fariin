@@ -163,7 +163,15 @@ struct PlusGateSheet: View {
                 .padding(16)
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+        // owner 2026-11-28: picked pictures, no phone screens; the top of the sheet carries the
+        // feature's colour, fading to the sheet's own background by about the middle.
+        .background {
+            ZStack {
+                Color(uiColor: .systemBackground)
+                PlusSheetGlow(id: feature)
+            }
+            .ignoresSafeArea()
+        }
         .onAppear {
             guard !reduceMotion else { return }
             withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { appeared = true }

@@ -241,6 +241,17 @@ struct PlusFeaturePreview: View {
     @State private var startedAt = Date()
 
     var body: some View {
+        // owner 2026-11-28: picked pictures, no phone screens. A feature with an approved still
+        // picture shows only that picture (no stage, no card); the animated scene stays for the rest.
+        if PlusFeaturePicture.has(id) {
+            PlusFeaturePicture(id: id)
+                .accessibilityHidden(true)
+        } else {
+            scene
+        }
+    }
+
+    @ViewBuilder private var scene: some View {
         // The sample people's pictures, in the image cache before any avatar asks for one.
         let _ = PlusPreviewPeople.prepare()
         PlusStage {
@@ -262,6 +273,79 @@ struct PlusFeaturePreview: View {
         guard active else { return (0, 0) }
         let t = max(0, now.timeIntervalSince(startedAt))
         return (t.truncatingRemainder(dividingBy: PlusMotion.loop), Int(t / PlusMotion.loop))
+    }
+}
+
+/// owner 2026-11-28: picked pictures, no phone screens. The owner's approved still picture for a
+/// feature (asset `plus_pic_<id>`, drawn at 340x230 points), fitted to the room the scene had and
+/// centred in it. Each picture's tint colours the top of the feature sheet (`PlusSheetGlow`).
+struct PlusFeaturePicture: View {
+    let id: String
+
+    /// The picture's drawn size in points.
+    static let size = CGSize(width: 340, height: 230)
+
+    /// Every feature with a picture, and the tint that goes with it.
+    static let tints: [String: UInt32] = [
+        "badge": 0x0590F7, "storyExpiry": 0x0590F7, "appIcons": 0x22C55E, "morePins": 0x2F6BFF,
+        "profileVisitors": 0x10B981, "animatedAvatar": 0xEC4899, "storyRewatch": 0x6366F1,
+        "pictureBubbles": 0xF472B6, "sharedWallpaper": 0x0EA5E9, "sendEffects": 0xF59E0B,
+        "chatKey": 0xF59E0B, "chatFolders": 0x2563EB, "channelWallpaper": 0xF97316,
+    ]
+
+    static func has(_ id: String) -> Bool { tints[id] != nil }
+
+    /// A 0xRRGGBB tint as a colour.
+    static func color(_ rgb: UInt32) -> Color {
+        Color(red: Double((rgb >> 16) & 0xFF) / 255,
+              green: Double((rgb >> 8) & 0xFF) / 255,
+              blue: Double(rgb & 0xFF) / 255)
+    }
+
+    var body: some View {
+        Image("plus_pic_\(id)")
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(Self.size.width / Self.size.height, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// owner 2026-11-28: the sheet's top carries the feature's colour. A vertical wash of the tint from
+/// the top edge, clear by about the middle (under the title). Every tint is drawn and only the page
+/// in view shows, so paging between features cross-fades the colour.
+struct PlusSheetGlow: View {
+    /// The feature in view.
+    let id: String
+    /// Every feature the sheet can show (one feature for the gate sheet).
+    var ids: [String] = []
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let strength = scheme == .dark ? 0.35 : 0.27
+        let all = ids.isEmpty ? [id] : ids
+        ZStack {
+            ForEach(Array(Set(all.map(Self.key)).sorted()), id: \.self) { key in
+                LinearGradient(stops: [.init(color: Self.color(key).opacity(strength), location: 0),
+                                       .init(color: Self.color(key).opacity(0), location: 0.5)],
+                               startPoint: .top, endPoint: .bottom)
+                    .opacity(key == Self.key(id) ? 1 : 0)
+            }
+        }
+        .animation(.easeInOut(duration: 0.35), value: Self.key(id))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// Features sharing a tint share one layer, so the colour does not flicker between them.
+    private static func key(_ id: String) -> String {
+        guard let rgb = PlusFeaturePicture.tints[id] else { return "plus" }
+        return String(rgb, radix: 16)
+    }
+
+    private static func color(_ key: String) -> Color {
+        guard key != "plus", let rgb = UInt32(key, radix: 16) else { return PlusBadgeStyle.color }
+        return PlusFeaturePicture.color(rgb)
     }
 }
 

@@ -725,6 +725,12 @@ private struct PlusFeatureSheet: View {
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chromeHeight = $0 }
         }
+        // owner 2026-11-28: picked pictures, no phone screens; the top of the sheet carries the
+        // shown feature's colour, edge to edge, and cross-fades as the pages change.
+        .background(alignment: .top) {
+            PlusSheetGlow(id: page, ids: features.map(\.id))
+                .ignoresSafeArea()
+        }
         // Content-sized (owner 2026-11-20: the full-height sheet left a big empty gap above the dots):
         // preview + the tallest words + dots + button. The system caps a height taller than the
         // screen at full height, where the words scroll. Large until the first measure lands.
