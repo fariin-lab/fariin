@@ -695,7 +695,13 @@ enum ChatService {
         let ref = Storage.storage().reference().child("profiles/group_\(cid).jpg")
         let meta = StorageMetadata(); meta.contentType = "image/jpeg"
         _ = try await ref.putDataAsync(data, metadata: meta)
-        let url = try await ref.downloadURL().absoluteString
+        // ⛔ A NEW LINK FOR EVERY NEW PHOTO (owner 2026-11-28: "when I change the channel's picture it is
+        // not real time"). The file is overwritten in place and Storage keeps the same download
+        // token, so the link never changed: every phone, this one included, kept drawing the picture
+        // it had cached for that link. A version on the end of the link (Storage ignores it) makes
+        // each photo its own address, so everyone fetches the new one at once.
+        let base = try await ref.downloadURL().absoluteString
+        let url = base + (base.contains("?") ? "&" : "?") + "v=\(Int(Date().timeIntervalSince1970 * 1000))"
         // In the image cache before the group says its new address, so every avatar shows it at once
         // instead of downloading the photo this phone just sent (owner 2026-10-29).
         if let ui = UIImage(data: data) { DiskImageCache.shared.store(ui, data: data, for: url, owned: true) }
