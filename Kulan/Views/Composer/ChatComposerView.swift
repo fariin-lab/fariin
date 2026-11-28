@@ -959,11 +959,11 @@ final class ChatComposerView: UIView {
 
     private func syncText(_ s: ChatComposerState, wasFocused: Bool) {
         formatAllowed = s.canFormat
-        if textView.text != s.text {
+        if fieldText != s.text {
             // Setting `text` drops every attribute: bring the bold spans back (an edit's own, or
-            // the ones the rewrite did not touch).
-            let oldText = textView.text ?? ""
-            let oldBold = currentBold(), oldLinks = currentLinks()
+            // the ones the rewrite did not touch). Custom emoji (2026-11-28) come back with the links.
+            let oldText = fieldText
+            let oldBold = currentBold(), oldLinks = currentLinks() + CustomEmojiText.fieldLinks(textView.textStorage)
             resetTypingAttributes()
             textView.text = s.text
             let kept = ComposerFormat.takePrefill(for: s.text)
@@ -1920,7 +1920,7 @@ extension ChatComposerView: UITextViewDelegate {
         unpaintStrayLinkBlue(tv)
         textView.refreshPlaceholder()
         noteFormat()
-        actions.textChanged(tv.text)
+        actions.textChanged(fieldText)
         let h = preferredHeight(forWidth: bounds.width)
         if h != lastHeight {
             lastHeight = h
@@ -1941,7 +1941,7 @@ extension ChatComposerView: UITextViewDelegate {
         // state it would have handed back (the same, with this text) is applied here, after the
         // height above, exactly where the round trip used to land: the send button, the mic and the
         // field icons still change over on the text clock when the field empties or fills.
-        let typed = tv.text ?? ""
+        let typed = fieldText
         if shown.text != typed {
             var s = shown
             s.text = typed
@@ -2027,6 +2027,9 @@ extension ChatComposerView: UITextViewDelegate {
             panel.onSendGif = { [weak self] g in self?.actions.sendGif(g) }
             panel.onCaptionGif = { [weak self] g in self?.actions.captionGif(g) }
             panel.onOpenGifSearch = { [weak self] in self?.actions.gifSearch() }
+            // The Emoji tab (owner 2026-11-28, @v only): custom emoji go into the words at the caret.
+            panel.onInsertEmoji = { [weak self] key in self?.insertCustomEmoji(key) }
+            panel.onDeleteBackward = { [weak self] in self?.deleteBackwardFromPanel() }
             // GIF search grows this panel in place (owner 2026-10-18), no more hand-off to the picker.
             panel.hostWindow = { [weak self] in self?.window }
             panel.onTouch = { [weak self] in self?.actions.barTouched() }
@@ -2152,6 +2155,12 @@ extension ChatComposerView: UITextViewDelegate {
                 && storage.attribute(.composerLink, at: at, effectiveRange: nil) as? String
                     == storage.attribute(.composerLink, at: at - 1, effectiveRange: nil) as? String
             if !inside { resetTypingAttributes() }
+        }
+        if tv.typingAttributes[CustomEmojiText.keyAttribute] != nil || tv.typingAttributes[.attachment] != nil {
+            var ta = tv.typingAttributes
+            ta[.attachment] = nil
+            ta[CustomEmojiText.keyAttribute] = nil
+            tv.typingAttributes = ta
         }
         let at = tv.selectedRange.location
         DispatchQueue.main.async { [weak self] in self?.actions.caretChanged(at) }
@@ -2513,6 +2522,9 @@ extension ChatComposerView: UITextViewDelegate {
         var ta = textView.typingAttributes
         ta[.font] = baseFont
         ta[.composerBold] = nil
+        // Typing after a custom emoji must not carry its picture or key (2026-11-28).
+        ta[.attachment] = nil
+        ta[CustomEmojiText.keyAttribute] = nil
         if ta[.composerLink] != nil {
             ta[.composerLink] = nil
             ta[.foregroundColor] = ComposerTextView.ink
@@ -2534,7 +2546,7 @@ extension ChatComposerView: UITextViewDelegate {
     fileprivate func applyBold(_ ranges: [NSRange], links: [TextLink] = []) {
         let storage = textView.textStorage
         let rs = TextFormat.normalized(ranges, length: storage.length)
-        let ls = TextFormat.normalizedLinks(links, length: storage.length)
+        let ls = TextFormat.normalizedLinks(links.filter { !CustomEmojiText.isMarker($0.url) }, length: storage.length)
         if storage.length > 0 {
             let whole = NSRange(location: 0, length: storage.length)
             storage.beginEditing()
@@ -2552,6 +2564,7 @@ extension ChatComposerView: UITextViewDelegate {
                 storage.addAttributes([.composerLink: k.url, .foregroundColor: linkColor], range: k.range)
             }
             storage.endEditing()
+            applyCustomEmoji(links)
         }
         resetTypingAttributes()
         noteFormat()
@@ -2566,8 +2579,61 @@ extension ChatComposerView: UITextViewDelegate {
     }
 
     private func noteFormat() {
-        ComposerFormat.note(text: textView.text ?? "", bold: formatAllowed ? currentBold() : [],
-                            links: formatAllowed ? currentLinks() : [])
+        ComposerFormat.note(text: fieldText, bold: formatAllowed ? currentBold() : [],
+                            links: formatAllowed ? currentLinks() + CustomEmojiText.fieldLinks(textView.textStorage) : [])
+    }
+
+    // MARK: Custom emoji in text (owner 2026-11-28, `CustomEmojiText`; @v only, `CustomEmojiAccess`)
+
+    /// The field's words as the chat sees and sends them: each custom emoji is its alt emoji there,
+    /// one unit for one unit, so every range (bold, links, the caret) means the same in both.
+    var fieldText: String { CustomEmojiText.plain(textView.textStorage) }
+
+    /// The Emoji tab's tap: the emoji goes in at the caret (over a selection), as its picture.
+    func insertCustomEmoji(_ key: String) {
+        guard CustomEmojiAccess.enabled, formatAllowed else { return }
+        guard let img = CustomEmojiText.still(key, side: CustomEmojiText.side(for: baseFont)) else { return }
+        let storage = textView.textStorage
+        let range = textView.selectedRange
+        guard NSMaxRange(range) <= storage.length,
+              storage.length - range.length + 1 <= Limits.messageMaxChars else { return }
+        var attrs = textView.typingAttributes
+        attrs[.composerLink] = nil
+        attrs[.composerBold] = nil
+        attrs[.foregroundColor] = ComposerTextView.ink
+        let piece = CustomEmojiText.attachment(key, image: img, font: baseFont, attrs: attrs)
+        storage.beginEditing()
+        storage.replaceCharacters(in: range, with: piece)
+        storage.endEditing()
+        textView.selectedRange = NSRange(location: range.location + piece.length, length: 0)
+        resetTypingAttributes()
+        CustomEmojiRecents.use(key)
+        textViewDidChange(textView)   // placeholder, send button, height and the stored spans
+    }
+
+    /// The Emoji tab's delete key: one character (or the selection) back, like the keyboard's.
+    func deleteBackwardFromPanel() {
+        textView.deleteBackward()
+        // Normally the delegate already heard it; if not, tell the chat here (once).
+        if shown.text != fieldText { textViewDidChange(textView) }
+    }
+
+    /// Custom emoji given back to freshly set text (an edit, a rewrite): each alt character they
+    /// cover becomes the picture again. Same length, so the other ranges stay true.
+    private func applyCustomEmoji(_ links: [TextLink]) {
+        let storage = textView.textStorage
+        let es = CustomEmojiText.spans(links)
+        guard !es.isEmpty else { return }
+        storage.beginEditing()
+        for e in es where e.range.length == 1 && NSMaxRange(e.range) <= storage.length
+            && (storage.string as NSString).substring(with: e.range) == CustomEmojiText.alt {
+            guard let img = CustomEmojiText.still(e.key, side: CustomEmojiText.side(for: baseFont)) else { continue }
+            var attrs = storage.attributes(at: e.range.location, effectiveRange: nil)
+            attrs[.composerLink] = nil
+            attrs[.foregroundColor] = ComposerTextView.ink
+            storage.replaceCharacters(in: e.range, with: CustomEmojiText.attachment(e.key, image: img, font: baseFont, attrs: attrs))
+        }
+        storage.endEditing()
     }
 }
 

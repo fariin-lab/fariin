@@ -75,12 +75,21 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     var onWillCollapseGifSearch: () -> Void = {}
     var onRestorePanelFocus: () -> Void = {}
     var onDidCollapseGifSearch: () -> Void = {}
+    /// The Emoji tab (owner 2026-11-28, @v only): a custom emoji tapped, and its delete key.
+    var onInsertEmoji: (String) -> Void = { _ in }
+    var onDeleteBackward: () -> Void = {}
 
     /// Everything the panel draws. It sits in the panel at rest and leaves it only for GIF search.
     private let cardView = UIView()
     /// The card's own background while it is out of the keyboard (the panel's is the keyboard's).
     private let backdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
     private let gifGrid = PanelGifGrid()
+    /// ⛔ THE EMOJI TAB (owner 2026-11-28): "GIFs | Stickers | Emoji", the third only for @v
+    /// (`CustomEmojiAccess`), and only where the switch shows at all (`AppFeatures.stickerPanelGifs`).
+    private let emojiGrid = CustomEmojiPanelGrid()
+    private let emojiTab: Bool
+    private var gifsOn: Bool { tabs.selectedSegmentIndex == 0 }
+    private var emojiOn: Bool { emojiTab && tabs.selectedSegmentIndex == 2 }
     private(set) var searchingGifs = false
     private var transitionGen = 0
     private var searchOverlay: PassthroughOverlayView?
@@ -188,6 +197,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     init(height: CGFloat) {
         self.height = height
+        self.emojiTab = AppFeatures.stickerPanelGifs && CustomEmojiAccess.enabled
         let layout = UICollectionViewFlowLayout()
         layout.sectionHeadersPinToVisibleBounds = false
         grid = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -210,8 +220,10 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         backdrop.isHidden = true
         cardView.addSubview(backdrop)
 
+        if emojiTab { tabs.insertSegment(withTitle: "Emoji", at: 2, animated: false) }
+        let lastTab = UserDefaults.standard.object(forKey: Self.tabKey) as? Int
         tabs.selectedSegmentIndex = AppFeatures.stickerPanelGifs
-            ? ((UserDefaults.standard.object(forKey: Self.tabKey) as? Int) == 0 ? 0 : 1) : 1
+            ? (lastTab == 0 ? 0 : (lastTab == 2 && emojiTab ? 2 : 1)) : 1
         let normal = UIFont.systemFont(ofSize: 14, weight: .regular)
         let bold = UIFont.systemFont(ofSize: 14, weight: .semibold)
         tabs.setTitleTextAttributes([.font: normal, .foregroundColor: UIColor.secondaryLabel], for: .normal)
@@ -275,6 +287,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         gifGrid.barAtFoot = true
         gifGrid.onScrolled = { [weak self] sv in self?.barsFollowDrag(sv) }
         cardView.addSubview(gifGrid)
+
+        emojiGrid.isHidden = true
+        if emojiTab {
+            emojiGrid.onInsert = { [weak self] key in self?.onInsertEmoji(key) }
+            emojiGrid.onDelete = { [weak self] in self?.onDeleteBackward() }
+            emojiGrid.onScrolled = { [weak self] sv in self?.barsFollowDrag(sv) }
+            cardView.addSubview(emojiGrid)
+        }
 
         var sc = UIButton.Configuration.glass()
         sc.cornerStyle = .capsule
@@ -420,8 +440,8 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             for v in [stripGlass, strip, editButton] as [UIView] { v.transform = .identity }
             let pad: CGFloat = 6
             let smallEditW: CGFloat = 48, smallEditH: CGFloat = 28
-            let gifsOn = tabs.selectedSegmentIndex == 0
-            let editRoom: CGFloat = (editButton.isHidden || gifsOn) ? 0 : smallEditW + 8
+            let barsOff = gifsOn || emojiOn   // the Emoji tab hides the sticker bars like GIFs do
+            let editRoom: CGFloat = (editButton.isHidden || barsOff) ? 0 : smallEditW + 8
             let room = w - 2 * M.side - 2 * editRoom
             let barW = min(room, strip.contentSize.width + 2 * pad)
             let barY = M.top
@@ -437,14 +457,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             // the top row leaves upward, the switch leaves downward, the grid takes the room. Done
             // stays while editing. The GIF tab does the same with its own shelves row.
             let hide = (headerHidden && !editing) || searchingGifs
-            for v in [stripGlass, strip] as [UIView] { v.alpha = editing || gifsOn || hide ? 0 : 1 }
+            for v in [stripGlass, strip] as [UIView] { v.alpha = editing || barsOff || hide ? 0 : 1 }
             // No glass behind the top bar (owner 2026-10-31): the icons sit on the panel itself.
             stripGlass.isHidden = true
             editButton.alpha = hide ? 0 : 1
             let lift = hide ? bar.maxY : 0
             for v in [strip, editButton] as [UIView] { v.transform = CGAffineTransform(translationX: 0, y: -lift) }
             if AppFeatures.stickerPanelGifs {
-                let switchW: CGFloat = 200
+                let switchW: CGFloat = emojiTab ? 270 : 200   // three segments for @v (2026-11-28)
                 // Back to identity first: a frame set on a shifted view lands shifted the other way,
                 // which is how the switch jumped up the panel on scroll.
                 for v in [tabs, tabGlass, tabThumb] as [UIView] { v.transform = .identity }
@@ -477,6 +497,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             gifGrid.footGap = footGap
             gifGrid.bottomRoom = M.tabsH + 16
             gifGrid.layoutIfNeeded()   // inside the hide animation, so its row and grid move with the rest
+            if emojiTab {
+                emojiGrid.barHidden = gifsUp
+                emojiGrid.frame = CGRect(x: 0, y: gifTop, width: w, height: max(0, h - gifTop))
+                emojiGrid.footGap = footGap
+                emojiGrid.switchH = M.tabsH
+                emojiGrid.bottomRoom = bottomInset + M.tabsH + 16
+                emojiGrid.layoutIfNeeded()
+            }
             // Room under the last row for the floating switch (and the Delete bar while editing).
             grid.contentInset.bottom = bottomInset + M.tabsH + 16 + (editing ? 44 : 0)
             let barH = 44 + sb
@@ -983,7 +1011,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         for p in store.packs { s.append(Section(shelf: .pack(p), stickers: p.stickers, preview: !store.isAdded(p.id))) }
         sections = s
         let anyMine = !recents.isEmpty || !favorites.isEmpty
-        editButton.isHidden = !anyMine || tabs.selectedSegmentIndex == 0 || !AppFeatures.stickerEdit
+        editButton.isHidden = !anyMine || tabs.selectedSegmentIndex != 1 || !AppFeatures.stickerEdit
         if editing && !anyMine { endEditing() }
         guard let before else {
             grid.reloadData()
@@ -1315,10 +1343,11 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     /// The pill on the chosen half of the switch, set while the transform is identity (bounds-based).
     private func layoutTabThumb() {
-        let half = tabs.bounds.width / 2
-        let x = tabs.center.x - half + (tabs.selectedSegmentIndex == 0 ? 0 : half)
-        tabThumb.bounds = CGRect(x: 0, y: 0, width: half, height: tabs.bounds.height).insetBy(dx: 1, dy: 1)
-        tabThumb.center = CGPoint(x: x + half / 2, y: tabs.center.y)
+        // One segment's width: halves, or thirds with the Emoji tab (2026-11-28).
+        let seg = tabs.bounds.width / CGFloat(max(1, tabs.numberOfSegments))
+        let x = tabs.center.x - tabs.bounds.width / 2 + CGFloat(max(0, tabs.selectedSegmentIndex)) * seg
+        tabThumb.bounds = CGRect(x: 0, y: 0, width: seg, height: tabs.bounds.height).insetBy(dx: 1, dy: 1)
+        tabThumb.center = CGPoint(x: x + seg / 2, y: tabs.center.y)
         tabThumb.layer.cornerRadius = tabThumb.bounds.height / 2
     }
 
@@ -1327,9 +1356,9 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         UserDefaults.standard.set(tabs.selectedSegmentIndex, forKey: Self.tabKey)
         UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
                        options: [.allowUserInteraction, .beginFromCurrentState]) { self.layoutTabThumb() }
-        if tabs.selectedSegmentIndex == 0, editing { endEditing() }
-        // The two grids scroll apart: the next drag measures from the one now showing.
-        lastY = (tabs.selectedSegmentIndex == 0 ? gifGrid.scrollView : grid).contentOffset.y
+        if tabs.selectedSegmentIndex != 1, editing { endEditing() }
+        // The grids scroll apart: the next drag measures from the one now showing.
+        lastY = (gifsOn ? gifGrid.scrollView : (emojiOn ? emojiGrid.scrollView : grid)).contentOffset.y
         UIView.transition(with: cardView, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction]) {
             self.applyTab()
             self.layoutCardSubviews()
@@ -1338,13 +1367,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     /// Shows the chosen tab's grid and bars, without animating (the panel opening on the last tab).
     private func applyTab() {
-        let gifsOn = tabs.selectedSegmentIndex == 0
         if gifsOn { gifGrid.loadIfNeeded() }
+        if emojiOn { emojiGrid.loadIfNeeded() }
         gifGrid.isHidden = !gifsOn
-        grid.isHidden = gifsOn
-        strip.isHidden = gifsOn
-        stripGlass.isHidden = gifsOn
-        editButton.isHidden = gifsOn || (StickerStore.shared.recentsShown.isEmpty && StickerStore.shared.favoritesShown.isEmpty)
+        emojiGrid.isHidden = !emojiOn
+        grid.isHidden = gifsOn || emojiOn
+        strip.isHidden = gifsOn || emojiOn
+        stripGlass.isHidden = gifsOn || emojiOn
+        editButton.isHidden = gifsOn || emojiOn || (StickerStore.shared.recentsShown.isEmpty && StickerStore.shared.favoritesShown.isEmpty)
             || !AppFeatures.stickerEdit
         setNeedsLayout()
     }
