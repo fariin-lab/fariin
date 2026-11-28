@@ -229,7 +229,7 @@ final class ScheduledMessages {
         let d = r.data as? [String: Any] ?? [:]
         // {sent: [id], failed: [{id, reason, message?}]}: a refusal leaves its row as it was.
         let failed = d["failed"] as? [[String: Any]] ?? []
-        let sent = (d["sent"] as? [String]).map(Set.init) ?? Set(ids).subtracting(failed.compactMap { $0["id"] as? String })
+        let sent: Set<String> = (d["sent"] as? [String]).map { Set($0) } ?? Set(ids).subtracting(failed.compactMap { $0["id"] as? String })
         setItems(cid, (items[cid] ?? []).filter { !sent.contains($0.id) })
         Task { await refresh(cid, force: true) }
         if let f = failed.first {
