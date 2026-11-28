@@ -306,8 +306,16 @@ struct TagStoryResult: Identifiable {
     let ownerName: String
     let ownerPhoto: String?
     let thumbUrl: String
+    /// The story's own ~30px blurred cover (`blurThumb`), drawn while the picture loads, the way the
+    /// Stories page's cards do (owner 2026-11-28: the tile was an empty see-through card).
+    var blurThumb: String = ""
     let isVideo: Bool
     let createdAt: Date
+
+    /// The key the tile files its on-screen frame under, so the story viewer zooms out of this tile
+    /// and back into it (owner 2026-11-28). Never ends with the owner's uid, so `StoryDoor`'s key
+    /// namespace leaves it as it is.
+    var rectKey: String { "tagstory-\(id)" }
 }
 
 enum TagStories {
@@ -334,7 +342,8 @@ enum TagStories {
             let photo = o["photoUrl"] as? String
             return TagStoryResult(id: id, ownerUid: uid, ownerName: name.isEmpty ? "Member" : name,
                                   ownerPhoto: (photo?.isEmpty ?? true) ? nil : photo,
-                                  thumbUrl: picture, isVideo: isVideo,
+                                  thumbUrl: picture, blurThumb: (s["blurThumb"] as? String) ?? "",
+                                  isVideo: isVideo,
                                   createdAt: Date(timeIntervalSince1970: ms / 1000))
         }
     }
@@ -347,12 +356,18 @@ enum TagStories {
         let repo = StoriesRepository.shared
         if let g = (repo.others + [repo.mine].compactMap { $0 })
             .first(where: { $0.stories.contains { $0.id == r.id } }) {
-            StoryDoor.open(g, from: "", startStoryId: r.id, deliveredToMe: !g.isMine)
+            // ⛔ FROM THE TILE, NOT FROM NOWHERE (owner 2026-11-28: "how it opens and how it goes back
+            // to its position when I scroll down is not working well"). `from: ""` gave the viewer no
+            // source, so it opened flat and closed toward the middle of the screen. The tile's key
+            // makes it zoom out of the tile; on close the viewer asks the tile's live view where it
+            // is at that instant (`onScreenRect`, global coordinates), so a grid scrolled meanwhile
+            // still lands in the right place, and a tile scrolled away closes loose.
+            StoryDoor.open(g, from: r.rectKey, startStoryId: r.id, deliveredToMe: !g.isMine)
             return true
         }
         guard let g = await repo.publicStoryGroup(for: r.ownerUid, name: r.ownerName, photoUrl: r.ownerPhoto),
               g.stories.contains(where: { $0.id == r.id }) else { return false }
-        StoryDoor.open(g, from: "", startStoryId: r.id)
+        StoryDoor.open(g, from: r.rectKey, startStoryId: r.id)
         return true
     }
 }
@@ -444,8 +459,19 @@ struct TagStoriesPage: View {
             ScrollView(.vertical) {
                 LazyVGrid(columns: columns, spacing: 6) {
                     ForEach(Array(loader.results.enumerated()), id: \.element.id) { i, r in
-                        Button { tapped(r) } label: { TagStoryTile(story: r) }
+                        let pic = picture(r)
+                        Button { tapped(r) } label: {
+                            TagStoryTile(story: r, pictureUrl: pic.url, blurThumb: pic.blur,
+                                         opening: opening == r.id)
+                        }
                             .buttonStyle(.plain)
+                            // ⛔ THE TILE IS THE VIEWER'S SOURCE (owner 2026-11-28). On the button, outside
+                            // the tile's clip, the way the profile's story tile files it: the viewer zooms
+                            // out of this frame, hides the tile while it is open, and on close re-reads
+                            // the tile's live view (not this frame as it was at the tap), so it shrinks
+                            // back into the tile wherever the grid has scrolled to since.
+                            .modifier(MediaRectReporter(id: r.rectKey, scope: .storyRow,
+                                                        cornerRadius: StoryTileGrid.corner))
                             .onAppear { if i >= loader.results.count - 6 { loader.loadMore() } }
                     }
                 }
@@ -487,6 +513,20 @@ struct TagStoriesPage: View {
         }
     }
 
+    /// The picture for a tile. A story this phone already holds (mine, or one sent to me) draws from
+    /// its own story, whose bytes the tray and the viewer have most likely cached already; anyone
+    /// else's from what the server sent. A video's is its poster frame (`previewUrl`).
+    private func picture(_ r: TagStoryResult) -> (url: String, blur: String) {
+        let repo = StoriesRepository.shared
+        let groups = repo.others + [repo.mine].compactMap { $0 }
+        for g in groups {
+            if let s = g.stories.first(where: { $0.id == r.id }), !s.previewUrl.isEmpty {
+                return (s.previewUrl, s.blurThumb.isEmpty ? r.blurThumb : s.blurThumb)
+            }
+        }
+        return (r.thumbUrl, r.blurThumb)
+    }
+
     private func tapped(_ r: TagStoryResult) {
         guard opening == nil else { return }
         opening = r.id
@@ -500,12 +540,24 @@ struct TagStoriesPage: View {
 
 private struct TagStoryTile: View {
     let story: TagStoryResult
+    let pictureUrl: String
+    let blurThumb: String
+    let opening: Bool
 
     var body: some View {
+        // ⛔ AN OPAQUE TILE WITH THE STORY'S OWN PICTURE (owner 2026-11-28, screenshot: the tile was
+        // an empty see-through grey card with the My Chats page's footer showing through it). The
+        // box is solid black, never `Color.clear`, so nothing behind the page can show through it;
+        // the picture is the card-size copy the Stories page cards draw (`maxPixels`, cached under
+        // its own key, decoded from the viewer's bytes when this phone has them), and while it loads
+        // the story's own blurred cover, or the dark skeleton, fills the tile.
         ZStack(alignment: .bottomLeading) {
-            Color.clear
+            Color.black
                 .aspectRatio(GlowStoryCardView.aspect, contentMode: .fit)
-                .overlay { StoryImage(url: story.thumbUrl).scaledToFill() }
+                .overlay {
+                    StoryImage(url: pictureUrl, maxPixels: StoryImage.cardPixels, blurThumb: blurThumb)
+                        .scaledToFill()
+                }
                 .clipped()
             LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .bottom, endPoint: .top)
                 .frame(height: 56)
@@ -519,9 +571,24 @@ private struct TagStoryTile: View {
                     .lineLimit(1)
             }
             .padding(6)
+            if story.isVideo {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(6)
+                    .background(.black.opacity(0.45), in: Circle())
+                    .padding(8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            }
+            if opening {
+                ProgressView()
+                    .tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
+        .compositingGroup()
         .clipShape(RoundedRectangle(cornerRadius: StoryTileGrid.corner, style: .continuous))
-        .contentShape(Rectangle())
+        .contentShape(RoundedRectangle(cornerRadius: StoryTileGrid.corner, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(story.isVideo ? "Video story" : "Photo story") by \(story.ownerName)")
     }
