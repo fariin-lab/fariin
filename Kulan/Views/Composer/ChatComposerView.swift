@@ -170,8 +170,11 @@ final class ChatComposerView: UIView {
     private var stickerSlotEmpty = false
     /// The channel bell is in the field (a channel admin), so the text leaves it a slot.
     private var bellSlot = false
-    /// What holding Send opens now: nothing, Schedule Post, the send effects, or the locked row.
-    private enum SendMenuKind { case none, schedule, effects, effectsLocked }
+    /// The scheduled-messages clock is in the field (owner 2026-11-28), so the text leaves it a slot.
+    private var clockSlot = false
+    /// What holding Send opens now: nothing, the send options (owner 2026-11-28: Send Without Sound,
+    /// Send When Online, Schedule Message, then the effects), the send effects alone, or the locked row.
+    private enum SendMenuKind: Equatable { case none, options(online: Bool, effects: SendEffectsOffer), effects, effectsLocked }
     private var sendMenuKind: SendMenuKind = .none
     /// ⛔ THE CAMERA LIVES IN THE FIELD — owner 2026-10-15: "remove Camera from the attach sheet,
     /// show the camera in the input bar". Beside the GIF, the same dimmed ink, shown when the GIF is.
@@ -182,6 +185,10 @@ final class ChatComposerView: UIView {
     // His outline bell (owner 2026-10-29), the channel header's drawing, not Apple's `bell`.
     private let bellButton = IconButton(image: UIImage(named: "ic_bell_outline")?.withRenderingMode(.alwaysTemplate),
                                         size: CGSize(width: 24, height: 24))
+    /// The reference app's scheduled-messages accessory (owner 2026-11-28): a clock in the empty
+    /// field of a chat that has messages waiting. Tap = the Scheduled Messages screen.
+    private let scheduledButton = IconButton(image: UIImage(systemName: "clock")?.withRenderingMode(.alwaysTemplate),
+                                             size: CGSize(width: 22, height: 22))
     private let micButton = AccessibleActivationView()
     /// Drag on the bar grows / shrinks the sticker panel while it is up (see `barPanShouldBegin`).
     private let stickerBarPan = UIPanGestureRecognizer()
@@ -497,6 +504,11 @@ final class ChatComposerView: UIView {
         bellButton.icon.tintColor = UIColor.label.withAlphaComponent(0.55)
         bellButton.alpha = 0
         bellButton.addAction(UIAction { [weak self] _ in self?.actions.toggleChannelSilent() }, for: .touchUpInside)
+        fieldRow.addSubview(scheduledButton)
+        scheduledButton.icon.tintColor = UIColor.label.withAlphaComponent(0.55)
+        scheduledButton.alpha = 0
+        scheduledButton.accessibilityLabel = "Scheduled Messages"
+        scheduledButton.addAction(UIAction { [weak self] _ in self?.actions.openScheduled() }, for: .touchUpInside)
         // ⛔ THE GLYPH IS IN THE GLASS, THE TOUCH IS NOT — his screenshot, 2026-08-27: "the recording
         // icon is not part of the composer, but the GIF icon is." He is reading it exactly right. The
         // mic was a bare sibling drawn OVER the pill, so it never sat on the pill's material: the
@@ -1183,26 +1195,63 @@ final class ChatComposerView: UIView {
                             key: s.channelSilent == true ? "off" : "on")
         bellButton.accessibilityLabel = s.channelSilent == true ? "Posting without sound" : "Posting with sound"
         if bellSlot != bellShown { bellSlot = bellShown; setNeedsLayout() }
-        // Hold Post to schedule it (a channel admin with words written; 2026-10-28). A tap still
-        // sends: a UIButton's menu opens on a long press while it is not the primary action.
-        let schedules = Flags.schedulePosts && s.canSchedule && s.hasText && !s.editing && !s.recordLocked
+        // The scheduled-messages clock (owner 2026-11-28, the reference app's accessory): only in an
+        // empty field (`fieldIcons`), only when the chat has messages waiting, never while editing.
+        let clockShown = s.hasScheduled && !s.editing
+        scheduledButton.alpha = (clockShown && !stickerPanelUp) ? fieldIcons : 0
+        scheduledButton.isUserInteractionEnabled = clockShown
+        if clockSlot != clockShown { clockSlot = clockShown; setNeedsLayout() }
+        // Hold Send for the send options (owner 2026-11-28, replaces 2026-10-28's channel-only
+        // Schedule Post). A tap still sends: a UIButton's menu opens on a long press while it is not
+        // the primary action.
+        let options = s.sendOptions && s.hasText && !s.editing && !s.recordLocked
         // Hold Send for an effect (Fariin Plus sendEffects, owner 2026-11-19), the same way: the
         // system's own menu (liquid glass) with the four effects, or while the feature is locked one
-        // row that opens the Fariin Plus page. Never offered where Plus is hidden (`.none`).
-        let effects: SendEffectsOffer = (!schedules && s.hasText && !s.editing && !s.recordLocked) ? s.sendEffects : .none
-        let menuKind: SendMenuKind = schedules ? .schedule : effects == .on ? .effects : effects == .locked ? .effectsLocked : .none
+        // row that opens the Fariin Plus page. Never offered where Plus is hidden (`.none`). With the
+        // send options it is their last row (a submenu).
+        let effects: SendEffectsOffer = (s.hasText && !s.editing && !s.recordLocked) ? s.sendEffects : .none
+        let menuKind: SendMenuKind = options ? .options(online: s.sendWhenOnline, effects: effects)
+            : effects == .on ? .effects : effects == .locked ? .effectsLocked : .none
         if menuKind != sendMenuKind {
             sendMenuKind = menuKind
             switch menuKind {
             case .none:
                 sendButton.menu = nil
                 sendButton.accessibilityHint = nil   // audit 2026-11-26 (A10)
-            case .schedule:
-                sendButton.menu = UIMenu(children: [
-                    UIAction(title: "Schedule Post", image: UIImage(systemName: "calendar.badge.clock")) { [weak self] _ in
-                        self?.actions.schedulePost()
+            case .options(let online, let fx):
+                // The reference app's order: Send Without Sound, Send When Online, Schedule Message.
+                var rows: [UIMenuElement] = [
+                    UIAction(title: "Send Without Sound", image: UIImage(systemName: "bell.slash")) { [weak self] _ in
+                        self?.noteTextSend()
+                        self?.actions.sendSilently()
                     },
-                ])
+                ]
+                if online {
+                    rows.append(UIAction(title: "Send When Online", image: UIImage(systemName: "clock.badge.checkmark")) { [weak self] _ in
+                        self?.actions.sendWhenOnline()
+                    })
+                }
+                rows.append(UIAction(title: "Schedule Message", image: UIImage(systemName: "calendar.badge.clock")) { [weak self] _ in
+                    self?.actions.schedulePost()
+                })
+                switch fx {
+                case .on:
+                    rows.append(UIMenu(title: "Send with Effect", image: UIImage(systemName: "sparkles"),
+                                       children: SendEffect.allCases.map { effect in
+                        UIAction(title: effect.title, image: effect.menuImage) { [weak self] _ in
+                            self?.noteTextSend()
+                            self?.actions.sendWithEffect(effect)
+                        }
+                    }))
+                case .locked:
+                    rows.append(UIAction(title: "Send with Effect",
+                                         image: PlusBadgeStyle.menuImage ?? UIImage(systemName: "sparkles")) { [weak self] _ in
+                        self?.actions.openPlus()
+                    })
+                case .none:
+                    break
+                }
+                sendButton.menu = UIMenu(children: rows)
             case .effects:
                 sendButton.menu = UIMenu(title: "Send with Effect", children: SendEffect.allCases.map { effect in
                     UIAction(title: effect.title, image: effect.menuImage) { [weak self] _ in
@@ -1552,6 +1601,7 @@ final class ChatComposerView: UIView {
                       // Two now: the camera beside the GIF (2026-10-15).
                       : pillWidth - M.micTrailing - M.button - M.fieldIconPitch - M.inPillSpacing
                         - (bellSlot ? M.fieldIconPitch : 0)   // the channel bell (2026-10-28)
+                        - (clockSlot ? M.fieldIconPitch : 0)  // the scheduled clock (owner 2026-11-28)
     }
 
     private var maxTextHeight: CGFloat {
@@ -1646,6 +1696,9 @@ final class ChatComposerView: UIView {
                                     y: fh - M.button, width: M.button, height: M.button)
         bellButton.frame = CGRect(x: cameraButton.frame.minX - M.fieldIconPitch,
                                   y: fh - M.button, width: M.button, height: M.button)
+        // The clock takes the next slot to the left (owner 2026-11-28), after the bell when it is there.
+        scheduledButton.frame = CGRect(x: (bellSlot ? bellButton.frame.minX : cameraButton.frame.minX) - M.fieldIconPitch,
+                                       y: fh - M.button, width: M.button, height: M.button)
         textView.frame = CGRect(x: 0, y: 0, width: max(0, tw), height: fh)
         let fit = ceil(textView.sizeThatFits(CGSize(width: max(1, tw), height: .greatestFiniteMagnitude)).height)
         // ⛔ A PASTE PAST THE LAST LINE — owner 2026-10-15: pasting a long link, the text ran off the

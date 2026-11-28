@@ -47,6 +47,13 @@ struct ChatComposerState: Equatable {
     var channelSilent: Bool? = nil
     /// A channel admin may hold Post to schedule the text for later (2026-10-28).
     var canSchedule = false
+    /// Hold Send > Send Without Sound / Send When Online / Schedule Message (owner 2026-11-28,
+    /// Scheduled Messages, every chat type). False keeps the older menu (effects only, or none).
+    var sendOptions = false
+    /// "Send When Online" is in that menu: a 1:1 whose last seen I can see, not online now.
+    var sendWhenOnline = false
+    /// The chat has scheduled messages: the clock sits in the empty field (owner 2026-11-28).
+    var hasScheduled = false
     /// Hold Send for an effect (Fariin Plus `sendEffects`, owner 2026-11-19). `.none` everywhere
     /// Plus is hidden or the feature is off, in channels, on a knock and while editing.
     var sendEffects: SendEffectsOffer = .none
@@ -292,8 +299,15 @@ struct ChatComposerActions {
     var pauseOrResumeRecording: () -> Void = {}
     /// The channel bell in the field: posts with or without sound (2026-10-28).
     var toggleChannelSilent: () -> Void = {}
-    /// Hold Post > Schedule Post (a channel admin, with text written).
+    /// Hold Post > Schedule Post (a channel admin, with text written). Since owner 2026-11-28 it is
+    /// Hold Send > Schedule Message in every chat, and opens the Schedule Message picker.
     var schedulePost: () -> Void = {}
+    /// Hold Send > Send Without Sound (owner 2026-11-28): goes now, with `silent: true`.
+    var sendSilently: () -> Void = {}
+    /// Hold Send > Send When Online (owner 2026-11-28): scheduled until they come online.
+    var sendWhenOnline: () -> Void = {}
+    /// The clock in the field: opens the Scheduled Messages screen (owner 2026-11-28).
+    var openScheduled: () -> Void = {}
     /// Hold Send > an effect (Fariin Plus `sendEffects`): the text goes out carrying it.
     var sendWithEffect: (SendEffect) -> Void = { _ in }
     /// Hold Send > Send with Effect while the feature is locked: the Fariin Plus page.
