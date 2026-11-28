@@ -1491,7 +1491,13 @@ enum ChatService {
                          tapTs: Double? = nil, turn: SendTurn? = nil,
                          storyMention: StoryMentionRef? = nil,
                          quote: String? = nil, style taken: BubbleStyles.Snapshot? = nil,
-                         bold: [NSRange] = [], links: [TextLink] = [], fx: String? = nil) async throws {
+                         bold: [NSRange] = [], links: [TextLink] = [], fx: String? = nil,
+                         silent: Bool = false, capture: ScheduleCapture? = nil) async throws {
+        // owner 2026-11-28 (Scheduled Messages): `silent` = Send Without Sound, the message carries
+        // `silent: true` and the server sends no banner for it. `capture` = Schedule Message: the
+        // message is built exactly as below (same seals, same fields) and handed to `capture`
+        // instead of being written; nothing is written to the chat. Both default off, and then
+        // this function does exactly what it always did.
         // owner audit 2026-10-06 chat #24: stamped and queued BEFORE the first await. `clientTs` used
         // to be read after encryption and the server reads, so of two quick sends whichever cleared
         // those awaits first took the earlier stamp, and nothing kept their writes in tap order.
@@ -1515,7 +1521,8 @@ enum ChatService {
         if let members {
             try await sendGroupText(cid: cid, members: members, text: t, replyTo: replyTo, clientId: clientId, mentions: mentions, preview: preview, forwarded: forwarded,
                                     countsAsUnread: countsAsUnread,
-                                    clientTs: clientTs, turn: turn, quote: quote, style: style, bold: bold, links: links, fx: fx)
+                                    clientTs: clientTs, turn: turn, quote: quote, style: style, bold: bold, links: links, fx: fx,
+                                    silent: silent, capture: capture)
             return
         }
 
@@ -1563,7 +1570,8 @@ enum ChatService {
             knocking = raw == .firstMessage
             answering = raw == .incoming
         }
-        if knocking == true { await MessageRequests.countKnock(clientId: clientId) }   // 2026-09-24 feature-audit: once per clientId
+        // A scheduled message (owner 2026-11-28) is no knock yet: it counts when it goes out.
+        if knocking == true, capture == nil { await MessageRequests.countKnock(clientId: clientId) }   // 2026-09-24 feature-audit: once per clientId
 
         // Brand-new chat? The "Disappearing Messages for new chats" default applies only to chats
         // born here. This asked the LOCAL mirror, which is EMPTY until the first conversations
@@ -1618,7 +1626,8 @@ enum ChatService {
         // would only cost a round trip before the message and a second chat-list write (audit 04 F3).
         let seedNeeded = isNewConv || stampReqOff
             || !(localConv.map { $0.users.contains(uid) && $0.users.contains(other) } ?? false)
-        if seedNeeded {
+        // owner 2026-11-28: a scheduled message writes nothing now, the seed included.
+        if seedNeeded, capture == nil {
         do {
             do {
                 try await convRef.setData(convSeed, merge: true)
@@ -1636,7 +1645,7 @@ enum ChatService {
         }
         }
         // ...and that first message is a knock, which the check above could not see (no document yet).
-        if isNewConv && knocking == nil { await MessageRequests.countKnock(clientId: clientId) }
+        if isNewConv && knocking == nil && capture == nil { await MessageRequests.countKnock(clientId: clientId) }
 
         let msgRef = textMessageRef(convRef, clientId: clientId)   // owner audit 2026-10-06 chat #77
         let batch = db.batch()
@@ -1679,6 +1688,10 @@ enum ChatService {
         // 2026-11-26 (audit A1 follow-up): a notice says so in the clear, `nc: 1` ("does not count"),
         // so the server's uncount on delete/expiry skips it. It never added 1, so it must not take 1 off.
         if !countsAsUnread { msg["nc"] = 1 }
+        if silent { msg["silent"] = true }   // Send Without Sound (owner 2026-11-28)
+        // Schedule Message (owner 2026-11-28): this exact message and chat-list line go to the
+        // server, which writes them at the chosen time. Nothing is written here.
+        if let capture { capture.take(msg, summary: summary); return }
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": summary,
@@ -1795,7 +1808,8 @@ enum ChatService {
                                       countsAsUnread: Bool = true,
                                       clientTs: Double, turn: SendTurn, quote: String? = nil,
                                       style: BubbleStyles.Snapshot, bold: [NSRange] = [],
-                                      links: [TextLink] = [], fx: String? = nil) async throws {
+                                      links: [TextLink] = [], fx: String? = nil,
+                                      silent: Bool = false, capture: ScheduleCapture? = nil) async throws {
         let cipher = try await Crypto.shared.sealForGroup(t, members: members, cid: cid)
         let fmt = try await sealedFormat(bold, links: links, text: t, members: members, cid: cid)
         let summary = t.isEmpty && quote != nil ? try await Crypto.shared.sealForGroup("Quoted post", members: members, cid: cid)
@@ -1865,6 +1879,12 @@ enum ChatService {
         // Follow-up: the sealed text hides the notice from the server's uncount on delete/expiry too,
         // so a notice carries a plain `nc: 1` ("does not count") that the uncount skips.
         if !countsAsUnread { msg["nc"] = 1 }
+        if silent { msg["silent"] = true }   // Send Without Sound (owner 2026-11-28)
+        // Schedule Message (owner 2026-11-28): sealed for today's members, handed over, not written.
+        if let capture {
+            capture.take(countsAsUnread ? ServerUnread.mark(msg, group: true) : msg, summary: summary, members: members)
+            return
+        }
         batch.setData(countsAsUnread ? ServerUnread.mark(msg, group: true) : msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": summary,
@@ -2257,7 +2277,10 @@ enum ChatService {
     @MainActor static func takePollMessageId(_ marker: String) -> String? { pollMessageIds.removeValue(forKey: marker) }
 
     static func sendImage(cid: String, data rawData: Data, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, viewOnce: Bool = false, caption: String = "", forwarded: Bool = false,
-                          quality: PhotoQuality = .default, prepared: Bool = false, quote: String? = nil) async throws {
+                          quality: PhotoQuality = .default, prepared: Bool = false, quote: String? = nil,
+                          capture: ScheduleCapture? = nil) async throws {
+        // owner 2026-11-28 (Scheduled Messages): with `capture` the photo is sealed and uploaded as
+        // always, and the finished message goes to `capture` instead of the chat.
         let upTok = UploadActivity.begin(cid, .photo); defer { UploadActivity.end(cid, upTok) }   // "sending a photo…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload — order is when send was tapped
         let tap = Date(), trace = UploadTrace()             // PHOTO# timings, 2026-10-17
@@ -2296,8 +2319,10 @@ enum ChatService {
                                                 // Where this URL belongs if the app dies before it
                                                 // lands — see `PendingUpload`. The photo's own seal
                                                 // is already in the message write below, so no enc.
-                                                attach: .init(cid: cid, messageId: msgRef.documentID,
-                                                              urlField: "imageUrl", enc: nil),
+                                                // A scheduled photo has no message to attach to yet
+                                                // (owner 2026-11-28): the upload is awaited instead.
+                                                attach: capture == nil ? BackgroundUploader.Attach(cid: cid, messageId: msgRef.documentID,
+                                                                                                   urlField: "imageUrl", enc: nil) : nil,
                                                 trace: trace)
 
         // Caption travels INSIDE the image message (the caption is the message body) — sealed
@@ -2381,6 +2406,12 @@ enum ChatService {
         if let blurSealed, !blurSealed.isEmpty { imgMsg["blurhash"] = blurSealed }
         if let thumbSealed, !thumbSealed.isEmpty { imgMsg["thumb"] = thumbSealed }
         if let quote, QuoteStore.isQid(quote) { imgMsg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
+        if let capture {   // Schedule Message (owner 2026-11-28): handed over, not written
+            capture.take(ServerUnread.mark(imgMsg, group: !cid.contains("_")),
+                         summary: (forwarded ? Conversation.forwardMark : "") + (viewOnce ? "View-once photo" : "📷 Photo"),
+                         files: ["chat/\(cid)/\(msgRef.documentID).enc"], members: members)
+            return
+        }
         batch.setData(ServerUnread.mark(imgMsg, group: !cid.contains("_")), forDocument: msgRef)
         // A VIEW-ONCE photo publishes NO thumbnail to the conversation doc (audit): lastImageUrl +
         // lastImageEnc are a decryptable copy both sides keep forever.
@@ -3133,7 +3164,10 @@ enum ChatService {
 
     static func sendVideo(cid: String, video: Data, thumbnail: Data, duration: Double,
                           width: Double, height: Double, caption: String = "", clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
-                          quote: String? = nil, replyTo: ReplyRef? = nil) async throws {
+                          quote: String? = nil, replyTo: ReplyRef? = nil,
+                          capture: ScheduleCapture? = nil) async throws {
+        // owner 2026-11-28 (Scheduled Messages): with `capture` the WHOLE clip is uploaded first
+        // and the finished message (with its videoUrl) goes to `capture`, not the chat.
         let upTok = UploadActivity.begin(cid, .video); defer { UploadActivity.end(cid, upTok) }   // "sending a video…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
@@ -3179,8 +3213,8 @@ enum ChatService {
                                             // cannot survive the app being killed. `enc` rides along
                                             // for the reason written there: a clip is sealed apart
                                             // from its poster.
-                                            attach: .init(cid: cid, messageId: msgRef.documentID,
-                                                          urlField: "videoUrl", enc: vidMeta))
+                                            attach: capture == nil ? BackgroundUploader.Attach(cid: cid, messageId: msgRef.documentID,
+                                                                                               urlField: "videoUrl", enc: vidMeta) : nil)
         async let thumbUp = uploadEncrypted(thCipher, to: "chat/\(cid)/\(msgRef.documentID).thumb.enc")
         // ⛔ ONLY THE POSTER IS AWAITED HERE. The video keeps uploading while the message goes out.
         //
@@ -3232,6 +3266,17 @@ enum ChatService {
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
         }
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
+        if let capture {   // Schedule Message (owner 2026-11-28): the clip is all there before it is handed over
+            let videoUrl = try await videoUp
+            var whole = msg
+            whole.removeValue(forKey: "uploading")
+            whole["videoUrl"] = videoUrl
+            capture.take(ServerUnread.mark(whole, group: !cid.contains("_")),
+                         summary: (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
+                         files: ["chat/\(cid)/\(msgRef.documentID).mp4.enc", "chat/\(cid)/\(msgRef.documentID).thumb.enc"],
+                         members: members)
+            return
+        }
         batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
@@ -3271,7 +3316,10 @@ enum ChatService {
     /// `album` of `kind: "audio"`, sealed the same way, so no new top-level key reaches the rules
     /// (every reader of photo albums drops an item with no `imageUrl`; a playlist needs two items).
     static func sendFile(cid: String, data rawData: Data, fileName: String, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false, audioArt: Data? = nil,
-                         caption: String = "", songTitle: String? = nil, songArtist: String? = nil, replyTo: ReplyRef? = nil) async throws {
+                         caption: String = "", songTitle: String? = nil, songArtist: String? = nil, replyTo: ReplyRef? = nil,
+                         capture: ScheduleCapture? = nil) async throws {
+        // owner 2026-11-28 (Scheduled Messages): with `capture` the whole file is uploaded first and
+        // the finished message (with its fileUrl) goes to `capture`, not the chat.
         let upTok = UploadActivity.begin(cid, .file); defer { UploadActivity.end(cid, upTok) }   // "sending a file…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
@@ -3341,8 +3389,8 @@ enum ChatService {
         // tap-to-open has to wait.
         async let uploadedURL = uploadEncrypted(cipher, to: "chat/\(cid)/\(msgRef.documentID).file.enc",
                                                 progressId: clientId,
-                                                attach: .init(cid: cid, messageId: msgRef.documentID,
-                                                              urlField: "fileUrl", enc: nil))
+                                                attach: capture == nil ? BackgroundUploader.Attach(cid: cid, messageId: msgRef.documentID,
+                                                                                                   urlField: "fileUrl", enc: nil) : nil)
         // The preview tile is small and is what makes the row look real, so it IS awaited here
         // rather than attached later — it costs a fraction of the document itself.
         let thumbFields: [String: Any] = await thumbTask
@@ -3364,6 +3412,17 @@ enum ChatService {
         if forwarded {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
+        }
+        if let capture {   // Schedule Message (owner 2026-11-28): the file is all there before it is handed over
+            var whole = msg
+            whole.removeValue(forKey: "uploading")
+            whole["fileUrl"] = try await uploadedURL
+            var files = ["chat/\(cid)/\(msgRef.documentID).file.enc"]
+            if thumbFields["thumbUrl"] != nil { files.append("chat/\(cid)/\(msgRef.documentID).filethumb.enc") }
+            capture.take(ServerUnread.mark(whole, group: !cid.contains("_")),
+                         summary: (forwarded ? Conversation.forwardMark : "") + (MusicFiles.isAudio(fileName: fileName) ? "🎵 Song" : "📄 File"),
+                         files: files, members: members)
+            return
         }
         batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
