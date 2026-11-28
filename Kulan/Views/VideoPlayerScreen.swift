@@ -239,6 +239,16 @@ struct VideoPlayerScreen: View {
             }
         }
         .animation(.linear(duration: 0.15), value: player != nil)
+        // ⛔ THE WINDOW IS UP, THE VIEWER GOES (owner 2026-11-28, screenshot: tapped the PiP button,
+        // the floating window came up but the viewer stayed behind it showing "This video is playing
+        // in picture in picture"). The start's reply could miss (its 2 s guard answered first on a
+        // slow start); the window being up is the real signal, so the viewer closes on it, whichever
+        // way PiP started (button, back, leaving the app and coming back).
+        .onChange(of: pip.active) { _, up in
+            guard up, pip.owns(player), !dismissing, !lifetime.closed else { return }
+            pipStarting = false
+            instantDismiss()
+        }
         // Landed: the sound starts with the picture (held while the poster was in the air).
         .onChange(of: arrival.landed) { _, landed in
             // A layer that got its picture while the content was still hidden under the flying
