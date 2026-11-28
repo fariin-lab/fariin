@@ -264,7 +264,8 @@ final class CustomReactionView: UIView {
     private func stillIfBlank(_ url: URL) {
         guard !player.hasFrame, player.contents == nil else { return }
         let wanted = key
-        TGSSticker.stillAsync(url: url, side: bounds.width) { [weak self] img in
+        // The fullest frame, not a half-drawn first one (owner 2026-11-28, `TGSDoc.fullestStill`).
+        TGSSticker.stillAsync(url: url, side: bounds.width, fullest: true) { [weak self] img in
             guard let self, self.key == wanted, !self.player.hasFrame, self.player.contents == nil else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)

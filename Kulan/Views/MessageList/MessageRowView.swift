@@ -810,6 +810,8 @@ final class MessageRowView: UIView {
     private let highlight = BubbleShapeView()
     private var bubbleDark = false   // the bubble's last palette, for the jump flash's tint
     private let bodyLabel = UILabel()
+    /// Custom emoji in the words, moving over the label (owner 2026-11-28, `CustomEmojiGlyphs`).
+    private let emojiGlyphs = CustomEmojiGlyphs()
     private let metaLabel = UILabel()
 
     private var mediaView: MediaBubbleView?
@@ -1225,6 +1227,7 @@ final class MessageRowView: UIView {
     /// A notice or a call row never touches them, so a cell recycled from a group bubble onto a
     /// system notice kept somebody's name and face floating over it.
     private func hideBubbleChrome() {
+        emojiGlyphs.reset()   // the bubble is hidden: its moving custom emoji stop (owner 2026-11-28)
         avatarView?.isHidden = true
         senderLabel?.isHidden = true
         verifiedView?.isHidden = true
@@ -1548,8 +1551,9 @@ final class MessageRowView: UIView {
         if case .bubble(let row) = m.content { applyDecor(row.decor, size: b.bubble.size) } else { applyDecor([], size: .zero) }
         applyPicture(b)
 
-        bodyLabel.attributedText = b.bodyAttr
+        // Frame first: the moving custom emoji are placed in the label's own size (owner 2026-11-28).
         bodyLabel.frame = b.text
+        bodyLabel.attributedText = emojiGlyphs.apply(b.bodyAttr, to: bodyLabel)
         metaLabel.attributedText = BubbleText.meta(metaChrome(m), isMe: isMe(m), color: b.metaColor,
                                                    solidTicks: b.mediaPlan?.metaCapsule != nil
                                                        || b.albumPlan?.metaCapsule != nil)
@@ -2947,6 +2951,7 @@ final class MessageRowView: UIView {
     func setMediaOnScreen(_ on: Bool) {
         mediaOnScreen = on
         mediaView?.setOnScreen(on)
+        emojiGlyphs.setOnScreen(on)   // custom emoji in the words move only on screen (owner 2026-11-28)
         for v in reactionViews { v.onScreenHint = on }
     }
     /// The last on-screen word from the cell, handed to reaction pills made after it.
@@ -3213,6 +3218,8 @@ final class MessageRowView: UIView {
     }
 
     func prepareForReuse() {
+        // A recycled row's custom emoji stop and give back their slots (owner 2026-11-28).
+        emojiGlyphs.reset()
         // Anything the cell can be recycled MID-ANIMATION out of has to be put back by hand. A
         // stranded transform slides the wrong row left; a stranded flash animation keeps pulsing on
         // a message nobody jumped to; a checkbox left mid-fade arrives at the next row half there.

@@ -73,17 +73,41 @@ final class TGSDoc {
         return Self.mostlyEmpty(first) ? (render(frameCount / 2, px: px) ?? first) : first
     }
 
+    /// The FULLEST of five frames across the loop (owner 2026-11-28: a sent custom emoji showed a
+    /// half-drawn loading arc as its picture). Custom emoji often draw themselves on from frame 0, so
+    /// frame 0 is a part-drawn shape that is not "nearly empty" and `still` kept it. Each candidate
+    /// is drawn tiny and the one with the most ink wins (earlier on a tie), then drawn at `px`.
+    /// Used for custom emoji stills only; stickers keep `still`.
+    func fullestStill(_ px: Int) -> CGImage? {
+        guard frameCount > 1 else { return render(0, px: px) }
+        let picks = Set([0, frameCount / 4, frameCount / 2, (frameCount * 3) / 4, frameCount - 1]).sorted()
+        var best = 0, bestInk = -1
+        for f in picks {
+            guard let small = render(f, px: 48) else { continue }
+            let n = Self.ink(small)
+            if n > bestInk { best = f; bestInk = n }
+        }
+        return render(best, px: px)
+    }
+
     private static let space = CGColorSpaceCreateDeviceRGB()
 
-    private static func mostlyEmpty(_ cg: CGImage) -> Bool {
-        let side = 16
+    private static let inkSide = 16
+
+    /// How many of a 16 x 16 sample's pixels carry ink.
+    private static func ink(_ cg: CGImage) -> Int {
+        let side = inkSide
         var px = [UInt8](repeating: 0, count: side * side * 4)
         guard let ctx = CGContext(data: &px, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
-                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 0 }
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
         var inked = 0
         for i in stride(from: 3, to: px.count, by: 4) where px[i] > 20 { inked += 1 }
-        return inked < (side * side * 3) / 100
+        return inked
+    }
+
+    private static func mostlyEmpty(_ cg: CGImage) -> Bool {
+        ink(cg) < (inkSide * inkSide * 3) / 100
     }
 }
 
