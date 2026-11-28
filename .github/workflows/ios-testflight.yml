@@ -122,6 +122,7 @@ jobs:
             Custom emoji move in sent messages. The keyboard button stays with the emoji panel open. Text files never open under the close button.
             Hashtag page: My Chats on a plain page with real names; Stories tiles show the story and open/close from the tile.
             Video: Full Screen turns sideways; back from Full Screen turns upright first; the PiP window's full-screen button reopens the video.
+            Fariin Plus page: new pictures (real people, real wallpapers, smaller bubbles, centred star) and the real send effects play on the Send Effects page.
             PLEASE TEST: video Full Screen and back; PiP then the window's full-screen button; schedule a message and open the sheet; type custom emoji with the panel open.
 
             EARLIER: NEW FARIIN PLUS PAGES.

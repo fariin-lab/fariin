@@ -232,6 +232,8 @@ private func plusStepOpacity(_ s: Double, index i: Int, count: Int, step: Double
 /// beginning each time it comes into view. Reduce Motion: one still frame where the feature has
 /// already happened.
 struct PlusFeaturePreview: View {
+    /// Seconds between two effects on the Send Effects page (one effect runs about two).
+    static let effectGap: Double = 2.8
     let id: String
     /// The real pinned-chat limit, when the server sent one.
     var pins: Int?
@@ -243,7 +245,23 @@ struct PlusFeaturePreview: View {
     var body: some View {
         // owner 2026-11-28: picked pictures, no phone screens. A feature with an approved still
         // picture shows only that picture (no stage, no card); the animated scene stays for the rest.
-        if PlusFeaturePicture.has(id) {
+        if id == "sendEffects" {
+            // owner 2026-11-28: "send effect use real animation". The bubble is the picture; the
+            // app's own effects (`SendEffects.play(_:in:)`) play over it, one after another.
+            PlusFeaturePicture(id: id)
+                .overlay {
+                    TimelineView(.periodic(from: startedAt, by: Self.effectGap)) { ctx in
+                        let round = Int(max(0, ctx.date.timeIntervalSince(startedAt)) / Self.effectGap)
+                        let all = SendEffect.allCases
+                        PlusEffectHost(effect: all[round % all.count], fire: active ? round : -1)
+                    }
+                }
+                .accessibilityHidden(true)
+                .onAppear { startedAt = Date() }
+                .onChange(of: active) { _, on in
+                    if on { startedAt = Date() }
+                }
+        } else if PlusFeaturePicture.has(id) {
             PlusFeaturePicture(id: id)
                 .accessibilityHidden(true)
         } else {
