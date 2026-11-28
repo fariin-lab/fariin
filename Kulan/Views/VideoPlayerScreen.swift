@@ -111,6 +111,8 @@ struct VideoPlayerScreen: View {
     /// Picture in Picture (owner 2026-11-28): the shared window keeper, and a start in flight.
     @ObservedObject private var pip = VideoPiP.shared
     @State private var pipStarting = false
+    /// The viewer is already closing for the floating window (one dismiss only).
+    @State private var pipClosing = false
     /// The spinner waits a beat: a clip on this phone has its player well inside it, and a spinner
     /// that flashes for a tenth of a second reads as loading when nothing was.
     @State private var spinnerDue = false
@@ -245,7 +247,8 @@ struct VideoPlayerScreen: View {
         // slow start); the window being up is the real signal, so the viewer closes on it, whichever
         // way PiP started (button, back, leaving the app and coming back).
         .onChange(of: pip.active) { _, up in
-            guard up, pip.owns(player), !dismissing, !lifetime.closed else { return }
+            guard up, pip.owns(player), !dismissing, !lifetime.closed, !pipClosing else { return }
+            pipClosing = true
             pipStarting = false
             // Sideways (Full Screen, or the phone turned): upright first, then go, so the chat under
             // it is never left mid-turn.
@@ -1375,7 +1378,10 @@ struct VideoPlayerScreen: View {
         pip.start { ok in
             pipStarting = false
             guard !lifetime.closed else { return }
-            if ok { instantDismiss() } else if orClose { closeNormally() }
+            // The window being up closes the viewer (`onChange(of: pip.active)`, which also turns
+            // upright first when sideways); here only when that has not already run (review 2026-11-28).
+            if ok { if !pipClosing && !fullScreen && !isLandscape { pipClosing = true; instantDismiss() } }
+            else if orClose { closeNormally() }
         }
         return true
     }

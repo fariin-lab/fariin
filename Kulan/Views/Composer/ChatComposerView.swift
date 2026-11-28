@@ -1595,7 +1595,12 @@ final class ChatComposerView: UIView {
     /// The text's own width inside the pill: the whole pill once there is text (or when there is no
     /// GIF and no mic to make room for), else what the GIF and mic leave.
     private func textWidth(pillWidth: CGFloat) -> CGFloat {
-        (shown.hasText || shown.textOnly) ? pillWidth
+        // With the panel up and words in the field, the keyboard button stays (owner 2026-11-28), so
+        // the words leave its slot free instead of running under it (review 2026-11-28).
+        if (shown.hasText || shown.textOnly), stickerPanelUp, !shown.stickersOff {
+            return pillWidth - M.micTrailing - M.button - M.inPillSpacing
+        }
+        return (shown.hasText || shown.textOnly) ? pillWidth
                       // ONE button inside the pill now, not two: the GIF. The mic left.
                       // Two now: the camera beside the GIF (2026-10-15).
                       : pillWidth - M.micTrailing - M.button - M.fieldIconPitch - M.inPillSpacing
@@ -2151,6 +2156,7 @@ extension ChatComposerView: UITextViewDelegate {
             self.bellButton.alpha = bellAlpha
             self.gifButton.alpha = gifAlpha
         }
+        setNeedsLayout()   // the text's width depends on the panel (see `textWidth`)
         if reload { textView.reloadInputViews() }
     }
 

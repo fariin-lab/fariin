@@ -96,6 +96,14 @@ final class InAppBrowserViewController: UIViewController {
     /// A file shown as a read page (`MarkdownHTML`): its HTML, its title, and the file itself for
     /// Share. Nil for a web page.
     private var document: (html: String, title: String, file: URL)?
+    /// The read page's top gap, kept on the page itself (`applyDocumentTopGap`).
+    private var documentTopGap: CGFloat = 0
+    /// The file itself is on screen (not a web page a link in it opened).
+    private var onFilePage: Bool {
+        guard document != nil else { return false }
+        guard let scheme = webView.url?.scheme?.lowercased() else { return true }
+        return scheme == "about" || scheme == "file"
+    }
 
     /// ⛔ A .md OR .txt FILE FROM A CHAT (owner 2026-11-10, with the reference app's read page): the
     /// same sheet and glass as a link, the file's title in the capsule, Share in place of Safari.
@@ -327,7 +335,7 @@ final class InAppBrowserViewController: UIViewController {
         // back to 0 after it lays the page out, later than didFinish, so an inset-based gap was lost and
         // the first heading sat under the circle. The page itself now starts `topInset` lower (body
         // padding, `applyDocumentTopGap`), which no scroll reset can undo. Web pages keep the inset.
-        let scrollTop: CGFloat = document == nil ? topInset : 0
+        let scrollTop: CGFloat = onFilePage ? 0 : topInset
         let inset = UIEdgeInsets(top: scrollTop, left: 0, bottom: bottomPad + toolbarHeight + 8, right: 0)
         let sv = webView.scrollView
         if sv.contentInset != inset {
@@ -336,7 +344,7 @@ final class InAppBrowserViewController: UIViewController {
             sv.verticalScrollIndicatorInsets = UIEdgeInsets(top: topInset, left: 0, bottom: inset.bottom, right: 0)
             if atTop { sv.contentOffset.y = -inset.top }
         }
-        if document != nil, documentTopGap != topInset {
+        if onFilePage, documentTopGap != topInset {
             documentTopGap = topInset
             applyDocumentTopGap()
         }
@@ -346,7 +354,7 @@ final class InAppBrowserViewController: UIViewController {
         topEdge.solidFraction = (topPad + control / 2) / max(topInset + 6, 1)
         topEdge.alpha = 1 - f
         // A file's page only: a web page paints its own colours, which a band of ours would not match.
-        topEdge.isHidden = document == nil
+        topEdge.isHidden = !onFilePage
 
         // TOP. The close circle alone, top-left; collapsing shrinks and fades it.
         let side: CGFloat = 15
@@ -750,13 +758,14 @@ extension InAppBrowserViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // Only a page still at (or above) its top: a reload of a page read halfway stays put.
         if webView.scrollView.contentOffset.y <= 1 { startAtTop() }
+        view.setNeedsLayout()   // a web page a link opened takes the normal inset back
         applyDocumentTopGap()
     }
 
-    /// The file page's top gap (see `layoutBars`), as padding on the page's own body.
-    private var documentTopGap: CGFloat = 0
+    /// The file page's top gap (see `layoutBars`), as padding on the page's own body. A link the
+    /// file opened (an http(s) page) is someone else's page: never touched (review 2026-11-28).
     private func applyDocumentTopGap() {
-        guard document != nil, documentTopGap > 0 else { return }
+        guard onFilePage, documentTopGap > 0 else { return }
         webView.evaluateJavaScript("document.body && (document.body.style.paddingTop='\(Int(documentTopGap.rounded()))px')",
                                    completionHandler: nil)
     }
