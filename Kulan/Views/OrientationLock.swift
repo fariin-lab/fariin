@@ -221,6 +221,11 @@ enum OrientationLock {
         return topController(in: window)
     }
 
+    /// Posted when a screen starts or stops owning landscape (the video viewer, a call).
+    static let screenOwnerChanged = Notification.Name("fariin.orientationLock.owner")
+    /// A screen on top (video viewer, call) owns landscape right now.
+    static var screenOwnsLandscape: Bool { mask != .portrait }
+
     static func allowLandscape(_ on: Bool) {
         let wanted: UIInterfaceOrientationMask = on ? .allButUpsideDown : .portrait
         // 1:1 audit check, 2026-10-08: refresh the owner on every "on", before the early return,
@@ -247,6 +252,8 @@ enum OrientationLock {
         }
         portraitHeld = false   // a new on/off decision ends any hold
         mask = wanted
+        // The app's layout holds still while a screen owns landscape (`MainShell.heldWide`).
+        NotificationCenter.default.post(name: screenOwnerChanged, object: nil)
         debugLog("[ScreenShare] orientation \(on ? "landscape allowed" : "portrait only")")
         // Off: back to what the app allows by itself (upright under a cover; the list may stay
         // sideways once the iPhone turns, owner 2026-11-16).

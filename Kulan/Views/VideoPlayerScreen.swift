@@ -491,11 +491,26 @@ struct VideoPlayerScreen: View {
     /// black before it drew. Now both must hold, the layer ready and the content landed, and the
     /// quarter second runs from the later of the two. A layer that reports "not ready" again (a new
     /// one after the stream falls back, or a rebuilt one) brings the poster back at once.
-    private func schedulePosterHide() {
+    ///
+    /// ⛔ AND ONLY ONCE A PLAYING CLIP IS MOVING (owner 2026-11-28, screen recording 5-31-42: the
+    /// picture landed, went black for about 0.2 s, then played). Playback starts on the landing, and
+    /// a layer that said "ready" while paused draws nothing for a moment while play begins. A clip
+    /// meant to play keeps its poster until the player is really playing and its time has moved on
+    /// (a frame past the start is on screen); a paused clip keeps the quarter-second rule. Capped at
+    /// about two seconds so a stalled clip never hides behind its poster for good.
+    private func schedulePosterHide(attempt: Int = 0, from start: Double? = nil) {
         guard layerReady, arrival.landed, !firstFrameShown else { return }
-        let delay: Double = zoomed ? 0 : 0.25
+        let delay: Double = zoomed ? 0 : (attempt == 0 ? 0.25 : 0.05)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard layerReady, arrival.landed, !lifetime.closed else { return }
+            guard layerReady, arrival.landed, !lifetime.closed, !firstFrameShown else { return }
+            if !zoomed, isPlaying, let p = player, attempt < 36 {
+                let now = p.currentTime().seconds
+                let base = start ?? now
+                if p.timeControlStatus != .playing || !now.isFinite || now - base < 0.1 {
+                    schedulePosterHide(attempt: attempt + 1, from: base.isFinite ? base : 0)
+                    return
+                }
+            }
             var t = Transaction(); t.disablesAnimations = true
             withTransaction(t) { firstFrameShown = true }
         }
@@ -1704,7 +1719,12 @@ extension VideoPiP: AVPictureInPictureControllerDelegate {
     /// Opens the video viewer over the top screen (the floating window's way back in).
     @MainActor private static func presentViewer(message: Message, cid: String) {
         guard let top = WebLink.topViewController() else { return }
-        let host = UIHostingController(rootView: VideoPlayerScreen(message: message, cid: cid))
+        // The app root's look (KulanApp): a window opened outside the chat gets none of it, and its
+        // buttons came up iOS blue (owner 2026-11-28, screenshot after the window's full-screen tap).
+        let host = UIHostingController(rootView: VideoPlayerScreen(message: message, cid: cid)
+            .toggleStyle(SystemGreenSwitch())
+            .tint(.primary)
+            .progressViewStyle(FariinSpinnerStyle()))
         host.modalPresentationStyle = .overFullScreen
         host.view.backgroundColor = .black
         top.present(host, animated: false)

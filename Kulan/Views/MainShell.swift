@@ -1715,7 +1715,15 @@ struct ChatsView: View {
         let depth: Int
     }
     /// Size class first, so an iPhone never even reads the switch.
-    private var wide: Bool { hSizeClass == .regular && Flags.splitViewEnabled }
+    private var wide: Bool { heldWide ?? liveWide }
+    private var liveWide: Bool { hSizeClass == .regular && Flags.splitViewEnabled }
+    /// ⛔ THE LAYOUT HOLDS STILL UNDER A SIDEWAYS SCREEN (owner 2026-11-28, screen recording: Full
+    /// Screen turned the video, then the video closed back into the chat). On a Plus / Pro Max
+    /// iPhone, turning sideways makes the window wide, the chats go to two columns, the chat view is
+    /// rebuilt in its new column, and the video cover that view presented goes with it. While a
+    /// screen owns landscape (`OrientationLock.allowLandscape`, the video viewer or a call) the
+    /// columns stay as they were when it opened; they follow the window again once it lets go.
+    @State private var heldWide: Bool?
     /// Where Explore sits in `path` (the count before it was pushed), nil when it is not on the stack.
     /// A Leave from a chat Explore opened returns to Explore (owner 2026-11-11, `ExploreStack`).
     @State private var exploreAt: Int?
@@ -3639,6 +3647,10 @@ struct ChatsView: View {
     private var chatsRoot: some View {
         chatsColumns
             .onChange(of: wide) { _, isWide in wideChanged(isWide) }
+            .onReceive(NotificationCenter.default.publisher(for: OrientationLock.screenOwnerChanged)) { _ in
+                guard UIDevice.current.userInterfaceIdiom == .phone else { heldWide = nil; return }
+                heldWide = OrientationLock.screenOwnsLandscape ? (heldWide ?? liveWide) : nil
+            }
             // The noted push is gone once the stack is shallower than where it landed.
             .onChange(of: path.count) { _, n in
                 if let l = lastPushedChat, n < l.depth { lastPushedChat = nil }
