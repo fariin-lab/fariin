@@ -9720,7 +9720,7 @@ struct ThreadView: View {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, editingMessage == nil, !DemoMode.isDemoConversation(cid) else { return }
         if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil
-               || !ComposerFormat.links(for: input).isEmpty,
+               || ComposerFormat.links(for: input).contains(where: { !CustomEmojiText.isMarker($0.url) }),   // custom emoji are not links (2026-11-28)
            sendHeldBack(.sendLinks, .links) { return }
         let typed = input
         let keptMentions = mentionMap
@@ -9738,6 +9738,9 @@ struct ThreadView: View {
         linkDraft = nil
         linkLoadingUrl = nil
         Task { @MainActor in
+            // How many parts of a long text are already waiting on the server: a failure puts back
+            // only the rest, so a retry never schedules a part twice (review 2026-11-28).
+            var done = 0
             do {
                 if parts.count > 1 {
                     // A long text goes as several bubbles, as a send does; bold and links belong to
@@ -9746,6 +9749,7 @@ struct ThreadView: View {
                         try await ScheduledMessages.shared.scheduleText(cid: chat, text: part, replyTo: i == 0 ? reply : nil,
                                                                         group: group, mentions: mentions,
                                                                         at: at, whenOnline: whenOnline, silent: silent)
+                        done = i + 1
                     }
                 } else {
                     try await ScheduledMessages.shared.scheduleText(cid: chat, text: text, replyTo: reply, group: group,
@@ -9755,7 +9759,10 @@ struct ThreadView: View {
                 if whenOnline { ToastNotice.show("It will be sent when they come online.") }
                 else { showScheduled = true }
             } catch {
-                if input.isEmpty { input = typed; mentionMap = keptMentions }
+                if input.isEmpty {
+                    if done == 0 { input = typed; mentionMap = keptMentions }
+                    else { input = parts[done...].joined(separator: "\n") }
+                }
                 ToastNotice.show(ScheduledMessages.message(for: error))
             }
         }

@@ -639,6 +639,7 @@ final class VoiceNotePlayer: NSObject, ObservableObject {
     private func start() {
         guard let p = player else { return }
         guard !VoiceAudio.callActive else { return }   // never steal the session from a call
+        VideoPiP.shared.stopFloating()   // a floating video does not play on under the note (2026-11-28)
         // `activeId` still marks who owns the audio session, because the RECORDER and the call
         // services read it. But the `.voiceNoteStopOthers` broadcast that used to go with it is gone:
         // it existed to make many independent per-bubble players behave like one, and there is only

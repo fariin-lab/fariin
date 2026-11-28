@@ -1579,6 +1579,14 @@ final class VideoPiP: NSObject, ObservableObject {
         viewerOpen = true
     }
 
+    /// Something else takes the sound (a voice note starts) or the account signs out: a clip still
+    /// floating from a closed viewer stops (review 2026-11-28: it played on under a voice note and
+    /// survived sign-out). A clip whose viewer is open is left to that viewer.
+    func stopFloating() {
+        guard !viewerOpen, controller != nil else { return }
+        end(pausing: true)
+    }
+
     /// The viewer closed. With no window up, everything goes now; with one up, at its close.
     func viewerClosed() {
         viewerOpen = false

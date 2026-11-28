@@ -150,6 +150,7 @@ enum SessionWipe {
         // A live call does not survive its account (2026-09-24 audit): signing out mid-call left
         // the audio, the call record and CallKit running under nobody.
         if CallService.shared.state != .idle { CallService.shared.endLocally() }   // 1:1 audit r2 C6, 2026-10-08
+        VideoPiP.shared.stopFloating()   // a floating video does not outlive its account (2026-11-28)
         // audit M-015, 2026-10-07: the group/link call too. Only the 1:1 was ended here, so a
         // group call kept its room connected with the mic (and camera) live under nobody, and the
         // next account on this phone was refused every call as "busy". `end()` also withdraws a
