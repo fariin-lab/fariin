@@ -6,8 +6,10 @@ import FirebaseFunctions
 // TAG SEARCH (Fariin Plus feature `tagSearch`, owner 2026-11-20, design boards Sheet and Locked).
 //
 // A tap on a #hashtag or $cashtag in a channel post opens a full-height sheet with every PUBLIC
-// channel post that uses it, newest first, under two tabs: All Channels and Following (a sideways
-// swipe switches them too). Each result is a feed card (owner 2026-11-21, design "K1",
+// channel post that uses it, newest first. owner 2026-11-28: three tabs now, My Chats | Public
+// Posts | Stories (a sideways swipe switches them too). My Chats = messages with the tag in chats I
+// am in, searched on this phone (TagSheetTabs.swift); Public Posts = the old All Channels list,
+// unchanged; Stories = public stories whose caption has the tag (callable `tagStories`). Each result is a feed card (owner 2026-11-21, design "K1",
 // `TagPostCard`): the media on top, then the channel's line (photo, name, tick, @name · time), then
 // the words, cut after 6 lines. No Reply row, share button, reactions or views. A quoted post inside
 // a result is left out of the card (a tap opens the post itself, quote and all).
@@ -58,13 +60,21 @@ enum TagPosts {
 
     // MARK: Presenting
 
-    /// Opens the sheet over whatever is on top. `hostPublic`: the tag was tapped in a public channel,
-    /// so the sheet starts on All Channels; in a private one it starts on Following.
+    /// The tabs, in order (owner 2026-11-28: "rename the tabs to My Chats and Public Posts", plus Stories).
+    static let tabTitles = ["My Chats", "Public Posts", "Stories"]
+    static let tabMyChats = 0
+    static let tabPublic = 1
+    static let tabStories = 2
+
+    /// Opens the sheet over whatever is on top. `hostChannel`: the tag was tapped in a channel post,
+    /// so the sheet starts on Public Posts; tapped in a 1:1 chat or a group it starts on My Chats
+    /// (owner 2026-11-28: a tag in a private chat is about my own chats first).
     /// `open` is called once the sheet (and any searches stacked on it) has gone down.
-    @MainActor static func present(tag: String, hostCid: String, hostPublic: Bool,
+    @MainActor static func present(tag: String, hostCid: String, hostChannel: Bool,
                                    open: @escaping (ForwardSource) -> Void) {
         guard tapsOpen, let top = WebLink.topViewController() else { return }
-        show(tag: tag, hostCid: hostCid, startTab: hostPublic ? 0 : 1, on: top, base: top, open: open)
+        show(tag: tag, hostCid: hostCid, startTab: hostChannel ? tabPublic : tabMyChats,
+             on: top, base: top, open: open)
     }
 
     @MainActor private static func show(tag: String, hostCid: String, startTab: Int,
@@ -300,14 +310,19 @@ struct TagPostsSheet: View {
     let onTag: (String) -> Void
 
     @State private var tab: Int
+    /// Public Posts (the old All Channels, scope 'all').
     @State private var all: TagPostsLoader
-    @State private var following: TagPostsLoader
+    /// My Chats (owner 2026-11-28): this phone's chats, plus followed channels from the server.
+    @State private var chats: TagChatsLoader
+    /// Stories (owner 2026-11-28): public stories with the tag in the caption.
+    @State private var stories: TagStoriesLoader
     @Environment(\.colorScheme) private var scheme
     /// The header's height (the X, the title, the tabs): each list starts below it and scrolls under it.
     @State private var headerH: CGFloat = 0
     /// Each page is scrolled past its top: the visible page's answer shows the header band.
     @State private var allScrolled = false
-    @State private var followingScrolled = false
+    @State private var chatsScrolled = false
+    @State private var storiesScrolled = false
     /// The box the sheet's wallpaper fills, so the band's copy of it lines up.
     @State private var sheetSize: CGSize = .zero
     private var plus: PlusStore { PlusStore.shared }
@@ -333,16 +348,27 @@ struct TagPostsSheet: View {
         self.onClose = onClose
         self.onOpen = onOpen
         self.onTag = onTag
-        _tab = State(initialValue: startTab == 1 ? 1 : 0)
+        _tab = State(initialValue: (0...2).contains(startTab) ? startTab : TagPosts.tabPublic)
         _all = State(initialValue: TagPostsLoader(tag: tag, scope: "all"))
-        _following = State(initialValue: TagPostsLoader(tag: tag, scope: "following"))
+        _chats = State(initialValue: TagChatsLoader(tag: tag))
+        _stories = State(initialValue: TagStoriesLoader(tag: tag))
     }
 
     private var locked: Bool {
-        plus.state(TagPosts.feature) == .locked || all.phase == .locked || following.phase == .locked
+        plus.state(TagPosts.feature) == .locked || all.phase == .locked || chats.phase == .locked
+            || stories.phase == .locked
     }
 
-    private var shown: TagPostsLoader { tab == 1 ? following : all }
+    /// The header's count line for the tab on screen: posts (the server's exact count) or the
+    /// messages found (owner 2026-11-28); none for Stories (the server does not count them).
+    private var headerCount: Int? {
+        guard !locked else { return nil }
+        switch tab {
+        case TagPosts.tabMyChats: return chats.phase == .ready ? chats.hits.count : nil
+        case TagPosts.tabStories: return nil
+        default: return all.phase == .ready ? all.count : nil
+        }
+    }
 
     var body: some View {
         Group {
@@ -363,7 +389,8 @@ struct TagPostsSheet: View {
                 }
         }
         .onChange(of: all.phase) { _, p in if p == .off { onClose() } }
-        .onChange(of: following.phase) { _, p in if p == .off { onClose() } }
+        .onChange(of: chats.phase) { _, p in if p == .off { onClose() } }
+        .onChange(of: stories.phase) { _, p in if p == .off { onClose() } }
     }
 
     /// ⛔ THE RESULTS RUN UNDER THE HEADER (owner 2026-11-21: the header was a dark block and the
@@ -385,14 +412,18 @@ struct TagPostsSheet: View {
         TabView(selection: Binding(get: { tab }, set: { v in
             withAnimation(.spring(duration: 0.4)) { tab = v }
         })) {
-            TagPostsPage(loader: all, hostCid: hostCid, active: tab == 0,
+            TagChatsPage(loader: chats, active: tab == TagPosts.tabMyChats,
+                         topInset: headerH, onOpen: onOpen,
+                         onScrolledChange: { v in if v != chatsScrolled { chatsScrolled = v } })
+                .tag(TagPosts.tabMyChats)
+            TagPostsPage(loader: all, hostCid: hostCid, active: tab == TagPosts.tabPublic,
                          topInset: headerH, onOpen: onOpen, onTag: tagTapped,
                          onScrolledChange: { v in if v != allScrolled { allScrolled = v } })
-                .tag(0)
-            TagPostsPage(loader: following, hostCid: hostCid, active: tab == 1,
-                         topInset: headerH, onOpen: onOpen, onTag: tagTapped,
-                         onScrolledChange: { v in if v != followingScrolled { followingScrolled = v } })
-                .tag(1)
+                .tag(TagPosts.tabPublic)
+            TagStoriesPage(loader: stories, active: tab == TagPosts.tabStories,
+                           topInset: headerH,
+                           onScrolledChange: { v in if v != storiesScrolled { storiesScrolled = v } })
+                .tag(TagPosts.tabStories)
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
         .overlay(alignment: .top) {
@@ -402,7 +433,7 @@ struct TagPostsSheet: View {
                 // reports no live offset, so the pill glides to the picked tab on its own, the way
                 // the chat folder tabs drive it (`animatesProgress`). A tap's animation is the
                 // bar's own (`MediaTabBar` wraps the write), and the pages follow it.
-                MediaTabBar(titles: ["All Channels", "Following"],
+                MediaTabBar(titles: TagPosts.tabTitles,
                             selection: Binding(get: { tab }, set: { tab = $0 }),
                             progress: CGFloat(tab),
                             animatesProgress: true)
@@ -421,7 +452,8 @@ struct TagPostsSheet: View {
             // sheet's size from the sheet's top so it lines up, eased out over the bottom
             // `bandEdge` points on the soft curve. The title reads on it as it does on the page.
             .background(alignment: .top) {
-                let shown = tab == 1 ? followingScrolled : allScrolled
+                let shown = tab == TagPosts.tabMyChats ? chatsScrolled
+                    : (tab == TagPosts.tabStories ? storiesScrolled : allScrolled)
                 let height = headerH + Self.bandTail
                 ZStack(alignment: .top) {
                     HeaderBlurBand(shown: shown, edgeSize: Self.bandEdge, tinted: false)
@@ -451,7 +483,8 @@ struct TagPostsSheet: View {
 
     /// The round glass X on the left, "#tag" in the middle and the exact count under it.
     private var header: some View {
-        TagPostsHeader(tag: tag, count: !locked && shown.phase == .ready ? shown.count : nil,
+        TagPostsHeader(tag: tag, count: headerCount,
+                       unit: tab == TagPosts.tabMyChats ? (one: "message", many: "messages") : (one: "post", many: "posts"),
                        onClose: onClose)
     }
 }
@@ -461,6 +494,8 @@ struct TagPostsSheet: View {
 struct TagPostsHeader: View {
     let tag: String
     let count: Int?
+    /// The count's word, one and many (owner 2026-11-28: My Chats counts messages).
+    var unit: (one: String, many: String) = ("post", "posts")
     let onClose: () -> Void
 
     var body: some View {
@@ -471,7 +506,7 @@ struct TagPostsHeader: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if let n = count {
-                    Text(n == 1 ? "1 post" : "\(n) posts")
+                    Text(n == 1 ? "1 \(unit.one)" : "\(n) \(unit.many)")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()

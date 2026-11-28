@@ -448,6 +448,67 @@ final class LocalMessageDB {
         return Array(out.reversed())
     }
 
+    // MARK: - Looking for words (owner 2026-11-28: the tag sheet's My Chats tab)
+
+    /// One stored message and its chat.
+    struct Found {
+        let cid: String
+        let message: Message
+    }
+
+    /// The newest stored messages, in ANY chat on this phone, whose stored body contains one of
+    /// `needles` (SQL LIKE: ASCII letters fold case, nothing else does). owner 2026-11-28: "My Chats
+    /// means all my chats that use that hashtag". 1:1 chats and E2EE groups are sealed on the server,
+    /// so this file of messages the phone already decrypted is the only place they can be found. A
+    /// LOOSE first cut: the body is the message's JSON, so a hit can be a quoted reply's words; the
+    /// caller checks the message's own text. Deleted, burned and expired rows are left out, as `page`
+    /// leaves them out. `done` runs on the main thread.
+    func search(uid: String, needles: [String], limit: Int, done: @escaping ([Found]) -> Void) {
+        queue.async {
+            let rows = self.searchRows(uid: uid, needles: needles, limit: limit)
+            DispatchQueue.main.async { done(rows) }
+        }
+    }
+
+    /// On `queue` only.
+    private func searchRows(uid: String, needles: [String], limit: Int) -> [Found] {
+        var out: [Found] = []
+        let pats = Array(needles.filter { !$0.isEmpty }.prefix(4))
+        guard !pats.isEmpty, let db = handle(uid) else { return out }
+        let likes = Array(repeating: "m.body LIKE ? ESCAPE '\\'", count: pats.count).joined(separator: " OR ")
+        let sql = "SELECT m.cid, m.body, k.keys FROM messages m LEFT JOIN file_keys k ON k.cid = m.cid AND k.id = m.id"
+            + " WHERE m.deleted = 0 AND (\(likes)) ORDER BY m.created_at DESC LIMIT ?"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            sqlite3_finalize(stmt)
+            return out
+        }
+        defer { sqlite3_finalize(stmt) }
+        var i: Int32 = 1
+        for p in pats {
+            Self.bind(stmt, i, "%" + Self.likeEscaped(p) + "%")
+            i += 1
+        }
+        sqlite3_bind_int64(stmt, i, Int64(max(1, limit)))
+        let now = ServerClock.now
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let cid = Self.column(stmt, 0), let s = Self.column(stmt, 1), s != "{}",
+                  let data = s.data(using: .utf8),
+                  var m = try? Self.decoder.decode(Message.self, from: data) else { continue }
+            if let e = m.expiresAt, e <= now { continue }
+            m.applyFileKeys(Self.keysMap(Self.column(stmt, 2)))
+            out.append(Found(cid: cid, message: m))
+        }
+        return out
+    }
+
+    /// `%`, `_` and the escape itself taken literally inside a LIKE pattern.
+    private static func likeEscaped(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+    }
+
     // MARK: - The file
 
     /// Account deletion, or Log Out with "Delete messages from this phone": this account's history goes.

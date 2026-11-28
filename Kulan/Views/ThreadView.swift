@@ -6096,9 +6096,9 @@ struct ThreadView: View {
         // "Forwarded from" does, so a post in this very channel is a jump, not a second push.
         if let tag = TagPosts.tag(from: url) {
             inputFocused = false
-            // Outside a channel (1:1, groups) there is no channel to follow from here: All Channels.
-            let startAll = conversation?.isChannel != true || conversation?.isPublic == true
-            TagPosts.present(tag: tag, hostCid: cid, hostPublic: startAll) { f in
+            // owner 2026-11-28: from a channel post the sheet starts on Public Posts; from a 1:1
+            // chat or a group, on My Chats (the tag there is about my own chats first).
+            TagPosts.present(tag: tag, hostCid: cid, hostChannel: conversation?.isChannel == true) { f in
                 openForwardSource(f)
             }
             return

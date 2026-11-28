@@ -2301,7 +2301,7 @@ private struct TagSearchScene: View {
         let cardWidth = TagCard.width(in: PlusScreen.width)
         return VStack(spacing: 0) {
             TagPostsHeader(tag: Self.tag, count: rows > 0.5 ? 128 : nil, onClose: {})
-            MediaTabBar(titles: ["All Channels", "Following"], selection: .constant(0))
+            MediaTabBar(titles: TagPosts.tabTitles, selection: .constant(TagPosts.tabPublic))
                 .padding(.bottom, 8)
             VStack(alignment: .leading, spacing: TagCard.gap) {
                 ForEach(Self.results) { r in
