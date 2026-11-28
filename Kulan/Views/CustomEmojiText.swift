@@ -92,7 +92,7 @@ enum CustomEmojiText {
             done.append(r)
             lastStart = r.location
         }
-        return done.reversed()
+        return Array(done.reversed())
     }
 
     /// A range in the original words, moved onto the text after `inline` replaced `spans` (each became
