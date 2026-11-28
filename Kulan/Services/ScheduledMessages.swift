@@ -13,19 +13,28 @@ import FirebaseFirestore
 // Contract: fariin-plans scheduled-messages contract v1 (scratchpad sched/CONTRACT.md).
 
 /// What a send run with `capture:` hands over instead of writing (owner 2026-11-28). The keys the
-/// server stamps itself (author, times, the optimistic bubble's id) are taken off here, so the
-/// server never has to trust them from the phone.
+/// server stamps itself (author, times, the optimistic bubble's id, the unread and silent marks)
+/// are taken off here: the server refuses any key it does not expect. `mid` is the message id the
+/// files were uploaded under; the server publishes the message at that same id, so every
+/// per-message file clean-up finds them. `conv` = the chat-list picture fields a photo/video
+/// send writes beside `lastMessage`.
 final class ScheduleCapture: @unchecked Sendable {
     private(set) var msg: [String: Any] = [:]
     private(set) var summary: String = ""
     private(set) var files: [String] = []
+    private(set) var mid: String?
+    private(set) var conv: [String: Any]?
     /// The members a group message was sealed for (kept for the report; not sent in v1).
     private(set) var members: [String]?
     private(set) var taken = false
 
-    func take(_ m: [String: Any], summary: String, files: [String] = [], members: [String]? = nil) {
+    func take(_ m: [String: Any], summary: String, files: [String] = [], members: [String]? = nil,
+              mid: String? = nil, conv: [String: Any]? = nil) {
         var out = m
-        for k in ["authorId", "createdAt", "clientTs", "clientId", "expiresAt", "uploading"] { out.removeValue(forKey: k) }
+        for k in ["authorId", "createdAt", "clientTs", "clientId", "expiresAt", "uploading",
+                  "sc", "nc", "silent", "scheduled", "viewOnce"] { out.removeValue(forKey: k) }
+        self.mid = mid
+        self.conv = conv
         msg = out
         self.summary = summary
         self.files = files
@@ -183,6 +192,8 @@ final class ScheduledMessages {
         if whenOnline { data["whenOnline"] = true }
         else if let at { data["at"] = (at.timeIntervalSince1970 * 1000).rounded() }
         if !cap.files.isEmpty { data["files"] = cap.files }
+        if let mid = cap.mid, !mid.isEmpty { data["mid"] = mid }
+        if let conv = cap.conv, !conv.isEmpty { data["conv"] = conv }
         let r = try await fn.httpsCallable("scheduleMessage").call(data)
         let id = (r.data as? [String: Any])?["id"] as? String ?? ""
         // Shown at once (the screen opens next), then the server's own list replaces it.
@@ -286,7 +297,8 @@ final class ScheduledMessages {
             case .unavailable?, .deadlineExceeded?:
                 return "No internet connection. Check your connection and try again."
             case .permissionDenied?:
-                return "You can't send messages in this chat."
+                // The server says why in plain words (muted, not an admin, blocked...).
+                return text.isEmpty ? "You can't send messages in this chat." : text
             case .notFound?, .unimplemented?:
                 return "Scheduled messages aren't available yet. Try again later."
             case .invalidArgument?, .failedPrecondition?:

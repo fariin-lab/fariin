@@ -1691,7 +1691,7 @@ enum ChatService {
         if silent { msg["silent"] = true }   // Send Without Sound (owner 2026-11-28)
         // Schedule Message (owner 2026-11-28): this exact message and chat-list line go to the
         // server, which writes them at the chosen time. Nothing is written here.
-        if let capture { capture.take(msg, summary: summary); return }
+        if let capture { capture.take(msg, summary: summary, mid: msgRef.documentID); return }
         batch.setData(msg, forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": summary,
@@ -1882,7 +1882,8 @@ enum ChatService {
         if silent { msg["silent"] = true }   // Send Without Sound (owner 2026-11-28)
         // Schedule Message (owner 2026-11-28): sealed for today's members, handed over, not written.
         if let capture {
-            capture.take(countsAsUnread ? ServerUnread.mark(msg, group: true) : msg, summary: summary, members: members)
+            capture.take(countsAsUnread ? ServerUnread.mark(msg, group: true) : msg, summary: summary, members: members,
+                         mid: msgRef.documentID)
             return
         }
         batch.setData(countsAsUnread ? ServerUnread.mark(msg, group: true) : msg, forDocument: msgRef)
@@ -2409,7 +2410,8 @@ enum ChatService {
         if let capture {   // Schedule Message (owner 2026-11-28): handed over, not written
             capture.take(ServerUnread.mark(imgMsg, group: !cid.contains("_")),
                          summary: (forwarded ? Conversation.forwardMark : "") + (viewOnce ? "View-once photo" : "📷 Photo"),
-                         files: ["chat/\(cid)/\(msgRef.documentID).enc"], members: members)
+                         files: ["chat/\(cid)/\(msgRef.documentID).enc"], members: members, mid: msgRef.documentID,
+                         conv: viewOnce ? nil : (["lastImageUrl": url, "lastImageEnc": meta.asDict] as [String: Any]))
             return
         }
         batch.setData(ServerUnread.mark(imgMsg, group: !cid.contains("_")), forDocument: msgRef)
@@ -3274,7 +3276,8 @@ enum ChatService {
             capture.take(ServerUnread.mark(whole, group: !cid.contains("_")),
                          summary: (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
                          files: ["chat/\(cid)/\(msgRef.documentID).mp4.enc", "chat/\(cid)/\(msgRef.documentID).thumb.enc"],
-                         members: members)
+                         members: members, mid: msgRef.documentID,
+                         conv: ["lastImageUrl": thumbUrl, "lastImageEnc": thMeta.asDict])
             return
         }
         batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
@@ -3421,7 +3424,7 @@ enum ChatService {
             if thumbFields["thumbUrl"] != nil { files.append("chat/\(cid)/\(msgRef.documentID).filethumb.enc") }
             capture.take(ServerUnread.mark(whole, group: !cid.contains("_")),
                          summary: (forwarded ? Conversation.forwardMark : "") + (MusicFiles.isAudio(fileName: fileName) ? "🎵 Song" : "📄 File"),
-                         files: files, members: members)
+                         files: files, members: members, mid: msgRef.documentID)
             return
         }
         batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
