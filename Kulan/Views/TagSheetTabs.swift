@@ -118,10 +118,12 @@ enum TagChats {
                 if BlockList.snapshot.hides(author: m.authorId, atMillis: ms) { continue }
             }
             guard !TagMatch.ranges(of: want, in: m.text).isEmpty else { continue }
-            let name = c.name(for: me)
+            // The chat list's own name and photo (owner 2026-11-28 screenshot: channel and group hits
+            // read "User" with an empty face; `name(for:)` is the one-to-one lookup).
+            let name = c.displayName(me)
             out.append(TagChatHit(id: f.cid + "/" + m.id, cid: f.cid, mid: m.id,
                                   name: name.isEmpty ? (c.isChannel ? "Channel" : "Chat") : name,
-                                  photoUrl: c.photoUrl(for: me),
+                                  photoUrl: c.displayPhoto(me),
                                   text: TagMatch.snippet(quoteSafeLabel(m.text), tag: want),
                                   date: m.createdAt, isChannel: c.isChannel, isPublic: c.isPublic))
         }

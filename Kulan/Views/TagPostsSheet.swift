@@ -370,6 +370,9 @@ struct TagPostsSheet: View {
         }
     }
 
+    /// My Chats and Stories: a plain page, not the chat's wallpaper (owner 2026-11-28).
+    private var plainTab: Bool { !locked && tab != TagPosts.tabPublic }
+
     var body: some View {
         Group {
             if locked {
@@ -382,11 +385,18 @@ struct TagPostsSheet: View {
             }
         }
         .background {
-            ChatWallpaperBackground(cid: hostCid)
-                .ignoresSafeArea()
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { s in
-                    if s != sheetSize { sheetSize = s }
-                }
+            ZStack {
+                ChatWallpaperBackground(cid: hostCid)
+                // ⛔ A LIST TAB IS A PLAIN PAGE (owner 2026-11-28: "My Chats, when it is a list like this,
+                // don't use the chat wallpaper"). My Chats and Stories sit on the sheet's own
+                // background; only Public Posts, whose cards are bubbles, keeps the chat's wallpaper.
+                Color(.systemBackground).opacity(plainTab ? 1 : 0)
+            }
+            .animation(.easeInOut(duration: 0.2), value: plainTab)
+            .ignoresSafeArea()
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { s in
+                if s != sheetSize { sheetSize = s }
+            }
         }
         .onChange(of: all.phase) { _, p in if p == .off { onClose() } }
         .onChange(of: chats.phase) { _, p in if p == .off { onClose() } }
@@ -457,7 +467,10 @@ struct TagPostsSheet: View {
                 let height = headerH + Self.bandTail
                 ZStack(alignment: .top) {
                     HeaderBlurBand(shown: shown, edgeSize: Self.bandEdge, tinted: false)
-                    ChatWallpaperBackground(cid: hostCid)
+                    ZStack {
+                        ChatWallpaperBackground(cid: hostCid)
+                        Color(.systemBackground).opacity(plainTab ? 1 : 0)
+                    }
                         .frame(width: max(1, sheetSize.width), height: max(1, sheetSize.height))
                         .frame(height: height, alignment: .top)
                         .clipped()
