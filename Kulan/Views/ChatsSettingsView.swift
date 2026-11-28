@@ -53,23 +53,20 @@ struct ChatsSettingsView: View {
             }
             }
 
-            // Fariin Plus chat folders (owner 2026-11-19): only while Plus is visible to this account
-            // and the feature is not "off". Without Plus the page shows the way to it.
-            if folders.settingsShown {
-                Section {
-                    NavigationLink { ChatFoldersPage() } label: {
-                        HStack(spacing: 6) {
-                            Text("Chat Folders")
-                            if !folders.featureOn { PlusLockedMark() }
-                            Spacer()
-                            if folders.featureOn && folders.folders.count > 1 {
-                                Text("\(folders.folders.count)").foregroundStyle(.secondary)
-                            }
+            // Chat folders (owner 2026-11-28): for everyone, free; only making one's own folder is
+            // Fariin Plus (the page shows that row), so this row carries no Plus mark.
+            Section {
+                NavigationLink { ChatFoldersPage() } label: {
+                    HStack(spacing: 6) {
+                        Text("Chat Folders")
+                        Spacer()
+                        if folders.folders.count > 1 {
+                            Text("\(folders.folders.count)").foregroundStyle(.secondary)
                         }
                     }
-                } footer: {
-                    Text("Sort your chats into folders and switch between them at the top of your chat list.")
                 }
+            } footer: {
+                Text("Sort your chats into folders and switch between them at the top of your chat list.")
             }
 
             Section {

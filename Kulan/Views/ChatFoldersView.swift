@@ -92,7 +92,9 @@ struct ChatFoldersPage: View {
                 .listRowInsets(EdgeInsets())
             }
 
-            if !store.featureOn {
+            // Only where Plus can be had (owner 2026-11-28): the suggested folders are free, so the
+            // page no longer opens on a Plus wall; people Plus is not shown to see no Plus at all.
+            if store.customLocked {
                 Section {
                     Button { PlusStore.presentLocked(feature: "chatFolders") } label: {
                         HStack(spacing: 12) {
@@ -104,7 +106,7 @@ struct ChatFoldersPage: View {
                         }
                     }
                 } footer: {
-                    Text("Chat folders come with Fariin Plus. Folders you already made are kept and come back with it.")
+                    Text("Make your own folders with Fariin Plus. Folders you already made stay on your chat list and can be changed again with it.")
                 }
             }
 
@@ -119,7 +121,7 @@ struct ChatFoldersPage: View {
                     .disabled(!canAdd)
                     .moveDisabled(true)
                     .deleteDisabled(true)
-                } else {
+                } else if store.customLocked {
                     // Locked (owner 2026-11-20): the row a Plus member uses is still here, with a
                     // Plus star beside the words, and a tap opens the locked-feature sheet instead of
                     // the new-folder sheet.
@@ -137,20 +139,28 @@ struct ChatFoldersPage: View {
                     .moveDisabled(true)
                     .deleteDisabled(true)
                 }
+                // Neither: Plus is not shown to this account, so there is no row to buy into (owner
+                // 2026-11-28). The suggested folders below are the way to make one.
                 ForEach(rows) { f in
                     row(f)
-                        .moveDisabled(f.kind == .all || !store.featureOn)
-                        .deleteDisabled(f.kind == .all || !store.featureOn)
+                        // Order and delete are free (owner 2026-11-28); only Edit needs Plus.
+                        .moveDisabled(f.kind == .all)
+                        .deleteDisabled(f.kind == .all)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            if f.kind != .all && store.featureOn {
+                            if f.kind != .all {
                                 Button(role: .destructive) { pendingDelete = f } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
                                 // Red (owner 2026-11-20): the app's tint made it white with an invisible icon.
                                 .tint(.red)
-                                if f.kind == .custom {
+                                if f.kind == .custom && store.featureOn {
                                     Button { editing = f } label: { Label("Edit", systemImage: "pencil") }
                                         .tint(.gray)
+                                } else if f.kind == .custom && store.customLocked {
+                                    Button { PlusStore.presentLocked(feature: "chatFolders") } label: {
+                                        Label("Edit", systemImage: "pencil")
+                                    }
+                                    .tint(.gray)
                                 }
                             }
                         }
@@ -166,12 +176,13 @@ struct ChatFoldersPage: View {
             } header: {
                 Text("Folders").textCase(nil)
             } footer: {
-                if store.featureOn {
+                if store.folders.count > 1 {
                     Text("Tap Edit to drag folders into the order you want on your chat list.")
                 }
             }
 
-            if store.featureOn && !store.missingSuggestions.isEmpty && canAdd {
+            // Free for everyone (owner 2026-11-28).
+            if !store.missingSuggestions.isEmpty && canAdd {
                 Section {
                     ForEach(store.missingSuggestions) { p in
                         HStack(spacing: 12) {
@@ -202,7 +213,7 @@ struct ChatFoldersPage: View {
         .navigationTitle("Chat Folders")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if store.featureOn && store.folders.count > 1 {
+            if store.folders.count > 1 {
                 ToolbarItem(placement: .topBarTrailing) { EditButton() }
             }
         }
@@ -224,8 +235,8 @@ struct ChatFoldersPage: View {
             Button("OK", role: .cancel) { store.saveError = nil }
         } message: { Text(store.saveError ?? "") }
         .task { store.refresh(maxAge: 30) }
-        // Plus went away for this account while the page was open: so does the page.
-        .onChange(of: store.settingsShown) { _, shown in if !shown { dismiss() } }
+        // The page stays when Plus goes away (owner 2026-11-28: folders are free); it used to close.
+        // Plus ending while the editor is open: the editor's Save turns off (`canSave`).
     }
 
     /// What the card lists: the saved folders, or All Chats alone before any are saved.
@@ -247,6 +258,9 @@ struct ChatFoldersPage: View {
         .contentShape(Rectangle())
         if f.kind == .custom && store.featureOn {
             Button { editing = f } label: { label }
+        } else if f.kind == .custom && store.customLocked {
+            // Changing a folder's chats is Plus (owner 2026-11-28): the folder stays as it is.
+            Button { PlusStore.presentLocked(feature: "chatFolders") } label: { label }
         } else {
             label
         }

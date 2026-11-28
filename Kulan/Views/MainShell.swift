@@ -1632,9 +1632,9 @@ struct ChatsView: View {
     @State private var showFindChannelsFromEmpty = false
     @State private var chatFilter = 0   // 0 = all, 1 = unread
     /// FARIIN PLUS CHAT FOLDERS (owner 2026-11-19, Services/ChatFolders.swift). @Observable. While
-    /// `active` (Plus visible, `chatFolders` on, more than All Chats saved) the folder chips over the
-    /// list sit beside the menu's filters (`menuFilterSection`), never both narrowing at once.
-    /// When Plus ends the folders are kept and the menu keeps every filter.
+    /// `active` (more than All Chats saved, tabs not hidden; free for everyone since owner 2026-11-28)
+    /// the folder chips over the list sit beside the menu's filters (`menuFilterSection`), never both
+    /// narrowing at once. When Plus ends the folders are kept on the tabs, read-only.
     private var chatFolders = ChatFoldersStore.shared
     @State private var folderCountMemo = ChatFolderCountMemo()
     /// The folder tabs' room at the top of the table. Kept while searching on purpose: the tabs hide
@@ -2430,7 +2430,9 @@ struct ChatsView: View {
             },
             mute: { f, hours in muteFolder(f, hours: hours) },
             unmute: { f in unmuteFolder(f) },
-            edit: { f in path.append(ChatFolderRoute.edit(f)) },
+            // Changing a folder is Plus (owner 2026-11-28); without it the tab's Edit Folder opens
+            // the Chat Folders page, where order and delete are free.
+            edit: { f in path.append(chatFolders.featureOn ? ChatFolderRoute.edit(f) : ChatFolderRoute.manage) },
             manage: { path.append(ChatFolderRoute.manage) })
     }
 
@@ -3939,7 +3941,9 @@ struct ChatsView: View {
         AnyView(homeStackA)
             // Plus chat folders (owner 2026-11-19): this account's folders, once Plus says the
             // feature exists for it (cached on the phone, asked again at most every 5 minutes).
-            .task(id: chatFolders.settingsShown) { chatFolders.refresh() }
+            // owner 2026-11-28: keyed on what the server may do for this account (the tabs no longer
+            // wait for it: they come from the phone's copy on the first frame).
+            .task(id: chatFolders.syncKey) { chatFolders.refresh() }
             // And on coming back to the app, so a change made on another phone shows sooner (G10).
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 chatFolders.refresh(maxAge: 60)
