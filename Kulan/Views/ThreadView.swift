@@ -117,6 +117,8 @@ struct ThreadView: View {
     @State private var mentionHandlesAsked = false
     /// Hold Post > Schedule Post in a channel (2026-10-28).
     @State private var showSchedulePost = false
+    /// The Scheduled Messages screen over this chat (owner 2026-11-28).
+    @State private var showScheduled = false
     /// Hold Send > Send with Effect while sendEffects is locked: the Fariin Plus page (2026-11-19).
     @State private var showPlusPage = false
     /// Ids of new messages with a send effect that landed out of view (owner 2026-11-19).
@@ -839,37 +841,26 @@ struct ThreadView: View {
             .sheet(isPresented: $showPlusPage) {
                 NavigationStack { PlusView(asSheet: true) }
             }
+            // Hold Send > Schedule Message (owner 2026-11-28, every chat type; replaces the channel-only
+            // Schedule Post sheet of 2026-10-28, whose code stays in ChannelViews, unused).
             .sheet(isPresented: $showSchedulePost) {
-                SchedulePostSheet(text: input) { date in
-                    let words = input.trimmingCharacters(in: .whitespacesAndNewlines)
-                    // Audit round 2, A7 (2026-11-26): the bold and named links ride the scheduled
-                    // post, in the plain form a channel post carries (as `sealedFormat` makes for a
-                    // plain channel). Read now, while the field still holds these words.
-                    let n = (words as NSString).length
-                    let fmt = TextFormat.json(TextFormat.normalized(ComposerFormat.bold(for: input), length: n),
-                                              links: TextFormat.normalizedLinks(ComposerFormat.links(for: input), length: n))
-                    Task {
-                        do {
-                            let id = try await ChannelService.schedule(cid: cid, text: words, at: date, fmt: fmt)
-                            var note = "Scheduled for \(date.formatted(date: .abbreviated, time: .shortened))."
-                            // A server from before the change drops `fmt` silently: the post would go
-                            // out plain. It is taken back and the words stay in the field, as the
-                            // round-1 block did; if taking it back fails, the toast says so.
-                            if fmt != nil, await ChannelService.scheduledKeepsFormat(cid: cid, id: id) == false {
-                                do {
-                                    try await ChannelService.cancelScheduled(id: id)
-                                    ToastNotice.show("Bold and links can't be scheduled yet. Post now, or remove them.")
-                                    return
-                                } catch {
-                                    note = "Scheduled without bold and links for \(date.formatted(date: .abbreviated, time: .shortened))."
-                                }
-                            }
-                            input = ""
-                            mentionMap = [:]   // as a send does (audit 2026-11-26)
-                            ToastNotice.show(note)
-                        } catch { ToastNotice.show(error.localizedDescription) }
-                    }
+                ScheduleTimeSheet(whenOnlineOffered: pickerOffersWhenOnline) { at, online, silent in
+                    scheduleComposerText(at: at, whenOnline: online, silent: silent)
                 }
+            }
+            // The Scheduled Messages screen (owner 2026-11-28): the field's clock, or right after scheduling.
+            .fullScreenCover(isPresented: $showScheduled) {
+                ScheduledMessagesView(cid: cid, me: me, title: title, avatarUrl: conversation?.avatarUrl,
+                                      whenOnlineOffered: pickerOffersWhenOnline,
+                                      nameFor: { personName($0) },
+                                      onOpenInfo: {
+                                          DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { openInfoPage() }
+                                      })
+            }
+            // The clock icon's answer: the saved list at once, the server's a moment later.
+            .task(id: cid) {
+                ScheduledMessages.shared.warm()
+                await ScheduledMessages.shared.refresh(cid)
             }
             .overlay {
                 if groupModHidesChat {
@@ -4194,6 +4185,20 @@ struct ThreadView: View {
         }
         return nil
     }
+
+    /// The header may show this person's online / last seen (the same tests `presenceSubtitle` uses).
+    /// A 1:1 only. Owner 2026-11-28: "Send When Online" exists only where that is true.
+    private var lastSeenShown: Bool {
+        guard !isGroup, conversation?.isChannel != true, !otherUid.isEmpty, !repo.iBlocked else { return false }
+        return PrivacyPrefs.mine("lastSeen") != .nobody && lastSeenPref
+            && PrivacyPrefs.allows(repo.otherPrivacy, "lastSeen", contactOfMine: PrivacyPrefs.isContact(otherUid))
+    }
+
+    /// Hold Send > "Send When Online" (the reference app's rule): last seen visible AND not online now.
+    private var menuOffersWhenOnline: Bool { lastSeenShown && !repo.otherOnline && repo.otherLastActive != nil }
+
+    /// The picker's "Send When Online" (the reference app's looser rule): any visible last seen.
+    private var pickerOffersWhenOnline: Bool { lastSeenShown && (repo.otherOnline || repo.otherLastActive != nil) }
 
     private var otherUid: String {
         // Only a 1:1 id ("uidA_uidB") names another person. A group's id has no "_", and it used to
@@ -9526,7 +9531,8 @@ struct ThreadView: View {
 
     /// `effect`: picked by holding Send (Fariin Plus sendEffects, owner 2026-11-19). It rides a text
     /// that goes as one bubble; a long text split in parts, a quote or a forward goes without it.
-    private func send(effect: SendEffect? = nil) {
+    /// `silent`: Hold Send > Send Without Sound (owner 2026-11-28), `silent: true` on the message.
+    private func send(effect: SendEffect? = nil, silent: Bool = false) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         // A staged forward goes first, words (if any) after it as their own message (owner 2026-11-15).
         if let f = stagedForward, f.cid == cid, editingMessage == nil {
@@ -9574,7 +9580,7 @@ struct ThreadView: View {
                 }
                 input = part
                 mentionMap = mentions
-                send()
+                send(silent: silent)
                 if !input.isEmpty {   // held back (slow mode, links off): everything unsent goes back in the field
                     input = parts[i...].joined(separator: "\n\n")
                     return
@@ -9700,7 +9706,58 @@ struct ThreadView: View {
         Task {
             await deliver(text: text, reply: reply, clientId: clientId, mentions: mentions, draft: draft,
                           lateCard: lateCard, tapTs: tapTs, turn: turn, style: style, bold: bold, links: links,
-                          fx: effect?.rawValue)
+                          fx: effect?.rawValue, silent: silent)
+        }
+    }
+
+    /// Hold Send > Schedule Message / Send When Online (owner 2026-11-28). The same words, reply,
+    /// mentions, bold and links a send would take from the field, built and sealed by the normal
+    /// send path (`ChatService.sendText(capture:)`) and handed to the server for later. The field
+    /// clears at once and gets the words back if the server refuses. After a schedule (not When
+    /// Online) the Scheduled Messages screen opens, the reference app's way. A link card is not
+    /// carried (the link stays in the words).
+    private func scheduleComposerText(at: Date?, whenOnline: Bool, silent: Bool) {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, editingMessage == nil, !DemoMode.isDemoConversation(cid) else { return }
+        if LinkPreviewService.firstURL(in: text) != nil || text.range(of: "www.", options: .caseInsensitive) != nil
+               || !ComposerFormat.links(for: input).isEmpty,
+           sendHeldBack(.sendLinks, .links) { return }
+        let typed = input
+        let keptMentions = mentionMap
+        let mentions = resolveMentions(in: text).filter { groupMembers.contains($0) }
+        let bold = ComposerFormat.bold(for: input)
+        let links = ComposerFormat.links(for: input)
+        let reply = replyingTo.map { ReplyRef(id: $0.id, authorId: $0.authorId, text: replyQuoteText($0)) }
+        let parts = Self.splitForBubbles(text)
+        let group: [String]? = isGroup ? groupMembers : nil
+        let chat = cid
+        mentionMap = [:]
+        input = ""
+        withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
+        linkDetectTask?.cancel()
+        linkDraft = nil
+        linkLoadingUrl = nil
+        Task { @MainActor in
+            do {
+                if parts.count > 1 {
+                    // A long text goes as several bubbles, as a send does; bold and links belong to
+                    // the whole text, so the parts go plain (v1).
+                    for (i, part) in parts.enumerated() {
+                        try await ScheduledMessages.shared.scheduleText(cid: chat, text: part, replyTo: i == 0 ? reply : nil,
+                                                                        group: group, mentions: mentions,
+                                                                        at: at, whenOnline: whenOnline, silent: silent)
+                    }
+                } else {
+                    try await ScheduledMessages.shared.scheduleText(cid: chat, text: text, replyTo: reply, group: group,
+                                                                    mentions: mentions, bold: bold, links: links,
+                                                                    at: at, whenOnline: whenOnline, silent: silent)
+                }
+                if whenOnline { ToastNotice.show("It will be sent when they come online.") }
+                else { showScheduled = true }
+            } catch {
+                if input.isEmpty { input = typed; mentionMap = keptMentions }
+                ToastNotice.show(ScheduledMessages.message(for: error))
+            }
         }
     }
 
@@ -11002,7 +11059,8 @@ struct ThreadView: View {
                          lateCard: Task<LinkPreviewService.LinkDraft?, Never>? = nil,
                          tapTs: Double? = nil, turn: ChatService.SendTurn? = nil,
                          style: BubbleStyles.Snapshot? = nil, bold: [NSRange]? = nil,
-                         links: [TextLink]? = nil, quote: String? = nil, fx: String? = nil) async {
+                         links: [TextLink]? = nil, quote: String? = nil, fx: String? = nil,
+                         silent: Bool = false) async {
         // owner audit 2026-10-06 chat #24: a place in the send line taken at the tap is given back on
         // EVERY way out of here (the early return below included), or the next send would wait on it.
         defer { turn?.finish() }
@@ -11059,7 +11117,8 @@ struct ThreadView: View {
             try await ChatService.sendText(cid: cid, text: text, replyTo: reply, clientId: clientId,
                                            group: isGroup ? groupMembers : nil, mentions: mentions,
                                            preview: nil, tapTs: tapTs, turn: turn, quote: quote,
-                                           style: style, bold: bold, links: links, fx: fx)
+                                           style: style, bold: bold, links: links, fx: fx,
+                                           silent: silent)   // Send Without Sound (owner 2026-11-28)
             SendQueue.remove(clientId: clientId)   // landed → no re-drive needed
             let members = isGroup ? groupMembers : nil
             let convId = cid
@@ -13299,6 +13358,15 @@ struct ThreadView: View {
         } else {
             s.sendEffects = fxState == .on ? .on : .locked
         }
+        // Hold Send > Send Without Sound / Send When Online / Schedule Message (owner 2026-11-28,
+        // the reference app's send menu) in 1:1 chats, groups and channels I post in. Not on the
+        // one message to a stranger (its own rules), a quote or a staged forward (their own send
+        // paths), a visitor's view or a demo chat.
+        s.sendOptions = guest == nil && requestStance != .firstMessage && quoting == nil
+            && stagedForward?.cid != cid && !DemoMode.isDemoConversation(cid)
+            && (conversation?.isChannel != true || conversation?.users.contains(me) == true)
+        s.sendWhenOnline = menuOffersWhenOnline
+        s.hasScheduled = ScheduledMessages.shared.hasScheduled(cid) && stagedForward?.cid != cid
         // Bold everywhere a person writes (owner 2026-11-11): channels, groups and 1:1 chats. Not
         // in a channel I only follow, where there is no composer to write in.
         s.canFormat = conversation?.isChannel != true || conversation?.users.contains(me) == true
@@ -13556,11 +13624,16 @@ struct ThreadView: View {
         a.togglePreview = { togglePreview() }
         a.pauseOrResumeRecording = { if reviewingNote { resumeRecording() } else { beginPreview() } }
         a.schedulePost = {
-            // Audit round 2, A7 (2026-11-26): bold and named links are scheduled with the post now
-            // (`fmt` on scheduleChannelPost). The round-1 block moved to the schedule step, which
-            // takes the post back only when the server turns out not to keep them.
+            // Owner 2026-11-28: Hold Send > Schedule Message, every chat type: the picker, then
+            // `scheduleComposerText` (the old channel Schedule Post path is no longer reached).
+            inputFocused = false
             showSchedulePost = true
         }
+        // Owner 2026-11-28: Send Without Sound goes now, with `silent: true` on the message.
+        a.sendSilently = { if editingMessage == nil { send(silent: true) } }
+        // Owner 2026-11-28: Send When Online is scheduled at once, no picker, no screen after.
+        a.sendWhenOnline = { scheduleComposerText(at: nil, whenOnline: true, silent: false) }
+        a.openScheduled = { inputFocused = false; showScheduled = true }
         a.sendWithEffect = { effect in if editingMessage == nil { send(effect: effect) } }
         // Locked sendEffects: that feature's Plus sheet (owner 2026-11-20).
         a.openPlus = { inputFocused = false; PlusStore.presentLocked(feature: "sendEffects", after: 0.3) }

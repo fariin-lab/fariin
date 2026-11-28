@@ -1,0 +1,391 @@
+import Foundation
+import UIKit
+import Observation
+import FirebaseFunctions
+import FirebaseFirestore
+
+// MARK: - Scheduled Messages (owner 2026-11-28: "build Scheduled Messages exactly like the reference app")
+//
+// The phone builds the message EXACTLY as a normal send would (same seals for 1:1 and groups, media
+// uploaded first, same fields), but hands it to the server (functions-groups `scheduleMessage`)
+// instead of writing it. The server keeps it in `scheduledMessages/{id}` (server-only, no rules) and
+// writes it into the chat at the chosen time, or when the other person comes online.
+// Contract: fariin-plans scheduled-messages contract v1 (scratchpad sched/CONTRACT.md).
+
+/// What a send run with `capture:` hands over instead of writing (owner 2026-11-28). The keys the
+/// server stamps itself (author, times, the optimistic bubble's id, the unread and silent marks)
+/// are taken off here: the server refuses any key it does not expect. `mid` is the message id the
+/// files were uploaded under; the server publishes the message at that same id, so every
+/// per-message file clean-up finds them. `conv` = the chat-list picture fields a photo/video
+/// send writes beside `lastMessage`.
+final class ScheduleCapture: @unchecked Sendable {
+    private(set) var msg: [String: Any] = [:]
+    private(set) var summary: String = ""
+    private(set) var files: [String] = []
+    private(set) var mid: String?
+    private(set) var conv: [String: Any]?
+    /// The members a group message was sealed for (kept for the report; not sent in v1).
+    private(set) var members: [String]?
+    private(set) var taken = false
+
+    func take(_ m: [String: Any], summary: String, files: [String] = [], members: [String]? = nil,
+              mid: String? = nil, conv: [String: Any]? = nil) {
+        var out = m
+        for k in ["authorId", "createdAt", "clientTs", "clientId", "expiresAt", "uploading",
+                  "sc", "nc", "silent", "scheduled", "viewOnce", "storyMention"] { out.removeValue(forKey: k) }
+        // The server takes a reply as {id, authorId, text} only (SERVER-DONE 2026-11-28).
+        if var r = out["replyTo"] as? [String: Any] {
+            for k in ["isStatus", "isReaction", "storyThumb"] { r.removeValue(forKey: k) }
+            out["replyTo"] = r
+        }
+        self.mid = mid
+        self.conv = conv
+        msg = out
+        self.summary = summary
+        self.files = files
+        self.members = members
+        taken = true
+    }
+}
+
+/// One message waiting to go out, as `listScheduledMessages` answers it.
+struct ScheduledItem: Identifiable, Equatable {
+    let id: String
+    let cid: String
+    var at: Date?
+    var whenOnline: Bool
+    var silent: Bool
+    var authorId: String
+    var createdAt: Date
+    var msg: [String: Any]
+    /// The msg map as JSON: compares two copies cheaply and is what the disk cache stores.
+    var msgJSON: String
+
+    static func == (l: ScheduledItem, r: ScheduledItem) -> Bool {
+        l.id == r.id && l.at == r.at && l.whenOnline == r.whenOnline && l.silent == r.silent && l.msgJSON == r.msgJSON
+    }
+
+    var type: String { msg["type"] as? String ?? "text" }
+
+    /// When it is due for the bubble and the sort: its time, or (when online) when it was made.
+    var shownAt: Date { at ?? createdAt }
+
+    init?(cid: String, row d: [String: Any], me: String) {
+        guard let id = d["id"] as? String, !id.isEmpty, let msg = d["msg"] as? [String: Any] else { return nil }
+        self.id = id
+        self.cid = cid
+        let atMs = (d["at"] as? NSNumber)?.doubleValue
+        at = atMs.map { Date(timeIntervalSince1970: $0 / 1000) }
+        whenOnline = d["whenOnline"] as? Bool ?? (atMs == nil)
+        silent = d["silent"] as? Bool ?? false
+        authorId = (d["authorId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? me
+        let made = (d["createdAt"] as? NSNumber)?.doubleValue
+        createdAt = made.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date()
+        self.msg = msg
+        let json = (try? JSONSerialization.data(withJSONObject: msg, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) }
+        msgJSON = json ?? id
+    }
+
+    /// The row as the disk cache keeps it (the same shape the server answers).
+    var row: [String: Any] {
+        var d: [String: Any] = ["id": id, "whenOnline": whenOnline, "silent": silent, "authorId": authorId,
+                                "createdAt": (createdAt.timeIntervalSince1970 * 1000).rounded(), "msg": msg]
+        if let at { d["at"] = (at.timeIntervalSince1970 * 1000).rounded() }
+        return d
+    }
+
+    /// Our real `Message`, decoded and decrypted the way a chat message is (owner 2026-11-28: the
+    /// screen draws our own bubbles), stamped with the scheduled time so the bubble shows it.
+    func message() -> Message {
+        var d = msg
+        d["authorId"] = authorId
+        d["createdAt"] = Timestamp(date: shownAt)
+        d["clientTs"] = (shownAt.timeIntervalSince1970 * 1000).rounded()
+        return Message(id: id, data: d, cid: cid, crypto: Crypto.shared)
+    }
+}
+
+/// The phone's copy of each chat's scheduled messages: in memory, and a small file per account so
+/// the field's clock icon is right the moment a chat opens (owner 2026-11-28). Cleared on sign-out
+/// (`SessionWipe.wipeAccountData`).
+@MainActor
+@Observable
+final class ScheduledMessages {
+    static let shared = ScheduledMessages()
+
+    private(set) var items: [String: [ScheduledItem]] = [:]
+    @ObservationIgnored private var loadedFor: String?
+    @ObservationIgnored private var refreshedAt: [String: Date] = [:]
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+
+    private var fn: Functions { Functions.functions(region: "me-central1") }
+    private var me: String { AuthService.shared.uid ?? "" }
+
+    /// The reference app's limit, said in its words.
+    static let limitText = "Sorry, you can not schedule more than 100 messages."
+
+    // MARK: Reading
+
+    /// Items still waiting, soonest first, "when online" last. One already due is left out: the
+    /// server is publishing it now, and the next list will not have it.
+    func waiting(_ cid: String) -> [ScheduledItem] {
+        let now = Date()
+        return (items[cid] ?? []).filter { $0.whenOnline || ($0.at ?? now) > now.addingTimeInterval(-30) }
+    }
+
+    func hasScheduled(_ cid: String) -> Bool { !waiting(cid).isEmpty }
+
+    /// The server's list for this chat. `force` = always ask; else at most once a minute per chat.
+    func refresh(_ cid: String, force: Bool = false) async {
+        loadDiskIfNeeded()
+        guard !cid.isEmpty, !me.isEmpty else { return }
+        if !force, let t = refreshedAt[cid], Date().timeIntervalSince(t) < 60 { return }
+        refreshedAt[cid] = Date()
+        do {
+            let r = try await fn.httpsCallable("listScheduledMessages").call(["cid": cid])
+            let rows = (r.data as? [String: Any])?["items"] as? [[String: Any]] ?? []
+            let me = self.me
+            setItems(cid, rows.compactMap { ScheduledItem(cid: cid, row: $0, me: me) })
+        } catch {
+            refreshedAt[cid] = nil   // try again next time the chat opens
+            debugLog("[sched] list failed:", error.localizedDescription)
+        }
+    }
+
+    // MARK: Scheduling (the payload is built by the normal send path, `capture:`)
+
+    /// Text from the composer, with its reply, mentions, bold and links. `at` nil + `whenOnline`.
+    @discardableResult
+    func scheduleText(cid: String, text: String, replyTo: ReplyRef? = nil, group: [String]? = nil,
+                      mentions: [String] = [], bold: [NSRange] = [], links: [TextLink] = [],
+                      at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
+        let cap = ScheduleCapture()
+        try await ChatService.sendText(cid: cid, text: text, replyTo: replyTo, group: group, mentions: mentions,
+                                       bold: bold, links: links, capture: cap)
+        return try await submit(cid: cid, cap, at: at, whenOnline: whenOnline, silent: silent)
+    }
+
+    /// One photo (sealed and uploaded now, exactly as a photo send).
+    @discardableResult
+    func schedulePhoto(cid: String, data: Data, caption: String, at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
+        let cap = ScheduleCapture()
+        try await ChatService.sendImage(cid: cid, data: data, caption: caption, capture: cap)
+        return try await submit(cid: cid, cap, at: at, whenOnline: whenOnline, silent: silent)
+    }
+
+    /// One video, transcoded like a chat video, uploaded whole now.
+    @discardableResult
+    func scheduleVideo(cid: String, url: URL, caption: String, at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
+        guard let p = await VideoTranscoder.prepare(url) else { throw ScheduleError.media }
+        let cap = ScheduleCapture()
+        try await ChatService.sendVideo(cid: cid, video: p.data, thumbnail: p.thumbnail, duration: p.duration,
+                                        width: p.width, height: p.height, caption: caption, capture: cap)
+        return try await submit(cid: cid, cap, at: at, whenOnline: whenOnline, silent: silent)
+    }
+
+    /// One file, uploaded whole now.
+    @discardableResult
+    func scheduleFile(cid: String, data: Data, fileName: String, at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
+        let cap = ScheduleCapture()
+        try await ChatService.sendFile(cid: cid, data: data, fileName: fileName, capture: cap)
+        return try await submit(cid: cid, cap, at: at, whenOnline: whenOnline, silent: silent)
+    }
+
+    private func submit(cid: String, _ cap: ScheduleCapture, at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
+        guard cap.taken else { throw ScheduleError.nothing }
+        var data: [String: Any] = ["cid": cid, "msg": cap.msg, "summary": cap.summary, "silent": silent]
+        if whenOnline { data["whenOnline"] = true }
+        else if let at { data["at"] = (at.timeIntervalSince1970 * 1000).rounded() }
+        if !cap.files.isEmpty { data["files"] = cap.files }
+        if let mid = cap.mid, !mid.isEmpty { data["mid"] = mid }
+        if let conv = cap.conv, !conv.isEmpty { data["conv"] = conv }
+        let r = try await fn.httpsCallable("scheduleMessage").call(data)
+        let id = (r.data as? [String: Any])?["id"] as? String ?? ""
+        // Shown at once (the screen opens next), then the server's own list replaces it.
+        if !id.isEmpty {
+            var row: [String: Any] = ["id": id, "whenOnline": whenOnline, "silent": silent, "msg": cap.msg,
+                                      "createdAt": (Date().timeIntervalSince1970 * 1000).rounded()]
+            if !whenOnline, let at { row["at"] = (at.timeIntervalSince1970 * 1000).rounded() }
+            if let item = ScheduledItem(cid: cid, row: row, me: me) {
+                setItems(cid, (items[cid] ?? []).filter { $0.id != id } + [item])
+            }
+        }
+        Task { await refresh(cid, force: true) }
+        return id
+    }
+
+    // MARK: Managing
+
+    func delete(_ ids: [String], cid: String) async throws {
+        guard !ids.isEmpty else { return }
+        _ = try await fn.httpsCallable("deleteScheduledMessages").call(["ids": ids])
+        setItems(cid, (items[cid] ?? []).filter { !ids.contains($0.id) })
+        Task { await refresh(cid, force: true) }
+    }
+
+    func sendNow(_ ids: [String], cid: String) async throws {
+        guard !ids.isEmpty else { return }
+        let r = try await fn.httpsCallable("sendScheduledNow").call(["ids": ids])
+        let d = r.data as? [String: Any] ?? [:]
+        // {sent: [id], failed: [{id, reason, message?}]}: a refusal leaves its row as it was.
+        let failed = d["failed"] as? [[String: Any]] ?? []
+        let sent: Set<String> = (d["sent"] as? [String]).map { Set($0) } ?? Set(ids).subtracting(failed.compactMap { $0["id"] as? String })
+        setItems(cid, (items[cid] ?? []).filter { !sent.contains($0.id) })
+        Task { await refresh(cid, force: true) }
+        if let f = failed.first {
+            throw SendNowRefused(text: (f["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                                 ?? "This message can't be sent now.")
+        }
+    }
+
+    struct SendNowRefused: LocalizedError {
+        let text: String
+        var errorDescription: String? { text }
+    }
+
+    func reschedule(_ item: ScheduledItem, at: Date?, whenOnline: Bool) async throws {
+        var data: [String: Any] = ["id": item.id]
+        if whenOnline { data["whenOnline"] = true }
+        else if let at { data["at"] = (at.timeIntervalSince1970 * 1000).rounded(); data["whenOnline"] = false }
+        _ = try await fn.httpsCallable("updateScheduledMessage").call(data)
+        var list = items[item.cid] ?? []
+        if let i = list.firstIndex(where: { $0.id == item.id }) {
+            list[i].at = whenOnline ? nil : at
+            list[i].whenOnline = whenOnline
+            setItems(item.cid, list)
+        }
+        Task { await refresh(item.cid, force: true) }
+    }
+
+    /// New words for a waiting message (a text, or a media item's caption). Sealed by the normal
+    /// text path, so a 1:1 and a group get exactly the seal a send would. The rest of the message
+    /// (reply, media, mentions) stays as it was; bold spans are dropped, since they belonged to the
+    /// old words.
+    func edit(_ item: ScheduledItem, text: String) async throws {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty || item.type != "text" else { throw ScheduleError.nothing }
+        var msg = item.msg
+        var data: [String: Any] = ["id": item.id]
+        if t.isEmpty {
+            msg["text"] = ""
+        } else {
+            let cap = ScheduleCapture()
+            try await ChatService.sendText(cid: item.cid, text: t, capture: cap)
+            guard cap.taken else { throw ScheduleError.nothing }
+            msg["text"] = cap.msg["text"] ?? ""
+            if item.type == "text" { data["summary"] = cap.summary }   // a photo's line stays "📷 Photo"
+        }
+        msg.removeValue(forKey: "fmt")
+        data["msg"] = msg
+        _ = try await fn.httpsCallable("updateScheduledMessage").call(data)
+        var list = items[item.cid] ?? []
+        var row = item.row
+        row["msg"] = msg
+        if let i = list.firstIndex(where: { $0.id == item.id }), let fresh = ScheduledItem(cid: item.cid, row: row, me: me) {
+            list[i] = fresh
+            setItems(item.cid, list)
+        }
+        Task { await refresh(item.cid, force: true) }
+    }
+
+    // MARK: Errors
+
+    enum ScheduleError: LocalizedError {
+        case nothing, media
+        var errorDescription: String? {
+            switch self {
+            case .nothing: return "There is nothing to schedule."
+            case .media: return "This video can't be sent."
+            }
+        }
+    }
+
+    /// Our words for a refused schedule (owner 2026-11-28): the reference app's limit line, the
+    /// usual offline line, and the server's own reason for anything it refused on purpose.
+    static func message(for error: Error) -> String {
+        if let e = error as? ScheduleError { return e.errorDescription ?? "Couldn't schedule this message." }
+        if let e = error as? SendNowRefused { return e.text }
+        let ns = error as NSError
+        if ns.domain == FunctionsErrorDomain {
+            let details = ns.userInfo[FunctionsErrorDetailsKey] as? [String: Any]
+            let reason = (details?["code"] as? String) ?? (details?["reason"] as? String) ?? ""
+            let text = ns.localizedDescription
+            if reason == "LIMIT" || text.contains("LIMIT") || text.contains("more than 100") { return limitText }
+            switch FunctionsErrorCode(rawValue: ns.code) {
+            case .resourceExhausted?: return limitText
+            case .unavailable?, .deadlineExceeded?:
+                return "No internet connection. Check your connection and try again."
+            case .permissionDenied?:
+                // The server says why in plain words (muted, not an admin, blocked...).
+                return text.isEmpty ? "You can't send messages in this chat." : text
+            case .notFound?, .unimplemented?:
+                return "Scheduled messages aren't available yet. Try again later."
+            case .invalidArgument?, .failedPrecondition?:
+                return text.isEmpty ? "Couldn't schedule this message." : text
+            default: break
+            }
+        }
+        if ns.domain == NSURLErrorDomain || !NetworkState.shared.isOnline {
+            return "No internet connection. Check your connection and try again."
+        }
+        return "Couldn't schedule this message. Try again."
+    }
+
+    // MARK: Disk (one small file per account)
+
+    private func setItems(_ cid: String, _ list: [ScheduledItem]) {
+        let sorted = list.sorted { a, b in
+            if a.whenOnline != b.whenOnline { return !a.whenOnline }
+            return a.shownAt < b.shownAt
+        }
+        if sorted.isEmpty { items.removeValue(forKey: cid) } else { items[cid] = sorted }
+        scheduleSave()
+    }
+
+    private static var dir: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("scheduled", isDirectory: true)
+    }
+
+    private func fileURL(_ uid: String) -> URL? { Self.dir?.appendingPathComponent("\(uid).json") }
+
+    private func loadDiskIfNeeded() {
+        let uid = me
+        guard !uid.isEmpty, loadedFor != uid else { return }
+        loadedFor = uid
+        items = [:]
+        refreshedAt = [:]
+        guard let url = fileURL(uid), let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: [[String: Any]]] else { return }
+        var out: [String: [ScheduledItem]] = [:]
+        for (cid, rows) in obj {
+            let list = rows.compactMap { ScheduledItem(cid: cid, row: $0, me: uid) }
+            if !list.isEmpty { out[cid] = list }
+        }
+        items = out
+    }
+
+    /// Called by the chat screen as it opens, so the clock icon has the saved answer at once.
+    func warm() { loadDiskIfNeeded() }
+
+    private func scheduleSave() {
+        let uid = me
+        guard !uid.isEmpty, let url = fileURL(uid) else { return }
+        let snapshot = items.mapValues { $0.map(\.row) }
+        saveTask?.cancel()
+        saveTask = Task.detached(priority: .utility) {
+            guard let data = try? JSONSerialization.data(withJSONObject: snapshot) else { return }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    /// Sign-out (owner 2026-11-28): nothing of this account's waiting messages stays on the phone.
+    func reset() {
+        saveTask?.cancel()
+        items = [:]
+        refreshedAt = [:]
+        loadedFor = nil
+        if let dir = Self.dir { try? FileManager.default.removeItem(at: dir) }
+    }
+}
