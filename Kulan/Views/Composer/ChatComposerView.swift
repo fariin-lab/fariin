@@ -1235,7 +1235,7 @@ final class ChatComposerView: UIView {
                 ]
                 switch fx {
                 case .on:
-                    rows.append(UIMenu(title: "Send with Effect", image: UIImage(systemName: "sparkles"),
+                    rows.append(UIMenu(title: "Send with Effect", image: UIImage(named: "ic_send_effect") ?? UIImage(systemName: "sparkles"),
                                        children: SendEffect.allCases.map { effect in
                         UIAction(title: effect.title, image: effect.menuImage) { [weak self] _ in
                             self?.noteTextSend()
