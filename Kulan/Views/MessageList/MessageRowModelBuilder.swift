@@ -252,6 +252,12 @@ enum MessageRowModelBuilder {
         let authored = msg.authorId == ctx.me
         let isMe = authored && !ctx.isChannel
         let text = msg.safeText
+        // Custom emoji in the words (owner 2026-11-28): 1 to 3 of them and nothing else = jumbo, drawn
+        // big without a bubble like jumbomoji. Any other mix stays a text bubble, drawn inline there.
+        let ownLinks = text == msg.text ? msg.textLinks : []
+        let hasCustomEmoji = !msg.deleted && ownLinks.contains { CustomEmojiText.isMarker($0.url) }
+        let customJumbo = hasCustomEmoji ? CustomEmojiText.jumbo(text, links: ownLinks) : nil
+        var jumboEmoji: [TextLink] = []
 
         let body: BubbleBody
         if msg.deleted {
@@ -360,8 +366,10 @@ enum MessageRowModelBuilder {
         } else if msg.quoteMediaOnly == true, let qid = msg.quoteId,
                   let quoted = mediaOnlyBody(msg, qid: qid, ctx: ctx) {
             body = quoted
-        } else if text.jumbomojiCount > 0, msg.linkPreview == nil, msg.quoteId == nil,
+        } else if (hasCustomEmoji ? customJumbo != nil : text.jumbomojiCount > 0),
+                  msg.linkPreview == nil, msg.quoteId == nil,
                   msg.replyTo == nil || msg.replyTo?.isStatus == true {
+            jumboEmoji = customJumbo ?? []
             // Borderless applies only to a message with nothing else in the box: an emoji-only
             // REPLY keeps its bubble, because the quote shares that box with it, and so does one
             // carrying a link card.
@@ -610,7 +618,8 @@ enum MessageRowModelBuilder {
             pictureRim: picture?.lightText == true && ctx.dark,
             wide: ctx.isChannel && !msg.deleted,
             shareable: ctx.isChannel && !msg.deleted && !ctx.noForwarding,
-            quoteBar: postBar(msg, ctx: ctx))
+            quoteBar: postBar(msg, ctx: ctx),
+            customEmoji: jumboEmoji)
     }
 
     /// ⛔ "REPLIES · QUOTES" UNDER A CHANNEL POST (owner 2026-11-06). Shown once the post is out, when

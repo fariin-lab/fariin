@@ -1,0 +1,178 @@
+import UIKit
+
+// ⛔ CUSTOM EMOJI IN TEXT (owner 2026-11-28: "add custom emoji in text like the reference app ...
+// only admin @v; disabled for all other users").
+//
+// WHAT ONE IS: one of our custom emoji, the same art the custom reactions use (`CustomReaction`):
+// the 181 built-in ones (keys "ce_1" ... "ce_181", shipped in the app, so every phone can draw them)
+// and the ones uploaded in the admin panel ("cu_" + 10 characters, downloaded once by id). No new
+// storage: the key is the stable id.
+//
+// ON THE WIRE: the words carry an ordinary emoji, `alt` (⭐, ONE UTF-16 unit), where the custom
+// emoji sits, and `fmt` (the bold / link array, sealed like the text in a 1:1 and an end-to-end
+// group) carries `[location, length, "e", "<key>"]` over it. Readers that do not know "e" (older
+// builds, Android until it learns it, notifications, the chat list, a copy) skip the entry and show
+// the ⭐, the way the reference app falls back to an entity's alt emoji.
+//
+// INSIDE THE APP: an entry rides the existing link plumbing as a `TextLink` whose url is
+// `marker + key` ("fariin-ce:ce_12"), so drafts, edits, prefill, trimming and range carrying all keep
+// it with no second path. `TextLink.cleanURL` refuses that scheme, so it can never be opened as a
+// link; `TextFormat.json` writes it as "e", `TextFormat.parseLinks` reads "e" back.
+//
+// WHO: everyone SEES custom emoji someone sent (a reader cannot do anything with them, and an
+// unreadable ⭐ in the middle of @v's words would look broken). Only @v can PUT one in text: the
+// Emoji tab in the sticker panel exists only for that account (`CustomEmojiAccess`).
+enum CustomEmojiText {
+    /// The emoji under a custom one. One UTF-16 unit, so the field's attachment character (U+FFFC,
+    /// also one unit) and the sent words line up position for position.
+    static let alt = "\u{2B50}"
+    static let marker = "fariin-ce:"
+    /// The in-field / in-bubble attribute naming which custom emoji a character is.
+    static let keyAttribute = NSAttributedString.Key("fariinCustomEmoji")
+
+    static func isMarker(_ url: String) -> Bool { url.hasPrefix(marker) }
+
+    /// The emoji key in a marker url, nil when it is not one we can draw.
+    static func key(_ url: String) -> String? {
+        guard url.hasPrefix(marker) else { return nil }
+        let k = String(url.dropFirst(marker.count))
+        return CustomReaction.isCustom(k) ? k : nil
+    }
+
+    static func link(at location: Int, key: String) -> TextLink {
+        TextLink(location: location, length: (alt as NSString).length, url: marker + key)
+    }
+
+    /// The custom emoji among `links`, each a valid key over at least one character.
+    static func spans(_ links: [TextLink]) -> [(range: NSRange, key: String)] {
+        links.compactMap { l in key(l.url).map { (l.range, $0) } }
+    }
+
+    /// The side of an inline emoji for a font: a little over the point size, like an emoji glyph.
+    static func side(for font: UIFont) -> CGFloat { (font.pointSize * 1.2).rounded() }
+
+    /// A picture of the emoji's first frame (thread-safe, cached by `TGSSticker`). Nil while an
+    /// uploaded one is still downloading (asked for here); the alt emoji is drawn meanwhile.
+    static func still(_ key: String, side: CGFloat) -> UIImage? {
+        guard let url = CustomReaction.url(key) else { return nil }
+        return TGSSticker.still(url: url, side: side)
+    }
+
+    /// One attachment character carrying `attrs` (font, colour) plus the key.
+    static func attachment(_ key: String, image: UIImage, font: UIFont,
+                           attrs: [NSAttributedString.Key: Any]) -> NSAttributedString {
+        let side = Self.side(for: font)
+        let a = NSTextAttachment(image: image)
+        // Centred on the capital letters, as the reaction pills place theirs (`CustomReaction.pillText`).
+        a.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
+        let s = NSMutableAttributedString(attachment: a)
+        var all = attrs
+        all[.attachment] = a
+        all[keyAttribute] = key
+        all[.font] = font
+        s.setAttributes(all, range: NSRange(location: 0, length: s.length))
+        return s
+    }
+
+    /// Puts each custom emoji in `out` as its picture, right to left so earlier ranges stay true.
+    /// Returns the spans that were replaced (ascending, in the ORIGINAL positions) so callers can move
+    /// their own ranges with `moved`. A span whose picture is not here yet keeps its alt emoji.
+    @discardableResult
+    static func inline(_ out: NSMutableAttributedString, links: [TextLink], font: UIFont) -> [NSRange] {
+        let n = out.length
+        var done: [NSRange] = []
+        var lastStart = Int.max
+        for s in spans(links).sorted(by: { $0.range.location > $1.range.location }) {
+            let r = s.range
+            guard r.location >= 0, r.length > 0, NSMaxRange(r) <= n, NSMaxRange(r) <= lastStart else { continue }
+            let f = (out.attribute(.font, at: r.location, effectiveRange: nil) as? UIFont) ?? font
+            guard let img = still(s.key, side: side(for: f)) else { continue }
+            let attrs = out.attributes(at: r.location, effectiveRange: nil)
+            out.replaceCharacters(in: r, with: attachment(s.key, image: img, font: f, attrs: attrs))
+            done.append(r)
+            lastStart = r.location
+        }
+        return Array(done.reversed())
+    }
+
+    /// A range in the original words, moved onto the text after `inline` replaced `spans` (each became
+    /// one character). Nil when nothing of it is left.
+    static func moved(_ r: NSRange, spans: [NSRange]) -> NSRange? {
+        guard !spans.isEmpty else { return r }
+        func at(_ p: Int, end: Bool) -> Int {
+            var shift = 0
+            for s in spans {
+                if NSMaxRange(s) <= p { shift += s.length - 1; continue }
+                if s.location < p { return s.location - shift + (end ? 1 : 0) }   // inside one
+                break
+            }
+            return p - shift
+        }
+        let a = at(r.location, end: false), b = at(NSMaxRange(r), end: true)
+        return b > a ? NSRange(location: a, length: b - a) : nil
+    }
+
+    /// Jumbo (owner 2026-11-28, like the reference app): a message made of 1 to 3 custom emoji and
+    /// nothing else but spaces. The custom ones, in order, else nil.
+    static func jumbo(_ text: String, links: [TextLink]) -> [TextLink]? {
+        let es = spans(links)
+        guard (1...3).contains(es.count) else { return nil }
+        let ns = text as NSString
+        var covered = IndexSet()
+        for e in es where NSMaxRange(e.range) <= ns.length {
+            covered.insert(integersIn: e.range.location..<NSMaxRange(e.range))
+        }
+        for i in 0..<ns.length where !covered.contains(i) {
+            guard let u = UnicodeScalar(ns.character(at: i)), CharacterSet.whitespacesAndNewlines.contains(u) else { return nil }
+        }
+        return links.filter { isMarker($0.url) }
+    }
+
+    /// The field's words as they are sent: each attachment character becomes the alt emoji.
+    static func plain(_ a: NSAttributedString) -> String {
+        guard a.length > 0, a.string.contains("\u{FFFC}") else { return a.string }
+        let out = NSMutableString(string: a.string)
+        a.enumerateAttribute(keyAttribute, in: NSRange(location: 0, length: a.length)) { v, r, _ in
+            guard v is String else { return }
+            for i in r.location..<NSMaxRange(r) where out.character(at: i) == 0xFFFC {
+                out.replaceCharacters(in: NSRange(location: i, length: 1), with: alt)
+            }
+        }
+        return out as String
+    }
+
+    /// The custom emoji in the field: each attachment character that carries a key.
+    static func fieldLinks(_ a: NSAttributedString) -> [TextLink] {
+        guard a.length > 0, a.string.contains("\u{FFFC}") else { return [] }
+        let ns = a.string as NSString
+        var out: [TextLink] = []
+        a.enumerateAttribute(keyAttribute, in: NSRange(location: 0, length: a.length)) { v, r, _ in
+            guard let k = v as? String, CustomReaction.isCustom(k) else { return }
+            for i in r.location..<NSMaxRange(r) where ns.character(at: i) == 0xFFFC {
+                out.append(link(at: i, key: k))
+            }
+        }
+        return out
+    }
+}
+
+/// ⛔ WHO MAY PUT CUSTOM EMOJI IN TEXT (owner 2026-11-28): "Nobody else gets this feature: only admin
+/// @v; disabled for all other users." One switch, read by the sticker panel (the Emoji tab) and the
+/// field. True only when the signed-in account is @v. The check is the same uid hash the Custom
+/// reactions tab uses (`CustomReaction.canChoose`), so the binary still carries no real user id.
+enum CustomEmojiAccess {
+    @MainActor static var enabled: Bool { CustomReaction.canChoose }
+}
+
+/// Recently used custom emoji on this phone, newest first (the Emoji tab's first row).
+enum CustomEmojiRecents {
+    private static let key = "customEmoji.recents.v1"
+    static var all: [String] {
+        (UserDefaults.standard.stringArray(forKey: key) ?? []).filter { CustomReaction.isCustom($0) }
+    }
+    static func use(_ k: String) {
+        var list = all.filter { $0 != k }
+        list.insert(k, at: 0)
+        UserDefaults.standard.set(Array(list.prefix(24)), forKey: key)
+    }
+}

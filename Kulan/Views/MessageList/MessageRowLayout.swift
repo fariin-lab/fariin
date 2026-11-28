@@ -773,7 +773,14 @@ enum MessageRowLayout {
             isJumbo = true
             let count = glyphs.filter { !$0.isWhitespace }.count
             let font = BubbleText.jumbomojiFont(max(1, min(5, count)))
-            bodyAttr = NSAttributedString(string: glyphs, attributes: [.font: font, .foregroundColor: textColor])
+            if b.customEmoji.isEmpty {
+                bodyAttr = NSAttributedString(string: glyphs, attributes: [.font: font, .foregroundColor: textColor])
+            } else {
+                // Custom emoji jumbo (owner 2026-11-28): the same sizes as jumbomoji, as pictures.
+                let m = NSMutableAttributedString(string: glyphs, attributes: [.font: font, .foregroundColor: textColor])
+                CustomEmojiText.inline(m, links: b.customEmoji, font: font)
+                bodyAttr = m
+            }
             bodySize = BubbleText.size(bodyAttr, width: maxContent)
             metaOwnLine = true      // the emoji never shares its line with the footer
         case .tombstone(let words):
