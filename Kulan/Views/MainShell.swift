@@ -3851,6 +3851,18 @@ struct ChatsView: View {
             // on a chat after launch does not read and decode them inside the tap. See `prewarm`.
             .task(id: repo.conversations.prefix(12).map(\.id).joined(separator: ",")) {
                 ThreadMessageCache.shared.prewarm(repo.conversations.prefix(12).map(\.id))
+                // ⛔ CHANNELS TOO (owner 2026-11-28, two screenshots: "when I open a channel the posts
+                // appear after it opened"). A channel opens from its own store, not the cache above
+                // (ThreadRepository init): memory seeds the first frame, but a store still on disk is
+                // read only after the tap, so the push slid in an empty chat. The top channels' stores
+                // are read into memory here, off the main thread, as the chats' caches are.
+                if let uid = AuthService.shared.uid {
+                    for c in repo.conversations.prefix(12) where !c.id.contains("_")
+                        && ChannelHistoryStore.shared.memory(uid: uid, cid: c.id) == nil
+                        && ChannelHistoryStore.shared.hasFile(uid: uid, cid: c.id) {
+                        ChannelHistoryStore.shared.open(uid: uid, cid: c.id) { _ in }
+                    }
+                }
             }
             // 2026-09-27: the wallpaper blur's one-time setup, paid here and not in the first chat.
             .task { WallpaperBlurWarmup.run() }

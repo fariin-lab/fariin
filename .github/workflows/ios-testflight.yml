@@ -118,6 +118,7 @@ jobs:
           # ship, in the same breath as deciding to ship.
           TF_CHANGELOG: |
             THIS BUILD: FIXES FROM TESTING.
+            Channels open with their posts already there (no empty page while it slides in). Owner extras follow the new @nan name.
             Archived Chats row shows the chats' names and a grey unread badge. Hold Send shows only Schedule Message. Scheduled Messages opens as a sheet in your chat's own look.
             Custom emoji move in sent messages. The keyboard button stays with the emoji panel open. Text files never open under the close button.
             Hashtag page: My Chats on a plain page with real names; Stories tiles show the story and open/close from the tile.
