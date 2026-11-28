@@ -848,14 +848,13 @@ struct ThreadView: View {
                     scheduleComposerText(at: at, whenOnline: online, silent: silent)
                 }
             }
-            // The Scheduled Messages screen (owner 2026-11-28): the field's clock, or right after scheduling.
-            .fullScreenCover(isPresented: $showScheduled) {
-                ScheduledMessagesView(cid: cid, me: me, title: title, avatarUrl: conversation?.avatarUrl,
+            // The Scheduled Messages sheet (owner 2026-11-28): the field's clock, or right after scheduling.
+            // A sheet, not a full page (owner 2026-11-28 "make it a sheet, don't make it a full page");
+            // its detents and grabber are set inside `ScheduledMessagesView`.
+            .sheet(isPresented: $showScheduled) {
+                ScheduledMessagesView(cid: cid, me: me,
                                       whenOnlineOffered: pickerOffersWhenOnline,
-                                      nameFor: { personName($0) },
-                                      onOpenInfo: {
-                                          DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { openInfoPage() }
-                                      })
+                                      nameFor: { personName($0) })
             }
             // The clock icon's answer: the saved list at once, the server's a moment later.
             .task(id: cid) {
@@ -9737,6 +9736,7 @@ struct ThreadView: View {
         linkDetectTask?.cancel()
         linkDraft = nil
         linkLoadingUrl = nil
+        let started = Date()   // when the picker began closing (see the sheet open below)
         Task { @MainActor in
             // How many parts of a long text are already waiting on the server: a failure puts back
             // only the rest, so a retry never schedules a part twice (review 2026-11-28).
@@ -9760,7 +9760,14 @@ struct ThreadView: View {
                                                                     at: at, whenOnline: whenOnline, silent: silent)
                 }
                 if whenOnline { ToastNotice.show("It will be sent when they come online.") }
-                else { showScheduled = true }
+                else {
+                    // owner 2026-11-28: the list is a sheet now, and it opens on the same screen the
+                    // picker sheet is leaving. A sheet asked for while another is still sliding away
+                    // is dropped, so a fast server answer waits out the rest of that dismissal.
+                    let left = 0.5 - Date().timeIntervalSince(started)
+                    if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
+                    showScheduled = true
+                }
             } catch {
                 if input.isEmpty {
                     if done == 0 { input = typed; mentionMap = keptMentions }
