@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import AVKit   // Picture in Picture (owner 2026-11-28)
 import FirebaseStorage
 import Photos   // 2026-09-24 decision D16: Save to Photos
 
@@ -100,6 +101,16 @@ struct VideoPlayerScreen: View {
     @State private var pauseObservers: [NSObjectProtocol] = []
     /// The player layer has drawn its first picture. Until then the poster is what is on screen.
     @State private var firstFrameShown = false
+    /// The player layer says it has a picture right now (owner 2026-11-28, "when I click a video it
+    /// is flashing"). The poster only goes while this is true AND the viewer is really showing its
+    /// content (landed), and it comes straight back if a new layer starts empty.
+    @State private var layerReady = false
+    /// The poster, taken once at open (owner 2026-11-28): read from the memory cache on every
+    /// redraw it could be evicted mid-open, which left nothing but black under an empty layer.
+    @State private var heldPoster: UIImage?
+    /// Picture in Picture (owner 2026-11-28): the shared window keeper, and a start in flight.
+    @ObservedObject private var pip = VideoPiP.shared
+    @State private var pipStarting = false
     /// The spinner waits a beat: a clip on this phone has its player well inside it, and a spinner
     /// that flashes for a tenth of a second reads as loading when nothing was.
     @State private var spinnerDue = false
@@ -230,18 +241,29 @@ struct VideoPlayerScreen: View {
         .animation(.linear(duration: 0.15), value: player != nil)
         // Landed: the sound starts with the picture (held while the poster was in the air).
         .onChange(of: arrival.landed) { _, landed in
+            // A layer that got its picture while the content was still hidden under the flying
+            // copy keeps the poster until now (owner 2026-11-28, the flash on open).
+            if landed { schedulePosterHide() }
             guard landed, lifetime.audioReady, !lifetime.closed, isPlaying, !scrubbing, !dismissing,
                   let player else { return }
             player.play()
         }
         .onAppear {
             OrientationLock.allowLandscape(true)   // rotate to watch (owner 2026-11-14)
+            if heldPoster == nil { heldPoster = message.thumbUrl.flatMap { DiskImageCache.shared.memoryImage($0) } }
+            pip.viewerAppeared()   // a clip still floating from the last viewer stops: one plays at a time
             guard !chromeEntered else { return }
             withAnimation(.linear(duration: 0.15)) { chromeEntered = true }
         }
         // Both bars together, 0.3s ease-in-out — theirs.
         .animation(.easeInOut(duration: 0.3), value: showChrome)
         .animation(.easeInOut(duration: 0.2), value: isPlaying)
+        // Back from a Picture in Picture window that floated while this viewer stayed open (the app
+        // was left while playing): its own play/pause may have changed the clip (owner 2026-11-28).
+        .onChange(of: pip.active) { _, on in
+            guard !on, !lifetime.closed, let player else { return }
+            isPlaying = player.rate > 0
+        }
         // Zoomed-in pan (the dismiss drag is now the shared pan below, images + videos identical).
         .simultaneousGesture(
             DragGesture(minimumDistance: 8)
@@ -436,7 +458,37 @@ struct VideoPlayerScreen: View {
 
     /// The still the transition flies. the reference app flies a poster frame for video too — never a player
     /// layer, never a snapshot of the live region — which is what makes video and photo behave alike.
-    private var poster: UIImage? { message.thumbUrl.flatMap { DiskImageCache.shared.memoryImage($0) } }
+    private var poster: UIImage? { heldPoster ?? message.thumbUrl.flatMap { DiskImageCache.shared.memoryImage($0) } }
+
+    /// ⛔ THE POSTER GOES ONLY WHEN THE PICTURE IS SEEN (owner 2026-11-28: "when I click a video it
+    /// is flashing"). The poster used to go 0.25 s after `isReadyForDisplay`, whatever else was
+    /// happening. A clip already on this phone is ready long before the poster has finished flying
+    /// in, so the poster was gone while this content was still hidden (opacity 0 under the copy) and
+    /// the landing revealed a player layer that had been invisible the whole time: a frame or two of
+    /// black before it drew. Now both must hold, the layer ready and the content landed, and the
+    /// quarter second runs from the later of the two. A layer that reports "not ready" again (a new
+    /// one after the stream falls back, or a rebuilt one) brings the poster back at once.
+    private func schedulePosterHide() {
+        guard layerReady, arrival.landed, !firstFrameShown else { return }
+        let delay: Double = zoomed ? 0 : 0.25
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard layerReady, arrival.landed, !lifetime.closed else { return }
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { firstFrameShown = true }
+        }
+    }
+
+    /// The layer's word on whether it has a picture (see `schedulePosterHide`).
+    private func layerReadyChanged(_ ready: Bool) {
+        layerReady = ready
+        if ready {
+            noteFirstFrame()
+            schedulePosterHide()
+        } else if firstFrameShown {
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { firstFrameShown = false }
+        }
+    }
 
     // The playing surface + its overlays, split out of `body` so the drag-close can hide EXACTLY this
     // (the copy's pixels) while background and chrome ride the root-alpha scrub.
@@ -473,17 +525,21 @@ struct VideoPlayerScreen: View {
                 .transition(.identity)
         }
         if let player {
-            PlayerLayerView(player: player, onFirstFrame: {
-                noteFirstFrame()
-                // isReadyForDisplay can arrive a frame before the picture is composited, so the poster
-                // stays a quarter second longer under the (clear-backed, same aspect-fit) player, then
-                // goes with animations off. While zoomed it goes at once, as before.
-                let delay: Double = zoomed ? 0 : 0.25
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                    var t = Transaction(); t.disablesAnimations = true
-                    withTransaction(t) { firstFrameShown = true }
-                }
-            })
+            // isReadyForDisplay can arrive a frame before the picture is composited, so the poster
+            // stays a quarter second longer under the (clear-backed, same aspect-fit) player, then
+            // goes with animations off (`schedulePosterHide`). While zoomed it goes at once.
+            PlayerLayerView(player: player,
+                            onReadyChange: { layerReadyChanged($0) },
+                            onLayer: { layer in
+                                // Picture in Picture rides this layer (owner 2026-11-28); leaving the
+                                // app while it plays floats it on its own.
+                                guard !lifetime.closed else { return }
+                                pip.attach(layer, autoStart: pipAllowed)
+                            })
+                // ⛔ NO FADE-IN EITHER (owner 2026-11-28). The screen-wide `player != nil` animation
+                // faded this layer in over 0.15 s; with the poster leaving underneath that is the
+                // same half-transparent-over-black flash as the 11-13 one. It appears in one step
+                // (the `.transition(.identity)` at the end of this chain).
                 .scaleEffect(max(1, zoom * pinch))
                 .offset(x: shownPan.width, y: shownPan.height)
                 .ignoresSafeArea()
@@ -524,6 +580,7 @@ struct VideoPlayerScreen: View {
                             endBoost()
                         }
                 )
+                .transition(.identity)
             // His screenshot: chrome up and the clip paused, and nothing mid-screen — the row's own
             // play button is the control. The big one covers the state with no chrome to press.
             if !isPlaying && !showChrome && !zoomed {
@@ -597,11 +654,20 @@ struct VideoPlayerScreen: View {
     /// opens the post once the close is under way.
     private func openQuotedPost() {
         guard let q = quoteSource else { return }
-        closeViewer()
+        closeNormally()   // going to the post is not "back": no Picture in Picture (owner 2026-11-28)
         q.open()
     }
 
     private func closeViewer() {
+        // owner 2026-11-28: "when the user taps back, it becomes PiP". A clip that is playing floats
+        // on in Picture in Picture; a paused one (or no PiP) closes as before.
+        if isPlaying, !scrubbing, startPiP(orClose: true) { return }
+        guard !pipStarting else { return }   // a PiP start is already deciding how this closes
+        closeNormally()
+    }
+
+    /// The close without Picture in Picture: the poster flies home.
+    private func closeNormally() {
         // Upright first: the flight home lands on a portrait chat.
         if fullScreen { setFullScreen(false) } else if isLandscape { holdPortraitUntilUpright() }
         guard isLandscape else { closeToken += 1; return }
@@ -723,6 +789,13 @@ struct VideoPlayerScreen: View {
                 QuoteSourceCapsule(source: q) { openQuotedPost() }
             }
             HStack {
+                // Picture in Picture (owner 2026-11-28): a round glass button at the left, across
+                // from the speed circle, over the Share button. Greyed until the window can start.
+                if pipAllowed {
+                    panelButton("pip.enter", label: "Picture in Picture", enabled: pip.possible && !pipStarting) {
+                        startPiP(orClose: false)
+                    }
+                }
                 Spacer()
                 PlayerSpeedMenu(speed: speed, setSpeed: SpeedSetter(run: { setSpeed($0) }))
                     .equatable()
@@ -1109,8 +1182,11 @@ struct VideoPlayerScreen: View {
         pauseObservers.forEach { NotificationCenter.default.removeObserver($0) }
         timeObserver = nil; endObserver = nil; interruptObserver = nil; pauseObservers = []
         player?.pause()
+        // A stream that never drew is not a window worth keeping (owner 2026-11-28).
+        pip.detach(playerOf: player)
         player = nil
         firstFrameShown = false
+        layerReady = false
         ChatVideoStream.release(asset)
         loadAttempt += 1   // `load` runs again, and this time downloads the whole clip
     }
@@ -1209,7 +1285,8 @@ struct VideoPlayerScreen: View {
             },
             NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
                                                    object: nil, queue: .main) { _ in
-                guard isPlaying else { return }
+                // Floating in Picture in Picture it plays on (owner 2026-11-28).
+                guard isPlaying, !VideoPiP.shared.engaged else { return }
                 player?.pause(); isPlaying = false; showChrome = true
             },
         ]
@@ -1222,29 +1299,70 @@ struct VideoPlayerScreen: View {
         lifetime.closed = true
         holdTask?.cancel(); holdTask = nil
         lifetime.itemStatus = nil
+        // Picture in Picture took this clip (owner 2026-11-28): the window keeps the player playing
+        // and the stream's bytes coming; the keeper lets both go when its window closes.
+        let floating = VideoPiP.shared.owns(player)
         if let a = lifetime.stream {
             if !lifetime.firstFrameLogged {
                 let ms = Int(Date().timeIntervalSince(lifetime.openedAt) * 1000)
                 ChatVideoStream.diag("closed before first frame id=\(message.id) ms=\(ms)")
             }
             lifetime.stream = nil
-            ChatVideoStream.release(a)
+            if floating { VideoPiP.shared.onEnd = { ChatVideoStream.release(a) } } else { ChatVideoStream.release(a) }
         }
         if let o = timeObserver { player?.removeTimeObserver(o) }
         if let e = endObserver { NotificationCenter.default.removeObserver(e) }
         if let i = interruptObserver { NotificationCenter.default.removeObserver(i) }
         pauseObservers.forEach { NotificationCenter.default.removeObserver($0) }
-        player?.pause()
+        if !floating { player?.pause() }
+        VideoPiP.shared.viewerClosed()
+    }
+
+    // MARK: - Picture in Picture (owner 2026-11-28)
+
+    /// PiP for this clip: the device has it, no call holds the PiP window (a call's own window and
+    /// audio come first), and the chat does not protect its media from capture. A view-once clip
+    /// never floats.
+    private var pipAllowed: Bool {
+        VideoPiP.supported && !message.viewOnce
+            && !ChatRestrictions.isOn(.noScreenshots, cid: cid)
+            && !CallService.shared.isLive && GroupCallService.shared.activeCid == nil
+            && !CallPiPController.shared.isSystemPiPActive
+    }
+
+    /// Float the clip in Picture in Picture and close the viewer once the window is up.
+    /// owner 2026-11-28: "when the user taps back, it becomes PiP". The viewer stays until the
+    /// window has started (the layer must be on screen for the start), then goes without its flight.
+    /// - Parameter orClose: the back button's call: if PiP cannot start, close the usual way.
+    /// - Returns: false when PiP is not possible now (nothing was done).
+    @discardableResult
+    private func startPiP(orClose: Bool) -> Bool {
+        guard pipAllowed, pip.possible, !pipStarting, !dismissing, !lifetime.closed, player != nil else { return false }
+        pipStarting = true
+        // No turn upright first: a rotation under a starting window can stop it. Closing ends Full
+        // Screen and the landscape allowance anyway (`onDisappear`).
+        pip.start { ok in
+            pipStarting = false
+            guard !lifetime.closed else { return }
+            if ok { instantDismiss() } else if orClose { closeNormally() }
+        }
+        return true
     }
 }
 
 // Plain AVPlayer layer (aspect-fit), no AVKit transport controls — a custom media-viewer surface.
 private struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
-    /// The layer has a picture: the poster underneath can go.
-    var onFirstFrame: () -> Void = {}
+    /// The layer has a picture (true: the poster underneath may go) or has none (false: keep it).
+    var onReadyChange: (Bool) -> Void = { _ in }
+    /// The layer itself, once, for Picture in Picture (owner 2026-11-28).
+    var onLayer: (AVPlayerLayer) -> Void = { _ in }
     func makeUIView(context: Context) -> PlayerLayerUIView {
-        PlayerLayerUIView(player: player, onFirstFrame: onFirstFrame)
+        let v = PlayerLayerUIView(player: player, onReadyChange: onReadyChange)
+        let layer = v.avLayer
+        // Next turn: not inside SwiftUI's view update (the keeper publishes state).
+        DispatchQueue.main.async { onLayer(layer) }
+        return v
     }
     func updateUIView(_ v: PlayerLayerUIView, context: Context) { v.setPlayer(player) }
 }
@@ -1252,8 +1370,9 @@ private struct PlayerLayerView: UIViewRepresentable {
 private final class PlayerLayerUIView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    var avLayer: AVPlayerLayer { playerLayer }
     private var frameObservation: NSKeyValueObservation?
-    init(player: AVPlayer, onFirstFrame: @escaping () -> Void) {
+    init(player: AVPlayer, onReadyChange: @escaping (Bool) -> Void) {
         super.init(frame: .zero)
         // CLEAR, not black (2026-09-28): the poster under this view is what shows until the first
         // frame, and a black backing covered it with exactly the black screen he reported. The
@@ -1261,10 +1380,11 @@ private final class PlayerLayerUIView: UIView {
         backgroundColor = .clear
         playerLayer.player = player
         playerLayer.videoGravity = .resizeAspect
-        // When the first picture is really on screen, the poster underneath goes.
+        // When the first picture is really on screen, the poster underneath goes. "Not ready" is
+        // reported too (owner 2026-11-28): a fresh layer starts empty, and the poster must be there.
         frameObservation = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { layer, _ in
-            guard layer.isReadyForDisplay else { return }
-            Task { @MainActor in onFirstFrame() }
+            let ready = layer.isReadyForDisplay
+            Task { @MainActor in onReadyChange(ready) }
         }
     }
     required init?(coder: NSCoder) { fatalError("not implemented") }
@@ -1354,5 +1474,177 @@ private struct PlayerSpeedMenu: View, Equatable {
                 .contentShape(Circle())
         }
         .accessibilityLabel("Playback Speed")
+    }
+}
+
+// MARK: - Picture in Picture for the video viewer
+
+/// ⛔ PICTURE IN PICTURE (owner 2026-11-28: a PiP button, and "when the user taps back, it becomes
+/// PiP"). One keeper for the whole app, because the window outlives the viewer that started it: the
+/// viewer closes once the window is up, and the player and its layer live on here until the window
+/// closes. A plain class, like `CallPiPController`, whose window it never takes (the viewer offers
+/// PiP only with no call up, see `VideoPlayerScreen.pipAllowed`).
+///
+/// The audio session is the viewer's own `.playback` (set in `startPlayer` while it plays) and the
+/// app already declares the `audio` background mode, which PiP needs. Nothing here changes the
+/// session, so voice notes, calls and the music player set theirs as before.
+///
+/// Restore: with the viewer still open (the app was left while it played) the window hands back to
+/// it. With the viewer gone there is nothing to hand back to, so the window just closes and the
+/// clip stops.
+final class VideoPiP: NSObject, ObservableObject {
+    static let shared = VideoPiP()
+
+    static var supported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+
+    /// The window can start now (the layer has a picture and is on screen).
+    @Published private(set) var possible = false
+    /// The window is up (in any state, stashed at the edge too).
+    @Published private(set) var active = false
+
+    private var controller: AVPictureInPictureController?
+    /// Held strongly: with the viewer gone, nothing else keeps the layer (and its player) alive.
+    private var layer: AVPlayerLayer?
+    private var possibleWatch: NSKeyValueObservation?
+    private var startReply: ((Bool) -> Void)?
+    private var starting = false
+    /// The viewer that owns the layer is on screen.
+    var viewerOpen = false
+    /// Run once when the window has closed for good (the viewer's stream release).
+    var onEnd: (() -> Void)?
+
+    /// Starting or up: the viewer must not pause the clip for leaving the app.
+    var engaged: Bool { active || starting || controller?.isPictureInPictureActive == true }
+
+    /// This player is the one floating (or about to).
+    func owns(_ player: AVPlayer?) -> Bool {
+        guard let player, layer?.player === player else { return false }
+        return engaged || startReply != nil
+    }
+
+    /// The viewer's layer is on screen. A different clip's window closes first.
+    func attach(_ newLayer: AVPlayerLayer, autoStart: Bool) {
+        guard Self.supported else { return }
+        if layer === newLayer { controller?.canStartPictureInPictureAutomaticallyFromInline = autoStart; return }
+        // The same clip rebuilt its layer while its window is up: keep the window.
+        if engaged, layer?.player === newLayer.player { return }
+        end(pausing: layer?.player !== newLayer.player)
+        let c = AVPictureInPictureController(contentSource: AVPictureInPictureController.ContentSource(playerLayer: newLayer))
+        c.delegate = self
+        // Leaving the app while it plays floats it too (the system's own inline rule).
+        c.canStartPictureInPictureAutomaticallyFromInline = autoStart
+        controller = c
+        layer = newLayer
+        possibleWatch = c.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] c, _ in
+            let v = c.isPictureInPicturePossible
+            DispatchQueue.main.async {
+                guard let self, self.controller === c else { return }
+                self.possible = v
+            }
+        }
+    }
+
+    /// A stream that fell back drops its player; its controller goes with it (a new one comes with
+    /// the next layer).
+    func detach(playerOf player: AVPlayer?) {
+        guard let player, layer?.player === player, !engaged else { return }
+        end(pausing: false)
+    }
+
+    /// Start the window. `reply(true)` once it is up, `reply(false)` if it cannot start.
+    func start(reply: @escaping (Bool) -> Void) {
+        guard let c = controller, c.isPictureInPicturePossible, !c.isPictureInPictureActive else { reply(false); return }
+        answerStart(false)   // never two waiting
+        startReply = reply
+        starting = true
+        c.startPictureInPicture()
+        // A start that never answers must not hold the close forever.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.startReply != nil else { return }
+            self.starting = self.controller?.isPictureInPictureActive == true
+            self.answerStart(false)
+        }
+    }
+
+    private func answerStart(_ ok: Bool) {
+        let r = startReply
+        startReply = nil
+        r?(ok)
+    }
+
+    /// A viewer opened. A clip floating from a viewer that has closed stops first (one thing plays
+    /// at a time, as `VideoPlayerScreen.startPlayer` says for voice notes).
+    func viewerAppeared() {
+        if !viewerOpen, controller != nil { end(pausing: true) }
+        viewerOpen = true
+    }
+
+    /// The viewer closed. With no window up, everything goes now; with one up, at its close.
+    func viewerClosed() {
+        viewerOpen = false
+        if !engaged && startReply == nil { end(pausing: false) }
+    }
+
+    /// Lets the window, the layer and the player go.
+    private func end(pausing: Bool) {
+        possibleWatch = nil
+        if pausing { layer?.player?.pause() }
+        if let c = controller {
+            c.delegate = nil
+            if c.isPictureInPictureActive { c.stopPictureInPicture() }
+        }
+        controller = nil
+        layer = nil
+        starting = false
+        possible = false
+        active = false
+        answerStart(false)
+        let done = onEnd
+        onEnd = nil
+        done?()
+    }
+}
+
+extension VideoPiP: AVPictureInPictureControllerDelegate {
+    func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        guard controller === self.controller else { return }
+        starting = true
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        guard controller === self.controller else { controller.stopPictureInPicture(); return }
+        starting = false
+        active = true
+        answerStart(true)
+    }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    failedToStartPictureInPictureWithError error: Error) {
+        let ns = error as NSError
+        DiagLog.add("VPIP# failed \(ns.domain) \(ns.code)")
+        guard controller === self.controller else { return }
+        starting = false
+        active = false
+        answerStart(false)
+    }
+
+    /// The window's restore button. The completion must be called exactly once: true only when the
+    /// viewer is still there to take the clip back.
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler
+                                    completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(controller === self.controller && viewerOpen)
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        guard controller === self.controller else { return }
+        starting = false
+        active = false
+        // Viewer gone: the clip stops and everything goes (a turn later, out of AVKit's callback).
+        guard !viewerOpen else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.controller === controller, !self.viewerOpen else { return }
+            self.end(pausing: true)
+        }
     }
 }
