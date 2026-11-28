@@ -121,6 +121,7 @@ jobs:
             Channels open with their posts already there (no empty page while it slides in). Owner extras follow the new @nan name.
             Video: Full Screen no longer closes the video on big iPhones; no black flash when a video starts; the video reopened from the floating window keeps Fariin's colours.
             Channel comments: the reply bar follows the keyboard (no jump when you tap it).
+            Typing: the emoji/sticker button stays in the field, so custom emoji go between words.
             Archived Chats row shows the chats' names and a grey unread badge. Hold Send shows only Schedule Message. Scheduled Messages opens as a sheet in your chat's own look.
             Custom emoji move in sent messages. The keyboard button stays with the emoji panel open. Text files never open under the close button.
             Hashtag page: My Chats on a plain page with real names; Stories tiles show the story and open/close from the tile.

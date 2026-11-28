@@ -1184,7 +1184,10 @@ final class ChatComposerView: UIView {
         // easy way back). It stays while the panel is up, text or not; with the keyboard up it hides
         // once there is text, as before.
         let backToKeys = stickerPanelUp && !s.recordingActive
-        gifButton.alpha = s.stickersOff ? 0 : (backToKeys ? 1 : fieldIcons)
+        // ⛔ AND IT STAYS WHILE TYPING (owner 2026-11-28, screenshot: "I can't add custom emoji in my
+        // text, the emoji icon disappears when I write"). The sticker/emoji button is how custom emoji
+        // go between words, so text no longer hides it; the camera, bell and clock still step away.
+        gifButton.alpha = s.stickersOff ? 0 : ((backToKeys || Self.keepsStickerButton(s)) ? 1 : fieldIcons)
         gifButton.isUserInteractionEnabled = !s.stickersOff
         // Owner 2026-10-23: with stickers off the camera moves into the sticker's slot instead of
         // leaving a hole at the end of the field. Laid out again only when that changes.
@@ -1594,10 +1597,17 @@ final class ChatComposerView: UIView {
 
     /// The text's own width inside the pill: the whole pill once there is text (or when there is no
     /// GIF and no mic to make room for), else what the GIF and mic leave.
+    /// The sticker/emoji button stays in the field while typing (owner 2026-11-28): text, not
+    /// recording, and the chat takes more than text.
+    private static func keepsStickerButton(_ s: ChatComposerState) -> Bool {
+        s.hasText && !s.textOnly && !s.recordingActive && !s.stickersOff
+    }
+
     private func textWidth(pillWidth: CGFloat) -> CGFloat {
         // With the panel up and words in the field, the keyboard button stays (owner 2026-11-28), so
         // the words leave its slot free instead of running under it (review 2026-11-28).
-        if (shown.hasText || shown.textOnly), stickerPanelUp, !shown.stickersOff {
+        if (shown.hasText || shown.textOnly), !shown.stickersOff,
+           stickerPanelUp || Self.keepsStickerButton(shown) {
             return pillWidth - M.micTrailing - M.button - M.inPillSpacing
         }
         return (shown.hasText || shown.textOnly) ? pillWidth
@@ -2149,7 +2159,8 @@ extension ChatComposerView: UITextViewDelegate {
         let icons: CGFloat = (!shown.recordingActive && !shown.hasText && !shown.textOnly) ? 1 : 0
         let clockAlpha: CGFloat = (shown.hasScheduled && !shown.editing && !on) ? icons : 0
         let bellAlpha: CGFloat = (shown.channelSilent != nil && !on) ? icons : 0
-        let gifAlpha: CGFloat = shown.stickersOff ? 0 : ((on && !shown.recordingActive) ? 1 : icons)
+        let gifAlpha: CGFloat = shown.stickersOff ? 0
+            : (((on && !shown.recordingActive) || Self.keepsStickerButton(shown)) ? 1 : icons)
         UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.cameraButton.alpha = cameraAlpha
             self.scheduledButton.alpha = clockAlpha
