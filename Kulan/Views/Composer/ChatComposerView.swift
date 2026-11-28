@@ -1224,21 +1224,15 @@ final class ChatComposerView: UIView {
                 sendButton.menu = nil
                 sendButton.accessibilityHint = nil   // audit 2026-11-26 (A10)
             case .options(let online, let fx):
-                // The reference app's order: Send Without Sound, Send When Online, Schedule Message.
+                // ⛔ ONLY "SCHEDULE MESSAGE" (owner 2026-11-28: "I said add one feature, Schedule Message;
+                // you added Send When Online and Send Without Sound, remove them"). Those two rows are
+                // gone; `online` is no longer read here.
+                _ = online
                 var rows: [UIMenuElement] = [
-                    UIAction(title: "Send Without Sound", image: UIImage(systemName: "bell.slash")) { [weak self] _ in
-                        self?.noteTextSend()
-                        self?.actions.sendSilently()
+                    UIAction(title: "Schedule Message", image: UIImage(systemName: "calendar.badge.clock")) { [weak self] _ in
+                        self?.actions.schedulePost()
                     },
                 ]
-                if online {
-                    rows.append(UIAction(title: "Send When Online", image: UIImage(systemName: "clock.badge.checkmark")) { [weak self] _ in
-                        self?.actions.sendWhenOnline()
-                    })
-                }
-                rows.append(UIAction(title: "Schedule Message", image: UIImage(systemName: "calendar.badge.clock")) { [weak self] _ in
-                    self?.actions.schedulePost()
-                })
                 switch fx {
                 case .on:
                     rows.append(UIMenu(title: "Send with Effect", image: UIImage(systemName: "sparkles"),

@@ -60,12 +60,9 @@ struct ScheduleTimeSheet: View {
                 HStack {
                     circle("xmark", label: "Close") { dismiss() }
                     Spacer()
-                    circle(silent ? "bell.slash" : "bell", label: silent ? "Send without sound" : "Send with sound") {
-                        silent.toggle()
-                        Haptics.impact(.light)
-                        ToastNotice.show(silent ? "The message will be sent without sound."
-                                                : "The message will be sent with sound.")
-                    }
+                    // No sound switch here (owner 2026-11-28: only Schedule Message, no Send Without
+                    // Sound). An empty circle-sized space keeps the title centred.
+                    Color.clear.frame(width: 44, height: 44)
                 }
             }
             .padding(.horizontal, 16)
@@ -109,7 +106,8 @@ struct ScheduleTimeSheet: View {
             .buttonStyle(.plain)
             .padding(.horizontal, 30)
 
-            if whenOnlineOffered {
+            // Owner 2026-11-28: no Send When Online (only Schedule Message). Kept off, not deleted.
+            if false && whenOnlineOffered {
                 Button {
                     dismiss()
                     onPick(nil, true, silent)
