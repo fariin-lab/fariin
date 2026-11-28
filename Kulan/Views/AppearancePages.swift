@@ -900,12 +900,18 @@ enum PlusAppIcons {
         ("icon-plus-ocean", "Ocean"), ("icon-plus-graphite-line", "Graphite Line"), ("icon-plus-grape", "Grape"),
         ("icon-plus-aurora", "Aurora"), ("icon-plus-night-sky", "Night Sky"),
         ("icon-plus-obsidian", "Obsidian Blue"), ("icon-plus-prism", "Prism Blue"),
+        // Owner 2026-11-28: the pixel-art bubble, the one Plus icon of his character set.
+        ("icon-plus-pixel", "Pixel"),
     ]
     /// ⛔ THE PICKER OFFERS ONLY THESE (owner 2026-11-20): Blush, Lavender and Peach are hidden, not
     /// deleted. Their files and Info.plist entries stay in the build, so anyone already on one keeps it.
     /// 2026-11-20: the owner's new set replaces Plus Black and Plus Blue in the picker (those stay in
     /// the build for anyone already using them).
-    static let offered: [(name: String, label: String)] = all.filter { $0.name.hasPrefix("icon-plus-") && !["icon-plus-black", "icon-plus-blue"].contains($0.name) }
+    /// 2026-11-28: the owner took Ocean, Grape and Obsidian Blue out of the picker (same rule: hidden,
+    /// still in the build, still reset by `enforce` when Plus ends).
+    private static let hidden: Set<String> = ["icon-plus-black", "icon-plus-blue",
+                                              "icon-plus-ocean", "icon-plus-grape", "icon-plus-obsidian"]
+    static let offered: [(name: String, label: String)] = all.filter { $0.name.hasPrefix("icon-plus-") && !hidden.contains($0.name) }
     static let names: Set<String> = Set(all.map { $0.name })
 
     /// Plus ended (or the feature was switched off): someone still on a Plus icon goes back to the
@@ -944,11 +950,15 @@ struct AppIconPage: View {
         // 2026-11-20 owner's set: Black (primary) and his five free picks. Blue, Graphite, Indigo,
         // Emerald, Crimson and Sand are hidden from the picker, not deleted: their files and Info.plist
         // entries stay, so anyone already on one keeps it (shown with nothing ringed).
-        (nil, "Black"), ("icon-classic", "Classic"), ("icon-midnight", "Midnight"),
-        ("icon-snow", "Snow"), ("icon-mint", "Mint"), ("icon-tangerine", "Tangerine"),
+        // 2026-11-28 owner: Midnight, Snow, Mint, Tangerine and Glow leave the picker (hidden, not
+        // deleted, same rule as above); his new character set joins, all free.
+        (nil, "Black"), ("icon-classic", "Classic"),
         // Owner 2026-11-26: the Fariin bubble on yellow autumn leaves, free for everyone.
         ("icon-autumn", "Autumn"),
-        ("icon-glow", "Glow"), ("icon-deepblue", "Deep Blue"),
+        ("icon-deepblue", "Deep Blue"),
+        ("icon-peek", "Peek"), ("icon-bigeyes", "Big Eyes"), ("icon-ghost", "Ghost"),
+        ("icon-beanie", "Beanie"), ("icon-bunny", "Bunny"), ("icon-sleepy", "Sleepy"),
+        ("icon-peekover", "Peek Over"),
     ]
     // 4 across, so the set wraps onto a second row rather than being squeezed.
     private let cols = Array(repeating: GridItem(.flexible(), spacing: 18), count: 4)
