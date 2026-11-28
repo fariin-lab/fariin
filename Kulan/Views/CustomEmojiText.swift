@@ -51,11 +51,14 @@ enum CustomEmojiText {
     /// The side of an inline emoji for a font: a little over the point size, like an emoji glyph.
     static func side(for font: UIFont) -> CGFloat { (font.pointSize * 1.2).rounded() }
 
-    /// A picture of the emoji's first frame (thread-safe, cached by `TGSSticker`). Nil while an
-    /// uploaded one is still downloading (asked for here); the alt emoji is drawn meanwhile.
+    /// A picture of the emoji (thread-safe, cached by `TGSSticker`). Nil while an uploaded one is
+    /// still downloading (asked for here); the alt emoji is drawn meanwhile.
+    /// owner 2026-11-28 (a sent emoji showed a half-drawn loading arc): the FULLEST frame of its
+    /// loop, not frame 0, which many of these draw on from nothing. The field, the bubble's still
+    /// and the panel's still (`CustomReactionView`) all use this same frame.
     static func still(_ key: String, side: CGFloat) -> UIImage? {
         guard let url = CustomReaction.url(key) else { return nil }
-        return TGSSticker.still(url: url, side: side)
+        return TGSSticker.still(url: url, side: side, fullest: true)
     }
 
     /// One attachment character carrying `attrs` (font, colour) plus the key.

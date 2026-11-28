@@ -38,13 +38,15 @@ enum TGSSticker {
     /// A still for places that want a picture (the reply quote). Drawn by rlottie right here: one
     /// small frame, no layer tree. Frame 0, or the middle frame when frame 0 is nearly empty
     /// (stickers that start blank, like the Mice Hugs pack).
-    static func still(url: URL, side: CGFloat) -> UIImage? {
-        let key = "\(url.path)#\(Int(side))" as NSString
+    /// `fullest` (custom emoji, owner 2026-11-28): the fullest frame of the loop
+    /// (`TGSDoc.fullestStill`), never a half-drawn first frame. Cached apart from the plain still.
+    static func still(url: URL, side: CGFloat, fullest: Bool = false) -> UIImage? {
+        let key = "\(url.path)#\(Int(side))\(fullest ? "#full" : "")" as NSString
         if let hit = stills.object(forKey: key) { return hit }
         guard let data = try? Data(contentsOf: url), let doc = TGSDoc(data) else { return nil }
         let scale = UIScreen.main.scale
         let px = max(1, Int(side * scale))
-        guard let cg = doc.still(px) else { return nil }
+        guard let cg = fullest ? doc.fullestStill(px) : doc.still(px) else { return nil }
         let img = UIImage(cgImage: cg, scale: scale, orientation: .up)
         stills.setObject(img, forKey: key)
         return img
@@ -52,8 +54,9 @@ enum TGSSticker {
 
     /// The panel tile's still: the shipped `_still.png` when there is one, else drawn by rlottie,
     /// all off the main thread. `done` runs on main.
-    @MainActor static func stillAsync(url: URL, side: CGFloat, _ done: @escaping (UIImage?) -> Void) {
-        let key = "\(url.path)#\(Int(side))" as NSString
+    @MainActor static func stillAsync(url: URL, side: CGFloat, fullest: Bool = false,
+                                      _ done: @escaping (UIImage?) -> Void) {
+        let key = "\(url.path)#\(Int(side))\(fullest ? "#full" : "")" as NSString
         if let hit = stills.object(forKey: key) { done(hit); return }
         let scale = UIScreen.main.scale
         let shipped = URL(fileURLWithPath: url.deletingPathExtension().path + "_still.png")
@@ -62,7 +65,7 @@ enum TGSSticker {
             if let data = try? Data(contentsOf: shipped) {
                 img = UIImage(data: data)?.preparingForDisplay()
             } else if let data = try? Data(contentsOf: url), let doc = TGSDoc(data),
-                      let cg = doc.still(max(1, Int(side * scale))) {
+                      let cg = fullest ? doc.fullestStill(max(1, Int(side * scale))) : doc.still(max(1, Int(side * scale))) {
                 img = UIImage(cgImage: cg, scale: scale, orientation: .up)
             }
             DispatchQueue.main.async {
