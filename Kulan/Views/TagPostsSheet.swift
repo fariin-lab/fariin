@@ -425,14 +425,17 @@ struct TagPostsSheet: View {
             TagChatsPage(loader: chats, active: tab == TagPosts.tabMyChats,
                          topInset: headerH, onOpen: onOpen,
                          onScrolledChange: { v in if v != chatsScrolled { chatsScrolled = v } })
+                .modifier(TagPageFrame(plain: true))
                 .tag(TagPosts.tabMyChats)
             TagPostsPage(loader: all, hostCid: hostCid, active: tab == TagPosts.tabPublic,
                          topInset: headerH, onOpen: onOpen, onTag: tagTapped,
                          onScrolledChange: { v in if v != allScrolled { allScrolled = v } })
+                .modifier(TagPageFrame(plain: false))
                 .tag(TagPosts.tabPublic)
             TagStoriesPage(loader: stories, active: tab == TagPosts.tabStories,
                            topInset: headerH,
                            onScrolledChange: { v in if v != storiesScrolled { storiesScrolled = v } })
+                .modifier(TagPageFrame(plain: true))
                 .tag(TagPosts.tabStories)
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
@@ -1156,5 +1159,34 @@ private struct TagResultsList: View {
         } else {
             UIApplication.shared.open(url)
         }
+    }
+}
+
+/// ⛔ EACH PAGE OWNS ITS OWN FRAME (owner 2026-11-28, screenshot: the My Chats page's footer text drew
+/// across the Stories page). The paged TabView lays its pages side by side and does not clip them,
+/// so anything a page drew past its own edge landed on the page beside it, and a page with no
+/// background let the one under it show. A plain page (My Chats, Stories) now paints the sheet's own
+/// plain colour behind itself, and every page is cut off at its left and right edges. Only the
+/// sides: the clip runs far past the top and the bottom, so the lists still scroll under the header
+/// and under the home indicator exactly as before. Public Posts stays see-through, because the
+/// chat's wallpaper behind it is the point of that page.
+private struct TagPageFrame: ViewModifier {
+    let plain: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if plain { Color(.systemBackground).ignoresSafeArea() }
+            }
+            // A clip, not a mask: a mask renders the page offscreen, and the glass on the Public
+            // Posts cards would lose the wallpaper it samples behind them.
+            .clipShape(SidesOnlyClip())
+    }
+}
+
+/// The page's own width, and far past its top and bottom.
+private struct SidesOnlyClip: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(rect.insetBy(dx: 0, dy: -4000))
     }
 }
