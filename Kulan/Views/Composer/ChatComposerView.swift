@@ -1179,7 +1179,12 @@ final class ChatComposerView: UIView {
         stripReview.alpha = s.reviewing ? 1 : 0
         stripReview.isUserInteractionEnabled = s.reviewing
         let fieldIcons: CGFloat = (!s.recordingActive && !s.hasText && !s.textOnly) ? 1 : 0
-        gifButton.alpha = s.stickersOff ? 0 : fieldIcons
+        // ⛔ WHILE THE PANEL IS UP THIS IS THE WAY BACK TO THE KEYBOARD (owner 2026-11-28: typing custom
+        // emoji filled the field, the keyboard icon hid with the other field icons and there was no
+        // easy way back). It stays while the panel is up, text or not; with the keyboard up it hides
+        // once there is text, as before.
+        let backToKeys = stickerPanelUp && !s.recordingActive
+        gifButton.alpha = s.stickersOff ? 0 : (backToKeys ? 1 : fieldIcons)
         gifButton.isUserInteractionEnabled = !s.stickersOff
         // Owner 2026-10-23: with stickers off the camera moves into the sticker's slot instead of
         // leaving a hole at the end of the field. Laid out again only when that changes.
@@ -2139,8 +2144,18 @@ extension ChatComposerView: UITextViewDelegate {
         gifButton.accessibilityLabel = on ? "Keyboard" : "GIF"
         // The camera's own rule, not the sticker button's (which may be hidden for this group).
         let cameraAlpha: CGFloat = on ? 0 : ((!shown.recordingActive && !shown.hasText && !shown.textOnly) ? 1 : 0)
+        // ⛔ THE OTHER FIELD ICONS FOLLOW THE PANEL TOO (owner 2026-11-28, screenshot: the scheduled
+        // clock stayed beside the keyboard icon with the sticker panel up). Only the camera was redone
+        // here; the bell, the clock and the keyboard/GIF button now take the same rules as `apply`.
+        let icons: CGFloat = (!shown.recordingActive && !shown.hasText && !shown.textOnly) ? 1 : 0
+        let clockAlpha: CGFloat = (shown.hasScheduled && !shown.editing && !on) ? icons : 0
+        let bellAlpha: CGFloat = (shown.channelSilent != nil && !on) ? icons : 0
+        let gifAlpha: CGFloat = shown.stickersOff ? 0 : ((on && !shown.recordingActive) ? 1 : icons)
         UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.cameraButton.alpha = cameraAlpha
+            self.scheduledButton.alpha = clockAlpha
+            self.bellButton.alpha = bellAlpha
+            self.gifButton.alpha = gifAlpha
         }
         if reload { textView.reloadInputViews() }
     }
