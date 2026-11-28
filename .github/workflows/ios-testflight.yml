@@ -117,7 +117,14 @@ jobs:
           # story crash that had already shipped two builds earlier. Rewrite this block before every
           # ship, in the same breath as deciding to ship.
           TF_CHANGELOG: |
-            THIS BUILD: BIG BUG-FIX ROUND (60+ FIXES), SHARPER STORIES, NEW ICONS.
+            THIS BUILD: SCHEDULED MESSAGES, NEW APP ICONS, HASHTAG TABS, VIDEO PIP.
+            Scheduled Messages: long-press Send for Send Without Sound, Send When Online and Schedule Message. A clock in the text field opens the Scheduled Messages screen (Send Now, Reschedule, Edit, Delete).
+            New app icons: Peek, Big Eyes, Ghost, Beanie, Bunny, Sleepy, Peek Over (free) and Pixel (Plus). Hashtag page: My Chats, Public Posts, Stories.
+            Videos open without a flash and have a picture-in-picture button; back while playing keeps it floating. Video size and length no longer overlap.
+            Chat folders: suggested folders are free and show the moment the app opens. Channel wallpaper is Fariin Plus. Text files no longer slide under the close button.
+            PLEASE TEST: schedule a text and a photo for 2 minutes ahead and leave the app; send when online; open a video and tap back while it plays; tap a #tag in a chat; add a suggested folder and relaunch.
+
+            EARLIER: BIG BUG-FIX ROUND (60+ FIXES), SHARPER STORIES, NEW ICONS.
             Stories open on a sharp picture and start faster. Quote of a quote keeps the photos and says where they came from.
             Group pins no longer add to everyone's unread count. Sending several photos or a big file no longer freezes the chat.
             Disappearing messages and edit/delete windows follow server time, not the phone clock.
