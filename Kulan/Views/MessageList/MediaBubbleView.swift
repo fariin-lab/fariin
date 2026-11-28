@@ -94,6 +94,8 @@ final class MediaBubbleView: UIView {
     private let playBadge = UIImageView()
     private let durationPill = UIView()
     private let durationLabel = UILabel()
+    /// This bubble has a duration to show (owner 2026-11-28, see `download`).
+    private var hasDuration = false
     private let metaCapsule = UIView()
     private let captionLabel = UILabel()
     private var ring: UploadRingView?
@@ -272,6 +274,7 @@ final class MediaBubbleView: UIView {
             playBadge.isHidden = true
         }
 
+        hasDuration = plan.duration != nil && m.durationText != nil
         if let d = plan.duration, let text = m.durationText {
             durationPill.isHidden = false
             durationLabel.isHidden = false
@@ -369,7 +372,17 @@ final class MediaBubbleView: UIView {
     // Both references draw the incoming media's network state on the media itself, from one enum -
     // see `MediaDownloadOverlay`, shared with every album tile.
 
-    private lazy var download = MediaDownloadOverlay(host: self, playBadge: playBadge)
+    // ⛔ ONE PILL IN THE CORNER (owner 2026-11-28, screenshot: "37 MB" drawn over "2:36"). The
+    // download badge's size pill and this view's duration pill both sat in the top-leading corner,
+    // one on the other. While the size pill is up it carries the duration too ("2:36 · 37 MB",
+    // "12 / 37 MB" while fetching, as the reference app does) and our own pill steps aside.
+    private lazy var download = MediaDownloadOverlay(host: self, playBadge: playBadge, pillInset: 10,
+                                                     onPillShown: { [weak self] shown in
+        guard let self else { return }
+        let hide = !self.hasDuration || shown
+        self.durationPill.isHidden = hide
+        self.durationLabel.isHidden = hide
+    })
 
     private func configureDownload(_ m: BubbleBody.MediaBody, plan: MediaPlan, cid: String) {
         // My own send in flight wears the upload ring; nothing to download there. A quoted post's
@@ -386,7 +399,8 @@ final class MediaBubbleView: UIView {
             case .video:
                 if let u = m.videoUrl, !u.isEmpty {
                     target = .init(url: u, isVideo: true, enc: m.enc, cid: cid,
-                                   itemId: m.messageId, authorId: m.authorId, gated: true)
+                                   itemId: m.messageId, authorId: m.authorId, gated: true,
+                                   durationText: hasDuration ? m.durationText : nil)
                 }
             case .gif, .sticker:
                 break
@@ -423,6 +437,8 @@ final class MediaDownloadOverlay {
         var authorId: String
         /// The photos policy and the automatic ceiling apply (videos always obey the videos policy).
         var gated: Bool
+        /// Shown in the badge's size pill (owner 2026-11-28); nil where the duration has its own spot.
+        var durationText: String? = nil
     }
 
     private weak var host: UIView?
@@ -440,10 +456,14 @@ final class MediaDownloadOverlay {
     /// Bumped whenever the badge is shown again, so a fade-out still running cannot hide it after.
     private var hideGen = 0
     private var hiding = false
+    private let pillInset: CGFloat
+    private let onPillShown: ((Bool) -> Void)?
 
-    init(host: UIView, playBadge: UIView?) {
+    init(host: UIView, playBadge: UIView?, pillInset: CGFloat = 8, onPillShown: ((Bool) -> Void)? = nil) {
         self.host = host
         self.playBadge = playBadge
+        self.pillInset = pillInset
+        self.onPillShown = onPillShown
     }
 
     var alpha: CGFloat = 1 { didSet { badge?.alpha = alpha } }
@@ -458,6 +478,8 @@ final class MediaDownloadOverlay {
         target = t
         let v = badge ?? {
             let v = MediaDownloadBadge(frame: .zero)
+            v.pillInset = pillInset
+            v.onPillShown = onPillShown
             host.addSubview(v)
             badge = v
             return v
@@ -468,7 +490,7 @@ final class MediaDownloadOverlay {
         host.bringSubviewToFront(v)
         if t.isVideo {
             if DeadMedia.contains(t.itemId) {
-                v.show(.failed(permanent: true), size: nil, isVideo: true)
+                v.show(.failed(permanent: true), size: nil, isVideo: true, duration: t.durationText)
                 playBadge?.isHidden = true
                 return
             }
@@ -584,7 +606,7 @@ final class MediaDownloadOverlay {
         default: break
         }
         v.show(state, size: MediaDownloads.shared.knownSize(for: t.url), isVideo: t.isVideo,
-               animated: badgeShown)
+               duration: t.durationText, animated: badgeShown)
         badgeShown = true
     }
 
@@ -654,6 +676,12 @@ final class MediaDownloadBadge: UIView {
     private let pill = UIView()
     private let pillLabel = UILabel()
     private var spinning = false
+    var pillInset: CGFloat = 8
+    /// Told whether the size pill is on screen, so the host can step its own duration pill aside
+    /// (owner 2026-11-28: the two were drawn one over the other).
+    var onPillShown: ((Bool) -> Void)?
+    override var isHidden: Bool { didSet { notePill() } }
+    private func notePill() { onPillShown?(!isHidden && !pill.isHidden) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -685,7 +713,8 @@ final class MediaDownloadBadge: UIView {
 
     /// `animated`: this badge already showed a state for the same item, so a new glyph (arrow to X,
     /// X to retry) cross-fades instead of snapping. The first state after a configure never animates.
-    func show(_ state: MediaDownloadState, size: Int64?, isVideo: Bool, animated: Bool = false) {
+    func show(_ state: MediaDownloadState, size: Int64?, isVideo: Bool, duration: String? = nil,
+              animated: Bool = false) {
         let symbol: String
         var fraction: Double? = nil
         var sizeText: String? = nil
@@ -738,9 +767,12 @@ final class MediaDownloadBadge: UIView {
         }
         // Size is shown for video always, and for a photo only while it waits for a tap (then it is
         // the reason it is waiting). A downloading photo shows the ring alone, like the references.
-        let text = (isVideo || { if case .waitingTap = state { return true }; return false }()) ? sizeText : nil
+        var text = (isVideo || { if case .waitingTap = state { return true }; return false }()) ? sizeText : nil
+        // owner 2026-11-28: one pill, "2:36 · 37 MB"; while fetching the bytes alone ("12 / 37 MB").
+        if let duration, !showsRing { text = text.map { "\(duration) · \($0)" } ?? duration }
         pill.isHidden = text == nil
         pillLabel.text = text
+        notePill()
         setNeedsLayout()
     }
 
@@ -789,7 +821,7 @@ final class MediaDownloadBadge: UIView {
         }
         pillLabel.sizeToFit()
         let pw = pillLabel.bounds.width + 14, ph: CGFloat = 20
-        pill.frame = CGRect(x: 8, y: 8, width: pw, height: ph)
+        pill.frame = CGRect(x: pillInset, y: pillInset, width: pw, height: ph)
         pill.layer.cornerRadius = ph / 2
         pillLabel.frame = pill.bounds
         pillLabel.textAlignment = .center
