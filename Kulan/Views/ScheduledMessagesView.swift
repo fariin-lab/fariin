@@ -144,25 +144,59 @@ struct ScheduleTimeSheet: View {
     }
 }
 
-// MARK: - Scheduled Messages screen (owner 2026-11-28, the reference app's screen in our glass)
+// MARK: - Scheduled Messages sheet (owner 2026-11-28, Fariin's own design)
 //
-// Full screen over the chat: round glass X, glass title pill, the chat's photo on the right (opens
-// its info). Our real bubbles, grouped under "Scheduled for today" / "Scheduled for November 30" /
-// "Scheduled until online", each showing the time it goes. Long press: Send Now, Reschedule, Copy,
-// Edit, Delete, Clear All. The composer at the bottom always opens the picker first.
+// ⛔ A SHEET IN FARIIN'S OWN CHAT LOOK — owner 2026-11-28, on a screenshot of the first version:
+// "you copied the reference app, you are not using my design. Also make it a sheet, don't make it
+// a full page." So: a page sheet (grabber, half and full height) presented by ThreadView, whose
+// inside is THIS chat as the person sees it: the chat's own wallpaper (`ChatWallpaperBackground`),
+// the chat's own bubble colour (`ChatColorStore`, the same spec ThreadView hands its bubbles), the
+// chat's date pill (the incoming bubble's surface, 12pt semibold, as `RowNoticePillView` draws it),
+// our sheet header (round X + title + count, `TagPostsHeader`) and a bottom bar on the composer's
+// own metrics. No placeholder avatar (owner 2026-11-28).
+// Grouped under "Scheduled for today" / "Scheduled for November 30" / "Scheduled until online",
+// each bubble showing the time it goes. Long press: Send Now, Reschedule, Copy, Edit, Delete,
+// Clear All. The bar at the bottom always opens the picker first.
 struct ScheduledMessagesView: View {
     let cid: String
     let me: String
-    let title: String
-    let avatarUrl: String?
     var whenOnlineOffered: Bool
     var nameFor: (String) -> String = { _ in "" }
-    var onOpenInfo: () -> Void = {}
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     private var dark: Bool { scheme == .dark }
     private var store: ScheduledMessages { ScheduledMessages.shared }
+
+    /// owner 2026-11-28 "make it a sheet": half height for a short list (1 to 3 messages, or none),
+    /// full height when there are more, so the list never opens cut in half. Read once at open;
+    /// the person drags between the two after that.
+    @State private var detent: PresentationDetent
+    /// The sheet's own box, so the header band's copy of the wallpaper lines up with the picture.
+    @State private var sheetSize: CGSize = .zero
+
+    init(cid: String, me: String, whenOnlineOffered: Bool, nameFor: @escaping (String) -> String = { _ in "" }) {
+        self.cid = cid
+        self.me = me
+        self.whenOnlineOffered = whenOnlineOffered
+        self.nameFor = nameFor
+        _detent = State(initialValue: ScheduledMessages.shared.waiting(cid).count > 3 ? .large : .medium)
+    }
+
+    /// This chat's wallpaper and bubble colour, read the way ThreadView reads them (the `version`
+    /// touches make a change in the picker re-render this sheet too).
+    private var onWallpaper: Bool {
+        let w = WallpaperStore.shared
+        _ = w.version
+        return w.hasWallpaper(for: cid)
+    }
+    private var chatColor: ChatColorSpec? {
+        _ = ChatColorStore.shared.version
+        _ = WallpaperStore.shared.version
+        return ChatColorStore.shared.color(for: cid)
+    }
+    /// The send button wears the chat's colour, exactly as the composer's does (`sendTint`).
+    private var sendTint: Color { chatColor?.swatch ?? Theme.defaultBubble(dark) }
 
     @State private var text = ""
     @State private var editing: ScheduledItem?
@@ -223,17 +257,12 @@ struct ScheduledMessagesView: View {
     }
 
     var body: some View {
+        let count = store.waiting(cid).count
         ZStack {
-            Theme.bg(dark).ignoresSafeArea()
             ScrollView {
                 LazyVStack(spacing: 6) {
                     ForEach(sections) { s in
-                        Text(s.title)
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .liquidGlass(Capsule())
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                        datePill(s.title)
                         ForEach(s.items) { item in row(item) }
                     }
                 }
@@ -242,15 +271,23 @@ struct ScheduledMessagesView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            if store.waiting(cid).isEmpty {
-                Text("No scheduled messages here yet...")
-                    .font(.system(size: 15, weight: .medium))
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .liquidGlass(Capsule())
-            }
+            if count == 0 { emptyState }
         }
-        .safeAreaInset(edge: .top) { header }
-        .safeAreaInset(edge: .bottom) { composer }
+        .safeAreaInset(edge: .top, spacing: 0) { header(count) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+        // owner 2026-11-28: the chat's REAL wallpaper behind the list, filling the sheet (the sheet's
+        // own rounded corners clip it). With no wallpaper this draws the plain chat background.
+        .background {
+            ChatWallpaperBackground(cid: cid)
+                .ignoresSafeArea()
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { s in
+                    if s != sheetSize { sheetSize = s }
+                }
+        }
+        // owner 2026-11-28 "make it a sheet, don't make it a full page": our standard page sheet,
+        // half and full height with the grabber, like the other Fariin sheets.
+        .presentationDetents([.medium, .large], selection: $detent)
+        .presentationDragIndicator(.visible)
         .task { await store.refresh(cid, force: true) }
         .sheet(item: $job) { j in
             ScheduleTimeSheet(initial: j.initial, whenOnlineOffered: whenOnlineOffered) { at, online, silent in
@@ -274,34 +311,53 @@ struct ScheduledMessagesView: View {
 
     // MARK: Header
 
-    private var header: some View {
-        HStack {
-            Button { dismiss() } label: {
-                Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .liquidGlass(Circle(), interactive: true)
-                    .contentShape(Circle())
+    /// owner 2026-11-28: Fariin's own sheet header (the one the tag search sheet wears): round glass
+    /// X on the left, "Scheduled" in the middle and the count under it. No avatar. Over the
+    /// wallpaper it sits on the chat header's blur band, so the words read on any picture.
+    private func header(_ count: Int) -> some View {
+        TagPostsHeader(tag: "Scheduled", count: count > 0 ? count : nil,
+                       unit: (one: "message", many: "messages"),
+                       onClose: { dismiss() })
+            .background {
+                HeaderBlurBand(shown: count > 0, cid: cid, pictureSize: sheetSize, edgeSize: 36)
+                    .padding(.bottom, -36)
+                    .ignoresSafeArea(.container, edges: .top)
+                    .allowsHitTesting(false)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close")
-            Spacer()
-            Text("Scheduled Messages")
-                .font(.system(size: 17, weight: .semibold))
-                .padding(.horizontal, 18).frame(height: 44)
-                .liquidGlass(Capsule())
-            Spacer()
-            Button {
-                dismiss()
-                onOpenInfo()
-            } label: {
-                AvatarView(name: title, photoUrl: avatarUrl, size: 44)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
+    }
+
+    /// owner 2026-11-28: the chat's own date pill, not a glass capsule: the incoming bubble's
+    /// surface (flat grey, or the frosted one on a wallpaper) with the 12pt semibold words and the
+    /// 12 / 5 padding `MessageRowLayout` gives a `.pill` notice, and the wallpaper rim.
+    private func datePill(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background { ReceivedBubbleSurface(dark: dark, onWallpaper: onWallpaper, blur: nil) }
+            .clipShape(Capsule())
+            .overlay {
+                Capsule().strokeBorder(onWallpaper ? Theme.bubbleRim(dark) : Color.white.opacity(0.06),
+                                       lineWidth: onWallpaper ? Theme.hairline : 0.5)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+    }
+
+    /// owner 2026-11-28, our words: what it is, and how to make one.
+    private var emptyState: some View {
+        VStack(spacing: 4) {
+            Text("No scheduled messages")
+                .font(.system(size: 15, weight: .semibold))
+            Text("Hold Send to schedule a message.")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 16).padding(.vertical, 6)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 18).padding(.vertical, 12)
+        .background { ReceivedBubbleSurface(dark: dark, onWallpaper: onWallpaper, blur: nil) }
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.horizontal, 32)
     }
 
     // MARK: Rows
@@ -309,7 +365,12 @@ struct ScheduledMessagesView: View {
     @ViewBuilder
     private func row(_ item: ScheduledItem) -> some View {
         let m = item.message()
-        MessageBubble(message: m, isMe: m.authorId == me, dark: dark, cid: cid, nameFor: nameFor)
+        // owner 2026-11-28: the bubble as THIS chat draws it: its colour for mine, and the wallpaper
+        // surface for theirs. No blur slice: that is cut against the full-screen window and the
+        // sheet is not it, so a wallpapered sheet takes the frosted fallback (as the chat peek does).
+        MessageBubble(message: m, isMe: m.authorId == me, dark: dark, cid: cid,
+                      onWallpaper: onWallpaper, wallpaperBlur: nil, nameFor: nameFor,
+                      chatColor: chatColor)
             .allowsHitTesting(false)
             .frame(maxWidth: .infinity, alignment: m.authorId == me ? .trailing : .leading)
             .contentShape(Rectangle())
@@ -356,32 +417,43 @@ struct ScheduledMessagesView: View {
                 .padding(.horizontal, 14).frame(height: 40)
                 .liquidGlass(Capsule())
             }
-            HStack(alignment: .bottom, spacing: 8) {
+            // ⛔ THE CHAT'S COMPOSER, ON ITS OWN METRICS — owner 2026-11-28 "you are not using my
+            // design". The real bar is a UIKit view tied to ThreadView's state (keyboard lift,
+            // voice, stickers, mentions), too much to embed here safely, so this bar is drawn to
+            // `ChatComposerView`'s numbers instead: 40pt glass "+" with his `ic_composer_plus`,
+            // 8pt gaps, a glass pill of radius 20 with a 17pt field on 9 / 14 insets growing to six
+            // lines, and the round send in the chat's own colour with the bold 17pt arrow (a tick
+            // while editing). Send still opens the schedule picker (`sendTapped`).
+            HStack(alignment: .bottom, spacing: Self.gap) {
                 if editing == nil {
                     Menu {
                         Button { showPhotos = true } label: { Label("Photo or Video", systemImage: "photo") }
                         Button { showFiles = true } label: { Label("File", systemImage: "doc") }
                     } label: {
-                        Image(systemName: "plus").font(.system(size: 20, weight: .medium)).foregroundStyle(.primary)
-                            .frame(width: 44, height: 44)
+                        Image("ic_composer_plus").renderingMode(.template)
+                            .resizable().scaledToFit()
+                            .frame(width: 17, height: 17)
+                            .foregroundStyle(.primary)
+                            .frame(width: Self.button, height: Self.button)
                             .liquidGlass(Circle(), interactive: true)
                             .contentShape(Circle())
                     }
                     .accessibilityLabel("Attach")
                 }
                 TextField("Message", text: $text, axis: .vertical)
+                    .font(.system(size: 17))
                     .lineLimit(1...6)
                     .focused($fieldFocused)
-                    .padding(.horizontal, 14).padding(.vertical, 11)
-                    .frame(minHeight: 44)
-                    .liquidGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .frame(minHeight: Self.button)
+                    .liquidGlass(RoundedRectangle(cornerRadius: Self.button / 2, style: .continuous), interactive: true)
                 let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button { sendTapped() } label: {
-                    // Inside this screen the send glyph is a clock: every send is a schedule.
-                    Image(systemName: editing != nil ? "checkmark" : "clock")
-                        .font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(Circle().fill(Theme.defaultBubble(dark)))
+                    Image(systemName: editing != nil ? "checkmark" : "arrow.up")
+                        .font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                        .frame(width: Self.button, height: Self.button)
+                        .background(Circle().fill(sendTint))
+                        .liquidGlass(Circle(), interactive: true, tint: sendTint)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -390,9 +462,14 @@ struct ScheduledMessagesView: View {
                 .accessibilityLabel(editing != nil ? "Save" : "Schedule Message")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
     }
+
+    /// `ChatComposerView.M.button` and `.gap` (that enum is private to the UIKit file).
+    private static let button: CGFloat = 40
+    private static let gap: CGFloat = 8
 
     // MARK: Actions
 
