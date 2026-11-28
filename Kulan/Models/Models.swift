@@ -2717,7 +2717,8 @@ final class Drafts {
         }
         let links = (o["l"] as? [[Any]] ?? []).compactMap { a -> TextLink? in
             guard a.count == 3, let loc = a[0] as? Int, let len = a[1] as? Int, let url = a[2] as? String,
-                  loc >= 0, len > 0, loc + len <= n, TextLink.cleanURL(url) != nil else { return nil }
+                  loc >= 0, len > 0, loc + len <= n,
+                  TextLink.cleanURL(url) != nil || CustomEmojiText.key(url) != nil else { return nil }   // custom emoji too (2026-11-28)
             return TextLink(location: loc, length: len, url: url)
         }
         return bold.isEmpty && links.isEmpty ? nil : (bold, links)
@@ -3280,17 +3281,29 @@ enum TextFormat {
     static func json(_ rs: [NSRange], links: [TextLink] = []) -> String? {
         guard !rs.isEmpty || !links.isEmpty else { return nil }
         var arr: [[Any]] = rs.map { [$0.location, $0.length, "b"] }
-        arr += links.map { [$0.location, $0.length, "l", $0.url] }
+        // A custom emoji (owner 2026-11-28, `CustomEmojiText`) rides the links in the app and goes
+        // out as its own kind, "e", with the emoji's key; readers that skip "e" show the alt emoji.
+        arr += links.map { l -> [Any] in
+            if let key = CustomEmojiText.key(l.url) { return [l.location, l.length, "e", key] }
+            return [l.location, l.length, "l", l.url]
+        }
+        .filter { ($0[2] as? String) == "e" || !CustomEmojiText.isMarker(($0[3] as? String) ?? "") }
         guard let d = try? JSONSerialization.data(withJSONObject: arr) else { return nil }
         return String(data: d, encoding: .utf8)
     }
 
     /// The links in the wire form; a bad address or range is dropped.
     static func parseLinks(_ s: String, length: Int) -> [TextLink] {
-        guard s.contains("\"l\""), s.utf8.count <= 40_000, let d = s.data(using: .utf8),
+        guard s.contains("\"l\"") || s.contains("\"e\""), s.utf8.count <= 40_000, let d = s.data(using: .utf8),
               let arr = (try? JSONSerialization.jsonObject(with: d)) as? [Any] else { return [] }
         var out: [TextLink] = []
         for case let e as [Any] in arr.prefix(1000) where e.count >= 4 {
+            // A custom emoji (owner 2026-11-28): back into the in-app link form, a known key only.
+            if e[2] as? String == "e", let l = (e[0] as? NSNumber)?.intValue,
+               let n = (e[1] as? NSNumber)?.intValue, let key = e[3] as? String, CustomReaction.isCustom(key), n > 0 {
+                out.append(TextLink(location: l, length: n, url: CustomEmojiText.marker + key))
+                continue
+            }
             guard e[2] as? String == "l", let l = (e[0] as? NSNumber)?.intValue,
                   let n = (e[1] as? NSNumber)?.intValue, let raw = e[3] as? String,
                   let url = TextLink.cleanURL(raw) else { continue }
@@ -3343,7 +3356,8 @@ enum TextFormat {
         let rtf: Data? = rs.isEmpty && ls.isEmpty ? nil : {
             let a = NSMutableAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 17)])
             for r in rs { a.addAttribute(.font, value: UIFont.boldSystemFont(ofSize: 17), range: r) }
-            for k in ls { if let u = URL(string: k.url) { a.addAttribute(.link, value: u, range: k.range) } }
+            // A custom emoji is copied as its alt emoji, never as a link (owner 2026-11-28).
+            for k in ls where !CustomEmojiText.isMarker(k.url) { if let u = URL(string: k.url) { a.addAttribute(.link, value: u, range: k.range) } }
             return try? a.data(from: NSRange(location: 0, length: a.length),
                                documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
         }()

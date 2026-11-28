@@ -546,6 +546,9 @@ struct BubbleRow: Equatable {
     var shareable: Bool = false
     /// "N Quotes" along a channel post's bottom (owner 2026-11-06); nil when nobody quoted it.
     var quoteBar: QuoteBarChrome? = nil
+    /// A `.jumbomoji` body made of custom emoji (owner 2026-11-28, `CustomEmojiText.jumbo`): where
+    /// each sits in the words and which one it is. Empty for every other bubble.
+    var customEmoji: [TextLink] = []
 }
 
 /// The quotes bar's content: the count and up to three quoting channels' photos ("" = none).

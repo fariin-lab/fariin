@@ -74,6 +74,19 @@ enum BubbleText {
     /// `textColor` is the resolved foreground for this bubble (white on mine, black/white on theirs).
     static func body(_ t: BubbleBody.TextBody, isMe: Bool, textColor: UIColor,
                      accent: UIColor, linkColor styledLink: UIColor? = nil) -> (NSMutableAttributedString, [LinkRun]) {
+        // CUSTOM EMOJI IN TEXT (owner 2026-11-28, `CustomEmojiText`): the words are styled as usual
+        // with the alt emoji in place, then each custom one becomes its picture, and every tap run
+        // moves onto the shorter string. Drawn for every reader, whoever sent it.
+        if t.links.contains(where: { CustomEmojiText.isMarker($0.url) }) {
+            var plain = t
+            plain.links = t.links.filter { !CustomEmojiText.isMarker($0.url) }
+            let (out, runs) = body(plain, isMe: isMe, textColor: textColor, accent: accent, linkColor: styledLink)
+            let done = CustomEmojiText.inline(out, links: t.links, font: BubbleMetrics.bodyFont)
+            guard !done.isEmpty else { return (out, runs) }
+            return (out, runs.compactMap { run in
+                CustomEmojiText.moved(run.range, spans: done).map { var r = run; r.range = $0; return r }
+            })
+        }
         let full = t.text
         let out = NSMutableAttributedString(string: full, attributes: [
             .font: BubbleMetrics.bodyFont,
