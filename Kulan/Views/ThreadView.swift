@@ -9746,9 +9746,12 @@ struct ThreadView: View {
                     // A long text goes as several bubbles, as a send does; bold and links belong to
                     // the whole text, so the parts go plain (v1).
                     for (i, part) in parts.enumerated() {
+                        // Each part one millisecond after the last: the server publishes in `at`
+                        // order, and equal times went out shuffled (review 2026-11-28).
+                        let partAt = at.map { $0.addingTimeInterval(Double(i) * 0.002) }
                         try await ScheduledMessages.shared.scheduleText(cid: chat, text: part, replyTo: i == 0 ? reply : nil,
                                                                         group: group, mentions: mentions,
-                                                                        at: at, whenOnline: whenOnline, silent: silent)
+                                                                        at: partAt, whenOnline: whenOnline, silent: silent)
                         done = i + 1
                     }
                 } else {

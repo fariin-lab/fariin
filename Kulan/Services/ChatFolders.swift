@@ -360,15 +360,11 @@ final class ChatFoldersStore {
         fetch()
     }
 
-    /// Sign-out (SessionWipe): nothing of the last account's folders stays in memory or on disk.
+    /// Sign-out (SessionWipe): nothing of the last account's folders stays in memory.
+    /// ⛔ THE DISK COPY STAYS (review 2026-11-28). Since folders became free, an account without Plus
+    /// keeps its folders ONLY on this phone; deleting the copy at sign-out lost them for good. Each
+    /// copy is keyed by its account's uid, so the next account never reads it.
     func clear() {
-        // Every account's copy, not only the one in memory: a copy from an earlier launch may be on
-        // the phone even when this launch never opened the folders.
-        let defaults = UserDefaults.standard
-        for key in defaults.dictionaryRepresentation().keys
-        where key.hasPrefix(Self.cachePrefix) || key.hasPrefix("chatFolderTabs.") {
-            defaults.removeObject(forKey: key)
-        }
         uid = nil
         saveTask?.cancel(); saveTask = nil
         dirty = false

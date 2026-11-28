@@ -415,6 +415,8 @@ enum SessionWipe {
         let d = UserDefaults.standard
         let exact = [
             // privacy audiences + their reciprocity flags
+            // the custom emoji tab's recents (2026-11-28)
+            "customEmoji.recents.v1",
             "priv.photo", "priv.bio", "priv.lastSeen", "priv.calls", "priv.groups", "priv.messages",
             "readReceipts", "typingIndicators", "shareLastSeen",
             // notifications
