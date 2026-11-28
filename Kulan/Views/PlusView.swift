@@ -104,9 +104,8 @@ struct PlusView: View {
         .init(id: "chatFolders", icon: "folder", system: true, title: "Chat Folders",
               subtitle: "Sort chats into folders at the top of your list.",
               detail: "Sort your chats into folders and switch between them at the top of your chat list."),
-        .init(id: "tagSearch", icon: "number", system: true, title: "Tag Search",
-              subtitle: "Tap a #tag to see posts from every channel that uses it.",
-              detail: "With Fariin Plus, a tap on a tag shows the posts from all channels that use it."),
+        // Tag Search left this list 2026-11-28 (owner: "Tag search hashtag is Free not premium"):
+        // it is free for everyone (`TagPosts.tapsOpen`), so the Plus page must not sell it.
     ]
 
     private var shown: [Feature] {

@@ -37,6 +37,11 @@ final class InAppBrowserViewController: UIViewController {
     // capsule (menu glyph left, the host centred, reload right) and a compass circle (Open in
     // Safari). Forward, Share and Reading List moved into the capsule's menu.
     private let closeGlass = InAppBrowserViewController.glass()
+    /// ⛔ THE PAGE MUST NOT SLIDE UNDER THE CLOSE CIRCLE IN PLAIN VIEW (owner 2026-11-28, screenshot of a
+    /// .md page scrolled: the heading ran under the X and the sheet's top edge). A band of the page's
+    /// own background, solid at the top and fading out just below the circle, sits over the page and
+    /// under the circle, the way a system bar's scroll edge looks.
+    private let topEdge = InAppBrowserViewController.EdgeFade()
     /// A file's page only: its title in a glass capsule beside the close circle, as the reference
     /// app's read page has it (owner 2026-11-10: "top header is empty").
     private let titleGlass = InAppBrowserViewController.glass()
@@ -191,6 +196,8 @@ final class InAppBrowserViewController: UIViewController {
         closeButton.accessibilityLabel = "Close"
         closeButton.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
         fill(closeGlass, with: closeButton)
+        topEdge.isUserInteractionEnabled = false
+        view.addSubview(topEdge)
         view.addSubview(closeGlass)
         titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
         titleLabel.textColor = .label
@@ -323,6 +330,13 @@ final class InAppBrowserViewController: UIViewController {
             sv.verticalScrollIndicatorInsets = inset
             if atTop { sv.contentOffset.y = -inset.top }
         }
+
+        // The band behind the circle: solid down to the circle's middle, clear by the page's top inset.
+        topEdge.frame = CGRect(x: 0, y: 0, width: w, height: topInset + 6)
+        topEdge.solidFraction = (topPad + control / 2) / max(topInset + 6, 1)
+        topEdge.alpha = 1 - f
+        // A file's page only: a web page paints its own colours, which a band of ours would not match.
+        topEdge.isHidden = document == nil
 
         // TOP. The close circle alone, top-left; collapsing shrinks and fades it.
         let side: CGFloat = 15
@@ -805,5 +819,36 @@ extension InAppBrowserViewController: WKUIDelegate {
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(nil) })
         alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in completionHandler(alert?.textFields?.first?.text) })
         present(alert, animated: true)
+    }
+}
+
+extension InAppBrowserViewController {
+    /// The read page's top band: the system background, solid down to `solidFraction` of its height,
+    /// then fading to clear at its bottom edge. Its colours follow light and dark mode.
+    final class EdgeFade: UIView {
+        override class var layerClass: AnyClass { CAGradientLayer.self }
+        private var gradient: CAGradientLayer { layer as! CAGradientLayer }
+
+        var solidFraction: CGFloat = 0.5 { didSet { if solidFraction != oldValue { paint() } } }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .clear
+            paint()
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+            super.traitCollectionDidChange(previous)
+            paint()
+        }
+
+        private func paint() {
+            let c = UIColor.systemBackground.resolvedColor(with: traitCollection)
+            gradient.colors = [c.cgColor, c.cgColor, c.withAlphaComponent(0).cgColor]
+            let s = min(max(solidFraction, 0), 1)
+            gradient.locations = [0, NSNumber(value: Double(s)), 1]
+        }
     }
 }
