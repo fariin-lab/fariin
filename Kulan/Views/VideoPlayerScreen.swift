@@ -247,6 +247,15 @@ struct VideoPlayerScreen: View {
         .onChange(of: pip.active) { _, up in
             guard up, pip.owns(player), !dismissing, !lifetime.closed else { return }
             pipStarting = false
+            // Sideways (Full Screen, or the phone turned): upright first, then go, so the chat under
+            // it is never left mid-turn.
+            if fullScreen || isLandscape {
+                if fullScreen { setFullScreen(false) } else { holdPortraitUntilUpright() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    if !lifetime.closed { instantDismiss() }
+                }
+                return
+            }
             instantDismiss()
         }
         // Landed: the sound starts with the picture (held while the poster was in the air).
@@ -671,7 +680,10 @@ struct VideoPlayerScreen: View {
     private func closeViewer() {
         // owner 2026-11-28: "when the user taps back, it becomes PiP". A clip that is playing floats
         // on in Picture in Picture; a paused one (or no PiP) closes as before.
-        if isPlaying, !scrubbing, startPiP(orClose: true) { return }
+        // ⛔ NOT FROM SIDEWAYS (owner 2026-11-28, screenshot: back from Full Screen left the whole app
+        // half-turned). The PiP close dismisses at once, skipping the turn upright that
+        // `closeNormally` waits for. Sideways or in Full Screen, back closes the normal way.
+        if isPlaying, !scrubbing, !fullScreen, !isLandscape, startPiP(orClose: true) { return }
         guard !pipStarting else { return }   // a PiP start is already deciding how this closes
         closeNormally()
     }
@@ -892,10 +904,14 @@ struct VideoPlayerScreen: View {
         if on {
             // The button asks for landscape again: any portrait hold from an earlier exit ends.
             if portraitHold { endPortraitHold(); OrientationLock.holdPortrait(false) }
-            // Turn now, even while the phone is still held upright; the mask then follows the hand.
-            scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { error in
-                debugLog("[Video] full screen rotate refused: \(error.localizedDescription)")
-            }
+            // ⛔ THE BUTTON MUST TURN THE SCREEN (owner 2026-11-28: "full screen is not working when I
+            // click that button"). Landscape is re-granted to this viewer first (its owner may have
+            // gone stale behind an alert or sheet since it opened) and every controller re-reads the
+            // mask (Apple's order: setNeedsUpdate first), then the scene is asked to turn, even while
+            // the phone is still held upright.
+            OrientationLock.allowLandscape(true)
+            OrientationLock.turn(to: .landscapeRight)
+            _ = scene
             showChrome = false
         } else {
             showChrome = true

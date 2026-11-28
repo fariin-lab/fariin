@@ -55,6 +55,12 @@ enum OrientationLock {
         }
     }
 
+    /// Turn the screen now (the video viewer's Full Screen button, owner 2026-11-28): every
+    /// controller re-reads the mask, then each scene is asked for `wanted`.
+    static func turn(to wanted: UIInterfaceOrientationMask) {
+        refreshScenes(requesting: wanted)
+    }
+
     /// What `application(_:supportedInterfaceOrientationsFor:)` returns for `window`.
     static func mask(for window: UIWindow?) -> UIInterfaceOrientationMask {
         // iPad (adaptive layout, 2026-11-16): every orientation, always. The portrait lock below is
