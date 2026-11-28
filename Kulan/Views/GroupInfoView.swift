@@ -1349,6 +1349,21 @@ struct GroupInfoView: View {
 
     /// Back to the chat, then its wallpaper picker (the profile's own route).
     private func changeWallpaper() {
+        // ⛔ A CHANNEL'S WALLPAPER IS FARIIN PLUS (owner 2026-11-28: "channels, to use wallpaper, make
+        // it premium"). Feature `channelWallpaper`; the server's setGroupWallpaper refuses it too.
+        // Locked = the Plus gate; off (or Plus not offered to this account) = said plainly. Groups
+        // stay free.
+        if conv?.isChannel == true {
+            switch PlusStore.shared.state("channelWallpaper") {
+            case .on: break
+            case .locked:
+                PlusStore.presentLocked(feature: "channelWallpaper")
+                return
+            default:
+                ToastNotice.show("Channel wallpapers come with Fariin Plus.")
+                return
+            }
+        }
         let target = cid
         dismiss()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {

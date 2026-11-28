@@ -104,6 +104,10 @@ struct PlusView: View {
         .init(id: "chatFolders", icon: "folder", system: true, title: "Chat Folders",
               subtitle: "Sort chats into folders at the top of your list.",
               detail: "Sort your chats into folders and switch between them at the top of your chat list."),
+        // Owner 2026-11-28: "channels, to use wallpaper, make it premium".
+        .init(id: "channelWallpaper", icon: "ic_wallpaper", title: "Channel Wallpaper",
+              subtitle: "Give your channel a wallpaper every follower sees.",
+              detail: "Pick a wallpaper for a channel you run. Everyone who follows the channel sees it behind the posts."),
         // Tag Search left this list 2026-11-28 (owner: "Tag search hashtag is Free not premium"):
         // it is free for everyone (`TagPosts.tapsOpen`), so the Plus page must not sell it.
     ]
