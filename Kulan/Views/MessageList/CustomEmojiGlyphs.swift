@@ -255,9 +255,9 @@ final class CustomEmojiGlyphs {
             v.frame = r
             v.onScreen = onScreen
             v.show(it.key, still: it.attachment.image
-                   ?? CustomEmojiText.still(it.key, side: max(1, it.attachment.bounds.width)))
+                   ?? CustomEmojiText.still(it.key, side: max(1, Self.drawnBounds(it.attachment).width)))
             let blank = NSTextAttachment(image: Self.clear)
-            blank.bounds = it.attachment.bounds
+            blank.bounds = Self.drawnBounds(it.attachment)
             out.addAttribute(.attachment, value: blank, range: NSRange(location: it.index, length: 1))
         }
         for v in views.dropFirst(used) { v.park() }
@@ -272,6 +272,19 @@ final class CustomEmojiGlyphs {
     ///   3. for words on ONE line only, the width of the words before it, centred in the label.
     /// The answer is kept per words and size (`placedCache`), so a row configured again while the
     /// list scrolls does not lay the words out again.
+    /// ⛔ THE SIZE THE LABEL REALLY DRAWS THE EMOJI AT (build 1274 device log: `tk1:size 0x0` for
+    /// every emoji, so nothing was ever placed). The bubble's attachments reach here with EMPTY
+    /// `bounds`; TextKit then draws the picture at its own size, sitting on the baseline. So an empty
+    /// `bounds` means: the image's size, origin (0, 0). Used for placing, for the clear stand-in (which
+    /// must keep the same size or the words would move) and for the still's side.
+    static func drawnBounds(_ a: NSTextAttachment) -> CGRect {
+        let b = a.bounds
+        if b.width > 0, b.height > 0 { return b }
+        let img = a.image ?? a.image(forBounds: .zero, textContainer: nil, characterIndex: 0)
+        guard let sz = img?.size, sz.width > 0, sz.height > 0 else { return b }
+        return CGRect(origin: .zero, size: sz)
+    }
+
     private static func rects(_ s: NSAttributedString, at indices: [Int], in size: CGSize) -> [CGRect?] {
         if let hit = placedCache.first(where: { $0.words === s && $0.size == size && $0.indices == indices }) {
             return hit.rects
@@ -340,7 +353,7 @@ final class CustomEmojiGlyphs {
             }
             let frag = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
             let loc = lm.location(forGlyphAt: g)   // the glyph's origin on its baseline, in the fragment
-            let b = a.bounds
+            let b = Self.drawnBounds(a)
             // An attachment sits with its bounds' origin on the baseline, y up: its top is `maxY` above.
             out.append(fit(CGPoint(x: frag.minX + loc.x, y: frag.minY + loc.y - b.maxY + dy), b, size, "tk1", &why))
         }
@@ -382,7 +395,7 @@ final class CustomEmojiGlyphs {
                 out.append(nil)
                 continue
             }
-            let b = a.bounds
+            let b = Self.drawnBounds(a)
             // `baseline` is measured down from the segment's top.
             out.append(fit(CGPoint(x: f.minX, y: f.minY + segBaseline - b.maxY + dy), b, size, "tk2", &why))
         }
@@ -409,7 +422,7 @@ final class CustomEmojiGlyphs {
             }
             let before: CGFloat = i == 0 ? 0
                 : s.attributedSubstring(from: NSRange(location: 0, length: i)).boundingRect(with: huge, options: opts, context: nil).width
-            let b = a.bounds
+            let b = Self.drawnBounds(a)
             out.append(fit(CGPoint(x: before.rounded(), y: ((size.height - b.height) / 2).rounded()), b, size, "line", &why))
         }
         return out
