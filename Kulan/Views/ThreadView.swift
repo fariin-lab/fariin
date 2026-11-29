@@ -5236,8 +5236,11 @@ struct ThreadView: View {
     // deliberately NO "React…" row — the floating bar above the message IS reacting, and it appears
     // for exactly the rows customReactInfo allows; its "…" opens the same full picker.
     private func customMenuActions(for rowId: String) -> [CMAction] {
-        // A guest has no menu (owner 2026-10-21): react, reply, pin and delete are the members'.
-        guard guest == nil, let idx = repo.indexById[rowId], idx < repo.items.count else { return [] }
+        // A guest of a GROUP has no menu (owner 2026-10-21): react, reply, pin and delete are the
+        // members'. A visitor of a CHANNEL has one (owner 2026-11-29: "users must be able to long-press
+        // messages and use reactions even if they haven't joined"): every row below asks its own rule,
+        // and a visitor fails the member-only ones (Reply, Pin, Delete, Select, Statistics).
+        guard !guestLocked, let idx = repo.indexById[rowId], idx < repo.items.count else { return [] }
         let m = repo.items[idx]
         // ⛔ A STORY REACTION HAS NO MENU — owner 2026-10-13: "block long press" on an emoji sent from
         // a story's react bar. An empty list is what stops the press ripening (see the notice below).
@@ -5563,13 +5566,21 @@ struct ThreadView: View {
     }
 
     private func canReact(_ m: Message) -> Bool {
-        guest == nil && m.sendState == nil && !iAmMuted && !reactionsHeldBack && !m.isCall && !m.isSystem
+        !guestLocked && m.sendState == nil && !iAmMuted && !reactionsHeldBack && !m.isCall && !m.isSystem
             && !m.deleted && m.pinNotice == nil && !m.isUnsupportedFeature
             && !m.isStoryReaction   // a story react-bar emoji takes no reaction (see Message.isStoryReaction)
             && (conversation?.isChannel != true || channelCanReact)   // a channel: its followers, reactions on
     }
 
     // MARK: Channel reactions (2026-10-29)
+
+    /// A guest who may not act on posts: a public GROUP seen from outside, or a channel whose posts
+    /// the visitor cannot read. A readable channel's visitor reacts, copies, shares and reports like
+    /// a follower (owner 2026-11-29); the server keeps their pick on `channelRx`, never a follow.
+    private var guestLocked: Bool {
+        guard let g = guest else { return false }
+        return !(g.preview.isChannel && g.readable)
+    }
 
     /// The channel shows reactions (not "off").
     private var channelReactOn: Bool { conversation?.isChannel == true && conversation?.reactMode != "off" }
@@ -5579,7 +5590,7 @@ struct ThreadView: View {
     /// follow, and double tap too"; the reference app has no membership test). The server keeps a
     /// visitor's pick on `channelRx`; a private channel still needs the follow.
     private var channelCanReact: Bool {
-        channelReactOn && guest == nil
+        channelReactOn && !guestLocked
             && ((conversation?.users.contains(me) ?? false) || ChannelFollows.shared.follows(cid)
                 || conversation?.isPublic == true)
     }
