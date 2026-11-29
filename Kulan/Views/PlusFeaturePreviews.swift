@@ -254,16 +254,18 @@ struct PlusFeaturePreview: View {
             // pill. A periodic TimelineView did not tick again here, so a plain loop now counts the
             // rounds while the page is in view: a new number plays the next effect, every
             // `effectGap` seconds, until the page leaves (the task is cancelled with it).
+            // Reduce Motion: the still picture only, no effect, like the other pages.
             let all = SendEffect.allCases
+            let plays = active && !reduceMotion
             PlusFeaturePicture(id: id, active: active)
                 .overlay {
                     PlusEffectHost(effect: all[max(0, effectRound) % all.count],
-                                   fire: active ? effectRound : -1)
+                                   fire: plays ? effectRound : -1)
                 }
                 .accessibilityHidden(true)
-                .task(id: active) {
+                .task(id: plays) {
                     effectRound = -1
-                    guard active else { return }
+                    guard plays else { return }
                     var round = 0
                     while !Task.isCancelled {
                         effectRound = round

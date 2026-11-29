@@ -461,6 +461,13 @@ enum SessionWipe {
         where k.hasPrefix(TwoStepStatusCache.prefix) || k.hasPrefix(ChannelApiKeyStatusCache.prefix) {
             d.removeObject(forKey: k)
         }
+        // The chat list's hidden Archived row, per account (2026-11-29), and the old shared key.
+        d.removeObject(forKey: "chatList.archiveDoorHidden")
+        // Same text as `ChatsView.archiveDoorHiddenPrefix`.
+        for k in d.dictionaryRepresentation().keys where k.hasPrefix("chatList.archiveDoorHidden.") {
+            d.removeObject(forKey: k)
+        }
+        RecentTags.clearAll()   // the composer's recent #tags, per account (2026-11-29)
         ThreadRepository.forgetWholeFrom()
         for k in d.dictionaryRepresentation().keys where k.hasPrefix("sound_") {
             d.removeObject(forKey: k)

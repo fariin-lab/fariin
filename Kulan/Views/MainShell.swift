@@ -1765,14 +1765,32 @@ struct ChatsView: View {
     }
     /// The doors at the top of the list (owner 2026-11-24), only the ones holding something. Not
     /// under a folder, a filter or a search: those narrow the list to chats.
-    /// Archived Chats row swiped away on this phone (owner 2026-11-29). Per device, not synced.
-    @AppStorage("chatList.archiveDoorHidden") private var archiveDoorHidden = false
+    /// Archived Chats row swiped away on this phone (owner 2026-11-29). Per device, not synced, and
+    /// per ACCOUNT: the key carries the uid, so another account on this phone keeps its row, and a
+    /// sign-out clears it (`SessionWipe.wipeAccountPrefs`, prefix `archiveDoorHiddenPrefix`).
+    static let archiveDoorHiddenPrefix = "chatList.archiveDoorHidden."
+    @State private var archiveDoorTick = 0
+    private var archiveDoorHidden: Bool {
+        get {
+            _ = archiveDoorTick
+            return !me.isEmpty && UserDefaults.standard.bool(forKey: Self.archiveDoorHiddenPrefix + me)
+        }
+        nonmutating set {
+            guard !me.isEmpty else { return }
+            UserDefaults.standard.set(newValue, forKey: Self.archiveDoorHiddenPrefix + me)
+            archiveDoorTick &+= 1
+        }
+    }
+    /// The chats the Archived row stands for.
+    private var archivedChats: [Conversation] {
+        (repo.conversations + [OfficialChannelStore.shared.listEntry].compactMap { $0 })
+            .filter { $0.isArchived(me) && !$0.isCleared(me) && (Flags.groupsEnabled || !$0.isGroup) }
+    }
     private var listDoors: [ChatListDoor] {
         // Shared with Android: on All only, with no folder and no search (and not while selecting).
         guard !folderFilterOn, chatFilter == 0, searchTrimmed.isEmpty, !selecting else { return [] }
         var out: [ChatListDoor] = []
-        let archivedChats = (repo.conversations + [OfficialChannelStore.shared.listEntry].compactMap { $0 })
-            .filter { $0.isArchived(me) && !$0.isCleared(me) && (Flags.groupsEnabled || !$0.isGroup) }
+        let archivedChats = self.archivedChats
         if !archivedChats.isEmpty, !archiveDoorHidden {
             // Owner 2026-11-28 (the reference app's archive row): the names of the archived chats,
             // newest first, as the second line, and a grey badge with how many of them are unread.
@@ -2542,8 +2560,9 @@ struct ChatsView: View {
             menuFilterSection
             if chatFolders.hasFolders { folderTabsToggle }
             // Only while the Archived Chats row is hidden (owner 2026-11-29): the second way back to
-            // the archive besides a pull down at the top of the list.
-            if archiveDoorHidden {
+            // the archive besides a pull down at the top of the list. Not when nothing is archived:
+            // the row would not show anyway.
+            if archiveDoorHidden, !archivedChats.isEmpty {
                 Button { archiveDoorHidden = false } label: {
                     Label { Text("Show Archived Chats") } icon: { MenuIcon("ic_archive") }
                 }
@@ -5291,6 +5310,10 @@ struct ChatRow: View, Equatable {
     // nearest deadline (mute expiry or just past midnight), flips this, and re-arms.
     @State private var clockTick = false
 
+    /// Bumped when a custom emoji still this row missed has been drawn off the main thread
+    /// (`withCustomEmoji`), so the row repaints with the picture.
+    @State private var emojiTick = 0
+
     // Skip re-rendering a row whose conversation is unchanged, even when the parent body re-runs on
     // every snapshot (typing/unread/presence on OTHER chats). Conversation is Equatable → covers
     // lastMessage/unread/updatedAt/pinned/muted/etc.; decryption/avatars/time only recompute on change.
@@ -5504,7 +5527,7 @@ struct ChatRow: View, Equatable {
         guard !emoji.isEmpty else { return senderStyled(text, tint: tint) }
         let p = lastSenderPrefix
         let named = !p.isEmpty && text.hasPrefix(p)
-        let body = Self.withCustomEmoji(named ? String(text.dropFirst(p.count)) : text, links: emoji)
+        let body = withCustomEmoji(named ? String(text.dropFirst(p.count)) : text, links: emoji)
             .foregroundStyle(tint)
         return named ? Text(p).bold().foregroundStyle(.primary) + body : body
     }
@@ -5512,21 +5535,30 @@ struct ChatRow: View, Equatable {
     /// The words with each custom emoji (positions in `words`) as a picture the size of an emoji
     /// glyph in `.subheadline`, centred on the capitals as the bubbles place theirs. One whose
     /// picture is not here keeps its alt emoji.
-    private static func withCustomEmoji(_ words: String, links: [TextLink]) -> Text {
+    /// ⚠️ NEVER DRAWN HERE: only the cache is read (the list's summary load draws them ahead). A miss
+    /// shows the alt emoji now, and its still is drawn off the main thread, then this row repaints
+    /// (`emojiTick`). rlottie in this body hitched the chat list's scroll.
+    private func withCustomEmoji(_ words: String, links: [TextLink]) -> Text {
+        _ = emojiTick
         let ns = words as NSString
         let font = UIFont.preferredFont(forTextStyle: .subheadline)
         let side = CustomEmojiText.side(for: font)
         var out = Text(verbatim: "")
         var at = 0
+        var missing: [String] = []
         for e in CustomEmojiText.spans(links).sorted(by: { $0.range.location < $1.range.location }) {
             let r = e.range
-            guard r.location >= at, NSMaxRange(r) <= ns.length,
-                  let img = CustomEmojiText.still(e.key, side: side) else { continue }
+            guard r.location >= at, NSMaxRange(r) <= ns.length else { continue }
+            guard let img = CustomEmojiText.cachedStill(e.key, side: side) else { missing.append(e.key); continue }
             if r.location > at { out = out + Text(verbatim: ns.substring(with: NSRange(location: at, length: r.location - at))) }
             out = out + Text(Image(uiImage: img)).baselineOffset((font.capHeight - side) / 2)
             at = NSMaxRange(r)
         }
         if at < ns.length { out = out + Text(verbatim: ns.substring(from: at)) }
+        if !missing.isEmpty {
+            let tick = _emojiTick
+            CustomEmojiText.renderStills(missing, side: side) { tick.wrappedValue &+= 1 }
+        }
         return out
     }
     /// The emoji shown as the row's trailing badge — the same fresh-reaction test the preview text
