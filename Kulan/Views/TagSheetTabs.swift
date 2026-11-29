@@ -240,7 +240,9 @@ struct TagChatsPage: View {
                 Color.clear.frame(height: max(0, topInset)).allowsHitTesting(false).accessibilityHidden(true)
             }
             // Rows in the chat list's shape while the search runs (owner 2026-11-29: no spinner).
-            if loader.phase == .loading {
+            // Only while there are no rows yet: Retry keeps the local hits listed, and the
+            // skeleton was drawn over them (the Stories page has the same guard).
+            if loader.phase == .loading && loader.hits.isEmpty {
                 TagChatsSkeleton()
                     .padding(.top, topInset + 6)
                     .transition(.opacity)
