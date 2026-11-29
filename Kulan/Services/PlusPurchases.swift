@@ -106,9 +106,93 @@ final class PlusPurchases {
         productIDs.firstIndex(of: id) ?? productIDs.count
     }
 
+    // MARK: - Offers (owner 2026-11-29, fariin-plans/PLUS-OFFERS-1129.md)
+
+    /// One offer on one plan, exactly as StoreKit sells it. Every price shown for an offer comes
+    /// from here (the store's own displayPrice), never from our server, so the page cannot show a
+    /// price the App Store will not charge.
+    struct OfferTerms: Equatable {
+        /// "intro" or "promo".
+        let kind: String
+        /// The App Store offer id (promo); nil for an introductory offer.
+        let offerID: String?
+        /// The store's price for one offer period, e.g. "$0.99".
+        let price: String
+        let mode: Product.SubscriptionOffer.PaymentMode
+        /// One offer period (e.g. 1 month) and how many of them (payAsYouGo: 3 = three months).
+        let unit: Product.SubscriptionPeriod.Unit
+        let unitValue: Int
+        let periodCount: Int
+    }
+
+    /// The terms StoreKit gives `product` for the server's `offer`, or nil when StoreKit does not
+    /// back it: no such offer in App Store Connect, the person is not eligible, or it has ended.
+    /// intro: Product.SubscriptionInfo.isEligibleForIntroOffer must say yes.
+    /// promo: the offer must exist on the product, and this Apple Account must have had a Fariin
+    /// Plus subscription before (the App Store's rule for promotional offers); the purchase then
+    /// needs the server's signature (plusOfferSign).
+    /// code: never a price in the app (the code is redeemed in the App Store's own sheet).
+    func terms(for product: Product, offer: PlusStore.Offer) async -> OfferTerms? {
+        guard active, offer.endsAt > Date(), offer.products.contains(product.id),
+              let sub = product.subscription else { return nil }
+        let picked: Product.SubscriptionOffer
+        switch offer.kind {
+        case "intro":
+            guard let o = sub.introductoryOffer else { return nil }
+            guard await sub.isEligibleForIntroOffer else { return nil }
+            picked = o
+        case "promo":
+            guard let id = offer.storeOfferId,
+                  let o = sub.promotionalOffers.first(where: { $0.id == id }) else { return nil }
+            guard await hadPlusBefore() else { return nil }
+            picked = o
+        default:
+            return nil
+        }
+        return OfferTerms(kind: offer.kind, offerID: picked.id, price: picked.displayPrice, mode: picked.paymentMode,
+                          unit: picked.period.unit, unitValue: picked.period.value, periodCount: picked.periodCount)
+    }
+
+    /// This Apple Account has bought a Fariin Plus plan before (any transaction, ended or not).
+    private func hadPlusBefore() async -> Bool {
+        for await result in Transaction.all {
+            if Self.productIDs.contains(result.unsafePayloadValue.productID) { return true }
+        }
+        return false
+    }
+
+    /// `plusOfferSign({productId, offerId})`: the server's signature for a promotional offer. nil
+    /// when the server refuses (the offer ended, the key is not set up) or cannot be reached.
+    private struct SignedOffer {
+        let keyID: String
+        let nonce: UUID
+        let timestamp: Int
+        let signature: Data
+        let token: UUID
+    }
+
+    private func signOffer(productID: String, offerID: String) async -> SignedOffer? {
+        do {
+            let r = try await Functions.functions(region: "me-central1")
+                .httpsCallable("plusOfferSign").call(["productId": productID, "offerId": offerID])
+            guard let d = r.data as? [String: Any],
+                  let keyID = d["keyId"] as? String,
+                  let nonce = (d["nonce"] as? String).flatMap(UUID.init(uuidString:)),
+                  let ts = (d["timestamp"] as? NSNumber)?.intValue,
+                  let sig = (d["signature"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let token = (d["appAccountToken"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+            return SignedOffer(keyID: keyID, nonce: nonce, timestamp: ts, signature: sig, token: token)
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: - Buy and restore
 
-    func purchase(_ product: Product) async {
+    /// `terms`: the offer shown on the button, if any. An introductory offer needs nothing extra
+    /// (the App Store applies it to an eligible person on its own); a promotional one is signed by
+    /// the server first. The App Store's own sheet always shows the price it will charge.
+    func purchase(_ product: Product, terms: OfferTerms? = nil) async {
         guard active, !busy else { return }
         busy = true
         defer { busy = false }
@@ -124,8 +208,17 @@ final class PlusPurchases {
             notice = "This Apple Account already has Fariin Plus on another Fariin account."
             return
         }
+        var options: Set<Product.PurchaseOption> = [.appAccountToken(token)]
+        if let terms, terms.kind == "promo", let offerID = terms.offerID {
+            guard let signed = await signOffer(productID: product.id, offerID: offerID), signed.token == token else {
+                notice = "This offer is not available right now."
+                return
+            }
+            options.insert(.promotionalOffer(offerID: offerID, keyID: signed.keyID, nonce: signed.nonce,
+                                             signature: signed.signature, timestamp: signed.timestamp))
+        }
         do {
-            let result = try await product.purchase(options: [.appAccountToken(token)])
+            let result = try await product.purchase(options: options)
             switch result {
             case .success(let verification):
                 switch await send(verification) {

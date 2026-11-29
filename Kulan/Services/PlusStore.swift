@@ -66,6 +66,47 @@ final class PlusStore {
     /// This account's store subscription as the server knows it; nil when there is none.
     private(set) var subscription: Subscription?
 
+    /// A limited-time offer the server picked for this account (plusState `offer`, owner 2026-11-29,
+    /// fariin-plans/PLUS-OFFERS-1129.md). Only sent while purchases AND the panel's offers switch are
+    /// on. It carries NO price: the Plus page asks StoreKit for the offer's price and eligibility and
+    /// shows nothing when StoreKit does not back it. nil when there is none.
+    private(set) var offer: Offer?
+
+    struct Offer: Equatable {
+        let id: String
+        /// "intro" (the store's introductory offer), "promo" (signed by plusOfferSign) or "code".
+        let kind: String
+        /// The App Store offer id for "promo" / "code"; nil for "intro".
+        let storeOfferId: String?
+        /// App Store product ids the offer is for.
+        let products: [String]
+        /// The real end the owner set in the panel, moved onto this phone's clock with the
+        /// server's `serverNow` so a phone whose clock is off still counts to the right moment.
+        let endsAt: Date
+
+        static func from(_ raw: Any?) -> Offer? {
+            guard let d = raw as? [String: Any],
+                  let id = d["id"] as? String, !id.isEmpty,
+                  let kind = d["kind"] as? String, ["intro", "promo", "code"].contains(kind),
+                  let end = (d["endsAt"] as? NSNumber)?.doubleValue else { return nil }
+            let products = ((d["products"] as? [Any]) ?? []).compactMap { $0 as? String }
+                .filter { PlusPurchases.productIDs.contains($0) }
+            guard !products.isEmpty else { return nil }
+            let storeId = (d["storeOfferId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            if kind != "intro", storeId == nil { return nil }
+            // serverNow - our now = how far ahead the server's clock is. A wild value (more than a
+            // day) is ignored rather than trusted.
+            var skew: TimeInterval = 0
+            if let srv = (d["serverNow"] as? NSNumber)?.doubleValue {
+                let s = srv / 1000 - Date().timeIntervalSince1970
+                if abs(s) < 86_400 { skew = s }
+            }
+            let endsAt = Date(timeIntervalSince1970: (end / 1000 - skew).rounded())   // whole seconds: steady across answers
+            guard endsAt > Date() else { return nil }
+            return Offer(id: id, kind: kind, storeOfferId: storeId, products: products, endsAt: endsAt)
+        }
+    }
+
     struct Subscription: Equatable {
         /// "appstore" or "play".
         let source: String
@@ -168,6 +209,7 @@ final class PlusStore {
         if pinnedChatsPlus != nil { pinnedChatsPlus = nil }
         if !giftMonths.isEmpty { giftMonths = [] }
         if purchasesOn { purchasesOn = false }
+        if offer != nil { offer = nil }
         if subscription != nil { subscription = nil }
         PlusPurchases.shared.deactivate()
         if savedBadgeOn { savedBadgeOn = false }
@@ -386,6 +428,9 @@ final class PlusStore {
         }
         if subscription != sub { subscription = sub }
         if purchasesOn != buyOn { purchasesOn = buyOn }
+        // The offer only while purchases are on (the server sends none otherwise; checked again here).
+        let newOffer = buyOn ? Offer.from(reply["offer"]) : nil
+        if offer != newOffer { offer = newOffer }
 
         serverPlus = plus
         if giftMonths != gifts { giftMonths = gifts }
