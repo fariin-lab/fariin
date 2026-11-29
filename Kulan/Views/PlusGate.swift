@@ -65,15 +65,19 @@ enum PlusGate {
             let host = UIHostingController(rootView: build(box, close, getPlus))
             hostRef = host
             host.view.tag = tag
-            host.view.backgroundColor = .systemBackground
+            // ⛔ APPLE'S OWN SHEET (owner 2026-11-29 on build 1274: "why do those sheets look like a
+            // fake/custom sheet? Use Apple's sheet, and use the safe area"). The host is see-through
+            // and no corner radius is set, so the system draws the sheet's ground and corners; its
+            // grabber shows. A custom detent is counted inside the safe area, so the button stays
+            // above the home indicator.
+            host.view.backgroundColor = .clear
             host.modalPresentationStyle = .pageSheet
             if let sheet = host.sheetPresentationController {
                 sheet.detents = [.custom(identifier: detentId) { ctx in
                     let h = box.height > 0 ? box.height : estimate
                     return min(h, ctx.maximumDetentValue)
                 }]
-                sheet.preferredCornerRadius = 38
-                sheet.prefersGrabberVisible = false
+                sheet.prefersGrabberVisible = true
             }
             // The measured height lands after the first layout: the detent follows it.
             box.onChange = { [weak host] in
@@ -164,13 +168,10 @@ struct PlusGateSheet: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         // owner 2026-11-28: picked pictures, no phone screens; the top of the sheet carries the
-        // feature's colour, fading to the sheet's own background by about the middle.
+        // feature's colour, fading to clear by about the middle, over the system sheet's own ground.
         .background {
-            ZStack {
-                Color(uiColor: .systemBackground)
-                PlusSheetGlow(id: feature)
-            }
-            .ignoresSafeArea()
+            PlusSheetGlow(id: feature)
+                .ignoresSafeArea()
         }
         .onAppear {
             guard !reduceMotion else { return }
@@ -273,7 +274,6 @@ struct PlusLimitSheet: View {
                 .padding(16)
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color(uiColor: .systemBackground).ignoresSafeArea())
         .onAppear {
             if reduceMotion { landed = true; return }
             withAnimation(.spring(response: 0.5, dampingFraction: 0.62).delay(0.15)) { landed = true }
