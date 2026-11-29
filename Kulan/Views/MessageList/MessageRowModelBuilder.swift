@@ -831,7 +831,8 @@ enum MessageRowModelBuilder {
                                        busy: false, onceRing: .empty)
         }
         let sub = isMe ? "Not opened yet" : (voice ? "Tap to play" : "Tap to view")
-        return BubbleBody.PillBody(symbol: "", label: voice ? "Voice" : "Photo", spent: false,
+        // A view-once video (owner 2026-11-29) is named as one.
+        return BubbleBody.PillBody(symbol: "", label: voice ? "Voice" : (m.type == "video" ? "Video" : "Photo"), spent: false,
                                    opens: canOpen, busy: false, onceRing: .one, onceSubtitle: sub)
     }
 
@@ -1306,7 +1307,7 @@ enum MessageRowModelBuilder {
         if o?.deleted == true { return "This message was deleted" }
         // The words follow the same rule as the picture: a view-once original is named by what it
         // WAS, never by its caption, which is content the sender meant to be seen once.
-        if o?.viewOnce == true { return "Photo" }
+        if o?.viewOnce == true { return o?.type == "video" ? "Video" : "Photo" }
         if let o, o.isSticker { return StickerSend.label(emoji: o.stickerEmoji) }   // 2026-10-17
         if let o, o.isImage || o.isGif || o.isVideo || o.isAlbum {
             if !o.text.isEmpty { return quoteSafeLabel(o.text) }   // the caption wins

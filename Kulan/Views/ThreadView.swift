@@ -2053,7 +2053,7 @@ struct ThreadView: View {
         } message: { Text("This status has expired.") }
         .fullScreenCover(item: $viewerImage, onDismiss: {
             // A view-once photo is consumed the moment the viewer closes: bubble flips to "Viewed".
-            if let m = pendingViewOnceConsume, m.type == "image", !ViewedOnce.wasShown(m.id) {
+            if let m = pendingViewOnceConsume, m.type == "image" || m.type == "video", !ViewedOnce.wasShown(m.id) {
                 // Closed before the picture ever appeared: nothing was seen, so nothing is spent.
                 ViewedOnce.unmark(m.id)
                 pendingViewOnceConsume = nil
@@ -2067,6 +2067,11 @@ struct ThreadView: View {
                 // The viewer already burned it when the picture loaded; this is the second,
                 // harmless call for a viewer that closed before its load finished.
                 if m.type == "image" { ViewedOnce.burnImage(cid: cid, messageId: m.id) }
+                // A view-once video (owner 2026-11-29): its clear copy leaves this phone once seen.
+                if m.type == "video" {
+                    ViewedOnce.burnImage(cid: cid, messageId: m.id)   // ok: false until the server burns videos
+                    VideoCache.remove(m.id)
+                }
                 pendingViewOnceConsume = nil
                 viewedOnceTick += 1
             }
@@ -2081,6 +2086,10 @@ struct ThreadView: View {
                     // exact shape of the view-once photo below: replay freely while the page is
                     // up, and closing it is what spends the listen (the same onDismiss mark).
                     OneTimeVoicePage(message: msg, cid: cid, dark: dark)
+                        .onAppear { if msg.authorId != me { pendingViewOnceConsume = msg } }
+                } else if msg.viewOnce, msg.type == "video" {
+                    // A view-once video (owner 2026-11-29): the photo page's rules, with a player.
+                    ViewOnceVideoPage(message: msg, cid: cid)
                         .onAppear { if msg.authorId != me { pendingViewOnceConsume = msg } }
                 } else if msg.viewOnce {
                     // View-once opens ALONE, on its own page (owner 2026-11-07): no gallery, no drag
@@ -4027,7 +4036,7 @@ struct ThreadView: View {
                     }
                     Text(msg.map { m in
                         m.isAlbum ? (m.text.isEmpty ? "\(m.album.count) Photos" : m.text)
-                        : (m.isGif ? "GIF" : (m.isImage ? (m.viewOnce ? "View-once photo" : "Photo") : (m.isVideo ? "Video" : (m.isAudio ? "Voice message" : (m.isFile ? (m.fileName ?? "File") : m.safeText)))))
+                        : (m.isGif ? "GIF" : (m.isImage ? (m.viewOnce ? "View-once photo" : "Photo") : (m.isVideo ? (m.viewOnce ? "View-once video" : "Video") : (m.isAudio ? "Voice message" : (m.isFile ? (m.fileName ?? "File") : m.safeText)))))
                     } ?? "Tap to view")
                         .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -13204,7 +13213,7 @@ struct ThreadView: View {
             return .labelled(symbol: r.callVideo ? "video.fill" : "phone.fill",
                              text: r.callVideo ? "Video call" : "Voice call")
         } else if r.isVideo {
-            return .text("Video")
+            return .text(r.viewOnce ? "View-once video" : "Video")
         } else if r.isFile {
             return .labelled(symbol: "doc.fill", text: r.fileName ?? "File")
         }
@@ -17252,7 +17261,7 @@ func replyQuoteText(_ m: Message) -> String {
     if m.isCall { return m.callVideo ? "📹 Video call" : "📞 Voice call" }
     if m.isAlbum { return "📷 Photos" }
     if m.isImage { return m.viewOnce ? "View-once photo" : "📷 Photo" }
-    if m.isVideo { return "🎥 Video" }
+    if m.isVideo { return m.viewOnce ? "View-once video" : "🎥 Video" }
     if m.isAudio { return "🎤 Voice message" }
     if m.isFile { return "📄 \(m.fileName ?? "Document")" }
     if m.isGif { return "GIF" }

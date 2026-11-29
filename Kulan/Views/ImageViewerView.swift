@@ -3,6 +3,7 @@ import UIKit
 import UIKit.UIGestureRecognizerSubclass
 import Photos
 import ImageIO
+import AVFoundation
 
 // Direction-locked pan gesture recognizer. Fariin-local copy so the
 // app target can use it (the StoryUI package has its own). Only begins in the allowed direction.
@@ -1599,6 +1600,187 @@ struct ViewOncePhotoPage: View {
         if m.authorId != AuthService.shared.uid {
             ViewedOnce.burnImage(cid: cid, messageId: m.id)
         }
+    }
+}
+
+// MARK: - View-once video page
+
+/// ⛔ A VIEW-ONCE VIDEO GETS THE VIEW-ONCE PHOTO'S SCREEN (owner 2026-11-29): black, the clip, an X.
+/// No gallery, no menu, no save, no picture in picture, no swipe close. The clip plays inside
+/// `CaptureProtected` (recording hides it, as for the photo); a tap pauses or plays, and it may be
+/// watched again while the page is up. Every way out spends it: ThreadView's cover marks it on
+/// dismiss and drops the clear copy from `VideoCache`. A page closed before the clip was ready
+/// spends nothing (`ViewedOnce.noteShown` is only called once the player has the file).
+struct ViewOnceVideoPage: View {
+    let message: Message
+    let cid: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var player: AVPlayer?
+    @State private var failed = false
+    @State private var paused = false
+    @State private var progress: Double = 0
+    @State private var capturing = UIScreen.main.isCaptured
+    @State private var endToken: NSObjectProtocol?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            CaptureProtected {
+                ViewOncePlayerLayer(player: player)
+                    .contentShape(Rectangle())
+                    .onTapGesture { togglePlay() }
+            }
+            .ignoresSafeArea()
+            if player == nil && !failed && !capturing {
+                VStack(spacing: 10) {
+                    ProgressView().tint(.white)
+                    if progress > 0 {
+                        Text("\(Int(progress * 100))%")
+                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                }
+            }
+            if paused && player != nil && !capturing {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 26, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 64, height: 64)
+                    .background(.black.opacity(0.45), in: Circle())
+                    .allowsHitTesting(false)
+            }
+            if failed {
+                Text("Could not load this video.")
+                    .font(.system(size: 15)).foregroundStyle(.white.opacity(0.75))
+            }
+            if capturing {
+                VStack(spacing: 10) {
+                    Image(systemName: "record.circle")
+                        .font(.system(size: 40, weight: .light)).foregroundStyle(.white.opacity(0.9))
+                    Text("Screen recording is on")
+                        .font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                    Text("Stop recording or sharing your screen to see this video.")
+                        .font(.system(size: 14)).foregroundStyle(.white.opacity(0.7))
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 40)
+            }
+            VStack(spacing: 0) {
+                HStack {
+                    Button { close() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(.white.opacity(0.12), in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Close")
+                    Spacer()
+                }
+                .padding(.horizontal, 12).padding(.top, 4)
+                Spacer()
+            }
+        }
+        .preferredColorScheme(.dark)
+        .interactiveDismissDisabled()
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
+            capturing = UIScreen.main.isCaptured
+            if capturing { player?.pause(); paused = true }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { close() } }
+        .task { await load() }
+        .onDisappear {
+            player?.pause()
+            if let endToken { NotificationCenter.default.removeObserver(endToken) }
+            endToken = nil
+            player = nil
+            MediaPresentGate.noteClosed()
+        }
+    }
+
+    private func togglePlay() {
+        guard let player, !capturing else { return }
+        if paused {
+            // At the end: from the start again (watching again is allowed while the page is up).
+            if let item = player.currentItem, item.duration.isNumeric,
+               player.currentTime() >= item.duration - CMTime(seconds: 0.1, preferredTimescale: 600) {
+                player.seek(to: .zero)
+            }
+            player.play()
+        } else {
+            player.pause()
+        }
+        paused.toggle()
+    }
+
+    private func close() {
+        player?.pause()
+        MediaPresentGate.noteDismissed()
+        dismiss()
+    }
+
+    /// My own clip still sending, the clear copy already here, or the shared download (the same job
+    /// the bubble and the player use), then the player on the local file. A sealed clip needs every
+    /// byte before it opens (one MAC over the whole file), so nothing streams here.
+    @MainActor private func load() async {
+        let m = message
+        // Through bindings: the callbacks outlive this call (the rule SecureImageView follows).
+        let prog = $progress, pausedNow = $paused
+        var local: URL? = m.localMediaURL.flatMap {
+            FileManager.default.fileExists(atPath: $0) ? URL(fileURLWithPath: $0) : nil
+        }
+        if local == nil { local = VideoCache.url(for: m.id) }
+        if local == nil, let s = m.videoUrl, !s.isEmpty, m.enc != nil, !DeadMedia.contains(m.id) {
+            let watch = MediaDownloads.shared.observe(s) { state in
+                if let f = state.fraction { prog.wrappedValue = f }
+            }
+            _ = await MediaDownloads.shared.download(
+                s, priority: .user,
+                finish: MediaFetch.videoFinisher(url: s, enc: m.enc, cid: cid,
+                                                 messageId: m.id, authorId: m.authorId))
+            MediaDownloads.shared.stopObserving(s, watch)
+            local = VideoCache.url(for: m.id)
+        }
+        guard let local, !Task.isCancelled else {
+            if !Task.isCancelled { failed = true }
+            return
+        }
+        let p = AVPlayer(url: local)
+        p.actionAtItemEnd = .pause
+        endToken = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { _ in
+            Task { @MainActor in pausedNow.wrappedValue = true }
+        }
+        player = p
+        ViewedOnce.noteShown(m.id)
+        if capturing { paused = true } else { p.play() }
+        // The server burn as the clip opens, as for the photo. Today's server function burns only
+        // view-once IMAGES and answers a video with ok: false (harmless); its video branch is a
+        // server change (fariin-plans/to-android/2026-11-29-view-once-video.md).
+        if m.authorId != AuthService.shared.uid {
+            ViewedOnce.burnImage(cid: cid, messageId: m.id)
+        }
+    }
+}
+
+/// An AVPlayerLayer as a view, aspect-fit, for the view-once page (inside the capture shield).
+private struct ViewOncePlayerLayer: UIViewRepresentable {
+    let player: AVPlayer?
+    final class LayerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+    func makeUIView(context: Context) -> LayerView {
+        let v = LayerView()
+        v.backgroundColor = .clear
+        v.playerLayer.videoGravity = .resizeAspect
+        v.playerLayer.player = player
+        return v
+    }
+    func updateUIView(_ v: LayerView, context: Context) {
+        if v.playerLayer.player !== player { v.playerLayer.player = player }
     }
 }
 
