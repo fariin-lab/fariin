@@ -29,11 +29,21 @@ enum TGSSticker {
         data.count > 18 && data[data.startIndex] == 0x1f && data[data.startIndex + 1] == 0x8b
     }
 
+    /// ⚠️ SIZED FOR WHAT IS ON SCREEN AT ONCE (deep check 2026-11-29): at 64 entries, the chat
+    /// list's custom emoji, an open chat's bubble stills, the reactions and the panel tiles together
+    /// pushed each other out, and a row that missed drew again, which pushed out another's, without
+    /// end. Bounded by bytes as well, so a few large stickers cannot hold much memory.
     private static let stills: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
-        c.countLimit = 64
+        c.countLimit = 512
+        c.totalCostLimit = 32 * 1024 * 1024
         return c
     }()
+
+    /// What a still holds in memory, in bytes, for the cache's byte bound.
+    private static func cost(_ img: UIImage) -> Int {
+        Int(img.size.width * img.scale) * Int(img.size.height * img.scale) * 4
+    }
 
     /// A still for places that want a picture (the reply quote). Drawn by rlottie right here: one
     /// small frame, no layer tree. Frame 0, or the middle frame when frame 0 is nearly empty
@@ -48,7 +58,7 @@ enum TGSSticker {
         let px = max(1, Int(side * scale))
         guard let cg = fullest ? doc.fullestStill(px) : doc.still(px) else { return nil }
         let img = UIImage(cgImage: cg, scale: scale, orientation: .up)
-        stills.setObject(img, forKey: key)
+        stills.setObject(img, forKey: key, cost: cost(img))
         return img
     }
 
@@ -95,7 +105,7 @@ enum TGSSticker {
                 img = UIImage(cgImage: cg, scale: scale, orientation: .up)
             }
             DispatchQueue.main.async {
-                if let img { stills.setObject(img, forKey: key) }
+                if let img { stills.setObject(img, forKey: key, cost: cost(img)) }
                 done(img)
             }
         }

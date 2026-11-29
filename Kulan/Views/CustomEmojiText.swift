@@ -69,27 +69,52 @@ enum CustomEmojiText {
 
     private static let renderQueue = DispatchQueue(label: "CustomEmojiStills", qos: .userInitiated)
     private static let pendingLock = NSLock()
-    private static var pending = Set<String>()
+    /// Stills being drawn, each with everyone waiting for it (called on main with whether it drew).
+    private static var waiters: [String: [(Bool) -> Void]] = [:]
 
-    /// Draws the stills of `keys` off the main thread (the chat list row: rlottie in a row's body
-    /// hitched the scroll). `done` runs on main once, when at least one new picture is in the cache.
-    /// A still already being drawn is not drawn twice.
-    @MainActor static func renderStills(_ keys: [String], side: CGFloat, _ done: @escaping () -> Void) {
-        TGSSticker.captureScreenScale()   // read here, on main, before the queue draws
-        let urls: [URL] = keys.compactMap { k in
-            guard let url = CustomReaction.url(k) else { return nil }
-            let tag = "\(url.path)#\(Int(side))"
-            pendingLock.lock(); defer { pendingLock.unlock() }
-            return pending.insert(tag).inserted ? url : nil
+    /// Counts one call's stills in; `done` once, after the last, when at least one drew. Main only.
+    private final class Tally {
+        private var left: Int
+        private var drew = false
+        private let done: () -> Void
+        init(_ count: Int, _ done: @escaping () -> Void) { left = count; self.done = done }
+        func one(_ d: Bool) {
+            if d { drew = true }
+            left -= 1
+            if left == 0, drew { done() }
         }
-        guard !urls.isEmpty else { return }
+    }
+
+    /// Draws the stills of `keys` off the main thread (the chat list row and the bubbles: rlottie
+    /// there hitched the scroll and the chat open). `done` runs on main once, when this call's
+    /// stills are in and at least one picture drew. A still already being drawn is not drawn twice:
+    /// a second caller waits for the same draw (before, it was dropped and never heard back). A key
+    /// with no file yet (an uploaded one still downloading) is skipped; its view redraws on
+    /// `UploadedEmoji.landed`. Callable from any thread; the screen scale is read on main when here,
+    /// else the one captured at launch.
+    static func renderStills(_ keys: [String], side: CGFloat, _ done: @escaping () -> Void) {
+        if Thread.isMainThread { TGSSticker.captureScreenScale() }
+        var tags: [String: URL] = [:]
+        for k in keys {
+            guard let url = CustomReaction.url(k) else { continue }
+            tags["\(url.path)#\(Int(side))"] = url
+        }
+        guard !tags.isEmpty else { return }
+        let tally = Tally(tags.count, done)
+        var fresh: [(tag: String, url: URL)] = []
+        pendingLock.lock()
+        for (tag, url) in tags {
+            if waiters[tag] == nil { fresh.append((tag, url)) }
+            waiters[tag, default: []].append { tally.one($0) }
+        }
+        pendingLock.unlock()
+        guard !fresh.isEmpty else { return }
         renderQueue.async {
-            var drew = false
-            for url in urls {
-                if TGSSticker.still(url: url, side: side, fullest: true) != nil { drew = true }
-                pendingLock.lock(); pending.remove("\(url.path)#\(Int(side))"); pendingLock.unlock()
+            for f in fresh {
+                let drew = TGSSticker.still(url: f.url, side: side, fullest: true) != nil
+                pendingLock.lock(); let ws = waiters.removeValue(forKey: f.tag) ?? []; pendingLock.unlock()
+                DispatchQueue.main.async { ws.forEach { $0(drew) } }
             }
-            if drew { DispatchQueue.main.async { done() } }
         }
     }
 

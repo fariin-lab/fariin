@@ -5313,6 +5313,13 @@ struct ChatRow: View, Equatable {
     /// Bumped when a custom emoji still this row missed has been drawn off the main thread
     /// (`withCustomEmoji`), so the row repaints with the picture.
     @State private var emojiTick = 0
+    /// The custom emoji stills this row already asked to have drawn, for the words it shows
+    /// (`withCustomEmoji`). A reference, so the body can note a key without a state write.
+    @State private var emojiAsked = EmojiAsked()
+    final class EmojiAsked {
+        var words = ""
+        var keys = Set<String>()
+    }
 
     // Skip re-rendering a row whose conversation is unchanged, even when the parent body re-runs on
     // every snapshot (typing/unread/presence on OTHER chats). Conversation is Equatable → covers
@@ -5538,6 +5545,14 @@ struct ChatRow: View, Equatable {
     /// ⚠️ NEVER DRAWN HERE: only the cache is read (the list's summary load draws them ahead). A miss
     /// shows the alt emoji now, and its still is drawn off the main thread, then this row repaints
     /// (`emojiTick`). rlottie in this body hitched the chat list's scroll.
+    /// ⛔ NO ENDLESS REDRAW (deep check 2026-11-29): every span of the whole message was asked for,
+    /// and each finished draw bumped `emojiTick`. When the stills needed on screen were more than
+    /// the still cache held, each draw pushed out ones another pass needed: miss, draw, tick, miss,
+    /// for as long as the row lived. Now only the spans the one-line preview can show are laid out
+    /// (`previewSpans`, `previewUnits`), and a key is asked for once per words (`emojiAsked`); an
+    /// uploaded one is asked for again when its file lands (the row's `UploadedEmoji.landed` watch).
+    private static let previewSpans = 20
+    private static let previewUnits = 200
     private func withCustomEmoji(_ words: String, links: [TextLink]) -> Text {
         _ = emojiTick
         let ns = words as NSString
@@ -5546,7 +5561,11 @@ struct ChatRow: View, Equatable {
         var out = Text(verbatim: "")
         var at = 0
         var missing: [String] = []
-        for e in CustomEmojiText.spans(links).sorted(by: { $0.range.location < $1.range.location }) {
+        let shown = CustomEmojiText.spans(links)
+            .filter { $0.range.location < Self.previewUnits }
+            .sorted(by: { $0.range.location < $1.range.location })
+            .prefix(Self.previewSpans)
+        for e in shown {
             let r = e.range
             guard r.location >= at, NSMaxRange(r) <= ns.length else { continue }
             guard let img = CustomEmojiText.cachedStill(e.key, side: side) else { missing.append(e.key); continue }
@@ -5555,11 +5574,24 @@ struct ChatRow: View, Equatable {
             at = NSMaxRange(r)
         }
         if at < ns.length { out = out + Text(verbatim: ns.substring(from: at)) }
-        if !missing.isEmpty {
+        let asked = emojiAsked
+        if asked.words != words { asked.words = words; asked.keys.removeAll() }
+        let fresh = missing.filter { asked.keys.insert($0).inserted }
+        if !fresh.isEmpty {
             let tick = _emojiTick
-            CustomEmojiText.renderStills(missing, side: side) { tick.wrappedValue &+= 1 }
+            CustomEmojiText.renderStills(fresh, side: side) { tick.wrappedValue &+= 1 }
         }
         return out
+    }
+
+    /// An uploaded custom emoji (cu_) in the preview whose file just landed: ask for its still again
+    /// and repaint (before, the row kept its alt emoji until something else changed it).
+    private func uploadedEmojiLanded(_ note: Notification) {
+        guard let id = note.object as? String else { return }
+        let key = "cu_" + id
+        guard lastCustomEmoji.contains(where: { CustomEmojiText.key($0.url) == key }) else { return }
+        emojiAsked.keys.remove(key)
+        emojiTick &+= 1
     }
     /// The emoji shown as the row's trailing badge — the same fresh-reaction test the preview text
     /// uses, so the badge and the words always agree. Only when it was aimed at ME in a 1:1 (a badge
@@ -6357,6 +6389,7 @@ struct ChatRow: View, Equatable {
             try? await Task.sleep(nanoseconds: 15_000_000_000)
             if !Task.isCancelled { activityExpired = true }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UploadedEmoji.landed)) { uploadedEmojiLanded($0) }
         // The clock tick (see clockTick above): wake at mute expiry / just past midnight, repaint.
         .task(id: conv.mutedBy[me] ?? 0) {
             while !Task.isCancelled {
