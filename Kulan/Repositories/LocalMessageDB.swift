@@ -1173,7 +1173,7 @@ extension LocalMessageDB {
             guard !m.viewOnce, let u = m.imageUrl, !u.isEmpty, let e = m.enc else { return }
             s.imageUrl = u; s.imageEnc = e
         case "video":
-            guard let u = m.thumbUrl, !u.isEmpty, let e = m.thumbEnc else { return }
+            guard !m.viewOnce, let u = m.thumbUrl, !u.isEmpty, let e = m.thumbEnc else { return }
             s.imageUrl = u; s.imageEnc = e
         case "album":
             let tiles = m.album.filter { !$0.imageUrl.isEmpty }
@@ -1195,6 +1195,7 @@ extension LocalMessageDB {
         guard let m else {
             switch type {
             case "image": return "View-once photo"
+            case "video": return "View-once video"
             case "audio": return "🎤 One-time voice message"
             default: return ""
             }
@@ -1209,6 +1210,7 @@ extension LocalMessageDB {
             if videos > 0 { return "🎥 \(videos) Video\(videos > 1 ? "s" : "")" }
             return photos > 1 ? "📷 \(photos) Photos" : "📷 Photo"
         case "video":
+            if m.viewOnce { return "View-once video" }
             guard let d = m.duration, d > 0 else { return "🎥 Video" }
             return "🎥 Video · " + ChatService.voiceDurationLabel(d)
         case "audio":
