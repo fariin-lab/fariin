@@ -117,6 +117,7 @@ jobs:
           # story crash that had already shipped two builds earlier. Rewrite this block before every
           # ship, in the same breath as deciding to ship.
           TF_CHANGELOG: |
+            THIS BUILD (3): Custom emoji should MOVE now (the real cause was found in your log). Group and channel videos play while downloading again. Stories open on a blurred picture, never a black page. Channel visitors: no Reply/Select. Scheduled edits keep the latest words.
             THIS BUILD (2): Official Fariin chat shows date pills. Channel visitors can long-press and react without following. Tabs: chats slide and fade when you switch. Quoted post card presses in when tapped.
             Scheduled Messages: the real + button, long-press lifts only the bubble, edit bar like the chat's, edits show at once. Hashtag page loading starts below the tabs. Schedule clock same size as camera. Plus previews: calm motion on the same pictures.
             THIS BUILD: custom emoji in messages should move now (3 ways to place them). Open a chat with custom emoji and wait 20 seconds (it sends a short log).
