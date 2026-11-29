@@ -358,60 +358,41 @@ final class LinkPreviewBubbleView: UIView {
     private let pressDim = UIView()
     /// A quoted (or linked) channel post's card, `fariin-quote://` (set in `configure`).
     private(set) var isQuoteCard = false
-    /// ⛔ THE QUOTE CARD SINKS UNDER THE FINGER (owner 2026-11-29: tapping a quote card "does not
-    /// feel like a click"). On top of the tint, the card goes down to 0.97 the moment it is touched
-    /// and springs back as the finger lifts, the slide moves off it or the hold menu takes the touch
-    /// (the cell's raw touches call this). The press-in is NOT animated on purpose: the list holds
-    /// `touchesBegan` back until the finger lifts on a quick tap, so press and release arrive in the
-    /// same frame, and an animated press-in would be undone before it showed; jumping down and
-    /// springing back still reads as the press. Reduce Motion: the tint only, no scale.
+    /// The quote card also goes down to 0.97 and springs back (owner 2026-11-29: tapping it "does
+    /// not feel like a click"), on a real tap only (`setPressed`). Reduce Motion: the tint only.
     /// Only the card's own box (`backing`) scales; nothing reads its frame back for hit tests.
     private static let pressedScale = CGAffineTransform(scaleX: 0.97, y: 0.97)
-    /// When the press came on. A quick tap delivers press and release in the same frame (owner
-    /// 2026-11-29: "sometimes working, sometimes not"): the release then animated from what was on
-    /// screen, which was still the unpressed card, so nothing moved. A release that soon plays the
-    /// whole press itself: down over 0.08s, then the spring back.
-    private var pressedAt: CFTimeInterval = 0
-    func setPressed(_ on: Bool) {
+    /// ⛔ THE ZOOM IS THE TAP'S, NOT THE FINGER'S (owner 2026-11-29, twice: a quick tap showed
+    /// nothing, then a long press zoomed the card in and out on top of the hold menu's own zoom).
+    /// The finger landing only tints. A real tap (`tapped`) plays the whole press: down over 0.08s,
+    /// then the spring back, so it shows even when press and release arrive in the same frame. A
+    /// touch the hold menu or a scroll takes over (`tapped == false`) just lets the tint go.
+    func setPressed(_ on: Bool, tapped: Bool = false) {
         pressDim.frame = backing.bounds
         let scales = isQuoteCard && !UIAccessibility.isReduceMotionEnabled
         if on {
-            pressedAt = CACurrentMediaTime()
             pressDim.layer.removeAllAnimations()
             pressDim.alpha = 1
-            if scales {
-                backing.layer.removeAnimation(forKey: "transform")
-                backing.transform = Self.pressedScale
-            }
-        } else if CACurrentMediaTime() - pressedAt < 0.1 {
-            pressedAt = 0
-            UIView.performWithoutAnimation {
-                pressDim.alpha = 0
-                backing.transform = .identity
-            }
-            UIView.animate(withDuration: 0.08, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                self.pressDim.alpha = 1
-                if scales { self.backing.transform = Self.pressedScale }
-            } completion: { _ in
-                UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction]) {
-                    self.pressDim.alpha = 0
-                }
-                guard scales else { return }
-                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.6,
-                               initialSpringVelocity: 0, options: [.allowUserInteraction]) {
-                    self.backing.transform = .identity
-                }
-            }
-        } else {
+            return
+        }
+        guard tapped, scales else {
             UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.pressDim.alpha = 0
             }
-            if backing.transform != .identity {
-                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.6,
-                               initialSpringVelocity: 0,
-                               options: [.beginFromCurrentState, .allowUserInteraction]) {
-                    self.backing.transform = .identity
-                }
+            return
+        }
+        backing.layer.removeAllAnimations()
+        UIView.performWithoutAnimation { backing.transform = .identity }
+        UIView.animate(withDuration: 0.08, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            self.pressDim.alpha = 1
+            self.backing.transform = Self.pressedScale
+        } completion: { _ in
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction]) {
+                self.pressDim.alpha = 0
+            }
+            UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.6,
+                           initialSpringVelocity: 0, options: [.allowUserInteraction]) {
+                self.backing.transform = .identity
             }
         }
     }

@@ -718,10 +718,10 @@ final class MessageRowCell: UICollectionViewCell {
         return rowView.hitsLinkCard(p) && !rowView.hitsLinkButton(p) && !rowView.hitsCallJoin(p)
             && !rowView.hitsQuoteMusicPlay(p)
     }
-    private func liftLinkPress() {
+    private func liftLinkPress(tapped: Bool = false) {
         guard linkPressed else { return }
         linkPressed = false
-        rowView.setLinkCardPressed(false)
+        rowView.setLinkCardPressed(false, tapped: tapped)
     }
     // The "Forwarded from" block's press tint (owner 2026-11-10), the same raw-touch way: it
     // should light as the finger lands, so it reads as a button.
@@ -747,7 +747,7 @@ final class MessageRowCell: UICollectionViewCell {
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        liftLinkPress()
+        liftLinkPress(tapped: true)   // a finger lifted on the card: the tap's press plays
         liftFwdPress()
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
