@@ -167,9 +167,10 @@ final class ScheduledMessages {
 
     /// One photo (sealed and uploaded now, exactly as a photo send).
     @discardableResult
-    func schedulePhoto(cid: String, data: Data, caption: String, at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
+    func schedulePhoto(cid: String, data: Data, caption: String, quality: PhotoQuality = .default,
+                       at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
         let cap = ScheduleCapture()
-        try await ChatService.sendImage(cid: cid, data: data, caption: caption, capture: cap)
+        try await ChatService.sendImage(cid: cid, data: data, caption: caption, quality: quality, capture: cap)
         return try await submit(cid: cid, cap, at: at, whenOnline: whenOnline, silent: silent)
     }
 

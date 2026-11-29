@@ -856,7 +856,16 @@ struct ThreadView: View {
             .sheet(isPresented: $showScheduled) {
                 ScheduledMessagesView(cid: cid, me: me,
                                       whenOnlineOffered: pickerOffersWhenOnline,
-                                      nameFor: { personName($0) })
+                                      nameFor: { personName($0) },
+                                      // The rows draw as this chat's list draws them (owner 2026-11-29).
+                                      look: ScheduledRowLook(
+                                          isGroup: isGroup, isChannel: conversation?.isChannel == true,
+                                          channelTitle: conversation?.title ?? "",
+                                          channelVerified: conversation?.groupVerified == true,
+                                          stylesOff: conversation?.bubbleStylesOff == true || OfficialChannel.isOfficial(cid),
+                                          plusStyleFor: plusStyleLookup(),
+                                          avatarFor: { conversation?.photos[$0] },
+                                          token: plusBubbleToken))
             }
             // The clock icon's answer: the saved list at once, the server's a moment later.
             .task(id: cid) {

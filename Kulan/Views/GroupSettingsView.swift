@@ -392,7 +392,7 @@ struct GroupSettingsView: View {
                 // feature (`Flags.schedulePosts`).
                 if Flags.schedulePosts {
                     NavigationLink { ScheduledPostsView(cid: cid) } label: {
-                        valueRow("calendar.badge.clock", "Scheduled Posts", badge: "channelSettings.scheduledPosts", "")
+                        valueRow("ic_schedule", "Scheduled Posts", badge: "channelSettings.scheduledPosts", "")
                     }
                 }
             } else {

@@ -187,7 +187,7 @@ final class ChatComposerView: UIView {
                                         size: CGSize(width: 24, height: 24))
     /// The reference app's scheduled-messages accessory (owner 2026-11-28): a clock in the empty
     /// field of a chat that has messages waiting. Tap = the Scheduled Messages screen.
-    private let scheduledButton = IconButton(image: UIImage(systemName: "clock")?.withRenderingMode(.alwaysTemplate),
+    private let scheduledButton = IconButton(image: UIImage(named: "ic_schedule")?.withRenderingMode(.alwaysTemplate),
                                              size: CGSize(width: 22, height: 22))
     private let micButton = AccessibleActivationView()
     /// Drag on the bar grows / shrinks the sticker panel while it is up (see `barPanShouldBegin`).
@@ -1245,7 +1245,7 @@ final class ChatComposerView: UIView {
                 // gone; `online` is no longer read here.
                 _ = online
                 var rows: [UIMenuElement] = [
-                    UIAction(title: "Schedule Message", image: UIImage(systemName: "calendar.badge.clock")) { [weak self] _ in
+                    UIAction(title: "Schedule Message", image: UIImage(named: "ic_schedule")?.withRenderingMode(.alwaysTemplate)) { [weak self] _ in
                         self?.actions.schedulePost()
                     },
                 ]

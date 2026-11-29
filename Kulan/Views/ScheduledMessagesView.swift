@@ -1,13 +1,18 @@
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
+import AVFoundation
+import ImageIO
 
-// MARK: - Schedule Message sheet (owner 2026-11-28, the reference app's picker in our glass)
+// MARK: - Schedule Message sheet (owner 2026-11-29: Fariin's own short sheet)
 //
-// Round glass X on the left, "Schedule Message", round glass mute toggle on the right; a month
-// calendar; a Time row; one blue button that says when it goes ("Send today at 10:15 AM"), and
-// "Send When Online" under it in a 1:1 whose last seen I can see. Default = the next 5-minute mark;
-// earliest one minute from now, latest a year.
+// ⛔ SHORT, AND OURS — owner 2026-11-29 on build 1273: the month-grid sheet was too tall, half of it
+// empty, and looked like the reference app's. Now: our round glass X (`CloseXButton`, 44) on the
+// left and the title; ONE grouped card with a Date row and a Time row (the system's compact
+// pickers, which open their own calendar / wheel popover when tapped); the button that says when it
+// goes ("Send today at 10:15 AM"). The sheet is exactly as tall as that (`presentationDetents` of the
+// measured height), never a half-empty page. Default = the next 5-minute mark; earliest one minute
+// from now, latest a year. The old "Send When Online" option stays off (owner 2026-11-28).
 struct ScheduleTimeSheet: View {
     var whenOnlineOffered: Bool
     var onPick: (_ at: Date?, _ whenOnline: Bool, _ silent: Bool) -> Void
@@ -16,6 +21,8 @@ struct ScheduleTimeSheet: View {
     @Environment(\.colorScheme) private var scheme
     @State private var date: Date
     @State private var silent: Bool
+    /// The content's own height, measured, so the sheet fits it. A first guess until measured.
+    @State private var height: CGFloat = 300
     private let minDate: Date
     private let maxDate: Date
     private var dark: Bool { scheme == .dark }
@@ -34,7 +41,7 @@ struct ScheduleTimeSheet: View {
         self.onPick = onPick
     }
 
-    /// The next 5-minute mark (14:32 -> 14:35), the reference app's default.
+    /// The next 5-minute mark (14:32 -> 14:35).
     static func next5(_ now: Date) -> Date {
         let cal = Calendar.current
         var c = cal.dateComponents([.year, .month, .day, .hour, .minute], from: now)
@@ -54,39 +61,23 @@ struct ScheduleTimeSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 18) {
             ZStack {
                 Text("Schedule Message").font(.system(size: 17, weight: .semibold))
                 HStack {
-                    circle("xmark", label: "Close") { dismiss() }
+                    CloseXButton(diameter: 44) { dismiss() }
+                        .accessibilityLabel("Close")
                     Spacer()
-                    // No sound switch here (owner 2026-11-28: only Schedule Message, no Send Without
-                    // Sound). An empty circle-sized space keeps the title centred.
-                    Color.clear.frame(width: 44, height: 44)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
 
-            DatePicker("", selection: $date, in: minDate...maxDate, displayedComponents: .date)
-                .datePickerStyle(.graphical)
-                .labelsHidden()
-                .tint(Theme.defaultBubble(dark))
-                .padding(.horizontal, 11)
-                .padding(.top, 4)
-
-            Divider().padding(.horizontal, 39)
-            HStack {
-                Text("Time").font(.system(size: 17))
-                Spacer()
-                DatePicker("", selection: $date, in: minDate...maxDate, displayedComponents: .hourAndMinute)
-                    .labelsHidden()
+            VStack(spacing: 0) {
+                pickerRow("Date", components: .date)
+                Divider().padding(.leading, 16)
+                pickerRow("Time", components: .hourAndMinute)
             }
-            .frame(height: 56)
-            .padding(.horizontal, 39)
-            Divider().padding(.horizontal, 39)
-
-            Spacer(minLength: 16)
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemGroupedBackground)))
 
             Button {
                 // The sheet may have stood open a while: never earlier than a minute from now.
@@ -104,43 +95,33 @@ struct ScheduleTimeSheet: View {
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 30)
-
-            // Owner 2026-11-28: no Send When Online (only Schedule Message). Kept off, not deleted.
-            if false && whenOnlineOffered {
-                Button {
-                    dismiss()
-                    onPick(nil, true, silent)
-                } label: {
-                    Text("Send When Online")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Theme.defaultBubble(dark))
-                        .frame(maxWidth: .infinity).frame(height: 52)
-                        .background(Capsule().fill(Theme.defaultBubble(dark).opacity(0.1)))
-                        .liquidGlass(Capsule(), interactive: true)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 30)
-                .padding(.top, 8)
-            }
         }
-        .padding(.bottom, 12)
-        .presentationDetents([.large])
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+            if h > 0, abs(h - height) > 0.5 { height = h }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .presentationDetents([.height(height)])
         .presentationDragIndicator(.hidden)
+        .presentationCornerRadius(32)
     }
 
-    private func circle(_ symbol: String, label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
-                .liquidGlass(Circle(), interactive: true)
-                .contentShape(Circle())
+    /// One row of the card: the label, and the system's compact picker on the right.
+    private func pickerRow(_ title: String, components: DatePickerComponents) -> some View {
+        HStack {
+            Text(title).font(.system(size: 17))
+            Spacer(minLength: 12)
+            DatePicker("", selection: $date, in: minDate...maxDate, displayedComponents: components)
+                .labelsHidden()
+                .datePickerStyle(.compact)
+                .tint(Theme.defaultBubble(dark))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .padding(.horizontal, 16)
+        .frame(height: 52)
     }
 }
 
@@ -168,19 +149,20 @@ struct ScheduledMessagesView: View {
     private var dark: Bool { scheme == .dark }
     private var store: ScheduledMessages { ScheduledMessages.shared }
 
-    /// owner 2026-11-28 "make it a sheet": half height for a short list (1 to 3 messages, or none),
-    /// full height when there are more, so the list never opens cut in half. Read once at open;
-    /// the person drags between the two after that.
-    @State private var detent: PresentationDetent
     /// The sheet's own box, so the header band's copy of the wallpaper lines up with the picture.
     @State private var sheetSize: CGSize = .zero
 
-    init(cid: String, me: String, whenOnlineOffered: Bool, nameFor: @escaping (String) -> String = { _ in "" }) {
+    /// How THIS chat draws its rows (owner 2026-11-29): group / channel, the bubble-style switches
+    /// and the Plus styles, handed in by ThreadView from the same values its own list uses.
+    var look: ScheduledRowLook
+
+    init(cid: String, me: String, whenOnlineOffered: Bool, nameFor: @escaping (String) -> String = { _ in "" },
+         look: ScheduledRowLook = ScheduledRowLook()) {
         self.cid = cid
         self.me = me
         self.whenOnlineOffered = whenOnlineOffered
         self.nameFor = nameFor
-        _detent = State(initialValue: ScheduledMessages.shared.waiting(cid).count > 3 ? .large : .medium)
+        self.look = look
     }
 
     /// This chat's wallpaper and bubble colour, read the way ThreadView reads them (the `version`
@@ -199,43 +181,89 @@ struct ScheduledMessagesView: View {
     private var sendTint: Color { chatColor?.swatch ?? Theme.defaultBubble(dark) }
 
     @State private var text = ""
+    /// Each row's decoded message, kept while its row is unchanged (decrypting on every body run
+    /// was wasted work).
+    @State private var decoded = ScheduledDecodeCache()
     @State private var editing: ScheduledItem?
     @State private var job: Job?
     @State private var busy = false
-    @State private var showPhotos = false
-    @State private var photoItem: PhotosPickerItem?
-    @State private var showFiles = false
+    // The chat's own attach sheet (owner 2026-11-29: the "+" opened a different menu). The same
+    // container (`attachSheet`), photo grid (`AttachRecentsStrip`), editors and Files page as the
+    // chat, with this sheet's own state.
+    @State private var showAttach = false
+    @State private var attachExpandTick = 0
+    @State private var attachFull = false
+    @State private var attachScrolled = false
+    @State private var attachHasSelection = false
+    @State private var attachShowAlbums = false
+    @State private var attachInAlbum = false
+    @State private var attachAlbumsInstant = false
+    /// What to open once the attach sheet is really gone (the picker, the Files page).
+    @State private var afterAttachClose: (() -> Void)?
+    @State private var editPhoto: SchedPhotoWrap?
+    @State private var editVideo: SchedVideoWrap?
+    @State private var approveMixed: SchedMixedWrap?
+    @State private var showFilesPage = false
+    /// Files picked on the Files page, scheduled once that page has closed.
+    @State private var filesJob: Job?
     @FocusState private var fieldFocused: Bool
+
+    /// Messages being sealed, uploaded and handed to the server right now (owner 2026-11-29).
+    @State private var pending: [PendingScheduled] = []
 
     /// What the picker is open for.
     enum Job: Identifiable {
         case text(String)
         case reschedule(ScheduledItem)
-        case photo(Data)
-        case video(URL)
-        case file(Data, String)
+        /// Photos, videos and files, each its own scheduled message, in this order.
+        case media([ScheduledMedia])
         var id: String {
             switch self {
             case .text: return "text"
             case .reschedule(let i): return "re-" + i.id
-            case .photo: return "photo"
-            case .video: return "video"
-            case .file: return "file"
+            case .media: return "media"
             }
         }
         var initial: Date? { if case .reschedule(let i) = self { return i.at } else { return nil } }
     }
 
+    /// One row of the list: a message waiting on the server, or one still on its way there.
+    private struct Entry: Identifiable {
+        let id: String
+        let authorId: String
+        let at: Date?
+        let whenOnline: Bool
+        let shownAt: Date
+        var item: ScheduledItem?
+        var pending: PendingScheduled?
+    }
+
     private struct DaySection: Identifiable {
         let id: String
         let title: String
-        let items: [ScheduledItem]
+        let items: [Entry]
+    }
+
+    /// Waiting messages and the ones still uploading, in the order they go (when online last).
+    private var entries: [Entry] {
+        var out: [Entry] = store.waiting(cid).map {
+            Entry(id: $0.id, authorId: $0.authorId, at: $0.at, whenOnline: $0.whenOnline,
+                  shownAt: $0.shownAt, item: $0)
+        }
+        out += pending.map {
+            Entry(id: $0.id, authorId: $0.message.authorId, at: $0.at, whenOnline: $0.whenOnline,
+                  shownAt: $0.message.createdAt, pending: $0)
+        }
+        return out.sorted { a, b in
+            if a.whenOnline != b.whenOnline { return !a.whenOnline }
+            return a.shownAt < b.shownAt
+        }
     }
 
     private var sections: [DaySection] {
         let cal = Calendar.current
         var out: [DaySection] = []
-        for item in store.waiting(cid) {
+        for item in entries {
             let key: String, label: String
             if item.whenOnline || item.at == nil {
                 key = "online"; label = "Scheduled until online"
@@ -257,16 +285,26 @@ struct ScheduledMessagesView: View {
     }
 
     var body: some View {
-        let count = store.waiting(cid).count
+        let count = store.waiting(cid).count + pending.count
         ZStack {
             ScrollView {
-                LazyVStack(spacing: 6) {
+                // The chat's own rows carry their own margins, date pill and cluster gaps.
+                LazyVStack(spacing: 0) {
                     ForEach(sections) { s in
-                        datePill(s.title)
-                        ForEach(s.items) { item in row(item) }
+                        ForEach(Array(s.items.enumerated()), id: \.element.id) { i, item in
+                            let prev = i > 0 ? s.items[i - 1].authorId : nil
+                            let next = i + 1 < s.items.count ? s.items[i + 1].authorId : nil
+                            let header = i == 0 ? s.title : nil
+                            if let waiting = item.item {
+                                row(waiting, header: header,
+                                    first: prev != item.authorId, last: next != item.authorId)
+                            } else if let p = item.pending {
+                                pendingRow(p, header: header,
+                                           first: prev != item.authorId, last: next != item.authorId)
+                            }
+                        }
                     }
                 }
-                .padding(.horizontal, 10)
                 .padding(.vertical, 8)
             }
             .defaultScrollAnchor(.bottom)
@@ -284,9 +322,8 @@ struct ScheduledMessagesView: View {
                     if s != sheetSize { sheetSize = s }
                 }
         }
-        // owner 2026-11-28 "make it a sheet, don't make it a full page": our standard page sheet,
-        // half and full height with the grabber, like the other Fariin sheets.
-        .presentationDetents([.medium, .large], selection: $detent)
+        // owner 2026-11-29: a sheet that opens at FULL height (it opened at half on 1273), grabber kept.
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .task { await store.refresh(cid, force: true) }
         .sheet(item: $job) { j in
@@ -294,20 +331,240 @@ struct ScheduledMessagesView: View {
                 run(j, at: at, whenOnline: online, silent: silent)
             }
         }
-        .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .any(of: [.images, .videos]))
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            photoItem = nil
-            Task { await pickedLibrary(item) }
+        .attachSheet(isPresented: $showAttach, expandTick: attachExpandTick,
+                     onExpanded: { attachFull = $0 },
+                     onDismiss: {
+            attachHasSelection = false; attachShowAlbums = false; attachInAlbum = false
+            attachFull = false; attachScrolled = false
+            editPhoto = nil; editVideo = nil; approveMixed = nil
+            if let next = afterAttachClose { afterAttachClose = nil; next() }
+        }) {
+            attachPanel
         }
-        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item]) { result in
-            guard case .success(let url) = result else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else { ToastNotice.show("This file can't be read."); return }
-            job = .file(data, url.lastPathComponent)
+        // The chat's Files page (recent files, Browse, photos as files).
+        .sheet(isPresented: $showFilesPage, onDismiss: {
+            if let j = filesJob { filesJob = nil; job = j }
+        }) {
+            AttachFilesPage(onBack: { showFilesPage = false },
+                            onSendRecent: { url in
+                                filesJob = Self.fileJob([url])
+                                showFilesPage = false
+                            },
+                            onImported: { result in
+                                if case .success(let urls) = result { filesJob = Self.fileJob(urls) }
+                                showFilesPage = false
+                            })
+                .presentationDragIndicator(.visible)
         }
     }
+
+    /// Picked files read into memory (security-scoped), one scheduled message each.
+    private static func fileJob(_ urls: [URL]) -> Job? {
+        var list: [ScheduledMedia] = []
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url) { list.append(.file(data, name: url.lastPathComponent)) }
+        }
+        if list.isEmpty {
+            if !urls.isEmpty { ToastNotice.show("This file can't be read.") }
+            return nil
+        }
+        return .media(list)
+    }
+
+    // MARK: Attach (the chat's own sheet)
+
+    /// Closes the attach sheet, then opens the schedule picker for what was chosen.
+    private func closeAttach(then j: Job) {
+        afterAttachClose = { job = j }
+        showAttach = false
+    }
+
+    private func openPhoto(_ ui: UIImage, load: AttachPhotoLoad?) {
+        // No flight out of the tile here: the editor opens as the chat's does when it has no
+        // geometry to fly from, and is fed the better pictures as they arrive.
+        let arrival = EditorArrival(landed: true, fullReady: load == nil)
+        load?.onScreen = { arrival.image = $0 }
+        load?.onFull = { arrival.image = $0; arrival.fullReady = true }
+        editPhoto = SchedPhotoWrap(image: ui, arrival: arrival)
+    }
+
+    /// Photos and videos in their order, photos made into JPEGs off the main thread; the caption
+    /// rides on the first.
+    private func scheduleMixed(_ items: [ScheduledPick], caption: String, hd: Bool) {
+        Task {
+            let images: [UIImage] = items.compactMap { (pick: ScheduledPick) -> UIImage? in
+                if case .image(let ui) = pick { return ui }
+                return nil
+            }
+            var jpegs = await ScheduledPreview.jpegs(images, hd: hd)[...]
+            var out: [ScheduledMedia] = []
+            for it in items {
+                let cap = out.isEmpty ? caption : ""
+                switch it {
+                case .image:
+                    if let d = jpegs.popFirst() { out.append(.photo(d, caption: cap, hd: hd)) }
+                case .video(let url):
+                    out.append(.video(url, caption: cap))
+                }
+            }
+            guard !out.isEmpty else { return }
+            closeAttach(then: .media(out))
+        }
+    }
+
+    private var attachPanel: some View {
+        AttachRecentsStrip(
+            onClose: { showAttach = false },
+            onPickPhoto: { ui, _, load in openPhoto(ui, load: load) },
+            onPickVideo: { poster, _, load in editVideo = SchedVideoWrap(poster: poster, load: load) },
+            onSendVideos: { urls, caption in
+                scheduleMixed(urls.map { ScheduledPick.video($0) }, caption: caption, hd: false)
+            },
+            onSendAlbum: { imgs, caption, _, hd in
+                scheduleMixed(imgs.map { ScheduledPick.image($0) }, caption: caption, hd: hd)
+            },
+            onSendMixed: { items, caption, _, hd in
+                scheduleMixed(items.map { ScheduledPick($0) }, caption: caption, hd: hd)
+            },
+            onOpenMedia: { items, _ in
+                if items.count == 1, case .image(_, let ui) = items[0] {
+                    openPhoto(ui, load: nil)
+                } else if items.count == 1, case .video(_, let url, let thumb, _) = items[0] {
+                    let load = AttachVideoLoad()   // the file is already here
+                    load.deliverPlayback(url); load.deliverFile(url)
+                    editVideo = SchedVideoWrap(poster: thumb, load: load)
+                } else {
+                    approveMixed = SchedMixedWrap(items: items)
+                }
+            },
+            onCaptionFocused: { attachExpandTick &+= 1 },
+            hasSelection: $attachHasSelection,
+            showAlbums: $attachShowAlbums,
+            inAlbum: $attachInAlbum,
+            albumsInstant: $attachAlbumsInstant,
+            onScrolledARow: { attachScrolled = $0 },
+            sheetFull: attachFull)
+            .contentMargins(.bottom, attachHasSelection ? 0 : Self.attachBarHeight - Self.attachRestDip,
+                            for: .scrollContent)
+            .overlay(alignment: .bottom) { attachSourceBar }
+            .overlay(alignment: .topLeading) {
+                if attachFull && attachScrolled {
+                    CloseXButton(diameter: 44) { showAttach = false }
+                        .padding(.leading, 12)
+                        .padding(.top, 12)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: attachFull && attachScrolled)
+            .onChange(of: attachShowAlbums) { _, _ in attachScrolled = false }
+            .onChange(of: attachInAlbum) { _, _ in attachScrolled = false }
+            // The editors open OVER the attach sheet, as in the chat; Send closes the whole stack and
+            // the schedule picker opens next.
+            .fullScreenCover(item: $editPhoto) { w in
+                ChatImageEditor(source: w.image,
+                                onSend: { data, caption, hd, _ in
+                                    closeAttach(then: .media([.photo(data, caption: caption, hd: hd)]))
+                                },
+                                selfDismissOnSend: false,
+                                arrival: w.arrival)
+                    .presentationBackground(.clear)
+            }
+            .fullScreenCover(item: $editVideo) { w in
+                VideoApprovalView(pending: w.load,
+                                  onSend: { url, caption, _ in
+                                      closeAttach(then: .media([.video(url, caption: caption)]))
+                                  },
+                                  selfDismissOnSend: false, poster: w.poster)
+                    .presentationBackground(.clear)
+            }
+            .fullScreenCover(item: $approveMixed) { w in
+                MediaApprovalView(items: w.items,
+                                  onSend: { ordered, caption, hd in
+                                      scheduleMixed(ordered.map { ScheduledPick($0) }, caption: caption, hd: hd)
+                                  },
+                                  selfDismissOnSend: false)
+                    .presentationBackground(.clear)
+            }
+    }
+
+    /// The chat's source bar: the Album button and the bar of sources. Only Files here: a GIF, a
+    /// location and a poll cannot be scheduled yet (the server takes text, photo, video and file).
+    @ViewBuilder private var attachSourceBar: some View {
+        if !attachHasSelection {
+            HStack(spacing: 0) {
+                attachAlbumButton
+                Spacer(minLength: 12)
+                HStack(spacing: 2) {
+                    attachTile("ic_file_tile", "Files") {
+                        afterAttachClose = { showFilesPage = true }
+                        showAttach = false
+                    }
+                }
+                .padding(.horizontal, 6)
+                .frame(height: Self.attachBarHeight)
+                .liquidGlass(Capsule())
+            }
+            .padding(.horizontal, 16)
+            .modifier(AttachSheetSideMargin())
+            .padding(.bottom, -Self.attachRestDip)
+            .transition(AttachRecentsStrip.barSwap)
+        }
+    }
+
+    /// The chat's Album button: Recents -> album list -> a folder, and back one level per tap.
+    private var attachAlbumButton: some View {
+        Button {
+            if attachInAlbum {
+                attachAlbumsInstant = false
+                attachInAlbum = false
+                attachShowAlbums = true
+            } else if attachShowAlbums {
+                attachAlbumsInstant = true
+                attachShowAlbums = false
+            } else {
+                attachAlbumsInstant = true
+                attachShowAlbums = true
+            }
+        } label: {
+            Group {
+                if attachShowAlbums || attachInAlbum {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 26, weight: .regular))
+                } else {
+                    Image("ic_album").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 29, height: 29)
+                }
+            }
+            .foregroundStyle(Color(.label))
+            .frame(width: Self.attachBarHeight, height: Self.attachBarHeight)
+            .liquidGlass(Circle())
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(attachShowAlbums || attachInAlbum ? "Back" : "Albums")
+    }
+
+    /// One source inside the bar, the chat's `attachTile`: icon over label, no glass of its own.
+    private func attachTile(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(icon).renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 28, height: 28)
+                    .foregroundStyle(.primary)
+                Text(label).font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.primary).lineLimit(1)
+            }
+            .frame(width: 72, height: Self.attachBarHeight - 8)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(StoryPressStyle())
+    }
+
+    /// The chat's attach bar numbers (`ThreadView.attachBarHeight`, `composerRestDip`).
+    private static let attachBarHeight: CGFloat = 56
+    private static let attachRestDip: CGFloat = 5
 
     // MARK: Header
 
@@ -324,24 +581,6 @@ struct ScheduledMessagesView: View {
                     .ignoresSafeArea(.container, edges: .top)
                     .allowsHitTesting(false)
             }
-    }
-
-    /// owner 2026-11-28: the chat's own date pill, not a glass capsule: the incoming bubble's
-    /// surface (flat grey, or the frosted one on a wallpaper) with the 12pt semibold words and the
-    /// 12 / 5 padding `MessageRowLayout` gives a `.pill` notice, and the wallpaper rim.
-    private func datePill(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 12).padding(.vertical, 5)
-            .background { ReceivedBubbleSurface(dark: dark, onWallpaper: onWallpaper, blur: nil) }
-            .clipShape(Capsule())
-            .overlay {
-                Capsule().strokeBorder(onWallpaper ? Theme.bubbleRim(dark) : Color.white.opacity(0.06),
-                                       lineWidth: onWallpaper ? Theme.hairline : 0.5)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
     }
 
     /// owner 2026-11-28, our words: what it is, and how to make one.
@@ -362,21 +601,46 @@ struct ScheduledMessagesView: View {
 
     // MARK: Rows
 
+    /// THE CHAT'S OWN ROW, NOT A LOOKALIKE (owner 2026-11-29 on 1273): in a chat with a bubble
+    /// style the sheet drew the SwiftUI bubble's colour (a pink-to-purple fill) while the chat drew
+    /// its style, and a channel's scheduled posts came out as chat bubbles. Each row is now built by
+    /// `MessageRowModelBuilder` and drawn by `MessageRowCell`, exactly as the chat list does, with a
+    /// context made from the same values (`look`, the chat colour, the wallpaper): a bubble style, a
+    /// Plus style, a group, and a channel's post card all come out as in the chat itself.
+    private var rowContext: MessageRowContext {
+        let look = self.look
+        var ctx = MessageRowContext(
+            me: me, cid: cid, isGroup: look.isGroup || look.isChannel, isChannel: look.isChannel,
+            channelTitle: look.isChannel ? look.channelTitle : "", channelVerified: look.channelVerified,
+            channelReactionsOn: false, channelCanReact: false,
+            dark: dark, selecting: false, wasSelecting: false, selectedIds: [],
+            highlightId: nil, firstUnreadId: nil, chatColor: chatColor,
+            onWallpaper: onWallpaper, wallpaperBlur: nil,
+            otherLastReadMillis: 0, iBlocked: false,
+            searchTerm: "",
+            nameFor: nameFor, avatarFor: look.avatarFor,
+            resolveOriginal: { _ in nil })
+        ctx.stylesOff = look.stylesOff
+        ctx.plusStyleFor = look.plusStyleFor
+        return ctx
+    }
+
+    /// Everything a row's drawing depends on beyond the message itself.
+    private var lookKey: String {
+        [dark ? "d" : "l", onWallpaper ? "w" : "p", chatColor?.stored ?? "-", look.token,
+         look.isChannel ? "c" : (look.isGroup ? "g" : "1"), look.stylesOff ? "s0" : "s1"].joined(separator: "|")
+    }
+
     @ViewBuilder
-    private func row(_ item: ScheduledItem) -> some View {
-        let m = item.message()
-        // owner 2026-11-28: the bubble as THIS chat draws it: its colour for mine, and the wallpaper
-        // surface for theirs. No blur slice: that is cut against the full-screen window and the
-        // sheet is not it, so a wallpapered sheet takes the frosted fallback (as the chat peek does).
-        MessageBubble(message: m, isMe: m.authorId == me, dark: dark, cid: cid,
-                      onWallpaper: onWallpaper, wallpaperBlur: nil, nameFor: nameFor,
-                      chatColor: chatColor)
-            .allowsHitTesting(false)
-            .frame(maxWidth: .infinity, alignment: m.authorId == me ? .trailing : .leading)
+    private func row(_ item: ScheduledItem, header: String?, first: Bool, last: Bool) -> some View {
+        let m = decoded.message(for: item)
+        ScheduledRowView(message: m, ctx: rowContext, cid: cid, header: header, first: first, last: last,
+                         key: "\(item.id)|\(item.msgJSON.hashValue)|\(item.shownAt.timeIntervalSince1970)|\(header ?? "-")|\(first)|\(last)|\(lookKey)")
+            .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .contextMenu {
                 Button { sendNow(item) } label: { Label("Send Now", systemImage: "paperplane") }
-                Button { job = .reschedule(item) } label: { Label("Reschedule", systemImage: "calendar.badge.clock") }
+                Button { job = .reschedule(item) } label: { Label { Text("Reschedule") } icon: { Image("ic_schedule").renderingMode(.template) } }
                 if !m.text.isEmpty {
                     Button {
                         UIPasteboard.general.string = m.text
@@ -396,6 +660,14 @@ struct ScheduledMessagesView: View {
                     Button(role: .destructive) { askClearAll() } label: { Label("Clear All", systemImage: "trash") }
                 }
             }
+    }
+
+    /// A message on its way (owner 2026-11-29: photos and files took long to appear). Drawn at once
+    /// from the phone's own copy, as the chat's sending bubble, while it seals and uploads.
+    private func pendingRow(_ p: PendingScheduled, header: String?, first: Bool, last: Bool) -> some View {
+        ScheduledRowView(message: p.message, ctx: rowContext, cid: cid, header: header, first: first, last: last,
+                         key: "\(p.id)|\(header ?? "-")|\(first)|\(last)|\(lookKey)")
+            .frame(maxWidth: .infinity)
     }
 
     // MARK: Composer
@@ -426,9 +698,10 @@ struct ScheduledMessagesView: View {
             // while editing). Send still opens the schedule picker (`sendTapped`).
             HStack(alignment: .bottom, spacing: Self.gap) {
                 if editing == nil {
-                    Menu {
-                        Button { showPhotos = true } label: { Label("Photo or Video", systemImage: "photo") }
-                        Button { showFiles = true } label: { Label("File", systemImage: "doc") }
+                    // The chat's attach sheet, not a menu (owner 2026-11-29).
+                    Button {
+                        fieldFocused = false
+                        showAttach = true
                     } label: {
                         Image("ic_composer_plus").renderingMode(.template)
                             .resizable().scaledToFit()
@@ -438,6 +711,7 @@ struct ScheduledMessagesView: View {
                             .liquidGlass(Circle(), interactive: true)
                             .contentShape(Circle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityLabel("Attach")
                 }
                 TextField("Message", text: $text, axis: .vertical)
@@ -493,31 +767,90 @@ struct ScheduledMessagesView: View {
         job = .text(words)
     }
 
+    /// ⛔ THE BUBBLE FIRST, THEN THE WORK (owner 2026-11-29: photos and files sent from this sheet
+    /// took a long time to show). Before, nothing appeared until the photo was sealed, uploaded and
+    /// the server had answered, and the send button stayed dimmed meanwhile. Now each message shows
+    /// at once as the chat's sending bubble (the phone's own preview), and every item seals and
+    /// uploads on its own task, side by side, as chat sends do. The server publishes in `at` order,
+    /// so items picked together are a millisecond apart and still go out in pick order.
     private func run(_ j: Job, at: Date?, whenOnline: Bool, silent: Bool) {
-        // A media item takes the words in the field as its caption, the way a send does.
-        let caption: String = { if case .text = j { return "" }; return text.trimmingCharacters(in: .whitespacesAndNewlines) }()
-        let typed = text
-        if case .reschedule = j {} else { text = "" }
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                switch j {
-                case .text(let words):
+        switch j {
+        case .reschedule(let item):
+            Task {
+                do { try await store.reschedule(item, at: at, whenOnline: whenOnline) }
+                catch { ToastNotice.show(ScheduledMessages.message(for: error)) }
+            }
+        case .text(let words):
+            let typed = text
+            text = ""
+            let id = Self.localId()
+            var bubble = Message(localText: words, authorId: me, clientId: id, replyTo: nil, sendState: .sending)
+            bubble.createdAt = at ?? Date()
+            pending.append(PendingScheduled(id: id, message: bubble, at: at, whenOnline: whenOnline))
+            Task {
+                do {
                     try await store.scheduleText(cid: cid, text: words, at: at, whenOnline: whenOnline, silent: silent)
-                case .reschedule(let item):
-                    try await store.reschedule(item, at: at, whenOnline: whenOnline)
-                case .photo(let data):
-                    try await store.schedulePhoto(cid: cid, data: data, caption: caption, at: at, whenOnline: whenOnline, silent: silent)
-                case .video(let url):
+                } catch {
+                    if text.isEmpty { text = typed }   // the words come back
+                    ToastNotice.show(ScheduledMessages.message(for: error))
+                }
+                pending.removeAll { $0.id == id }
+            }
+        case .media(var list):
+            // Words left in the field ride as the first item's caption, the way a send does.
+            let field = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !field.isEmpty, let first = list.first, first.caption.isEmpty {
+                list[0] = first.withCaption(field)
+                text = ""
+            }
+            for (i, media) in list.enumerated() {
+                schedule(media, at: at.map { $0.addingTimeInterval(Double(i) * 0.002) },
+                         whenOnline: whenOnline, silent: silent)
+            }
+        }
+    }
+
+    private static func localId() -> String { "sched-local-" + UUID().uuidString }
+
+    /// One photo, video or file: its bubble now (a small preview made off the main thread), then
+    /// the seal, upload and hand-over, exactly as `ChatService` does for a send.
+    private func schedule(_ media: ScheduledMedia, at: Date?, whenOnline: Bool, silent: Bool) {
+        let id = Self.localId()
+        let me = self.me, cid = self.cid
+        let shown = at ?? Date()
+        Task {
+            var bubble: Message
+            switch media {
+            case .photo(let data, let caption, _):
+                let pv = await ScheduledPreview.photo(data)
+                bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
+                                 authorId: me, clientId: id, sendState: .sending)
+                bubble.text = caption
+            case .video(let url, let caption):
+                let pv = await ScheduledPreview.video(url)
+                bubble = Message(localVideoThumb: pv.thumb, duration: pv.duration,
+                                 width: Double(pv.size.width), height: Double(pv.size.height),
+                                 authorId: me, clientId: id, sendState: .sending)
+                bubble.text = caption
+            case .file(let data, let name):
+                bubble = Message(localFileName: name, fileSize: data.count, authorId: me, clientId: id, sendState: .sending)
+            }
+            bubble.createdAt = shown
+            pending.append(PendingScheduled(id: id, message: bubble, at: at, whenOnline: whenOnline))
+            do {
+                switch media {
+                case .photo(let data, let caption, let hd):
+                    try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
+                                                  at: at, whenOnline: whenOnline, silent: silent)
+                case .video(let url, let caption):
                     try await store.scheduleVideo(cid: cid, url: url, caption: caption, at: at, whenOnline: whenOnline, silent: silent)
                 case .file(let data, let name):
                     try await store.scheduleFile(cid: cid, data: data, fileName: name, at: at, whenOnline: whenOnline, silent: silent)
                 }
             } catch {
-                if case .reschedule = j {} else if text.isEmpty { text = typed }   // the words come back
                 ToastNotice.show(ScheduledMessages.message(for: error))
             }
+            pending.removeAll { $0.id == id }
         }
     }
 
@@ -552,34 +885,205 @@ struct ScheduledMessagesView: View {
         }
     }
 
-    /// One photo or one video from the library (an album is not scheduled in v1).
-    private func pickedLibrary(_ item: PhotosPickerItem) async {
-        let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
-        if isVideo {
-            guard let movie = try? await item.loadTransferable(type: ScheduledMovie.self) else {
-                ToastNotice.show("This video can't be sent."); return
-            }
-            job = .video(movie.url)
-        } else {
-            guard let data = try? await item.loadTransferable(type: Data.self) else {
-                ToastNotice.show("This photo can't be sent."); return
-            }
-            job = .photo(data)
+}
+
+/// How a chat draws its rows, for the Scheduled sheet (owner 2026-11-29). ThreadView fills it from
+/// the values its own list context uses; `token` changes whenever the Plus styles do.
+struct ScheduledRowLook {
+    var isGroup = false
+    var isChannel = false
+    var channelTitle = ""
+    var channelVerified = false
+    var stylesOff = false
+    var plusStyleFor: (String) -> BubbleStyle? = { _ in nil }
+    var avatarFor: (String) -> String? = { _ in nil }
+    var token = ""
+}
+
+/// Decoded scheduled messages by id, reused while the row's data is the same. A reference type so
+/// filling it from a view body does not count as a state change.
+final class ScheduledDecodeCache {
+    private var map: [String: (key: String, message: Message)] = [:]
+
+    func message(for item: ScheduledItem) -> Message {
+        let key = "\(item.msgJSON.hashValue)|\(item.shownAt.timeIntervalSince1970)|\(item.authorId)"
+        if let hit = map[item.id], hit.key == key { return hit.message }
+        let m = item.message()
+        map[item.id] = (key, m)
+        return m
+    }
+}
+
+/// One of the chat's real rows (`MessageRowCell`, built by `MessageRowModelBuilder` and laid out by
+/// `MessageRowLayout`, as in the chat list) for a scheduled message. Built again only when `key` or
+/// the width changes. Not interactive: the sheet's own long-press menu sits on top of it.
+struct ScheduledRowView: UIViewRepresentable {
+    let message: Message
+    let ctx: MessageRowContext
+    let cid: String
+    var header: String?
+    var first = true
+    var last = true
+    let key: String
+
+    final class Host: UIView {
+        let cell = MessageRowCell(frame: .zero)
+        var key = ""
+        var width: CGFloat = 0
+        var height: CGFloat = 1
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            addSubview(cell)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            cell.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+        }
+    }
+
+    func makeUIView(context: Context) -> Host { Host(frame: .zero) }
+
+    func updateUIView(_ host: Host, context: Context) {
+        show(in: host, width: host.width > 0 ? host.width : AppWindow.bounds.width)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Host, context: Context) -> CGSize? {
+        let w = proposal.width ?? AppWindow.bounds.width
+        guard w.isFinite, w > 0 else { return nil }
+        show(in: uiView, width: w)
+        return CGSize(width: w, height: uiView.height)
+    }
+
+    private func show(in host: Host, width: CGFloat) {
+        let full = key + "|\(Int(width.rounded()))"
+        guard full != host.key else { return }
+        host.key = full
+        host.width = width
+        // The chat's own gaps (`ThreadView.rowGeometry`): none under a date pill, 14 above a new
+        // cluster, 2 inside one.
+        guard let model = MessageRowModelBuilder.model(for: message, at: 0, ctx: ctx,
+                                                       isFirstInCluster: first, isLastInCluster: last,
+                                                       dateHeader: header,
+                                                       topSpacing: header != nil ? 0 : (first ? 14 : 2)) else {
+            host.height = 1
+            return
+        }
+        let plan = MessageRowLayout.plan(model, width: width)
+        host.height = plan.height
+        host.cell.frame = CGRect(x: 0, y: 0, width: width, height: plan.height)
+        host.cell.configure(model, plan: plan, cid: cid)
+        host.cell.setOnScreen(true)
+        host.setNeedsLayout()
+    }
+}
+
+/// A photo or a video picked in the attach sheet, in pick order.
+enum ScheduledPick {
+    case image(UIImage)
+    case video(URL)
+
+    init(_ m: ApprovalMedia) {
+        switch m {
+        case .image(_, let ui): self = .image(ui)
+        case .video(_, let url, _, _): self = .video(url)
+        }
+    }
+
+    init(_ m: SendMedia) {
+        switch m {
+        case .image(let ui): self = .image(ui)
+        case .video(let url, _, _): self = .video(url)
         }
     }
 }
 
-/// A picked video copied to a file of our own (the picker's copy goes away after the hand-off).
-struct ScheduledMovie: Transferable {
-    let url: URL
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(contentType: .movie) { movie in
-            SentTransferredFile(movie.url)
-        } importing: { received in
-            let dest = FileManager.default.temporaryDirectory
-                .appendingPathComponent("sched-\(UUID().uuidString).\(received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension)")
-            try FileManager.default.copyItem(at: received.file, to: dest)
-            return ScheduledMovie(url: dest)
+struct SchedPhotoWrap: Identifiable {
+    let id = UUID()
+    let image: UIImage
+    let arrival: EditorArrival
+}
+
+struct SchedVideoWrap: Identifiable {
+    let id = UUID()
+    let poster: UIImage?
+    let load: AttachVideoLoad
+}
+
+struct SchedMixedWrap: Identifiable {
+    let id = UUID()
+    let items: [ApprovalMedia]
+}
+
+/// A scheduled message still on its way to the server, drawn from the phone's own copy.
+struct PendingScheduled: Identifiable {
+    let id: String
+    var message: Message
+    let at: Date?
+    let whenOnline: Bool
+}
+
+/// One picked item for the Scheduled sheet; each becomes its own scheduled message.
+enum ScheduledMedia {
+    case photo(Data, caption: String, hd: Bool)
+    case video(URL, caption: String)
+    case file(Data, name: String)
+
+    var caption: String {
+        switch self {
+        case .photo(_, let c, _), .video(_, let c): return c
+        case .file: return ""
         }
+    }
+
+    func withCaption(_ c: String) -> ScheduledMedia {
+        switch self {
+        case .photo(let d, _, let hd): return .photo(d, caption: c, hd: hd)
+        case .video(let u, _): return .video(u, caption: c)
+        case .file: return self
+        }
+    }
+}
+
+/// Small previews for the sending bubble, made off the main thread (no full decode of the photo).
+enum ScheduledPreview {
+    static func jpegs(_ images: [UIImage], hd: Bool) async -> [Data] {
+        await Task.detached(priority: .userInitiated) { () -> [Data] in
+            images.compactMap { $0.jpegData(compressionQuality: hd ? 0.95 : 0.85) }
+        }.value
+    }
+
+    static func photo(_ data: Data) async -> (thumb: Data, size: CGSize) {
+        await Task.detached(priority: .userInitiated) { () -> (thumb: Data, size: CGSize) in
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 800,
+            ]
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+                  let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+                return (Data(), CGSize(width: 1, height: 1))
+            }
+            let ui = UIImage(cgImage: cg)
+            return (ui.jpegData(compressionQuality: 0.7) ?? Data(), CGSize(width: cg.width, height: cg.height))
+        }.value
+    }
+
+    static func video(_ url: URL) async -> (thumb: Data, size: CGSize, duration: Double) {
+        let asset = AVURLAsset(url: url)
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 800, height: 800)
+        let duration = ((try? await asset.load(.duration))?.seconds).flatMap { $0.isFinite ? $0 : nil } ?? 0
+        guard let cg = try? await gen.image(at: .zero).image else {
+            return (Data(), CGSize(width: 16, height: 9), duration)
+        }
+        let ui = UIImage(cgImage: cg)
+        return (ui.jpegData(compressionQuality: 0.7) ?? Data(), CGSize(width: cg.width, height: cg.height), duration)
     }
 }
