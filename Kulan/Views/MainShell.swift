@@ -5319,6 +5319,9 @@ struct ChatRow: View, Equatable {
     final class EmojiAsked {
         var words = ""
         var keys = Set<String>()
+        /// When each key's still last came in (system uptime), so one the cache drops later is
+        /// asked for again, at most once every 2 s per key.
+        var drawnAt: [String: TimeInterval] = [:]
     }
 
     // Skip re-rendering a row whose conversation is unchanged, even when the parent body re-runs on
@@ -5542,7 +5545,7 @@ struct ChatRow: View, Equatable {
     /// The words with each custom emoji (positions in `words`) as a picture the size of an emoji
     /// glyph in `.subheadline`, centred on the capitals as the bubbles place theirs. One whose
     /// picture is not here keeps its alt emoji.
-    /// ⚠️ NEVER DRAWN HERE: only the cache is read (the list's summary load draws them ahead). A miss
+    /// ⚠️ NEVER DRAWN HERE: only the cache is read (nothing draws them ahead of this row). A miss
     /// shows the alt emoji now, and its still is drawn off the main thread, then this row repaints
     /// (`emojiTick`). rlottie in this body hitched the chat list's scroll.
     /// ⛔ NO ENDLESS REDRAW (deep check 2026-11-29): every span of the whole message was asked for,
@@ -5550,7 +5553,9 @@ struct ChatRow: View, Equatable {
     /// the still cache held, each draw pushed out ones another pass needed: miss, draw, tick, miss,
     /// for as long as the row lived. Now only the spans the one-line preview can show are laid out
     /// (`previewSpans`, `previewUnits`), and a key is asked for once per words (`emojiAsked`); an
-    /// uploaded one is asked for again when its file lands (the row's `UploadedEmoji.landed` watch).
+    /// uploaded one is asked for again when its file lands (the row's `UploadedEmoji.landed` watch),
+    /// and one whose still came in but later missed (dropped from the cache) is asked for again
+    /// once more than 2 s after it last came in, so it does not keep its alt emoji for good.
     private static let previewSpans = 20
     private static let previewUnits = 200
     private func withCustomEmoji(_ words: String, links: [TextLink]) -> Text {
@@ -5575,11 +5580,21 @@ struct ChatRow: View, Equatable {
         }
         if at < ns.length { out = out + Text(verbatim: ns.substring(from: at)) }
         let asked = emojiAsked
-        if asked.words != words { asked.words = words; asked.keys.removeAll() }
+        if asked.words != words { asked.words = words; asked.keys.removeAll(); asked.drawnAt.removeAll() }
+        let now = ProcessInfo.processInfo.systemUptime
+        for k in missing {
+            if let t = asked.drawnAt[k], now - t > 2 { asked.keys.remove(k); asked.drawnAt[k] = nil }
+        }
         let fresh = missing.filter { asked.keys.insert($0).inserted }
         if !fresh.isEmpty {
             let tick = _emojiTick
-            CustomEmojiText.renderStills(fresh, side: side) { tick.wrappedValue &+= 1 }
+            CustomEmojiText.renderStills(fresh, side: side) { [weak asked] in
+                if let asked, asked.words == words {
+                    let t = ProcessInfo.processInfo.systemUptime
+                    for k in fresh { asked.drawnAt[k] = t }
+                }
+                tick.wrappedValue &+= 1
+            }
         }
         return out
     }
