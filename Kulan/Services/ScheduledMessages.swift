@@ -212,6 +212,16 @@ final class ScheduledMessages {
         return try await submit(cid: cid, cap, at: at, whenOnline: whenOnline, silent: silent)
     }
 
+    /// One GIF (a public url, as the chat's GIF send), with its caption sealed like a photo's.
+    @discardableResult
+    func scheduleGif(cid: String, gif: GiphyService.Gif, caption: String,
+                     at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
+        let cap = ScheduleCapture()
+        try await ChatService.sendGif(cid: cid, url: gif.url, width: gif.width, height: gif.height,
+                                      caption: caption, capture: cap)
+        return try await submit(cid: cid, cap, at: at, whenOnline: whenOnline, silent: silent)
+    }
+
     private func submit(cid: String, _ cap: ScheduleCapture, at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
         guard cap.taken else { throw ScheduleError.nothing }
         var data: [String: Any] = ["cid": cid, "msg": cap.msg, "summary": cap.summary, "silent": silent]

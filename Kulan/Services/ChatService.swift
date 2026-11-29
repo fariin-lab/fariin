@@ -3700,7 +3700,7 @@ enum ChatService {
     /// `quote` (2026-11-21): a quoted channel post rides the GIF the way it rides a photo
     /// (`quoteWire`, its card's copy where messages go in the clear, the hidden-text choice).
     static func sendGif(cid: String, url: String, width: Double, height: Double, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
-                        caption: String = "", quote: String? = nil) async throws {
+                        caption: String = "", quote: String? = nil, capture: ScheduleCapture? = nil) async throws {
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
         var captionCipher = ""
@@ -3747,6 +3747,12 @@ enum ChatService {
         }
         if let replyEnc { msg["replyTo"] = replyEnc }
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post, as on a photo (2026-11-21)
+        if let capture {   // Schedule Message (owner 2026-11-29): the finished GIF message goes to the server's queue, not the chat
+            capture.take(ServerUnread.mark(msg, group: !cid.contains("_")),
+                         summary: (forwarded ? Conversation.forwardMark : "") + "GIF",
+                         members: members, mid: msgRef.documentID)
+            return
+        }
         batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
             "lastMessage": (forwarded ? Conversation.forwardMark : "") + "GIF", "lastSender": uid, "updatedAt": FieldValue.serverTimestamp(),

@@ -220,6 +220,11 @@ struct ScheduledMessagesView: View {
     @State private var showFilesPage = false
     /// Files picked on the Files page, scheduled once that page has closed.
     @State private var filesJob: Job?
+    /// The chat's GIF and Location pages (owner 2026-11-29: a GIF or a place can be scheduled),
+    /// and what was picked on one, scheduled once that page has closed.
+    @State private var showGifPage = false
+    @State private var showLocationPage = false
+    @State private var pageJob: Job?
     @FocusState private var fieldFocused: Bool
 
     /// Messages being sealed, uploaded and handed to the server right now (owner 2026-11-29).
@@ -231,11 +236,17 @@ struct ScheduledMessagesView: View {
         case reschedule(ScheduledItem)
         /// Photos, videos and files, each its own scheduled message, in this order.
         case media([ScheduledMedia])
+        /// A GIF from the chat's GIF page, with the words of its "Add Caption" (may be empty).
+        case gif(GiphyService.Gif, caption: String)
+        /// A place from the chat's Location page; it goes as the chat's location message.
+        case location(lat: Double, lon: Double, label: String?)
         var id: String {
             switch self {
             case .text: return "text"
             case .reschedule(let i): return "re-" + i.id
             case .media: return "media"
+            case .gif: return "gif"
+            case .location: return "location"
             }
         }
         var initial: Date? { if case .reschedule(let i) = self { return i.at } else { return nil } }
@@ -370,6 +381,43 @@ struct ScheduledMessagesView: View {
                             })
                 .presentationDragIndicator(.visible)
         }
+        // The chat's GIF and Location pages; what was picked opens the schedule picker once the
+        // page has closed, as the Files page does.
+        .sheet(isPresented: $showGifPage, onDismiss: pageClosed) { gifPage }
+        .sheet(isPresented: $showLocationPage, onDismiss: pageClosed) { locationPage }
+    }
+
+    private func pageClosed() {
+        if let j = pageJob { pageJob = nil; job = j }
+    }
+
+    /// The chat's GIF page (`GifPickerView`, embedded as in the attach sheet), with its "Add Caption".
+    private var gifPage: some View {
+        GifPickerView(onPick: { gif in
+                          pageJob = .gif(gif, caption: "")
+                          showGifPage = false
+                      },
+                      embedded: true,
+                      onBack: { showGifPage = false },
+                      onCaption: { gif in
+                          GifCaptionDoor.present(gif) { caption in
+                              pageJob = .gif(gif, caption: caption)
+                              showGifPage = false
+                          }
+                      })
+            .presentationDragIndicator(.visible)
+            .environment(\.colorScheme, scheme)
+    }
+
+    /// The chat's Location page. No Share Live Location here: a live share starts now, it cannot wait.
+    private var locationPage: some View {
+        LocationPickerSheet(onSend: { lat, lon, label in
+                                pageJob = .location(lat: lat, lon: lon, label: label)
+                                showLocationPage = false
+                            },
+                            embedded: true,
+                            onBack: { showLocationPage = false })
+            .presentationDragIndicator(.visible)
     }
 
     /// Picked files, one scheduled message each. Only the size is looked at here (attributes, not a
@@ -518,16 +566,26 @@ struct ScheduledMessagesView: View {
             }
     }
 
-    /// The chat's source bar: the Album button and the bar of sources. Only Files here: a GIF, a
-    /// location and a poll cannot be scheduled yet (the server takes text, photo, video and file).
+    /// The chat's source bar: the Album button and the bar of sources, in the chat's order (GIF,
+    /// Files, Location). A GIF goes as the chat's GIF message (type "gif", its public url) and a
+    /// place as the chat's location message (text "fariin-location:..."); the server's schedule
+    /// queue takes both. No Poll: a poll cannot be scheduled yet.
     @ViewBuilder private var attachSourceBar: some View {
         if !attachHasSelection {
             HStack(spacing: 0) {
                 attachAlbumButton
                 Spacer(minLength: 12)
                 HStack(spacing: 2) {
+                    attachTile("ic_gif_tile", "GIF") {
+                        afterAttachClose = { showGifPage = true }
+                        showAttach = false
+                    }
                     attachTile("ic_file_tile", "Files") {
                         afterAttachClose = { showFilesPage = true }
+                        showAttach = false
+                    }
+                    attachTile("ic_location", "Location") {
+                        afterAttachClose = { showLocationPage = true }
                         showAttach = false
                     }
                 }
@@ -689,13 +747,15 @@ struct ScheduledMessagesView: View {
                 job = .reschedule(item)
             },
         ]
-        if !m.text.isEmpty {
+        // A place's words are its marker ("fariin-location:..."): nothing to copy or edit.
+        let isPlace = m.locationCard != nil
+        if !m.text.isEmpty && !isPlace {
             main.append(UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
                 UIPasteboard.general.string = m.text
                 ToastNotice.show("Message copied to clipboard")
             })
         }
-        if item.authorId == me, ["text", "image", "video", "file"].contains(item.type) {
+        if item.authorId == me, !isPlace, ["text", "image", "video", "file"].contains(item.type) {
             main.append(UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { _ in
                 editing = item
                 text = m.text
@@ -887,6 +947,44 @@ struct ScheduledMessagesView: View {
                 text = ""
             }
             scheduleAll(list, at: at, whenOnline: whenOnline, silent: silent)
+        case .gif(let gif, let picked):
+            // Words left in the field ride as the GIF's caption, as they do on a photo.
+            let typed = text
+            let field = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tookField = picked.isEmpty && !field.isEmpty
+            let caption = tookField ? field : picked
+            if tookField { text = "" }
+            let id = Self.localId()
+            var bubble = Message(localGifUrl: gif.url, width: gif.width, height: gif.height,
+                                 authorId: me, clientId: id, sendState: .sending, text: caption)
+            bubble.createdAt = at ?? Date()
+            pending.append(PendingScheduled(id: id, message: bubble, at: at, whenOnline: whenOnline))
+            Task {
+                do {
+                    try await store.scheduleGif(cid: cid, gif: gif, caption: caption,
+                                                at: at, whenOnline: whenOnline, silent: silent)
+                } catch {
+                    if tookField && text.isEmpty { text = typed }   // the words come back
+                    ToastNotice.show(ScheduledMessages.message(for: error))
+                }
+                pending.removeAll { $0.id == id }
+            }
+        case .location(let lat, let lon, let label):
+            // The chat's location message (`ThreadView.sendLocationShare`): a text marker, sealed
+            // like any text. The words in the field stay there.
+            let marker = Message.locationMarkerText(lat: lat, lon: lon, label: label)
+            let id = Self.localId()
+            var bubble = Message(localText: marker, authorId: me, clientId: id, replyTo: nil, sendState: .sending)
+            bubble.createdAt = at ?? Date()
+            pending.append(PendingScheduled(id: id, message: bubble, at: at, whenOnline: whenOnline))
+            Task {
+                do {
+                    try await store.scheduleText(cid: cid, text: marker, at: at, whenOnline: whenOnline, silent: silent)
+                } catch {
+                    ToastNotice.show(ScheduledMessages.message(for: error))
+                }
+                pending.removeAll { $0.id == id }
+            }
         }
     }
 
