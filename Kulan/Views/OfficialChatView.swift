@@ -242,12 +242,29 @@ struct OfficialChatView: View {
     // MARK: The list
 
     private var list: some View {
-        NativeMessageList(
+        let headers = dayHeaders
+        return NativeMessageList(
             rowIds: store.visible.map(\.id),
-            rowSignatures: Dictionary(uniqueKeysWithValues: store.visible.map { ($0.id, signature($0)) }),
+            rowSignatures: Dictionary(uniqueKeysWithValues: store.visible.map {
+                ($0.id, signature($0) + "|\(headers[$0.id] ?? "")")
+            }),
             row: { id in
                 guard let a = store.visible.first(where: { $0.id == id }) else { return AnyView(EmptyView()) }
-                return AnyView(AnnouncementRow(
+                return AnyView(VStack(spacing: 0) {
+                // Owner, 2026-11-29: posts from different days ran together with only times under
+                // them. The first post of each day carries the same inline day pill as a chat
+                // (`ThreadView.rowView`), outside the selection slide so the pill stays centred.
+                if let day = headers[a.id] {
+                    Text(day)
+                        .modifier(ChatNoticePill(
+                            dark: dark,
+                            onWallpaper: WallpaperStore.shared.hasWallpaper(for: OfficialChannel.cid),
+                            blur: WallpaperBlur.state(for: OfficialChannel.cid, dark: dark,
+                                                      frame: WallpaperBlur.windowFrame)))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                AnnouncementRow(
                     announcement: a,
                     dark: dark,
                     onImageTap: { url in if selecting { toggle(a.id) } else { zoomedImage = url } },
@@ -271,7 +288,8 @@ struct OfficialChatView: View {
                                         incoming: true,
                                         tint: Color.fariinAction,
                                         onWallpaper: WallpaperStore.shared.hasWallpaper(for: OfficialChannel.cid),
-                                        onToggle: { toggle(a.id) })))
+                                        onToggle: { toggle(a.id) }))
+                })
             },
             onToggleSelect: { toggle($0) },
             // Double tap reacts with the chat's quick reaction, and again takes it off (owner,
@@ -320,10 +338,39 @@ struct OfficialChatView: View {
     }
 
     private static let cal = Calendar.current
+    /// The chat's own day words (`ThreadView.dayLabel`): "Today", "Yesterday", "31 Oct 2026", and
+    /// the long form with the year once a post is six months old.
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = cal
+        f.doesRelativeDateFormatting = true
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        return f
+    }()
+    private static let oldDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = cal
+        f.dateStyle = .long
+        f.timeStyle = .none
+        return f
+    }()
     private func dayLabel(_ d: Date) -> String {
-        if Self.cal.isDateInToday(d) { return "Today" }
-        if Self.cal.isDateInYesterday(d) { return "Yesterday" }
-        return d.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        let months = Self.cal.dateComponents([.month], from: d, to: Date()).month ?? 0
+        return months >= 6 ? Self.oldDayFormatter.string(from: d) : Self.dayFormatter.string(from: d)
+    }
+
+    /// Post id -> day pill text, for the first post of each calendar day (list is oldest first).
+    private var dayHeaders: [String: String] {
+        var out: [String: String] = [:]
+        var prev: Date?
+        for a in store.visible {
+            if prev.map({ !Self.cal.isDate($0, inSameDayAs: a.sortAt) }) ?? true {
+                out[a.id] = dayLabel(a.sortAt)
+            }
+            prev = a.sortAt
+        }
+        return out
     }
 
     // MARK: Long press and selection
