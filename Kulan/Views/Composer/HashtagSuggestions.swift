@@ -22,6 +22,15 @@ enum RecentTags {
         "recentTags.v1." + (Auth.auth().currentUser?.uid ?? "anon")
     }
 
+    /// Every account's list and the in-memory copy, for the sign-out wipe (`SessionWipe`). The list
+    /// is the words this account tagged, so it does not outlive the account on this phone.
+    @MainActor static func clearAll() {
+        let d = UserDefaults.standard
+        for k in d.dictionaryRepresentation().keys where k.hasPrefix("recentTags.v1.") { d.removeObject(forKey: k) }
+        cache = nil
+        cacheKey = ""
+    }
+
     /// The tag bodies (no '#' or '$'), as last written, the newest first.
     @MainActor static var all: [String] {
         let k = key

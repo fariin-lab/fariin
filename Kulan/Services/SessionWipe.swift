@@ -467,6 +467,7 @@ enum SessionWipe {
         for k in d.dictionaryRepresentation().keys where k.hasPrefix("chatList.archiveDoorHidden.") {
             d.removeObject(forKey: k)
         }
+        RecentTags.clearAll()   // the composer's recent #tags, per account (2026-11-29)
         ThreadRepository.forgetWholeFrom()
         for k in d.dictionaryRepresentation().keys where k.hasPrefix("sound_") {
             d.removeObject(forKey: k)
