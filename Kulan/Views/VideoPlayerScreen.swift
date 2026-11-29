@@ -1218,8 +1218,9 @@ struct VideoPlayerScreen: View {
             return false
         }
         guard let made = ChatVideoStream.asset(itemId: message.id, url: s) else { return false }
-        // One transfer for these bytes: the stream takes over from a full download still early on.
-        if state.isActive { MediaDownloads.shared.cancel(s) }
+        // One transfer for these bytes: the stream takes over from an AUTOMATIC full download still
+        // early on. A download he started from the bubble's pill keeps going beside the stream.
+        if state.isActive, !MediaDownloads.shared.isUserRequested(s) { MediaDownloads.shared.cancel(s) }
         let asset = made.asset
         let life = lifetime
         life.stream = asset

@@ -417,6 +417,23 @@ final class MessageRowCell: UICollectionViewCell {
         accessibilityCustomActions = actions.isEmpty ? nil : actions
     }
 
+    /// The actions `applyAccessibility` sets, plus a video's "Download" / "Cancel download",
+    /// built when VoiceOver asks so it names the download's state at that moment (the middle of
+    /// a video opens the player; the corner pill is the download's, and VoiceOver has no point).
+    private var baseCustomActions: [UIAccessibilityCustomAction]?
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get {
+            guard model?.selecting == false, let name = rowView.videoDownloadActionName else {
+                return baseCustomActions
+            }
+            let toggle = UIAccessibilityCustomAction(name: name) { [weak self] _ in
+                self?.rowView.toggleVideoDownload() ?? false
+            }
+            return (baseCustomActions ?? []) + [toggle]
+        }
+        set { baseCustomActions = newValue }
+    }
+
     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     /// Bug hunt K-11: the parts a finger reaches by position, as actions. Each poll option, each

@@ -2947,6 +2947,14 @@ final class MessageRowView: UIView {
     /// not to the viewer. False when the file is here and the tap should open it as before.
     /// `point`: the tap in this view's coordinates, when known (a video's corner pill is the
     /// download's; the rest of the video opens the player).
+    /// VoiceOver's "Download" / "Cancel download" for a video not on the phone (its middle opens
+    /// the player, so the activation alone could no longer reach the download).
+    var videoDownloadActionName: String? {
+        guard let mediaView, !mediaView.isHidden else { return nil }
+        return mediaView.videoDownloadActionName
+    }
+    func toggleVideoDownload() -> Bool { mediaView?.toggleVideoDownload() ?? false }
+
     func handleMediaDownloadTap(at point: CGPoint? = nil) -> Bool {
         guard let mediaView else { return false }
         return mediaView.handleDownloadTap(at: point.map { mediaView.convert($0, from: self) })

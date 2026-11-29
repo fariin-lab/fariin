@@ -416,6 +416,9 @@ final class MediaBubbleView: UIView {
     /// The tap on the media, asked BEFORE it opens anything. See `MediaDownloadOverlay.handleTap`.
     /// `point` is in this view's coordinates (a video's corner pill takes the download's taps).
     func handleDownloadTap(at point: CGPoint? = nil) -> Bool { download.handleTap(at: point) }
+    /// VoiceOver's way to the video's corner pill (`MediaDownloadOverlay.videoPillActionName`).
+    var videoDownloadActionName: String? { download.videoPillActionName }
+    func toggleVideoDownload() -> Bool { download.toggleVideoDownload() }
 }
 
 /// ⛔ ONE RECEIVE-SIDE DOWNLOAD, DRAWN AND TAPPED THE SAME WAY EVERYWHERE — 2026-09-26 media pass.
@@ -656,6 +659,32 @@ final class MediaDownloadOverlay {
     /// here returns false and opens as it always did, so a tap never restarts a finished download.
     /// `point`: where the tap landed, in the host's coordinates, when the caller knows it. On a clip
     /// video, only a tap on the corner pill is the download's; anywhere else opens the player.
+    /// VoiceOver (it activates the middle, which opens the player): what the video's corner pill
+    /// would do right now, "Download" or "Cancel download". Nil when the pill does nothing.
+    var videoPillActionName: String? {
+        guard let t = target, t.isVideo, !isLocal(t), !DeadMedia.contains(t.itemId) else { return nil }
+        switch MediaDownloads.shared.state(for: t.url) {
+        case .downloading: return "Cancel download"
+        case .done, .failed(true): return nil
+        case .none, .waitingTap, .failed(false): return "Download"
+        }
+    }
+
+    /// The video pill's tap without a point (the VoiceOver action above).
+    func toggleVideoDownload() -> Bool {
+        guard let t = target, t.isVideo, !isLocal(t), !DeadMedia.contains(t.itemId) else { return false }
+        switch MediaDownloads.shared.state(for: t.url) {
+        case .downloading:
+            MediaDownloads.shared.cancel(t.url)
+        case .done, .failed(true):
+            return false
+        case .none, .waitingTap, .failed(false):
+            MediaFetch.requestVideo(url: t.url, enc: t.enc, cid: t.cid, messageId: t.itemId,
+                                    authorId: t.authorId, priority: .user)
+        }
+        return true
+    }
+
     func handleTap(at point: CGPoint? = nil) -> Bool {
         guard let t = target, !isLocal(t) else { return false }
         // Known gone: the player says so in words; a download would only 404 again.

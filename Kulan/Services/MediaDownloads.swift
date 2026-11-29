@@ -196,6 +196,9 @@ final class MediaDownloads {
 
     func state(for url: String) -> MediaDownloadState { jobs[url]?.state ?? .none }
 
+    /// The job for this file was asked for by a person (a tap), not by the automatic download.
+    func isUserRequested(_ url: String) -> Bool { jobs[url]?.priority == .user }
+
     /// The size in bytes, if a response or the storage metadata has said.
     func knownSize(for url: String) -> Int64? { knownSizes[url] }
 
