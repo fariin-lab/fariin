@@ -233,6 +233,11 @@ final class CustomEmojiGlyphs {
     /// the main thread can be put into the label once it is in (never left a blank).
     private weak var lastAttr: NSAttributedString?
     private weak var lastLabel: UILabel?
+    /// The stills already asked for these words (`askedWords`), as "side|key": the re-apply after
+    /// `renderStills` asks each one at most once, so a still that cannot be drawn (a broken file)
+    /// does not set off a draw, re-apply, draw loop.
+    private weak var askedWords: NSAttributedString?
+    private var askedStills: Set<String> = []
 
     func setOnScreen(_ on: Bool) {
         onScreen = on
@@ -267,6 +272,10 @@ final class CustomEmojiGlyphs {
         if label.bounds.width <= 0 { items = [] }
         lastAttr = attr
         lastLabel = label
+        if askedWords !== attr {
+            askedWords = attr
+            askedStills = []
+        }
         guard !items.isEmpty else { reset(); return attr }
 
         let rects = Self.rects(attr, at: items.map { $0.index }, in: label.bounds.size)
@@ -284,8 +293,9 @@ final class CustomEmojiGlyphs {
                         let real = NSTextAttachment(image: img)
                         real.bounds = Self.drawnBounds(it.attachment)
                         out.addAttribute(.attachment, value: real, range: NSRange(location: it.index, length: 1))
-                    } else {
+                    } else if askedStills.insert("\(Int(side))|\(it.key)").inserted {
                         // Not cached yet (or evicted): drawn off main, then these words go in again.
+                        // Once per still for these words; a second miss keeps the blank.
                         unplacedMisses[side, default: []].append(it.key)
                     }
                 }
