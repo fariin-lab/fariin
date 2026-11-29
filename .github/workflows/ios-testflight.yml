@@ -117,7 +117,7 @@ jobs:
           # story crash that had already shipped two builds earlier. Rewrite this block before every
           # ship, in the same breath as deciding to ship.
           TF_CHANGELOG: |
-            THIS BUILD (4): New send effects Slam, Loud, Invisible Ink and Echo (hold Send > Send with Effect). Custom emoji move while you type. Notifications show the custom emoji's picture. Sheets open like Share Story. New Shared Wallpaper picture on the Plus page. Scratch Card photos open and scratch (sending is a Plus feature, off for now). Plus offers are built but off.
+            THIS BUILD (4): New send effects Slam, Loud, Invisible Ink and Echo (hold Send > Send with Effect).  Notifications show the custom emoji's picture. Sheets open like Share Story. New Shared Wallpaper picture on the Plus page. Scratch Card photos open and scratch (sending is a Plus feature, off for now). Plus offers are built but off.
             THIS BUILD (3): Custom emoji should MOVE now (the real cause was found in your log). Group and channel videos play while downloading again. Stories open on a blurred picture, never a black page. Channel visitors: no Reply/Select. Scheduled edits keep the latest words.
             THIS BUILD (2): Official Fariin chat shows date pills. Channel visitors can long-press and react without following. Tabs: chats slide and fade when you switch. Quoted post card presses in when tapped.
             Scheduled Messages: the real + button, long-press lifts only the bubble, edit bar like the chat's, edits show at once. Hashtag page loading starts below the tabs. Schedule clock same size as camera. Plus previews: calm motion on the same pictures.
