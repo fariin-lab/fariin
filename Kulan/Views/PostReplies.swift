@@ -1295,6 +1295,9 @@ struct PostThreadSheet: View {
                 }
                 .clipped()   // nothing of a tab draws over the tab row (owner 2026-11-07)
             }
+            // The keys never shrink the sheet body: the Replies page makes its own room for them
+            // (`repliesTab`), and a body shrunk by the system lift clipped the bar while it rose.
+            .ignoresSafeArea(.keyboard, edges: .bottom)
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .top) { toastView }
         }
@@ -1566,9 +1569,14 @@ struct PostThreadSheet: View {
             // two moves overshot. The keys' reach over this page's bottom is measured here (screen
             // points converted into the page, so the sheet's own growth cannot count twice) and the
             // page makes exactly that much room, on the keys' timing.
+            // ⛔ FROM THE KEYS' FIRST FRAME (owner 2026-11-29: the keys were up with no bar above them
+            // for a moment). Two causes: the room came in on its own late easeOut, and the tabs'
+            // `.clipped()` box above still shrank with the system's keyboard lift, so the bar under
+            // that edge was cut away until the room caught up. Now the probe writes the room inside the
+            // keys' own animation (`ridesKeys`, no `.animation` here to replace it), and the whole
+            // sheet body ignores the keyboard safe area (see `body`), so nothing clips the bar.
             .padding(.bottom, keysOverlap)
-            .animation(.easeOut(duration: 0.25), value: keysOverlap)
-            .background(KeyboardOverlapProbe(overlap: $keysOverlap))
+            .background(KeyboardOverlapProbe(overlap: $keysOverlap, ridesKeys: true))
             .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 

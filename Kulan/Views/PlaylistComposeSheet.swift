@@ -741,6 +741,11 @@ private struct SongEditRow: View {
 /// so the room is never counted twice.
 struct KeyboardOverlapProbe: UIViewRepresentable {
     @Binding var overlap: CGFloat
+    /// true: a change that comes with the keys moving is written inside an animation on the keys'
+    /// own duration and curve, so whatever is laid out from `overlap` moves with the keys from
+    /// their first frame. The caller must not add its own `.animation(value: overlap)`, which would
+    /// replace it. false (the playlist sheet): written plainly, as before.
+    var ridesKeys = false
 
     func makeUIView(context: Context) -> OverlapProbeView {
         let v = OverlapProbeView()
@@ -751,14 +756,23 @@ struct KeyboardOverlapProbe: UIViewRepresentable {
 
     func updateUIView(_ v: OverlapProbeView, context: Context) {
         let binding = $overlap
-        v.onChange = { h in
-            if abs(binding.wrappedValue - h) > 0.5 { binding.wrappedValue = h }
+        v.ridesKeys = ridesKeys
+        v.onChange = { h, keys in
+            guard abs(binding.wrappedValue - h) > 0.5 else { return }
+            if let keys {
+                withAnimation(keys) { binding.wrappedValue = h }
+            } else {
+                binding.wrappedValue = h
+            }
         }
     }
 }
 
 final class OverlapProbeView: UIView {
-    var onChange: ((CGFloat) -> Void)?
+    /// The new overlap, and the keys' own animation when the change comes with them (nil otherwise).
+    var onChange: ((CGFloat, Animation?) -> Void)?
+    /// See `KeyboardOverlapProbe.ridesKeys`.
+    var ridesKeys = false
     /// The keys' last end frame, in screen points. nil = hidden.
     private var keys: CGRect?
     private var reported: CGFloat = -1
@@ -775,25 +789,33 @@ final class OverlapProbeView: UIView {
 
     @objc private func keysMoved(_ n: Notification) {
         keys = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-        report()
+        report(Self.keysAnimation(n))
     }
 
     @objc private func keysHidden(_ n: Notification) {
         keys = nil
-        report()
+        report(Self.keysAnimation(n))
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        report()
+        report(nil)
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        report()
+        report(nil)
     }
 
-    private func report() {
+    /// The keys' move as a SwiftUI animation: their duration, on the system keyboard's curve
+    /// (UIKit's private curve 7, which this timing curve follows closely). nil for no move at all.
+    private static func keysAnimation(_ n: Notification) -> Animation? {
+        let d = (n.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+        guard d > 0 else { return nil }
+        return .timingCurve(0.38, 0.7, 0.125, 1.0, duration: d)
+    }
+
+    private func report(_ move: Animation?) {
         var h: CGFloat = 0
         if let keys, keys.height > 1, let window {
             let local = convert(keys, from: window.screen.coordinateSpace)
@@ -801,7 +823,9 @@ final class OverlapProbeView: UIView {
         }
         guard abs(h - reported) > 0.5 else { return }
         reported = h
-        // Never inside SwiftUI's own update or layout pass.
-        DispatchQueue.main.async { [weak self] in self?.onChange?(h) }
+        let anim = ridesKeys ? move : nil
+        // Never inside SwiftUI's own update or layout pass (a focus change can bring the keys up
+        // from inside one). One turn of the main queue later is the same frame the keys start in.
+        DispatchQueue.main.async { [weak self] in self?.onChange?(h, anim) }
     }
 }

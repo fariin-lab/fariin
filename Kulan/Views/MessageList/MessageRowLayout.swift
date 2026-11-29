@@ -834,8 +834,11 @@ enum MessageRowLayout {
             let metaY = footY - BubbleMetrics.metaFont.ascender
             let xO = b.isMe ? (columnX + columnW - bubbleWO) : columnX
             let rectO = CGRect(x: xO, y: y, width: bubbleWO, height: bubbleHO)
-            // Unopened: green on theirs, my text colour (white) on mine. Opened: the footer's grey.
-            let ringColor: UIColor = !big ? metaColor : (b.isMe ? textColor : BubblePalette.viewOnceGreen)
+            // ⛔ THE BUBBLE'S OWN INK, NEVER A FIXED GREEN (owner 2026-11-29: "why they using that
+            // color, fix"). Unopened: on theirs the bubble's text ink (the app's accent, or a custom
+            // style's text colour), on mine the footer's ink, the same as my time and ticks. Opened:
+            // the footer's ink on both. All three follow light, dark and a custom bubble style.
+            let ringColor: UIColor = (!big || b.isMe) ? metaColor : textColor
             var outO = BubblePlan(
                 bubble: rectO, radii: .uniform(big ? 18 : bubbleHO / 2), isCapsule: !big,
                 fill: b.fill, rim: b.rim,
