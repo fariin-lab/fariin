@@ -5339,7 +5339,8 @@ struct ThreadView: View {
         // resolves, and Reply sealed a quote pointing at an id the other device has never seen.
         // Edit and Info already had this guard; Reply, Forward and Pin now share it.
         let delivered = m.sendState == nil
-        if delivered, !m.isStoryReaction, mayReplyHere {   // a story react-bar emoji takes no reply
+        // A channel visitor has no composer, so a staged reply would have nowhere to show.
+        if delivered, guest == nil, !m.isStoryReaction, mayReplyHere {   // a story react-bar emoji takes no reply
             out.append(CMAction(title: "Reply", icon: "arrowshape.turn.up.left", badge: "chatMenu.reply") { beginReply(to: m) })
         }
         // Both forward paths now ask `canForward` and nothing else — see the note on it. This one
@@ -5449,9 +5450,13 @@ struct ThreadView: View {
                 showJumpToast(GifFavorites.toggle(m))
             })
         }
-        out.append(CMAction(title: "Select", icon: "checkmark.circle") {
-            setUIMode(.selection); selectedIds = [m.id]   // their order: mode first, then add the item
-        })
+        // A visitor's bottom bar is the join bar, never the selection bar, so Select would
+        // strand them in selection mode with no actions.
+        if guest == nil {
+            out.append(CMAction(title: "Select", icon: "checkmark.circle") {
+                setUIMode(.selection); selectedIds = [m.id]   // their order: mode first, then add the item
+            })
+        }
         // Not in a channel (owner 2026-11-07: "remove in channel, I don't need it").
         if isGroup && mine && m.sendState == nil && conversation?.isChannel != true {
             out.append(CMAction(title: "Info", icon: "info.circle", badge: "chatMenu.info") { infoTarget = MessageRef(id: m.id) })

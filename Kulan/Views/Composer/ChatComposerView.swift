@@ -437,6 +437,10 @@ final class ChatComposerView: UIView {
     /// moves down before the sheet opens. Weak, so a closed chat's bar is not kept alive by it.
     @MainActor enum AttachSource {
         fileprivate static weak var button: UIView?
+        /// The chat's own "+", kept apart so a borrowed source (`use`) can hand back to it.
+        fileprivate static weak var home: UIView?
+        /// The chat bar's "+" claims both the source and the home it returns to.
+        fileprivate static func claim(_ v: UIView) { button = v; home = v }
         /// The "+" in window coordinates, or `.zero` when there is no bar on screen.
         static var windowRect: CGRect {
             guard let b = button, b.window != nil else { return .zero }
@@ -450,12 +454,15 @@ final class ChatComposerView: UIView {
         /// Another bar's "+" (the Scheduled sheet's, owner 2026-11-29) becomes the one the sheet
         /// grows from and lands on, as this bar's does on its touch-down.
         static func use(_ v: UIView) { button = v }
+        /// That bar is going away (the Scheduled sheet closed): the chat's own "+" is the source
+        /// again, so a later opening does not grow from `.zero`. Only if `v` still holds it.
+        static func release(_ v: UIView) { if button === v || button == nil { button = home } }
     }
 
     private func build() {
         addSubview(container)
         container.contentView.addSubview(plusButton)
-        AttachSource.button = plusButton
+        AttachSource.claim(plusButton)
         container.contentView.addSubview(trashButton)
         container.contentView.addSubview(pill)
         container.contentView.addSubview(sendButton)
@@ -479,7 +486,7 @@ final class ChatComposerView: UIView {
         // The "+" the sheet grows from is the one being pressed (see `didMoveToWindow`).
         plusButton.addAction(UIAction { [weak self] _ in
             Haptics.prepare(.light)
-            if let self { AttachSource.button = self.plusButton }
+            if let self { AttachSource.claim(self.plusButton) }
         }, for: .touchDown)
         plusButton.addAction(UIAction { [weak self] _ in
             Haptics.impact(.light)
@@ -1915,7 +1922,7 @@ final class ChatComposerView: UIView {
         // sometimes rose with no animation). Only the newest bar used to register, at build time, so
         // back in an earlier chat the pointer named a bar that was gone, `windowRect` was zero and the
         // sheet took its plain no-button slide. A bar coming on screen claims it again.
-        if window != nil { AttachSource.button = plusButton }
+        if window != nil { AttachSource.claim(plusButton) }
         if window == nil {
             setLive(false)
             stopPulse()

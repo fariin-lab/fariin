@@ -1648,6 +1648,9 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         if tableView.isDragging || tableView.isDecelerating || isInTransition
             || (isAnimatingRows && !listSwitchOwed) {
             deferredState = (new, animated)
+            // A folder switch that `noteListKey` chose to diff is no longer at the moment it was
+            // judged on; the replay takes the reload-and-top path instead.
+            listSwitchDiffs = false
             // `state` has already advanced to `new` above, and the replay needs the diff against
             // what is actually ON SCREEN — so it is rewound here and the replay does the comparing.
             state = old
@@ -1687,6 +1690,9 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             listOffsetOwed = false   // already at its top, and nothing may scroll under the flight
             deferredState = nil
             switchDiff = true
+            if tableView.isEditing, !(host?.parent.selecting ?? false) {
+                tableView.setEditing(false, animated: true)   // a swipe platter left open, as the cross-fade path closes it
+            }
         }
         let switching = switchDiff   // a constant, for the transaction's closures
         if listSwitchOwed {

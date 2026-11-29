@@ -801,7 +801,8 @@ struct ScheduledMessagesView: View {
                     }
                     ToastNotice.show(ScheduledMessages.message(for: error))
                 }
-                editOverrides[item.id] = nil
+                // Only our own override: a later edit of this row may still be saving.
+                if editOverrides[item.id] == words { editOverrides[item.id] = nil }
             }
             return
         }
@@ -1025,7 +1026,7 @@ struct ScheduledRowView: UIViewRepresentable {
             let params = UIPreviewParameters()
             params.backgroundColor = .clear
             if let r = bubbleRect, let radii = bubbleRadii {
-                let path = BubbleShape.path(r.size, radii)
+                let path = BubbleShape.path(r.size, radii, continuous: true)   // the drawn bubble's corners
                 path.apply(CGAffineTransform(translationX: r.minX, y: r.minY))
                 params.visiblePath = path
                 params.shadowPath = path
@@ -1235,6 +1236,11 @@ struct ScheduledPlusButton: UIViewRepresentable {
     }
 
     func updateUIView(_ b: UIButton, context: Context) { context.coordinator.action = action }
+
+    /// The sheet is closing: the chat's own "+" becomes the attach source again.
+    static func dismantleUIView(_ b: UIButton, coordinator: Coordinator) {
+        ChatComposerView.AttachSource.release(b)
+    }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
         CGSize(width: 40, height: 40)
