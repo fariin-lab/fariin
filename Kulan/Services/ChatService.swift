@@ -1502,6 +1502,7 @@ enum ChatService {
                          quote: String? = nil, style taken: BubbleStyles.Snapshot? = nil,
                          bold: [NSRange] = [], links: [TextLink] = [], fx: String? = nil,
                          silent: Bool = false, capture: ScheduleCapture? = nil) async throws {
+        if !forwarded { RecentTags.recordSoon(text) }   // composer tag suggestions (local)
         // owner 2026-11-28 (Scheduled Messages): `silent` = Send Without Sound, the message carries
         // `silent: true` and the server sends no banner for it. `capture` = Schedule Message: the
         // message is built exactly as below (same seals, same fields) and handed to `capture`
@@ -2289,6 +2290,7 @@ enum ChatService {
     static func sendImage(cid: String, data rawData: Data, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, viewOnce: Bool = false, caption: String = "", forwarded: Bool = false,
                           quality: PhotoQuality = .default, prepared: Bool = false, quote: String? = nil,
                           capture: ScheduleCapture? = nil) async throws {
+        if !forwarded { RecentTags.recordSoon(caption) }   // composer tag suggestions (local)
         // owner 2026-11-28 (Scheduled Messages): with `capture` the photo is sealed and uploaded as
         // always, and the finished message goes to `capture` instead of the chat.
         // A scheduled send (owner 2026-11-28) shows no "sending a photo…": nothing is being sent now.
@@ -2466,6 +2468,7 @@ enum ChatService {
 
     static func sendAlbum(cid: String, images: [Data], caption: String, clientId: String? = nil, group: [String]? = nil,
                           quality: PhotoQuality = .default, quote: String? = nil, replyTo: ReplyRef? = nil) async throws {
+        RecentTags.recordSoon(caption)   // composer tag suggestions (local)
         let upTok = UploadActivity.begin(cid, .photo); defer { UploadActivity.end(cid, upTok) }   // "sending a photo…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the uploads
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
@@ -2655,6 +2658,7 @@ enum ChatService {
     static func sendMixedAlbum(cid: String, items: [AlbumSendItem], caption: String,
                                clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
                                quality: PhotoQuality = .default, quote: String? = nil, replyTo: ReplyRef? = nil) async throws {
+        if !forwarded { RecentTags.recordSoon(caption) }   // composer tag suggestions (local)
         let upKind: UploadActivity.Kind = items.contains { if case .video = $0 { return true }; return false } ? .video : .photo
         let upTok = UploadActivity.begin(cid, upKind); defer { UploadActivity.end(cid, upTok) }   // "sending a video/photo…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the uploads
@@ -3179,6 +3183,7 @@ enum ChatService {
                           width: Double, height: Double, caption: String = "", clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
                           quote: String? = nil, replyTo: ReplyRef? = nil,
                           capture: ScheduleCapture? = nil) async throws {
+        if !forwarded { RecentTags.recordSoon(caption) }   // composer tag suggestions (local)
         // owner 2026-11-28 (Scheduled Messages): with `capture` the WHOLE clip is uploaded first
         // and the finished message (with its videoUrl) goes to `capture`, not the chat.
         // A scheduled send (owner 2026-11-28) shows no "sending a video…": nothing is being sent now.

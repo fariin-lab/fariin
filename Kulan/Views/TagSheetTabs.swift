@@ -57,7 +57,7 @@ enum TagMatch {
                   let lo = AttributedString.Index(rr.lowerBound, within: out),
                   let hi = AttributedString.Index(rr.upperBound, within: out), lo < hi else { continue }
             out[lo..<hi].foregroundColor = .accentColor
-            out[lo..<hi].font = .system(size: 14, weight: .semibold)
+            out[lo..<hi].font = .subheadline.weight(.semibold)
         }
         return out
     }
@@ -239,8 +239,11 @@ struct TagChatsPage: View {
             .safeAreaBar(edge: .top, spacing: 0) {
                 Color.clear.frame(height: max(0, topInset)).allowsHitTesting(false).accessibilityHidden(true)
             }
+            // Rows in the chat list's shape while the search runs (owner 2026-11-29: no spinner).
             if loader.phase == .loading {
-                ProgressView().padding(.top, topInset)
+                TagChatsSkeleton()
+                    .padding(.top, topInset + 6)
+                    .transition(.opacity)
             }
             if loader.phase == .ready && loader.hits.isEmpty && !loader.channelsFailed {
                 TagSheetNote(title: "No Results",
@@ -276,24 +279,35 @@ private struct TagChatRow: View {
     let tag: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            AvatarView(name: hit.name, photoUrl: hit.photoUrl, size: 44)
-            VStack(alignment: .leading, spacing: 2) {
+        // THE CHAT LIST'S ROW, MEASURE FOR MEASURE (owner 2026-11-29): the 56pt photo with 12 above
+        // and below, 12 to the words, the name in `.headline` semibold, the time and the two-line
+        // preview in `.subheadline`, 1 between them, 7 above and 9 below the words, 16 at the sides
+        // (`ChatListTable.conversationRowHeight`, the chat row in `MainShell`).
+        HStack(spacing: 12) {
+            AvatarView(name: hit.name, photoUrl: hit.photoUrl, size: 56)
+                .frame(width: 56, height: 56)
+                .padding(.vertical, 12)
+            VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
-                    Text(hit.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    Text(hit.name).font(.headline.weight(.semibold)).lineLimit(1)
                     Spacer(minLength: 8)
                     Text(TagPostCard.ago(hit.date))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(.secondary)
                         .lineLimit(1).fixedSize()
                 }
-                Text(TagMatch.highlighted(hit.text, tag: tag))
-                    .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                ZStack(alignment: .topLeading) {
+                    // The same two-line reserve as a chat row, so every row is the same height.
+                    Text(" \n ").font(.subheadline).hidden().accessibilityHidden(true)
+                    Text(TagMatch.highlighted(hit.text, tag: tag))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
+            .padding(.top, 7)
+            .padding(.bottom, 9)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
         .contentShape(Rectangle())
     }
 }
@@ -491,8 +505,11 @@ struct TagStoriesPage: View {
             .safeAreaBar(edge: .top, spacing: 0) {
                 Color.clear.frame(height: max(0, topInset)).allowsHitTesting(false).accessibilityHidden(true)
             }
+            // Tiles in the grid's own shape while the first page comes (owner 2026-11-29: no spinner).
             if loader.phase == .loading && loader.results.isEmpty {
-                ProgressView().padding(.top, topInset)
+                TagStoriesSkeleton()
+                    .padding(.top, topInset + 6)
+                    .transition(.opacity)
             }
             if loader.phase == .ready && loader.results.isEmpty && !loader.moreFailed {
                 TagSheetNote(title: "No Stories", detail: "No public stories with \(loader.tag) right now.",
@@ -580,10 +597,11 @@ private struct TagStoryTile: View {
                     .padding(8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
+            // Opening: the skeleton sweep over a dimmed tile, not a spinner (owner 2026-11-29).
             if opening {
-                ProgressView()
-                    .tint(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Color.black.opacity(0.25)
+                    .overlay { SkeletonSweep(dark: true) }
+                    .allowsHitTesting(false)
             }
         }
         .compositingGroup()
@@ -596,7 +614,7 @@ private struct TagStoryTile: View {
 
 // MARK: - Shared
 
-/// The glass note in the middle of an empty or failed page (the Public Posts page's own look).
+/// The note in the middle of an empty or failed page: centred words on the page, no card.
 struct TagSheetNote: View {
     let title: String
     let detail: String?
@@ -619,11 +637,56 @@ struct TagSheetNote: View {
                     .padding(.top, 6)
             }
         }
-        .padding(.horizontal, 32)
-        .padding(.vertical, 22)
-        .liquidGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .padding(.horizontal, 32)
+        // No card (owner 2026-11-29): the words alone, centred on the page.
+        .padding(.horizontal, 40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, topInset)
+    }
+}
+
+/// My Chats while the search runs: the chat list's own skeleton row (`ChatRowSkeleton`, 56pt photo,
+/// 80pt tall), a screenful of them.
+private struct TagChatsSkeleton: View {
+    private static let widths: [CGFloat] = [220, 150, 240, 120, 200, 170, 230, 140, 190, 160]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(Self.widths.indices, id: \.self) { i in ChatRowSkeleton(previewWidth: Self.widths[i]) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Stories while the first page comes: the grid's own tiles (three wide, 6 apart, 12 from the
+/// sides, the story card's shape and corner) as skeleton blocks, with a small round face and a name
+/// bar at the bottom left where the real tile has them.
+private struct TagStoriesSkeleton: View {
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let ink = scheme == .dark ? Color.white.opacity(0.22) : Color.white.opacity(0.6)
+        LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(0..<12, id: \.self) { i in
+                SkeletonFill()
+                    .aspectRatio(GlowStoryCardView.aspect, contentMode: .fit)
+                    .overlay(alignment: .bottomLeading) {
+                        HStack(spacing: 5) {
+                            Circle().fill(ink).frame(width: 20, height: 20)
+                            Capsule().fill(ink).frame(width: i % 2 == 0 ? 44 : 32, height: 8)
+                        }
+                        .padding(6)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: StoryTileGrid.corner, style: .continuous))
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

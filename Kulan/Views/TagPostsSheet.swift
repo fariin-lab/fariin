@@ -614,10 +614,8 @@ private struct TagPostsPage: View {
                     .padding(.top, 6)
             }
         }
-        .padding(.horizontal, 32)
-        .padding(.vertical, 22)
-        .liquidGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .padding(.horizontal, 32)
+        // No card (owner 2026-11-29): the words alone, centred on the page.
+        .padding(.horizontal, 40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, topInset)
     }
@@ -730,7 +728,7 @@ private struct TagPostsSkeleton: View {
 
 /// `SkeletonFill`'s moving band alone (same 55% width, 1.7 widths of travel, 1.25 s linear), for
 /// shapes that bring their own translucent tint instead of the opaque grey.
-private struct SkeletonSweep: View {
+struct SkeletonSweep: View {
     let dark: Bool
     var body: some View {
         let highlight = dark ? Color.white.opacity(0.10) : Color.white.opacity(0.45)
