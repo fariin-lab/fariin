@@ -433,9 +433,17 @@ final class ScratchSessionView: UIView {
 
     /// A rotation or a window resize: the frozen chat and the card were laid out for the old size,
     /// so the card fades away (no reveal) and the chat is live again at once.
+    /// Checked on layout and on every frame: this view resizes with the window, but a layout pass is
+    /// not promised on every window change, so the frame loop reads the window's own size too.
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard builtSize != .zero, bounds.size != builtSize, !closing else { return }
+        closeIfResized()
+    }
+
+    private func closeIfResized() {
+        guard builtSize != .zero, !closing else { return }
+        let now = window?.bounds.size ?? bounds.size
+        guard now != builtSize || bounds.size != builtSize else { return }
         close(fade: true)
     }
 
@@ -739,6 +747,8 @@ final class ScratchSessionView: UIView {
         let now = CACurrentMediaTime()
         let frames = lastTick == 0 ? 1 : min(4, max(0.25, CGFloat((now - lastTick) * 60)))
         lastTick = now
+        closeIfResized()
+        if closing, builtSize != (window?.bounds.size ?? bounds.size) { return }
         flush()
         pushMask()
         CATransaction.begin()
