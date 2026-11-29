@@ -39,10 +39,17 @@ final class ChatVideoStream: NSObject {
     static var enabled: Bool { RemoteFeatures.value("videoStream", default: true) }
 
     /// A clip that may stream: switch on, stored in the clear, in a group or channel (a 1:1 file is
-    /// always sealed, and a "plain" one there is refused everywhere), on an https url.
+    /// always sealed, and a "plain" one there is refused everywhere), on an https url or an R2
+    /// "r2:" reference.
+    ///
+    /// ⛔ R2 REFS STREAM TOO (2026-11-29). Chat media moved to R2 on 2026-11-19, and its url fields
+    /// are "r2:" references, not https. This check wanted https only, so from that day every group
+    /// and channel video went back to the full download. A ref is signed into a short https link
+    /// before any range fetch (`sign`), as the full download does.
     static func canStream(enc: EncMeta?, cid: String, url: String?) -> Bool {
-        guard enabled, let enc, enc.isPlain, Crypto.isGroupCid(cid),
-              let url, !url.isEmpty, let u = URL(string: url), u.scheme == "https" else { return false }
+        guard enabled, let enc, enc.isPlain, Crypto.isGroupCid(cid), let url, !url.isEmpty else { return false }
+        if R2Media.isRef(url) { return url.count > 3 }
+        guard let u = URL(string: url), u.scheme == "https" else { return false }
         return true
     }
 
@@ -123,9 +130,20 @@ final class ChatVideoStream: NSObject {
         var preloadEnd: Int64?
         var preloadCellular = false
         var holdsPreloadSlot = false
+        /// The "r2:" reference when the clip is on R2: every range fetch goes to `signed` instead
+        /// of `remote`, and one signing call (`signing`) serves all the pieces waiting on it.
+        let ref: String?
+        var signed: R2Media.Signed?
+        var signing = false
+        /// Bumped with each new link, so a 403 from a piece sent on an older link is not counted
+        /// against the fresh one.
+        var signGen = 0
+        /// A 403 already made us sign again; a second one on the fresh link fails the clip.
+        var resigned = false
         init(id: String, urlString: String, remote: URL, dataURL: URL, metaURL: URL) {
             self.id = id; self.urlString = urlString; self.remote = remote
             self.dataURL = dataURL; self.metaURL = metaURL
+            self.ref = R2Media.isRef(urlString) ? urlString : nil
         }
     }
 
@@ -136,6 +154,8 @@ final class ChatVideoStream: NSObject {
         var end: Int64
         let task: URLSessionDataTask
         let isPreload: Bool
+        /// The entry's `signGen` when this piece was sent.
+        var gen = 0
         init(entryId: String, range: Range<Int64>, task: URLSessionDataTask, isPreload: Bool) {
             self.entryId = entryId; self.start = range.lowerBound; self.cursor = range.lowerBound
             self.end = range.upperBound; self.task = task; self.isPreload = isPreload
@@ -215,7 +235,17 @@ final class ChatVideoStream: NSObject {
     // MARK: - Assets
 
     private func makeAsset(_ id: String, _ url: String) -> (asset: AVURLAsset, held: Int64)? {
-        guard var comps = URLComponents(string: url) else { return nil }
+        var comps: URLComponents
+        if R2Media.isRef(url) {
+            // "r2:chat/<cid>/<file>" has no host; the player's url gets one so it is a plain
+            // "<scheme>://r2/chat/..." address. Only the resource loader ever reads it.
+            comps = URLComponents()
+            comps.host = "r2"
+            comps.path = "/" + String(url.dropFirst(3))
+        } else {
+            guard let c = URLComponents(string: url) else { return nil }
+            comps = c
+        }
         comps.scheme = Self.scheme
         guard let masked = comps.url else { return nil }
         let asset = AVURLAsset(url: masked)
@@ -393,7 +423,9 @@ final class ChatVideoStream: NSObject {
 
     private func startFetch(_ e: Entry, _ r: Range<Int64>, urgent: Bool, isPreload: Bool) {
         guard !r.isEmpty else { return }
-        var req = URLRequest(url: e.remote)
+        // An R2 clip waits for its signed link; the pump runs again when it comes.
+        guard let remote = link(e) else { sign(e); return }
+        var req = URLRequest(url: remote)
         req.setValue("bytes=\(r.lowerBound)-\(r.upperBound - 1)", forHTTPHeaderField: "Range")
         if isPreload {
             // Mobile data only when the videos setting allows it there; Low Data Mode counts as mobile.
@@ -403,8 +435,54 @@ final class ChatVideoStream: NSObject {
         let task = session.dataTask(with: req)
         task.priority = urgent ? URLSessionTask.highPriority
             : (isPreload ? URLSessionTask.lowPriority : URLSessionTask.defaultPriority)
-        fetches[task.taskIdentifier] = Fetch(entryId: e.id, range: r, task: task, isPreload: isPreload)
+        let f = Fetch(entryId: e.id, range: r, task: task, isPreload: isPreload)
+        f.gen = e.signGen
+        fetches[task.taskIdentifier] = f
         task.resume()
+    }
+
+    // MARK: - R2 links
+
+    /// Where a range fetch goes: the url itself, or for an R2 clip its signed link while that has
+    /// more than a minute left (a piece takes seconds). Nil: sign first.
+    private func link(_ e: Entry) -> URL? {
+        guard e.ref != nil else { return e.remote }
+        guard let s = e.signed, s.expires.timeIntervalSinceNow > 60 else { return nil }
+        return s.url
+    }
+
+    /// One signing call per clip at a time; every piece that wanted a link is started again by the
+    /// pump when it lands. `forget`: the cached link answered 403, ask the server for a new one.
+    /// Signed like the full download (no `via`), so both read the same cached link.
+    private func sign(_ e: Entry, forget: Bool = false) {
+        guard let ref = e.ref, !e.signing else { return }
+        e.signing = true
+        let id = e.id
+        let started = DispatchTime.now().uptimeNanoseconds
+        Task {
+            if forget { await R2Media.forget(ref) }
+            let signed = try? await R2Media.signedLink(ref)
+            let ms = (DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000
+            ChatVideoStream.diag("r2 sign ms=\(ms) ok=\(signed != nil)")
+            let me = ChatVideoStream.shared
+            me.queue.async { me.didSign(id, signed) }
+        }
+    }
+
+    private func didSign(_ id: String, _ signed: R2Media.Signed?) {
+        guard let e = entries[id], e.signing else { return }
+        e.signing = false
+        guard let signed else {
+            // No link: the waiting player falls back to the full download, as on any failure.
+            if e.watchers > 0 { fail(e, "sign") }
+            if e.holdsPreloadSlot { endPreload(e, fetched: 0) }
+            settle(e)
+            return
+        }
+        e.signed = signed
+        e.signGen += 1
+        pump(e)
+        settle(e)
     }
 
     // MARK: - Preload
@@ -443,6 +521,8 @@ final class ChatVideoStream: NSObject {
         guard e.watchers == 0 else { return }   // a player reads it now; its transfers are its own
         let running = fetches.values.filter { $0.entryId == id && $0.isPreload }
         if running.isEmpty {
+            // A preload still waiting for its R2 link gives its slot back now.
+            if e.holdsPreloadSlot, e.signing { endPreload(e, fetched: 0) }
             if !e.holdsPreloadSlot { e.preloadEnd = nil }
             settle(e)
             return
@@ -650,6 +730,7 @@ extension ChatVideoStream: URLSessionDataDelegate {
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let f = fetches[dataTask.taskIdentifier], let e = entries[f.entryId],
               let http = response as? HTTPURLResponse else { completionHandler(.cancel); return }
+        if (200..<300).contains(http.statusCode), f.gen == e.signGen { e.resigned = false }
         switch http.statusCode {
         case 206:
             if let t = Self.totalLength(http) {
@@ -665,6 +746,18 @@ extension ChatVideoStream: URLSessionDataDelegate {
         default:
             fetches.removeValue(forKey: dataTask.taskIdentifier)
             completionHandler(.cancel)
+            // An R2 403 is first an expired link (as in MediaDownloads): signed again once, and the
+            // pump fetches this piece again on the new link (a preload keeps its slot meanwhile).
+            // A 403 from a piece sent on an older link just waits for, or uses, the newer one.
+            if e.ref != nil, http.statusCode == 403 {
+                if e.signing || f.gen < e.signGen { pump(e); return }
+                if !e.resigned {
+                    e.resigned = true
+                    e.signed = nil
+                    sign(e, forget: true)
+                    return
+                }
+            }
             if f.isPreload { endPreload(e, fetched: 0) }
             if e.watchers > 0 { fail(e, "status=\(http.statusCode)") } else { settle(e) }
             return
