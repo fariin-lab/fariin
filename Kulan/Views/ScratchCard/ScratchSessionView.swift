@@ -216,8 +216,7 @@ final class ScratchSessionView: UIView {
         }
         maskLayer.frame = local
         maskLayer.contentsGravity = .resize
-        film.layer.mask = maskLayer
-        makeMask()
+        makeMask()   // sets the film's mask only once it has a real image
 
         stickerHost.frame = local
         card.layer.addSublayer(stickerHost)
@@ -347,7 +346,12 @@ final class ScratchSessionView: UIView {
                                   bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
                 ?? CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
                              space: CGColorSpaceCreateDeviceRGB(),
-                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            // No bitmap: an empty mask would hide the whole film and show the photo. The film stays
+            // unmasked (fully opaque) instead; nothing shows until a real mask exists.
+            film.layer.mask = nil
+            return
+        }
         ctx.setFillColor(UIColor.white.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: pw, height: ph))
         // Points, top-left origin, as UIKit.
@@ -356,6 +360,8 @@ final class ScratchSessionView: UIView {
         maskContext = ctx
         maskDirty = true
         pushMask()
+        // Masked only now, with the all-white image in place: never a mask without contents.
+        if maskLayer.contents != nil { film.layer.mask = maskLayer }
     }
 
     private func pushMask() {
