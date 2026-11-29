@@ -321,6 +321,7 @@ struct PlusFeaturePicture: View {
         "profileVisitors": 0x10B981, "animatedAvatar": 0xEC4899, "storyRewatch": 0x6366F1,
         "pictureBubbles": 0xF472B6, "sharedWallpaper": 0x0EA5E9, "sendEffects": 0xF59E0B,
         "chatKey": 0xF59E0B, "chatFolders": 0x2563EB, "channelWallpaper": 0xF97316,
+        "scratchCard": 0xEC4899,
     ]
 
     static func has(_ id: String) -> Bool { tints[id] != nil }
@@ -415,7 +416,7 @@ private struct PlusPictureMotion: View {
     static let moves: Set<String> = [
         "badge", "storyExpiry", "appIcons", "morePins", "profileVisitors", "animatedAvatar",
         "storyRewatch", "pictureBubbles", "chatKey", "chatFolders", "channelWallpaper",
-        "sharedWallpaper",
+        "sharedWallpaper", "scratchCard",
     ]
 
     /// The stretches of each loop (seconds, `from ..< to`) in which nothing in the picture changes,
@@ -432,12 +433,16 @@ private struct PlusPictureMotion: View {
         "chatFolders": [(0, 0.3), (0.9, 2.6), (3.3, PlusMotion.loop)],
         "channelWallpaper": [(0, 0.6), (1.4, 3.0), (3.8, PlusMotion.loop)],
         "sharedWallpaper": [(2.5, 4.7)],
+        "scratchCard": [(2.6, 4.7)],
     ]
 
     var body: some View {
         if id == "sharedWallpaper" {
             // Drawn, not an image: off the page and with Reduce Motion it is the finished picture.
             PlusSharedWallpaperPicture(t: moving ? t : PlusSharedWallpaperPicture.still)
+        } else if id == "scratchCard" {
+            // Drawn too (no picture asset): the owner 2026-11-29 found this sheet empty, a lone star.
+            PlusScratchCardPicture(t: moving ? t : PlusScratchCardPicture.still)
         } else if moving {
             scene
         } else {
@@ -829,6 +834,97 @@ private struct PlusSharedWallpaperPicture: View {
                            with: .color(Self.sun))
                     l.fill(Path(roundedRect: CGRect(x: rollerX - 18, y: 32, width: 36, height: 20), cornerRadius: 8),
                            with: .color(Self.deep))
+                }
+            }
+        }
+    }
+}
+
+/// Scratch Card (owner 2026-11-29: "scratch card plus sheet is empty"): a photo under the Love
+/// cover; a finger rubs a path across it and the photo shows through, then a hold, then the cover
+/// fades back for the next loop. Drawn in the picture's own 340x230 points like the wallpaper one.
+private struct PlusScratchCardPicture: View {
+    let t: Double
+
+    /// The finished picture's second (inside the hold): most of the cover rubbed away.
+    static let still: Double = 3.6
+
+    private static let card = CGRect(x: 100, y: 10, width: 140, height: 210)
+    private static let shape = Path(roundedRect: card, cornerRadius: 24, style: .continuous)
+    private static let shade = Color(red: 0.55, green: 0.15, blue: 0.35).opacity(0.20)
+
+    /// The finger's path: a zigzag down the card.
+    private static let rub: Path = {
+        var p = Path()
+        p.move(to: CGPoint(x: 122, y: 42))
+        p.addLine(to: CGPoint(x: 214, y: 58))
+        p.addLine(to: CGPoint(x: 126, y: 92))
+        p.addLine(to: CGPoint(x: 218, y: 112))
+        p.addLine(to: CGPoint(x: 124, y: 146))
+        p.addLine(to: CGPoint(x: 216, y: 166))
+        p.addLine(to: CGPoint(x: 130, y: 196))
+        return p
+    }()
+
+    private static func c(_ rgb: UInt32) -> Color { PlusFeaturePicture.color(rgb) }
+
+    var body: some View {
+        Canvas { ctx, size in
+            let size0 = PlusFeaturePicture.size
+            ctx.scaleBy(x: size.width / size0.width, y: size.height / size0.height)
+
+            // 0.4 ... 2.6 the finger rubs along the path; hold; 4.7 ... 5.2 the cover fades back.
+            let done = plusRamp(t, 0.4, 2.6)
+            let back = plusRamp(t, PlusMotion.reset - 0.1, PlusMotion.loop)
+            let finger = plusRamp(t, 0.1, 0.4) * (1 - plusRamp(t, 2.6, 3.0))
+
+            // The photo: sky, sun, two hills, with a soft shadow.
+            ctx.drawLayer { l in
+                l.addFilter(.shadow(color: Self.shade, radius: 14, x: 0, y: 8))
+                l.fill(Self.shape, with: .color(.white))
+            }
+            ctx.drawLayer { l in
+                l.clip(to: Self.shape)
+                l.fill(Self.shape, with: .linearGradient(Gradient(colors: [Self.c(0x7DD3FC), Self.c(0xFDE68A)]),
+                                                         startPoint: CGPoint(x: 170, y: 10), endPoint: CGPoint(x: 170, y: 220)))
+                l.fill(Path(ellipseIn: CGRect(x: 182, y: 46, width: 38, height: 38)), with: .color(Self.c(0xFBBF24)))
+                l.fill(Path(ellipseIn: CGRect(x: 60, y: 150, width: 170, height: 120)), with: .color(Self.c(0x34D399)))
+                l.fill(Path(ellipseIn: CGRect(x: 150, y: 166, width: 150, height: 110)), with: .color(Self.c(0x10B981)))
+            }
+
+            // The Love cover, rubbed away along the finger's path so far.
+            let cover = { (l: inout GraphicsContext) in
+                l.fill(Self.shape, with: .linearGradient(Gradient(colors: [Self.c(0xFFE1EB), Self.c(0xFFB0C7), Self.c(0xFFD2DF)]),
+                                                         startPoint: CGPoint(x: 100, y: 10), endPoint: CGPoint(x: 240, y: 220)))
+                for (e, x, y) in [("💗", 130.0, 40.0), ("💖", 206.0, 84.0), ("💕", 136.0, 132.0), ("❤️", 204.0, 178.0)] {
+                    l.draw(Text(verbatim: e).font(.system(size: 22)), at: CGPoint(x: x, y: y))
+                }
+            }
+            ctx.drawLayer { l in
+                l.clip(to: Self.shape)
+                cover(&l)
+                if done > 0 {
+                    l.blendMode = .destinationOut
+                    l.stroke(Self.rub.trimmedPath(from: 0, to: done), with: .color(.black),
+                             style: StrokeStyle(lineWidth: 36, lineCap: .round, lineJoin: .round))
+                }
+            }
+            // The cover coming back at the end of the loop.
+            if back > 0 {
+                ctx.drawLayer { l in
+                    l.opacity = back
+                    l.clip(to: Self.shape)
+                    cover(&l)
+                }
+            }
+
+            // The fingertip.
+            if finger > 0, let at = Self.rub.trimmedPath(from: 0, to: max(done, 0.001)).currentPoint {
+                ctx.drawLayer { l in
+                    l.opacity = finger
+                    l.addFilter(.shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 3))
+                    l.fill(Path(ellipseIn: CGRect(x: at.x - 13, y: at.y - 13, width: 26, height: 26)),
+                           with: .color(.white))
                 }
             }
         }
