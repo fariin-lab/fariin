@@ -2723,8 +2723,10 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard let table = scrollView as? UITableView else { return }
         topCardHeader.pin(table)
-        // The header band: one comparison, a fade only when the list crosses its top.
-        let scrolled = table.contentOffset.y + table.adjustedContentInset.top > 0.5
+        // The header band: one comparison, a fade only when the list crosses its top. From the OPEN
+        // top, the same rule as `updateHeaderBand`, or the first scroll after a folder switch with
+        // the field folded would take the band away again.
+        let scrolled = table.contentOffset.y + restingTop() > 0.5
         setHeaderBandShown(scrolled && !searchCoversList, animated: true)
         trackPlayerFold(table)
         noteRestingTop()   // the open-field top, for a folder switch (`restingTopInset`)
