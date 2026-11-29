@@ -1315,7 +1315,10 @@ struct Message: Identifiable, Equatable, Codable {
         if let f = data["fx"] as? String, SendEffect(rawValue: f) != nil, (data["deleted"] as? Bool) != true { self.fx = f }
         // A Scratch Card photo (2026-11-29): only on a photo that is still there. The tombstone keeps
         // the key on older rules (it is not on their strip list), so a deleted one must not read it.
-        if (data["deleted"] as? Bool) != true, (data["type"] as? String) == "image" {
+        // A view-once photo is view-once only (2026-11-29 check): this build's sender never writes
+        // both, but another app's could, and the scratch session would show it without using it up.
+        if (data["deleted"] as? Bool) != true, (data["type"] as? String) == "image",
+           (data["viewOnce"] as? Bool) != true {
             self.scratch = ScratchCard.parse(data["scratch"])
         }
         // Bold spans, opened like the text when sealed; checked against the text's length.

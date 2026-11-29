@@ -117,7 +117,9 @@ enum WireBody {
         flag("deleted", m.deleted)
         put("deletedBy", m.deletedBy)
         flag("viewOnce", m.viewOnce)
-        put("scratch", m.scratch)   // Scratch Card cover id (2026-11-29)
+        // Scratch Card (2026-11-29): the Firestore map `{v, cover}`, as the contract says (it was
+        // written as a bare id, which a reader of the shared body would not take as a cover).
+        if let c = ScratchCard.cover(m.scratch), !m.viewOnce { w["scratch"] = ScratchCard.wire(c) }
         flag("consumed", m.consumed)
         flag("held", m.held)
         if let s = m.disappearSeconds { w["disappearSeconds"] = s }
@@ -246,7 +248,12 @@ enum WireBody {
         m.edited = bool("edited")
         m.deletedBy = str("deletedBy")
         m.viewOnce = bool("viewOnce")
-        if !m.deleted, let s = str("scratch") { m.scratch = (ScratchCover(rawValue: s) ?? .plain).rawValue }
+        // The map, as on Firestore; a bare id (this build's first bodies) still reads. Never on a
+        // view-once photo, which is view-once only (as the Firestore parser).
+        if !m.deleted, !m.viewOnce {
+            if let id = ScratchCard.parse(w["scratch"]) { m.scratch = id }
+            else if let s = str("scratch") { m.scratch = (ScratchCover(rawValue: s) ?? .plain).rawValue }
+        }
         m.consumed = bool("consumed")
         m.held = bool("held")
         m.disappearSeconds = int("disappearSeconds")
