@@ -700,21 +700,13 @@ struct ScheduledMessagesView: View {
             // while editing). Send still opens the schedule picker (`sendTapped`).
             HStack(alignment: .bottom, spacing: Self.gap) {
                 if editing == nil {
-                    // The chat's attach sheet, not a menu (owner 2026-11-29).
-                    Button {
+                    // The chat's attach sheet, not a menu (owner 2026-11-29), from the chat's
+                    // own "+" button (`ScheduledPlusButton`).
+                    ScheduledPlusButton {
                         fieldFocused = false
                         showAttach = true
-                    } label: {
-                        Image("ic_composer_plus").renderingMode(.template)
-                            .resizable().scaledToFit()
-                            .frame(width: 17, height: 17)
-                            .foregroundStyle(.primary)
-                            .frame(width: Self.button, height: Self.button)
-                            .liquidGlass(Circle(), interactive: true)
-                            .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Attach")
+                    .frame(width: Self.button, height: Self.button)
                 }
                 TextField("Message", text: $text, axis: .vertical)
                     .font(.system(size: 17))
@@ -1099,5 +1091,44 @@ enum ScheduledPreview {
         }
         let ui = UIImage(cgImage: cg)
         return (ui.jpegData(compressionQuality: 0.7) ?? Data(), CGSize(width: cg.width, height: cg.height), duration)
+    }
+}
+
+/// ⛔ THE CHAT'S OWN "+" — owner 2026-11-29 on the shipped build: the sheet's + was a look-alike, and
+/// the attach sheet grew out of (and shrank back into) the CHAT's hidden +, leaving a ghost circle
+/// beside this one. This is the composer's button itself (`ChatComposerView.glassButton`, the same
+/// glass, glyph `ic_composer_plus`, 40pt), and its touch-down makes it the attach sheet's source
+/// (`AttachSource.use`), exactly as the composer's + does: the sheet opens from it, lands on it,
+/// and hides it (`setLifted`) while its copy is the one moving.
+struct ScheduledPlusButton: UIViewRepresentable {
+    var action: () -> Void
+
+    final class Coordinator {
+        var action: () -> Void = {}
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIButton {
+        let b = ChatComposerView.glassButton(symbol: "plus", size: 17, weight: .regular, color: .label)
+        b.configuration?.image = UIImage(named: "ic_composer_plus")
+        b.accessibilityLabel = "Attach"
+        let c = context.coordinator
+        c.action = action
+        b.addAction(UIAction { [weak b] _ in
+            Haptics.prepare(.light)
+            if let b { ChatComposerView.AttachSource.use(b) }
+        }, for: .touchDown)
+        b.addAction(UIAction { _ in
+            Haptics.impact(.light)
+            c.action()
+        }, for: .touchUpInside)
+        return b
+    }
+
+    func updateUIView(_ b: UIButton, context: Context) { context.coordinator.action = action }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        CGSize(width: 40, height: 40)
     }
 }
