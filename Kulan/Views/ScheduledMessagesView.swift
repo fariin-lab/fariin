@@ -187,9 +187,25 @@ struct ScheduledMessagesView: View {
     @State private var editing: ScheduledItem?
     @State private var job: Job?
     @State private var busy = false
-    @State private var showPhotos = false
-    @State private var photoItem: PhotosPickerItem?
-    @State private var showFiles = false
+    // The chat's own attach sheet (owner 2026-11-29: the "+" opened a different menu). The same
+    // container (`attachSheet`), photo grid (`AttachRecentsStrip`), editors and Files page as the
+    // chat, with this sheet's own state.
+    @State private var showAttach = false
+    @State private var attachExpandTick = 0
+    @State private var attachFull = false
+    @State private var attachScrolled = false
+    @State private var attachHasSelection = false
+    @State private var attachShowAlbums = false
+    @State private var attachInAlbum = false
+    @State private var attachAlbumsInstant = false
+    /// What to open once the attach sheet is really gone (the picker, the Files page).
+    @State private var afterAttachClose: (() -> Void)?
+    @State private var editPhoto: SchedPhotoWrap?
+    @State private var editVideo: SchedVideoWrap?
+    @State private var approveMixed: SchedMixedWrap?
+    @State private var showFilesPage = false
+    /// Files picked on the Files page, scheduled once that page has closed.
+    @State private var filesJob: Job?
     @FocusState private var fieldFocused: Bool
 
     /// Messages being sealed, uploaded and handed to the server right now (owner 2026-11-29).
@@ -315,20 +331,240 @@ struct ScheduledMessagesView: View {
                 run(j, at: at, whenOnline: online, silent: silent)
             }
         }
-        .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .any(of: [.images, .videos]))
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            photoItem = nil
-            Task { await pickedLibrary(item) }
+        .attachSheet(isPresented: $showAttach, expandTick: attachExpandTick,
+                     onExpanded: { attachFull = $0 },
+                     onDismiss: {
+            attachHasSelection = false; attachShowAlbums = false; attachInAlbum = false
+            attachFull = false; attachScrolled = false
+            editPhoto = nil; editVideo = nil; approveMixed = nil
+            if let next = afterAttachClose { afterAttachClose = nil; next() }
+        }) {
+            attachPanel
         }
-        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item]) { result in
-            guard case .success(let url) = result else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else { ToastNotice.show("This file can't be read."); return }
-            job = .media([.file(data, name: url.lastPathComponent)])
+        // The chat's Files page (recent files, Browse, photos as files).
+        .sheet(isPresented: $showFilesPage, onDismiss: {
+            if let j = filesJob { filesJob = nil; job = j }
+        }) {
+            AttachFilesPage(onBack: { showFilesPage = false },
+                            onSendRecent: { url in
+                                filesJob = Self.fileJob([url])
+                                showFilesPage = false
+                            },
+                            onImported: { result in
+                                if case .success(let urls) = result { filesJob = Self.fileJob(urls) }
+                                showFilesPage = false
+                            })
+                .presentationDragIndicator(.visible)
         }
     }
+
+    /// Picked files read into memory (security-scoped), one scheduled message each.
+    private static func fileJob(_ urls: [URL]) -> Job? {
+        var list: [ScheduledMedia] = []
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url) { list.append(.file(data, name: url.lastPathComponent)) }
+        }
+        if list.isEmpty {
+            if !urls.isEmpty { ToastNotice.show("This file can't be read.") }
+            return nil
+        }
+        return .media(list)
+    }
+
+    // MARK: Attach (the chat's own sheet)
+
+    /// Closes the attach sheet, then opens the schedule picker for what was chosen.
+    private func closeAttach(then j: Job) {
+        afterAttachClose = { job = j }
+        showAttach = false
+    }
+
+    private func openPhoto(_ ui: UIImage, load: AttachPhotoLoad?) {
+        // No flight out of the tile here: the editor opens as the chat's does when it has no
+        // geometry to fly from, and is fed the better pictures as they arrive.
+        let arrival = EditorArrival(landed: true, fullReady: load == nil)
+        load?.onScreen = { arrival.image = $0 }
+        load?.onFull = { arrival.image = $0; arrival.fullReady = true }
+        editPhoto = SchedPhotoWrap(image: ui, arrival: arrival)
+    }
+
+    /// Photos and videos in their order, photos made into JPEGs off the main thread; the caption
+    /// rides on the first.
+    private func scheduleMixed(_ items: [ScheduledPick], caption: String, hd: Bool) {
+        Task {
+            let images: [UIImage] = items.compactMap { (pick: ScheduledPick) -> UIImage? in
+                if case .image(let ui) = pick { return ui }
+                return nil
+            }
+            var jpegs = await ScheduledPreview.jpegs(images, hd: hd)[...]
+            var out: [ScheduledMedia] = []
+            for it in items {
+                let cap = out.isEmpty ? caption : ""
+                switch it {
+                case .image:
+                    if let d = jpegs.popFirst() { out.append(.photo(d, caption: cap, hd: hd)) }
+                case .video(let url):
+                    out.append(.video(url, caption: cap))
+                }
+            }
+            guard !out.isEmpty else { return }
+            closeAttach(then: .media(out))
+        }
+    }
+
+    private var attachPanel: some View {
+        AttachRecentsStrip(
+            onClose: { showAttach = false },
+            onPickPhoto: { ui, _, load in openPhoto(ui, load: load) },
+            onPickVideo: { poster, _, load in editVideo = SchedVideoWrap(poster: poster, load: load) },
+            onSendVideos: { urls, caption in
+                scheduleMixed(urls.map { ScheduledPick.video($0) }, caption: caption, hd: false)
+            },
+            onSendAlbum: { imgs, caption, _, hd in
+                scheduleMixed(imgs.map { ScheduledPick.image($0) }, caption: caption, hd: hd)
+            },
+            onSendMixed: { items, caption, _, hd in
+                scheduleMixed(items.map { ScheduledPick($0) }, caption: caption, hd: hd)
+            },
+            onOpenMedia: { items, _ in
+                if items.count == 1, case .image(_, let ui) = items[0] {
+                    openPhoto(ui, load: nil)
+                } else if items.count == 1, case .video(_, let url, let thumb, _) = items[0] {
+                    let load = AttachVideoLoad()   // the file is already here
+                    load.deliverPlayback(url); load.deliverFile(url)
+                    editVideo = SchedVideoWrap(poster: thumb, load: load)
+                } else {
+                    approveMixed = SchedMixedWrap(items: items)
+                }
+            },
+            onCaptionFocused: { attachExpandTick &+= 1 },
+            hasSelection: $attachHasSelection,
+            showAlbums: $attachShowAlbums,
+            inAlbum: $attachInAlbum,
+            albumsInstant: $attachAlbumsInstant,
+            onScrolledARow: { attachScrolled = $0 },
+            sheetFull: attachFull)
+            .contentMargins(.bottom, attachHasSelection ? 0 : Self.attachBarHeight - Self.attachRestDip,
+                            for: .scrollContent)
+            .overlay(alignment: .bottom) { attachSourceBar }
+            .overlay(alignment: .topLeading) {
+                if attachFull && attachScrolled {
+                    CloseXButton(diameter: 44) { showAttach = false }
+                        .padding(.leading, 12)
+                        .padding(.top, 12)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: attachFull && attachScrolled)
+            .onChange(of: attachShowAlbums) { _, _ in attachScrolled = false }
+            .onChange(of: attachInAlbum) { _, _ in attachScrolled = false }
+            // The editors open OVER the attach sheet, as in the chat; Send closes the whole stack and
+            // the schedule picker opens next.
+            .fullScreenCover(item: $editPhoto) { w in
+                ChatImageEditor(source: w.image,
+                                onSend: { data, caption, hd, _ in
+                                    closeAttach(then: .media([.photo(data, caption: caption, hd: hd)]))
+                                },
+                                selfDismissOnSend: false,
+                                arrival: w.arrival)
+                    .presentationBackground(.clear)
+            }
+            .fullScreenCover(item: $editVideo) { w in
+                VideoApprovalView(pending: w.load,
+                                  onSend: { url, caption, _ in
+                                      closeAttach(then: .media([.video(url, caption: caption)]))
+                                  },
+                                  selfDismissOnSend: false, poster: w.poster)
+                    .presentationBackground(.clear)
+            }
+            .fullScreenCover(item: $approveMixed) { w in
+                MediaApprovalView(items: w.items,
+                                  onSend: { ordered, caption, hd in
+                                      scheduleMixed(ordered.map { ScheduledPick($0) }, caption: caption, hd: hd)
+                                  },
+                                  selfDismissOnSend: false)
+                    .presentationBackground(.clear)
+            }
+    }
+
+    /// The chat's source bar: the Album button and the bar of sources. Only Files here: a GIF, a
+    /// location and a poll cannot be scheduled yet (the server takes text, photo, video and file).
+    @ViewBuilder private var attachSourceBar: some View {
+        if !attachHasSelection {
+            HStack(spacing: 0) {
+                attachAlbumButton
+                Spacer(minLength: 12)
+                HStack(spacing: 2) {
+                    attachTile("ic_file_tile", "Files") {
+                        afterAttachClose = { showFilesPage = true }
+                        showAttach = false
+                    }
+                }
+                .padding(.horizontal, 6)
+                .frame(height: Self.attachBarHeight)
+                .liquidGlass(Capsule())
+            }
+            .padding(.horizontal, 16)
+            .modifier(AttachSheetSideMargin())
+            .padding(.bottom, -Self.attachRestDip)
+            .transition(AttachRecentsStrip.barSwap)
+        }
+    }
+
+    /// The chat's Album button: Recents -> album list -> a folder, and back one level per tap.
+    private var attachAlbumButton: some View {
+        Button {
+            if attachInAlbum {
+                attachAlbumsInstant = false
+                attachInAlbum = false
+                attachShowAlbums = true
+            } else if attachShowAlbums {
+                attachAlbumsInstant = true
+                attachShowAlbums = false
+            } else {
+                attachAlbumsInstant = true
+                attachShowAlbums = true
+            }
+        } label: {
+            Group {
+                if attachShowAlbums || attachInAlbum {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 26, weight: .regular))
+                } else {
+                    Image("ic_album").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 29, height: 29)
+                }
+            }
+            .foregroundStyle(Color(.label))
+            .frame(width: Self.attachBarHeight, height: Self.attachBarHeight)
+            .liquidGlass(Circle())
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(attachShowAlbums || attachInAlbum ? "Back" : "Albums")
+    }
+
+    /// One source inside the bar, the chat's `attachTile`: icon over label, no glass of its own.
+    private func attachTile(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(icon).renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 28, height: 28)
+                    .foregroundStyle(.primary)
+                Text(label).font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.primary).lineLimit(1)
+            }
+            .frame(width: 72, height: Self.attachBarHeight - 8)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(StoryPressStyle())
+    }
+
+    /// The chat's attach bar numbers (`ThreadView.attachBarHeight`, `composerRestDip`).
+    private static let attachBarHeight: CGFloat = 56
+    private static let attachRestDip: CGFloat = 5
 
     // MARK: Header
 
@@ -462,9 +698,10 @@ struct ScheduledMessagesView: View {
             // while editing). Send still opens the schedule picker (`sendTapped`).
             HStack(alignment: .bottom, spacing: Self.gap) {
                 if editing == nil {
-                    Menu {
-                        Button { showPhotos = true } label: { Label("Photo or Video", systemImage: "photo") }
-                        Button { showFiles = true } label: { Label("File", systemImage: "doc") }
+                    // The chat's attach sheet, not a menu (owner 2026-11-29).
+                    Button {
+                        fieldFocused = false
+                        showAttach = true
                     } label: {
                         Image("ic_composer_plus").renderingMode(.template)
                             .resizable().scaledToFit()
@@ -474,6 +711,7 @@ struct ScheduledMessagesView: View {
                             .liquidGlass(Circle(), interactive: true)
                             .contentShape(Circle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityLabel("Attach")
                 }
                 TextField("Message", text: $text, axis: .vertical)
@@ -647,36 +885,6 @@ struct ScheduledMessagesView: View {
         }
     }
 
-    /// One photo or one video from the library (an album is not scheduled in v1).
-    private func pickedLibrary(_ item: PhotosPickerItem) async {
-        let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
-        if isVideo {
-            guard let movie = try? await item.loadTransferable(type: ScheduledMovie.self) else {
-                ToastNotice.show("This video can't be sent."); return
-            }
-            job = .media([.video(movie.url, caption: "")])
-        } else {
-            guard let data = try? await item.loadTransferable(type: Data.self) else {
-                ToastNotice.show("This photo can't be sent."); return
-            }
-            job = .media([.photo(data, caption: "", hd: false)])
-        }
-    }
-}
-
-/// A picked video copied to a file of our own (the picker's copy goes away after the hand-off).
-struct ScheduledMovie: Transferable {
-    let url: URL
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(contentType: .movie) { movie in
-            SentTransferredFile(movie.url)
-        } importing: { received in
-            let dest = FileManager.default.temporaryDirectory
-                .appendingPathComponent("sched-\(UUID().uuidString).\(received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension)")
-            try FileManager.default.copyItem(at: received.file, to: dest)
-            return ScheduledMovie(url: dest)
-        }
-    }
 }
 
 /// How a chat draws its rows, for the Scheduled sheet (owner 2026-11-29). ThreadView fills it from
@@ -775,6 +983,43 @@ struct ScheduledRowView: UIViewRepresentable {
     }
 }
 
+/// A photo or a video picked in the attach sheet, in pick order.
+enum ScheduledPick {
+    case image(UIImage)
+    case video(URL)
+
+    init(_ m: ApprovalMedia) {
+        switch m {
+        case .image(_, let ui): self = .image(ui)
+        case .video(_, let url, _, _): self = .video(url)
+        }
+    }
+
+    init(_ m: SendMedia) {
+        switch m {
+        case .image(let ui): self = .image(ui)
+        case .video(let url, _, _): self = .video(url)
+        }
+    }
+}
+
+struct SchedPhotoWrap: Identifiable {
+    let id = UUID()
+    let image: UIImage
+    let arrival: EditorArrival
+}
+
+struct SchedVideoWrap: Identifiable {
+    let id = UUID()
+    let poster: UIImage?
+    let load: AttachVideoLoad
+}
+
+struct SchedMixedWrap: Identifiable {
+    let id = UUID()
+    let items: [ApprovalMedia]
+}
+
 /// A scheduled message still on its way to the server, drawn from the phone's own copy.
 struct PendingScheduled: Identifiable {
     let id: String
@@ -807,6 +1052,12 @@ enum ScheduledMedia {
 
 /// Small previews for the sending bubble, made off the main thread (no full decode of the photo).
 enum ScheduledPreview {
+    static func jpegs(_ images: [UIImage], hd: Bool) async -> [Data] {
+        await Task.detached(priority: .userInitiated) { () -> [Data] in
+            images.compactMap { $0.jpegData(compressionQuality: hd ? 0.95 : 0.85) }
+        }.value
+    }
+
     static func photo(_ data: Data) async -> (thumb: Data, size: CGSize) {
         await Task.detached(priority: .userInitiated) { () -> (thumb: Data, size: CGSize) in
             let opts: [CFString: Any] = [
