@@ -229,11 +229,10 @@ final class CustomEmojiGlyphs {
     /// More than this in one message keep their still (a wall of emoji).
     private static let perBubble = CustomEmojiText.movingPerBubble
 
-    private static let clear: UIImage = {
-        let f = UIGraphicsImageRendererFormat.default()
-        f.opaque = false
-        return UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: f).image { _ in }
-    }()
+    /// The last words and label `apply` worked on, so an unplaced emoji whose still was drawn off
+    /// the main thread can be put into the label once it is in (never left a blank).
+    private weak var lastAttr: NSAttributedString?
+    private weak var lastLabel: UILabel?
 
     func setOnScreen(_ on: Bool) {
         onScreen = on
@@ -266,21 +265,29 @@ final class CustomEmojiGlyphs {
             CEMODiag.log("enter w=\(Int(label.bounds.width)) keyed=\(keyed) attached=\(attached) pictured=\(pictured)")
         }
         if label.bounds.width <= 0 { items = [] }
+        lastAttr = attr
+        lastLabel = label
         guard !items.isEmpty else { reset(); return attr }
 
         let rects = Self.rects(attr, at: items.map { $0.index }, in: label.bounds.size)
         CEMODiag.log("apply items=\(items.count) placed=\(rects.compactMap { $0 }.count) label=\(Int(label.bounds.width))x\(Int(label.bounds.height))")
         let out = NSMutableAttributedString(attributedString: attr)
         var used = 0
+        var unplacedMisses: [CGFloat: [String]] = [:]
         for (n, it) in items.enumerated() {
-            let placeholder = it.attachment.image === CustomEmojiText.placeholder
+            let placeholder = (attr.attribute(CustomEmojiText.pendingAttribute, at: it.index, effectiveRange: nil) as? Bool) == true
             let side = max(1, Self.drawnBounds(it.attachment).width)
             guard let r = rects[n] else {
                 // Not placed: the label keeps drawing its still, the real one if the plan held a blank.
-                if placeholder, let img = CustomEmojiText.cachedStill(it.key, side: side) {
-                    let real = NSTextAttachment(image: img)
-                    real.bounds = Self.drawnBounds(it.attachment)
-                    out.addAttribute(.attachment, value: real, range: NSRange(location: it.index, length: 1))
+                if placeholder {
+                    if let img = CustomEmojiText.cachedStill(it.key, side: side) {
+                        let real = NSTextAttachment(image: img)
+                        real.bounds = Self.drawnBounds(it.attachment)
+                        out.addAttribute(.attachment, value: real, range: NSRange(location: it.index, length: 1))
+                    } else {
+                        // Not cached yet (or evicted): drawn off main, then these words go in again.
+                        unplacedMisses[side, default: []].append(it.key)
+                    }
                 }
                 continue
             }
@@ -294,11 +301,21 @@ final class CustomEmojiGlyphs {
             // the view draws it off the main thread (`CustomEmojiGlyphView.fetchStill`).
             v.show(it.key, still: placeholder || it.attachment.image == nil
                    ? CustomEmojiText.cachedStill(it.key, side: side) : it.attachment.image)
-            let blank = NSTextAttachment(image: Self.clear)
+            // Clear, at the size it is drawn: the bounds may not survive to the label (see
+            // `drawnBounds`), and then a 1 pt image would close the words up.
+            let blank = NSTextAttachment(image: CustomEmojiText.placeholder(side: side))
             blank.bounds = Self.drawnBounds(it.attachment)
             out.addAttribute(.attachment, value: blank, range: NSRange(location: it.index, length: 1))
         }
         for v in views.dropFirst(used) { v.park() }
+        for (side, keys) in unplacedMisses {
+            CustomEmojiText.renderStills(keys, side: side) { [weak self, weak attr, weak label] in
+                // Only if the label still shows these same words.
+                guard let self, let attr, let label, self.lastAttr === attr, self.lastLabel === label,
+                      label.window != nil else { return }
+                label.attributedText = self.apply(attr, to: label)
+            }
+        }
         return out
     }
 

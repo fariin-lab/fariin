@@ -29,6 +29,9 @@ enum CustomEmojiText {
     static let marker = "fariin-ce:"
     /// The in-field / in-bubble attribute naming which custom emoji a character is.
     static let keyAttribute = NSAttributedString.Key("fariinCustomEmoji")
+    /// Set (true) on a bubble's attachment character whose picture is the clear `placeholder`
+    /// (its still was not cached when the row was planned). `CustomEmojiGlyphs` reads it.
+    static let pendingAttribute = NSAttributedString.Key("fariinCustomEmojiPending")
 
     static func isMarker(_ url: String) -> Bool { url.hasPrefix(marker) }
 
@@ -119,13 +122,22 @@ enum CustomEmojiText {
     }
 
     /// The clear picture a custom emoji's place holds in a bubble while its still is drawn off the
-    /// main thread (`inline(cachedOnly:)`). Same bounds as the real one, so nothing moves when it
-    /// arrives; the moving view over it (`CustomEmojiGlyphs`) shows the emoji.
-    static let placeholder: UIImage = {
+    /// main thread (`inline(cachedOnly:)`). The REAL side x side size, not 1x1: the bubble's
+    /// attachments can reach the label with EMPTY bounds (build 1274 log, `tk1:size 0x0`), and then
+    /// the image's own size is what gets laid out and drawn, so a 1 pt image left the emoji 1 pt
+    /// wide and invisible. Cached per whole side. Marked on the character by `pendingAttribute`.
+    static func placeholder(side: CGFloat) -> UIImage {
+        let k = max(1, Int(side.rounded()))
+        placeholderLock.lock(); defer { placeholderLock.unlock() }
+        if let hit = placeholders[k] { return hit }
         let f = UIGraphicsImageRendererFormat.default()
         f.opaque = false
-        return UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: f).image { _ in }
-    }()
+        let img = UIGraphicsImageRenderer(size: CGSize(width: k, height: k), format: f).image { _ in }
+        placeholders[k] = img
+        return img
+    }
+    private static let placeholderLock = NSLock()
+    private static var placeholders: [Int: UIImage] = [:]
 
     /// True when `key`'s picture can be drawn now or will be soon: shipped, or an uploaded one still
     /// listed in the panel (downloading). A removed one keeps its alt emoji instead of a blank.
@@ -140,7 +152,7 @@ enum CustomEmojiText {
 
     /// One attachment character carrying `attrs` (font, colour) plus the key.
     static func attachment(_ key: String, image: UIImage, font: UIFont,
-                           attrs: [NSAttributedString.Key: Any]) -> NSAttributedString {
+                           attrs: [NSAttributedString.Key: Any], pending: Bool = false) -> NSAttributedString {
         let side = Self.side(for: font)
         let a = NSTextAttachment(image: image)
         // Centred on the capital letters, as the reaction pills place theirs (`CustomReaction.pillText`).
@@ -149,6 +161,7 @@ enum CustomEmojiText {
         var all = attrs
         all[.attachment] = a
         all[keyAttribute] = key
+        if pending { all[pendingAttribute] = true }
         all[.font] = font
         s.setAttributes(all, range: NSRange(location: 0, length: s.length))
         return s
@@ -160,7 +173,7 @@ enum CustomEmojiText {
     /// ⛔ `cachedOnly` (the bubble's words, deep check 2026-11-29: rows are planned on the main thread
     /// in the height and configure passes, and each first-seen emoji ran rlottie there, which hitched
     /// the chat open and the scroll): only cached stills are used. A miss takes its place as the
-    /// clear `placeholder` (same bounds, so the plan is final), its still is drawn off the main
+    /// clear `placeholder` (same size, so the plan is final), its still is drawn off the main
     /// thread, and the moving view laid over it (`CustomEmojiGlyphs`) shows it when it is in, an
     /// uploaded one when its file lands. Only for words that get those views (the bubble's body
     /// label, at most `movingPerBubble` of them); past that, or for one removed from the panel, the
@@ -179,6 +192,7 @@ enum CustomEmojiText {
             let f = (out.attribute(.font, at: r.location, effectiveRange: nil) as? UIFont) ?? font
             let sd = Self.side(for: f)
             let img: UIImage
+            var pending = false
             if !cachedOnly {
                 guard let drawn = still(s.key, side: sd) else { continue }
                 img = drawn
@@ -188,10 +202,11 @@ enum CustomEmojiText {
                 // Its place in reading order (`ordered` runs right to left).
                 guard ordered.count - 1 - i < movingPerBubble, canArrive(s.key) else { continue }
                 missing[sd, default: []].append(s.key)
-                img = placeholder
+                img = placeholder(side: sd)
+                pending = true
             }
             let attrs = out.attributes(at: r.location, effectiveRange: nil)
-            out.replaceCharacters(in: r, with: attachment(s.key, image: img, font: f, attrs: attrs))
+            out.replaceCharacters(in: r, with: attachment(s.key, image: img, font: f, attrs: attrs, pending: pending))
             done.append(r)
             lastStart = r.location
         }
