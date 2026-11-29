@@ -463,7 +463,8 @@ enum SessionWipe {
         }
         // The chat list's hidden Archived row, per account (2026-11-29), and the old shared key.
         d.removeObject(forKey: "chatList.archiveDoorHidden")
-        for k in d.dictionaryRepresentation().keys where k.hasPrefix("chatList.archiveDoorHidden.")   // ChatsView.archiveDoorHiddenPrefix {
+        // Same text as `ChatsView.archiveDoorHiddenPrefix`.
+        for k in d.dictionaryRepresentation().keys where k.hasPrefix("chatList.archiveDoorHidden.") {
             d.removeObject(forKey: k)
         }
         ThreadRepository.forgetWholeFrom()
