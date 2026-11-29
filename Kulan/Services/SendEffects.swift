@@ -12,6 +12,11 @@ enum SendEffect: String, CaseIterable {
     /// lib/plus.js `FX_IDS`: hearts, confetti, balloons, sparkles), and messages already sent carry
     /// "sparkles". So the id on the wire stays; only the label, icon and drawing changed.
     case fireworks = "sparkles"
+    /// ⛔ THE BUBBLE EFFECTS (owner 2026-11-29, added after the first four, same menu, same look).
+    /// These move the message's own bubble instead of drawing over the screen (`BubbleEffects`).
+    /// An older build reads an id it does not know as no effect at all (`Message` drops it), so it
+    /// shows a plain bubble.
+    case slam
 
     var title: String {
         switch self {
@@ -19,6 +24,7 @@ enum SendEffect: String, CaseIterable {
         case .confetti: return "Confetti"
         case .balloons: return "Balloons"
         case .fireworks: return "Fireworks"
+        case .slam: return "Slam"
         }
     }
 
@@ -28,8 +34,21 @@ enum SendEffect: String, CaseIterable {
         case .confetti: return "party.popper.fill"
         case .balloons: return "balloon.fill"
         case .fireworks: return "fireworks"
+        case .slam: return "arrow.down.to.line"
         }
     }
+
+    /// Played on the message's own bubble in the list (`BubbleEffects`), not in the effect window.
+    var onBubble: Bool {
+        switch self {
+        case .slam: return true
+        default: return false
+        }
+    }
+
+    /// The four that draw over the whole screen with no message of their own: the Plus feature
+    /// preview plays these, as it always has.
+    static let screenFour: [SendEffect] = [.hearts, .confetti, .balloons, .fireworks]
 
     /// The menu row's picture; a symbol this system does not have falls back to sparkles.
     var menuImage: UIImage? {
@@ -115,7 +134,17 @@ enum SendEffects {
             guard let id = ids.last(where: { play[$0] != nil }),
                   let effect = play[id].flatMap(SendEffect.init(rawValue:)),
                   stillShowing(), UIApplication.shared.applicationState == .active else { return }
-            Self.play(effect)
+            Self.play(effect, mid: id, cid: cid)
+        }
+    }
+
+    /// Plays `effect` for message `mid` of chat `cid`: a bubble effect on that message's bubble in
+    /// the list (`BubbleEffects`), any other over the whole screen.
+    static func play(_ effect: SendEffect, mid: String, cid: String) {
+        if effect.onBubble {
+            BubbleEffects.play(effect, mid: mid, cid: cid)
+        } else {
+            play(effect)
         }
     }
 
@@ -131,7 +160,7 @@ enum SendEffects {
     /// keys and menu. Now it gets a window of its own one level above the highest window on screen,
     /// never key (the field keeps its keyboard), that refuses every touch (the chat stays usable).
     static func play(_ effect: SendEffect) {
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        guard !UIAccessibility.isReduceMotionEnabled, !effect.onBubble else { return }
         EffectPlayer.start(effect)
     }
 
@@ -140,7 +169,7 @@ enum SendEffects {
     /// Reduce Motion: nothing is shown, as for a real message.
     @discardableResult
     static func play(_ effect: SendEffect, in view: UIView) -> () -> Void {
-        guard !UIAccessibility.isReduceMotionEnabled else { return {} }
+        guard !UIAccessibility.isReduceMotionEnabled, !effect.onBubble else { return {} }
         let player = EffectPlayer.start(effect, in: view)
         return { [weak player] in player?.stop() }
     }
@@ -439,6 +468,7 @@ private final class EffectPlayer: NSObject {
         case .confetti: makeConfetti(size, scale)
         case .balloons: makeBalloons(size, scale)
         case .fireworks: makeFireworks(size, scale)
+        case .slam: break   // played on the bubble (`BubbleEffects`), never in this window
         }
         total = (parts.map { $0.delay + $0.life }.max() ?? 0) + 0.05
         CATransaction.begin()

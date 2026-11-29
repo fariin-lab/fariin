@@ -9777,7 +9777,7 @@ struct ThreadView: View {
         outgoing.fx = effect?.rawValue
         repo.addPending(outgoing)
         // The sender sees it once, now (owner 2026-11-19). Receivers play it after the server says so.
-        if let effect { SendEffects.play(effect) }
+        if let effect { SendEffects.play(effect, mid: outgoing.id, cid: cid) }
         // 2026-10-23: the card is attached after the text lands; my bubble keeps it meanwhile.
         if let pendingPreview { repo.showLocalCard(clientId: clientId, card: pendingPreview) }
         broadcastTyping(false)   // serialized with any in-flight typing write (no stuck "typing…")

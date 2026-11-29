@@ -1255,6 +1255,8 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     /// bubble's bottom is under the composer, the list glides it into view (`revealOpenedPlaylist`).
     /// Set straight from the post, before ThreadView's re-render brings the new height here.
     private var playlistOpenWatch: AnyCancellable?
+    /// A bubble effect waiting for its row (`BubbleEffects`, owner 2026-11-29).
+    private var bubbleFxWatch: AnyCancellable?
     private var revealRow: (id: String, at: CFTimeInterval)?
     /// A playlist the reader just opened OR folded, until its new height lands in `refreshVisible`,
     /// which then moves the list round it by measurement (`slideRoundToggledPlaylist`).
@@ -1262,6 +1264,11 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        bubbleFxWatch = NotificationCenter.default.publisher(for: .bubbleEffectQueued)
+            .sink { [weak self] note in
+                guard let self, (note.object as? String) == self.cid else { return }
+                self.runWaitingBubbleEffects()
+            }
         playlistOpenWatch = NotificationCenter.default.publisher(for: .musicPlaylistToggled)
             .sink { [weak self] note in
                 guard let self, let id = note.object as? String else { return }
@@ -3934,7 +3941,10 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             if ownSendLanded {
                 DiagLog.add("FLASH# send land cid=\(self.cid.suffix(5)) restricted=\(self.captureOn) fly=\(flySource != nil && !self.captureOn) rows=\(ids.count)")
             }
-            if let source = flySource, !self.captureOn {
+            // A bubble effect (Slam, Loud: owner 2026-11-29) brings the bubble in itself, so the
+            // flight from the field stays out of its way.
+            let bubbleFx = BubbleEffects.waitingEffect(ids.last ?? "", cid: self.cid)?.onBubble == true
+            if let source = flySource, !self.captureOn, !bubbleFx {
                 self.flyOwnSendIntoPlace(id: ids.last ?? "", source: source)
             } else {
             // ⚠️ TEMPORARY: one of three places can animate a reader to the newest message, and
@@ -6929,6 +6939,29 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
             row.contentView.alpha = 0
             f.hidden = row
         }
+        // A bubble effect waiting for this row plays as it first shows (owner 2026-11-29).
+        if BubbleEffects.hasWaiting, let row = cell as? MessageRowCell,
+           let id = dataSource.itemIdentifier(for: indexPath) {
+            runWaitingBubbleEffect(on: row, id: id)
+        }
+    }
+
+    /// ⛔ BUBBLE EFFECTS (owner 2026-11-29, `BubbleEffects`): Slam and Loud move the message's own
+    /// bubble. Each row on screen whose message waits for one plays it now; a row not on screen
+    /// plays it when it first shows (`willDisplay`). Never under the send flight.
+    private func runWaitingBubbleEffects() {
+        guard BubbleEffects.hasWaiting else { return }
+        for ip in collectionView.indexPathsForVisibleItems {
+            guard let id = dataSource.itemIdentifier(for: ip),
+                  let cell = collectionView.cellForItem(at: ip) as? MessageRowCell else { continue }
+            runWaitingBubbleEffect(on: cell, id: id)
+        }
+    }
+
+    private func runWaitingBubbleEffect(on cell: MessageRowCell, id: String) {
+        guard sendFlight?.id != id, let m = cell.model, case .bubble(let b) = m.content,
+              let effect = BubbleEffects.take(id, cid: cid) else { return }
+        BubbleEffects.run(effect, box: cell.previewBubble, isMe: b.isMe, list: collectionView, raise: cell)
     }
 
     /// ⛔ ONE PHOTO PER RUN, RIDING THE VISIBLE BOTTOM (owner 2026-10-26, from the reference app). A
