@@ -411,10 +411,11 @@ private struct PlusPictureMotion: View {
     let moving: Bool
 
     /// The pictures with a loop of their own (Send Effects plays the real effect over its picture
-    /// instead; Shared Wallpaper waits for the owner's new design). The rest never start the clock.
+    /// instead). The rest never start the clock.
     static let moves: Set<String> = [
         "badge", "storyExpiry", "appIcons", "morePins", "profileVisitors", "animatedAvatar",
         "storyRewatch", "pictureBubbles", "chatKey", "chatFolders", "channelWallpaper",
+        "sharedWallpaper",
     ]
 
     /// The stretches of each loop (seconds, `from ..< to`) in which nothing in the picture changes,
@@ -430,10 +431,14 @@ private struct PlusPictureMotion: View {
         "chatKey": [(0, 0.3), (1.6, PlusMotion.loop)],
         "chatFolders": [(0, 0.3), (0.9, 2.6), (3.3, PlusMotion.loop)],
         "channelWallpaper": [(0, 0.6), (1.4, 3.0), (3.8, PlusMotion.loop)],
+        "sharedWallpaper": [(2.5, 4.7)],
     ]
 
     var body: some View {
-        if moving {
+        if id == "sharedWallpaper" {
+            // Drawn, not an image: off the page and with Reduce Motion it is the finished picture.
+            PlusSharedWallpaperPicture(t: moving ? t : PlusSharedWallpaperPicture.still)
+        } else if moving {
             scene
         } else {
             picture
@@ -693,6 +698,140 @@ private enum PlusCut: Shape {
                 .subtracting(Path(shadow))
         }
         return p.applying(fit)
+    }
+}
+
+/// owner 2026-11-29: the Shared Wallpaper picture, options A + F from the design page. One big
+/// speech bubble with "New look?" in it and two friends' faces below; once per loop a paint roller
+/// rolls across the bubble and paints the new wallpaper (violet with white stars) over the old
+/// plain fill, "Love it!" settles in, and the finished bubble holds. Drawn from `t` alone, in the
+/// picture's 340x230 points (the shapes are laid out in the design page's 340x300 frame and
+/// fitted in by `fit`). No image asset.
+private struct PlusSharedWallpaperPicture: View {
+    /// Seconds into the loop (`PlusMotion.loop`).
+    let t: Double
+
+    /// The finished picture's second (inside the hold): bubble painted, roller gone, both pills.
+    static let still: Double = 3.6
+
+    private static let fit: CGFloat = 0.81
+    private static let oldFill = PlusFeaturePicture.color(0xC4B5FD)
+    private static let grape = PlusFeaturePicture.color(0x8B5CF6)
+    private static let sun = PlusFeaturePicture.color(0xFBBF24)
+    private static let deep = PlusFeaturePicture.color(0x2563EB)
+    private static let mint = PlusFeaturePicture.color(0x34D399)
+    private static let sky = PlusFeaturePicture.color(0x0EA5E9)
+    private static let ink = PlusFeaturePicture.color(0x0F172A)
+    private static let shade = Color(red: 0.36, green: 0.30, blue: 0.75).opacity(0.18)
+
+    /// The bubble: a rounded body and a tail pointing down between the two faces.
+    private static let bubble: Path = {
+        let body = Path(roundedRect: CGRect(x: 32, y: 50, width: 276, height: 156),
+                        cornerRadius: 28, style: .continuous)
+        var tail = Path()
+        tail.move(to: CGPoint(x: 148.5, y: 204))
+        tail.addLine(to: CGPoint(x: 191.5, y: 204))
+        tail.addLine(to: CGPoint(x: 170, y: 232))
+        tail.closeSubpath()
+        return body.union(tail)
+    }()
+
+    /// The wallpaper's stars, one every 34 points, over the whole bubble (clipped to it when drawn).
+    private static let stars: Path = {
+        let star: [CGPoint] = [
+            CGPoint(x: 17, y: 7), CGPoint(x: 20, y: 14), CGPoint(x: 27, y: 15), CGPoint(x: 22, y: 20),
+            CGPoint(x: 23, y: 27), CGPoint(x: 17, y: 24), CGPoint(x: 11, y: 27), CGPoint(x: 12, y: 20),
+            CGPoint(x: 7, y: 15), CGPoint(x: 14, y: 14),
+        ]
+        var p = Path()
+        for i in 0..<10 {
+            for j in 1..<7 {
+                let dx = CGFloat(i) * 34, dy = CGFloat(j) * 34
+                p.addLines(star.map { CGPoint(x: $0.x + dx, y: $0.y + dy) })
+                p.closeSubpath()
+            }
+        }
+        return p
+    }()
+
+    var body: some View {
+        Canvas { ctx, size in
+            let size0 = PlusFeaturePicture.size
+            ctx.scaleBy(x: size.width / size0.width, y: size.height / size0.height)
+            ctx.translateBy(x: 170, y: 6)
+            ctx.scaleBy(x: Self.fit, y: Self.fit)
+            ctx.translateBy(x: -170, y: -20)
+
+            // 0 ... 0.3 the roller fades in left of the bubble, 0.3 ... 2.1 it rolls across,
+            // 2.1 ... 2.5 it lifts away; "Love it!" settles in 2.0 ... 2.5; hold; 4.7 ... 5.2 the
+            // new wallpaper and "Love it!" fade back to the first frame.
+            let back = 1 - plusRamp(t, PlusMotion.reset - 0.1, PlusMotion.loop)
+            let rollerX = 22 + 296 * plusRamp(t, 0.3, 2.1)
+            let rollerShown = plusRamp(t, 0, 0.3) * (1 - plusRamp(t, 2.1, 2.5))
+            let rollerLift = 10 * plusRamp(t, 2.1, 2.5)
+            let love = plusRamp(t, 2.0, 2.5) * back
+
+            // The bubble, old plain fill, with a soft shadow like the other pictures.
+            ctx.drawLayer { l in
+                l.addFilter(.shadow(color: Self.shade, radius: 14, x: 0, y: 8))
+                l.fill(Self.bubble, with: .color(Self.oldFill))
+            }
+            // The new wallpaper, painted up to the roller.
+            if rollerX > 32, back > 0 {
+                ctx.drawLayer { l in
+                    l.opacity = back
+                    l.clip(to: Self.bubble)
+                    l.clip(to: Path(CGRect(x: 0, y: 0, width: rollerX, height: 300)))
+                    l.fill(Self.bubble, with: .color(Self.grape))
+                    l.fill(Self.stars, with: .color(.white.opacity(0.45)))
+                }
+            }
+
+            // "New look?"
+            ctx.fill(Path(roundedRect: CGRect(x: 60, y: 80, width: 96, height: 30), cornerRadius: 15),
+                     with: .color(.white))
+            ctx.draw(Text("New look?").font(.system(size: 13, weight: .medium)).foregroundColor(Self.ink),
+                     at: CGPoint(x: 108, y: 95))
+
+            // "Love it!"
+            if love > 0 {
+                ctx.drawLayer { l in
+                    l.opacity = love
+                    let scale = 0.9 + 0.1 * love
+                    l.translateBy(x: 232, y: 161)
+                    l.scaleBy(x: scale, y: scale)
+                    l.translateBy(x: -232, y: -161)
+                    l.fill(Path(roundedRect: CGRect(x: 184, y: 146, width: 96, height: 30), cornerRadius: 15),
+                           with: .color(Self.sun))
+                    l.draw(Text("Love it!").font(.system(size: 13, weight: .semibold)).foregroundColor(Self.ink),
+                           at: CGPoint(x: 232, y: 161))
+                }
+            }
+
+            // The two friends.
+            for (x, color, letter) in [(CGFloat(118), Self.mint, "A"), (CGFloat(222), Self.sky, "H")] {
+                let ring = Path(ellipseIn: CGRect(x: x - 24, y: 238, width: 48, height: 48))
+                ctx.drawLayer { l in
+                    l.addFilter(.shadow(color: Self.shade, radius: 8, x: 0, y: 4))
+                    l.fill(ring, with: .color(color))
+                }
+                ctx.stroke(ring, with: .color(.white), lineWidth: 4)
+                ctx.draw(Text(verbatim: letter).font(.system(size: 18, weight: .bold)).foregroundColor(.white),
+                         at: CGPoint(x: x, y: 262))
+            }
+
+            // The paint roller: the yellow roller with its blue handle on top.
+            if rollerShown > 0 {
+                ctx.drawLayer { l in
+                    l.opacity = rollerShown
+                    l.translateBy(x: 0, y: -rollerLift)
+                    l.fill(Path(roundedRect: CGRect(x: rollerX - 10, y: 40, width: 20, height: 176), cornerRadius: 10),
+                           with: .color(Self.sun))
+                    l.fill(Path(roundedRect: CGRect(x: rollerX - 18, y: 32, width: 36, height: 20), cornerRadius: 8),
+                           with: .color(Self.deep))
+                }
+            }
+        }
     }
 }
 
