@@ -2037,6 +2037,9 @@ struct ThreadView: View {
                 // Caption travels INSIDE the image message (one bubble).
                 Task { await sendPhoto(data, viewOnce: viewOnce, caption: caption, quality: PhotoQuality(hd: hd)) }
             }
+            .scratchSend(when: scratchSendAllowed) { data, caption, hd, cover in
+                Task { await sendPhoto(data, caption: caption, quality: PhotoQuality(hd: hd), scratch: cover) }
+            }
         }
         .fullScreenCover(item: $mediaToApprove) { wrap in
             // Mixed approval pager (images + videos, per-item edit, one caption, one send). EVERYTHING
@@ -8479,6 +8482,10 @@ struct ThreadView: View {
                             selfDismissOnSend: false,
                             sourceKey: wrap.sourceKey,
                             arrival: wrap.arrival ?? EditorArrival(landed: true))
+            .scratchSend(when: scratchSendAllowed) { data, caption, hd, cover in
+                Task { await sendPhoto(data, caption: caption, quality: PhotoQuality(hd: hd), scratch: cover) }
+                showAttachPanel = false
+            }
             // Clear, so a drag-close fades the editor down to the SHEET underneath, not to black.
             // The editor paints its own black at rest.
             .presentationBackground(.clear)
@@ -11066,6 +11073,10 @@ struct ThreadView: View {
         // and its fly-home read `arrival.image`).
         load.onScreen = { better in flight.replace(image: better); arrival.image = better }
     }
+
+    /// Scratch Card (owner 2026-11-29) is offered in the single-photo editor, never on a channel post
+    /// (nobody scratches a broadcast) nor while a message's media is being replaced.
+    private var scratchSendAllowed: Bool { conversation?.isChannel != true && editingMessage == nil }
 
     private func sendPhoto(_ data: Data, viewOnce: Bool = false, caption: String = "",
                            quality: PhotoQuality = .default, scratch: ScratchCover? = nil) async {

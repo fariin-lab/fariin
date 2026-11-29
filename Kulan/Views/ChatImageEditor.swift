@@ -35,6 +35,9 @@ struct ChatImageEditor: View {
     /// False from the Scheduled sheet: no view-once toggle, since a scheduled photo is sent without
     /// it and would otherwise go out permanent without a word. Declared last (memberwise order).
     var allowViewOnce: Bool = true
+    /// Scratch Card (owner 2026-11-29): set through `scratchSend`. Nil = no Scratch Card button (the
+    /// Scheduled sheet, the viewer's edit-and-send, a channel post, editing a message's media).
+    var onSendScratch: ((_ image: Data, _ caption: String, _ hd: Bool, _ cover: ScratchCover) -> Void)? = nil
     private var arrived: Bool { arrival.landed }
     @Environment(\.dismiss) private var dismiss
 
@@ -132,6 +135,8 @@ struct ChatImageEditor: View {
     }
 
     @State private var viewOnce = false   // view-once: recipient can open the photo exactly once
+    @State private var scratchCover: ScratchCover?   // Scratch Card (2026-11-29): nil = a normal photo
+    @State private var showScratchPicker = false
     @State private var penHue = 0.01      // palette slider (0 = white end); default RED (user spec
                                           // 2026-07-14) — 0.01 = the red start of the rainbow band
     @State private var isHighlighter = false
@@ -210,7 +215,22 @@ struct ChatImageEditor: View {
 
     // ⛔ ALWAYS DARK — owner 2026-10-17: the editor sits on black, and in light mode its glass buttons, tool
     // row and caption bar drew light grey. The whole editor resolves as dark whatever the phone is set to.
-    var body: some View { editorScreen.environment(\.colorScheme, .dark) }
+    var body: some View {
+        editorScreen.environment(\.colorScheme, .dark)
+            .sheet(isPresented: $showScratchPicker) {
+                ScratchCoverPicker(photo: base, selected: scratchCover) { picked in
+                    scratchCover = picked
+                    // One or the other: a view-once photo is a pill, never a card.
+                    if picked != nil { viewOnce = false }
+                    showScratchPicker = false
+                }
+                .presentationDetents([.height(ScratchCoverPicker.sheetHeight)])
+                .presentationDragIndicator(.visible)
+            }
+    }
+
+    /// The Scratch Card button shows: a send that can carry one, and the remote flag on.
+    private var offersScratch: Bool { onSendScratch != nil && !editOnly && ScratchCard.sendEnabled }
 
     @ViewBuilder private var editorScreen: some View {
         GeometryReader { geo in editorBody(geo.size) }
@@ -589,6 +609,15 @@ struct ChatImageEditor: View {
                         tool("", active: hd, label: "HD") { hd.toggle() }
                             .accessibilityValue(hd ? "High quality" : "Standard quality")
                     }
+                    if offersScratch {
+                        // The chosen theme's sticker on the button; the hand while none or Plain.
+                        tool("hand.draw", active: scratchCover != nil, label: scratchCover?.tileEmoji) {
+                            captionFocused = false
+                            showScratchPicker = true
+                        }
+                        .accessibilityLabel("Scratch Card")
+                        .accessibilityValue(scratchCover.map { "\($0.title) cover" } ?? "Off")
+                    }
                     Spacer()
                 }
                 .photoQualityHint(hd: hd)
@@ -632,7 +661,7 @@ struct ChatImageEditor: View {
                     if allowViewOnce {
                     Button {
                         viewOnce.toggle()
-                        if viewOnce { caption = ""; captionFocused = false }
+                        if viewOnce { caption = ""; captionFocused = false; scratchCover = nil }
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     } label: {
                         Image(systemName: viewOnce ? "1.circle.fill" : "1.circle")
@@ -700,13 +729,19 @@ struct ChatImageEditor: View {
             let quality: CGFloat = hd ? 0.95 : 0.85
             let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
             let sendHD = hd, sendViewOnce = viewOnce && allowViewOnce
+            let sendScratch = sendViewOnce || !offersScratch ? nil : scratchCover
+            let scratchSend = onSendScratch
             settling = true
             Task { @MainActor in
                 let data = await Task.detached(priority: .userInitiated) {
                     EditorImageOps.jpeg(picture.image, composed: picture.composed, quality: quality)
                 }.value
                 settling = false
-                onSend(data, text, sendHD, sendViewOnce)
+                if let cover = sendScratch, let scratchSend {
+                    scratchSend(data, text, sendHD, cover)
+                } else {
+                    onSend(data, text, sendHD, sendViewOnce)
+                }
                 if selfDismissOnSend { dismiss() }
             }
         }
@@ -813,5 +848,16 @@ final class EditorArrival: ObservableObject {
     init(landed: Bool, fullReady: Bool = true) {
         self.landed = landed
         self.fullReady = fullReady
+    }
+}
+
+extension ChatImageEditor {
+    /// Offers Scratch Card (owner 2026-11-29) and sends a photo picked with a cover through `send`.
+    /// `when: false` keeps the button away (a channel post, editing a message's media).
+    func scratchSend(when allowed: Bool,
+                     _ send: @escaping (_ image: Data, _ caption: String, _ hd: Bool, _ cover: ScratchCover) -> Void) -> Self {
+        var copy = self
+        copy.onSendScratch = allowed ? send : nil
+        return copy
     }
 }
