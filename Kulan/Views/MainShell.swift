@@ -4172,11 +4172,12 @@ struct ChatsView: View {
             // `.visible`: when search closes this falls back to `.automatic` (see the note above).
             .toolbar(selecting || !path.isEmpty || searchPresented ? .hidden : .automatic, for: .tabBar)
             // Second tap on Chats (TabReselect): close the open chat first; on a folder tab, go back
-            // to All Chats (owner 2026-11-29); on All Chats, scroll to the top.
+            // to All Chats (owner 2026-11-29), and the same from a menu filter (Unread / Groups /
+            // Channels), which narrows the list just as a tab does; on All Chats, scroll to the top.
             .onReceive(NotificationCenter.default.publisher(for: TabReselect.note)) { note in
                 guard (note.object as? Int) == 2 else { return }
                 if !path.isEmpty { path = NavigationPath() }
-                else if folderFilterOn, !selecting, !searchPresented { chatFilter = 0; chatFolders.select(ChatFolder.allChats.id) }
+                else if folderFilterOn || chatFilter != 0, !selecting, !searchPresented { chatFilter = 0; chatFolders.select(ChatFolder.allChats.id) }
                 else { TabReselect.popOrScrollToTop() }
             }
             // (The archive is PUSHED now — see `archiveRoute` on the navigationDestination above.)
