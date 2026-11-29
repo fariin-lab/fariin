@@ -915,6 +915,8 @@ final class MessageRowCell: UICollectionViewCell {
                 return
             }
             if rowView.hitsLinkCard(p) {
+                // A quote card's tap is felt as well as seen (owner 2026-11-29), with its press look.
+                if rowView.linkCardIsQuote { Haptics.impact(.light) }
                 delegate?.rowCellDidTapLinkCard(self)
                 return
             }

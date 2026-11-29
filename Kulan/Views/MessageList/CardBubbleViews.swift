@@ -356,14 +356,37 @@ final class LinkPreviewBubbleView: UIView {
     /// tints the card the moment it is touched and lets the tint go when the finger lifts. Same here:
     /// a tint of the bubble's own accent over the card, on at once, fading out over 0.2s.
     private let pressDim = UIView()
+    /// A quoted (or linked) channel post's card, `fariin-quote://` (set in `configure`).
+    private(set) var isQuoteCard = false
+    /// ⛔ THE QUOTE CARD SINKS UNDER THE FINGER (owner 2026-11-29: tapping a quote card "does not
+    /// feel like a click"). On top of the tint, the card goes down to 0.97 the moment it is touched
+    /// and springs back as the finger lifts, the slide moves off it or the hold menu takes the touch
+    /// (the cell's raw touches call this). The press-in is NOT animated on purpose: the list holds
+    /// `touchesBegan` back until the finger lifts on a quick tap, so press and release arrive in the
+    /// same frame, and an animated press-in would be undone before it showed; jumping down and
+    /// springing back still reads as the press. Reduce Motion: the tint only, no scale.
+    /// Only the card's own box (`backing`) scales; nothing reads its frame back for hit tests.
+    private static let pressedScale = CGAffineTransform(scaleX: 0.97, y: 0.97)
     func setPressed(_ on: Bool) {
         pressDim.frame = backing.bounds
+        let scales = isQuoteCard && !UIAccessibility.isReduceMotionEnabled
         if on {
             pressDim.layer.removeAllAnimations()
             pressDim.alpha = 1
+            if scales {
+                backing.layer.removeAnimation(forKey: "transform")
+                backing.transform = Self.pressedScale
+            }
         } else {
             UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.pressDim.alpha = 0
+            }
+            if backing.transform != .identity {
+                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.6,
+                               initialSpringVelocity: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.backing.transform = .identity
+                }
             }
         }
     }
@@ -406,10 +429,14 @@ final class LinkPreviewBubbleView: UIView {
             joinButton.isHidden = true; joinLabel.isHidden = true
         }
 
+        // A recycled card never comes back pressed, and `frame` is only sound at identity.
+        backing.layer.removeAnimation(forKey: "transform")
+        backing.transform = .identity
         backing.frame = plan.card
         // A quoted channel post: a soft grey card (owner 2026-11-06: the outline alone "looks like a
         // line only, give it a colour", then "don't use blue"). The bubble's own text tint, faint.
         let quoteCard = p.url.hasPrefix("fariin-quote://")
+        isQuoteCard = quoteCard
         backing.backgroundColor = tint.withAlphaComponent(quoteCard ? 0.08 : 0.10)
         // A quote card is as round as the bubble (owner 2026-11-06: "use exactly the rounded the bubble uses").
         if quoteCard { backing.layer.cornerRadius = 18 }
@@ -619,6 +646,8 @@ final class LinkPreviewBubbleView: UIView {
         musicCover.reset()
         setFlightKey("")
         hero.alpha = 1
+        backing.layer.removeAnimation(forKey: "transform")
+        backing.transform = .identity
     }
 }
 
