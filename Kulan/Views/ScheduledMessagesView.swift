@@ -691,21 +691,6 @@ struct ScheduledMessagesView: View {
 
     private var composer: some View {
         VStack(spacing: 6) {
-            if editing != nil {
-                HStack {
-                    Image(systemName: "pencil").foregroundStyle(Theme.defaultBubble(dark))
-                    Text("Edit Message").font(.system(size: 15, weight: .semibold))
-                    Spacer()
-                    Button { editing = nil; text = "" } label: {
-                        Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-                            .frame(width: 30, height: 30)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Cancel editing")
-                }
-                .padding(.horizontal, 14).frame(height: 40)
-                .liquidGlass(Capsule())
-            }
             // ⛔ THE CHAT'S COMPOSER, ON ITS OWN METRICS — owner 2026-11-28 "you are not using my
             // design". The real bar is a UIKit view tied to ThreadView's state (keyboard lift,
             // voice, stickers, mentions), too much to embed here safely, so this bar is drawn to
@@ -714,22 +699,32 @@ struct ScheduledMessagesView: View {
             // lines, and the round send in the chat's own colour with the bold 17pt arrow (a tick
             // while editing). Send still opens the schedule picker (`sendTapped`).
             HStack(alignment: .bottom, spacing: Self.gap) {
-                if editing == nil {
-                    // The chat's attach sheet, not a menu (owner 2026-11-29), from the chat's
-                    // own "+" button (`ScheduledPlusButton`).
-                    ScheduledPlusButton {
-                        fieldFocused = false
-                        showAttach = true
+                // The chat's attach sheet, not a menu (owner 2026-11-29), from the chat's own "+"
+                // button (`ScheduledPlusButton`). Kept while editing, as the chat keeps its +; a
+                // scheduled message's media is not replaced in v1, so it says so instead of opening.
+                ScheduledPlusButton {
+                    if editing != nil {
+                        ToastNotice.show("Finish editing first")
+                        return
                     }
-                    .frame(width: Self.button, height: Self.button)
+                    fieldFocused = false
+                    showAttach = true
                 }
-                TextField("Message", text: $text, axis: .vertical)
-                    .font(.system(size: 17))
-                    .lineLimit(1...6)
-                    .focused($fieldFocused)
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .frame(minHeight: Self.button)
-                    .liquidGlass(RoundedRectangle(cornerRadius: Self.button / 2, style: .continuous), interactive: true)
+                .frame(width: Self.button, height: Self.button)
+                // The chat's edit strip INSIDE the pill, above the words (owner 2026-11-29): the
+                // composer's own `ComposerBannerView` with the chat's "Edit Message" banner.
+                VStack(spacing: 0) {
+                    if let e = editing {
+                        ScheduledEditBanner(banner: editBanner(e)) { editing = nil; text = "" }
+                    }
+                    TextField("Message", text: $text, axis: .vertical)
+                        .font(.system(size: 17))
+                        .lineLimit(1...6)
+                        .focused($fieldFocused)
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .frame(minHeight: Self.button)
+                }
+                .liquidGlass(RoundedRectangle(cornerRadius: Self.button / 2, style: .continuous), interactive: true)
                 let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button { sendTapped() } label: {
                     Image(systemName: editing != nil ? "checkmark" : "arrow.up")
@@ -748,6 +743,23 @@ struct ScheduledMessagesView: View {
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 8)
+    }
+
+    /// The chat's edit banner for this message (`ThreadView`'s `edit:` banner: title "Edit Message",
+    /// the message's words as the detail).
+    private func editBanner(_ item: ScheduledItem) -> ChatComposerBanner {
+        let m = decoded.message(for: item)
+        let words: String = {
+            if !m.text.isEmpty { return m.text }
+            switch item.type {
+            case "image": return "Photo"
+            case "video": return "Video"
+            case "file": return m.fileName ?? "File"
+            default: return ""
+            }
+        }()
+        return ChatComposerBanner(id: "edit:\(item.id)", style: .edit, title: "Edit Message",
+                                  detail: .text(words), thumb: nil, footnote: nil)
     }
 
     /// `ChatComposerView.M.button` and `.gap` (that enum is private to the UIKit file).
@@ -1203,5 +1215,30 @@ struct ScheduledPlusButton: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
         CGSize(width: 40, height: 40)
+    }
+}
+
+/// The composer's own banner view (`ComposerBannerView`), for the Scheduled sheet's edit strip, so
+/// it is the chat's drawing and not a copy (owner 2026-11-29).
+struct ScheduledEditBanner: UIViewRepresentable {
+    let banner: ChatComposerBanner
+    var onClose: () -> Void
+
+    func makeUIView(context: Context) -> ComposerBannerView {
+        let v = ComposerBannerView()
+        v.configure(banner, accent: .label)
+        v.onClose = onClose
+        return v
+    }
+
+    func updateUIView(_ v: ComposerBannerView, context: Context) {
+        v.configure(banner, accent: .label)
+        v.onClose = onClose
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerBannerView, context: Context) -> CGSize? {
+        let w = proposal.width ?? AppWindow.bounds.width
+        guard w.isFinite, w > 0 else { return nil }
+        return CGSize(width: w, height: ComposerBannerView.height(for: banner))
     }
 }
