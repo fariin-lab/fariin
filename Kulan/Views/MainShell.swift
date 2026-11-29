@@ -2799,17 +2799,17 @@ struct ChatsView: View {
         }
         if chatFolders.canAddFolder {
             let cid = conv.id
-            let create = UIAction(title: "New Folder…", image: ChatListIcon.symbol("folder.badge.plus")) { _ in
+            let create = UIAction(title: "New Tab…", image: ChatListIcon.symbol("folder.badge.plus")) { _ in
                 path.append(ChatFolderRoute.create(prefill: [cid]))
             }
             // Its own section under the folders, the way a menu sets its "make one" row apart.
             picks.append(UIMenu(title: "", options: .displayInline, children: [create]))
         }
         if !picks.isEmpty {
-            out.append(UIMenu(title: "Add to Folder", image: ChatListIcon.symbol("folder.badge.plus"), children: picks))
+            out.append(UIMenu(title: "Add to Tab", image: ChatListIcon.symbol("folder.badge.plus"), children: picks))
         }
         if let current = chatFolders.current, current.kind == .custom, current.covers(conv, me: me) {
-            out.append(UIAction(title: "Remove from This Folder", image: ChatListIcon.symbol("folder.badge.minus")) { _ in
+            out.append(UIAction(title: "Remove from This Tab", image: ChatListIcon.symbol("folder.badge.minus")) { _ in
                 chatFolders.remove(chat: conv, from: current.id, me: me)
             })
         }
@@ -3414,11 +3414,11 @@ struct ChatsView: View {
                             // 2026-11-20, tabs redesign): one centred line and the way
                             // to change the folder. The tabs above are the way back.
                             VStack(spacing: 20) {
-                                Text("No chats in this folder right now.")
+                                Text("No chats in this tab right now.")
                                     .font(.subheadline)
                                     .foregroundStyle(Color(uiColor: .secondaryLabel))
                                     .multilineTextAlignment(.center)
-                                Button("Edit Folder") { path.append(ChatFolderRoute.edit(folder)) }
+                                Button("Edit Tab") { path.append(ChatFolderRoute.edit(folder)) }
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Color.fariinAction)
                             }
