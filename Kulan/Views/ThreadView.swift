@@ -781,6 +781,9 @@ struct ThreadView: View {
         let r = (preview || guest != nil) ? ThreadRepository(cid: cid) : ThreadRepository.forChat(cid)
         if guest != nil { r.previewOnly = true }
         if guest?.readable == false { r.lockedGuest = true }
+        // A visitor has no listener on the channel document (it may not read it), so its Disable
+        // Sharing comes from the preview, once (2026-11-29: visitors get the long-press menu).
+        if let g = guest?.preview { r.noForwarding = g.noForwarding; r.noSaving = g.noSaving }
         _repo = State(initialValue: r)
         // ⛔ KNOWN FROM THE FIRST BODY (owner 2026-11-01: a channel opened with its post on the right,
         // as my own message, for the whole push). Rows are built in the first body and `onAppear`
@@ -3509,6 +3512,9 @@ struct ThreadView: View {
         data["username"] = p.username
         data["verified"] = p.verified
         if p.createdAt > 0 { data["createdAt"] = Timestamp(date: Date(timeIntervalSince1970: p.createdAt / 1000)) }
+        // What a visitor's menu and react bar obey (2026-11-29), when the server sent them.
+        if let q = p.quotesOff { data["quotesOff"] = q }
+        if let mode = p.reactMode { data["reactSet"] = ["mode": mode, "list": p.reactList] as [String: Any] }
     }
 
     /// A guest's senders' names (owner 2026-10-21). The members' names live on the group document,
