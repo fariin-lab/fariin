@@ -791,7 +791,14 @@ struct ThreadView: View {
         // lookup with its stand-ins.
         let listed = ConversationsRepository.shared.conversations.first { $0.id == cid }
         _cachedConv = HeapState(wrappedValue: listed)
-        _listHead = HeapState(wrappedValue: ListedConversation(listed))
+        var head = ListedConversation(listed)
+        // A group photo still uploading from this phone, read on the main actor here (the
+        // ListedConversation init is nonisolated); the watch below keeps it current.
+        if let l = listed, l.isGroup {
+            let gid = l.id, fallback = head.photo
+            head.photo = MainActor.assumeIsolated { PendingGroupPhoto.shared.url(for: gid, fallback: fallback) }
+        }
+        _listHead = HeapState(wrappedValue: head)
         // ALWAYS start hidden — even a warm cache hit. Video showed the bug: when revealed started true
         // (cache hit), the chat was visible DURING the push transition at a not-yet-bottom position, then
         // jumped to the bottom. Starting hidden + settling under the veil (revealAtOpenAnchor, run from
@@ -17675,6 +17682,15 @@ struct ListedConversation: Equatable {
         title = c?.displayName(me)
         photo = c?.displayPhoto(me)
     }
+
+    /// The same row with a group photo still uploading from this phone drawn in place of the old
+    /// one. Read on the main actor by the caller, never in the init (which is nonisolated).
+    @MainActor func withPendingPhoto() -> ListedConversation {
+        guard let c = conv, c.isGroup else { return self }
+        var v = self
+        v.photo = PendingGroupPhoto.shared.url(for: c.id, fallback: photo)
+        return v
+    }
 }
 
 /// Reads the whole chat list so the open chat does not have to (perf audit T5). Its body is the only
@@ -17683,8 +17699,12 @@ struct ListedConversation: Equatable {
 struct OneConversationWatch: View {
     let cid: String
     let onChange: (ListedConversation) -> Void
+    /// One observer for the open chat (not one per row): a new group photo picked on this phone
+    /// shows in the header at once.
+    @ObservedObject private var pendingPhoto = PendingGroupPhoto.shared
     var body: some View {
         let v = ListedConversation(ConversationsRepository.shared.conversations.first { $0.id == cid })
+            .withPendingPhoto()
         Color.clear
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)

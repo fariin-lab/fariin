@@ -582,7 +582,17 @@ struct ChatListTable: UIViewControllerRepresentable {
         func content(for conv: Conversation) -> ChatRowContent {
             // D5 (owner 2026-11-12): a private chat's preview, time and unread from the phone's own
             // database when it has the newest message (`ConversationsRepository.shown`).
-            ChatRowContent(conv: ConversationsRepository.shared.shown(conv, me: parent.me),
+            var shown = ConversationsRepository.shared.shown(conv, me: parent.me)
+            // A group or channel photo still uploading from this phone is drawn at once (the row
+            // would show the old picture until the write landed). Read here, once per row build,
+            // so no row observes the store itself; the controller refreshes on its change.
+            if shown.isGroup {
+                let id = shown.id, fallback = shown.avatarUrl
+                shown.avatarUrl = MainActor.assumeIsolated {
+                    PendingGroupPhoto.shared.url(for: id, fallback: fallback)
+                }
+            }
+            return ChatRowContent(conv: shown,
                            onCall: parent.onCall(conv),
                            storySeen: parent.storySeen(conv),
                            draft: parent.draft(conv),
@@ -1072,6 +1082,16 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             .sink { [weak self] _ in self?.syncVoiceBarInset() }
     }
 
+    /// A group photo picked on this phone (or its stand-in leaving): heard once here, not by each
+    /// row. `objectWillChange` fires before the value moves, so the refresh waits one main turn;
+    /// `refreshVisibleContent` then redraws only the rows whose photo link changed.
+    private var pendingPhotoWatch: AnyCancellable?
+    private func watchPendingPhotos() {
+        pendingPhotoWatch = PendingGroupPhoto.shared.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshVisibleContent() }
+    }
+
     func setSearching(_ on: Bool) {
         searchReleaseWork?.cancel()
         if on {
@@ -1177,6 +1197,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     override func viewDidLoad() {
         super.viewDidLoad()
         watchVoiceBar()   // M3
+        watchPendingPhotos()
         view.addSubview(tableView)
         tableView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
