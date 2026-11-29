@@ -117,7 +117,7 @@ struct ScheduleTimeSheet: View {
             if abs(b - safeBottom) > 0.5 { safeBottom = b }
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-        .presentationDetents([.height(height + safeBottom)])
+        .presentationDetents([.height(height + SheetBottom.room(safeBottom))])   // just above the home bar (owner)
         .presentationDragIndicator(.visible)
     }
 

@@ -165,7 +165,7 @@ struct PlusGateSheet: View {
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
             contentHeight = h
-            onHeight(h + safeBottom)
+            onHeight(h + SheetBottom.room(safeBottom))
         }
         .overlay(alignment: .topLeading) {
             CloseXButton(diameter: 44, action: onClose)
@@ -176,7 +176,7 @@ struct PlusGateSheet: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { b in
             safeBottom = b
-            if contentHeight > 0 { onHeight(contentHeight + b) }
+            if contentHeight > 0 { onHeight(contentHeight + SheetBottom.room(b)) }
         }
         // owner 2026-11-28: picked pictures, no phone screens; the top of the sheet carries the
         // feature's colour, fading to the sheet's own background by about the middle.
@@ -286,7 +286,7 @@ struct PlusLimitSheet: View {
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
             contentHeight = h
-            onHeight(h + safeBottom)
+            onHeight(h + SheetBottom.room(safeBottom))
         }
         .overlay(alignment: .topLeading) {
             CloseXButton(diameter: 44, action: onClose)
@@ -296,7 +296,7 @@ struct PlusLimitSheet: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { b in
             safeBottom = b
-            if contentHeight > 0 { onHeight(contentHeight + b) }
+            if contentHeight > 0 { onHeight(contentHeight + SheetBottom.room(b)) }
         }
         .background(Color(uiColor: .systemBackground).ignoresSafeArea())
         .onAppear {
@@ -352,4 +352,13 @@ struct PlusLimitSheet: View {
         }
         .frame(height: 30)
     }
+}
+
+/// ⛔ THE BOTTOM BUTTON SITS JUST ABOVE THE HOME BAR (owner 2026-11-29: "less space under it", on the
+/// Schedule Message and Plus sheets). The sheet's detent used to add the WHOLE bottom safe area
+/// (34pt) under the content's own 8pt, which left ~50pt of empty sheet under the button. Only the
+/// part of the safe area the home bar line itself needs is added now, so the button ends ~20pt
+/// above the sheet's edge. No inset (a phone with a home button): nothing is added, as before.
+enum SheetBottom {
+    static func room(_ safeBottom: CGFloat) -> CGFloat { max(0, safeBottom - 22) }
 }
