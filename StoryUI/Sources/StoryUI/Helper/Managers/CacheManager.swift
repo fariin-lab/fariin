@@ -213,11 +213,15 @@ private enum VideoDownloads {
     }
 
     /// Only while that download is still the current one: a task started after `cancelAll` forgot
-    /// its url must not be filed over a newer download's.
-    static func remember(_ url: URL, generation: Int, task: URLSessionTask) {
+    /// its url must not be filed over a newer download's. FALSE means it was cancelled before it
+    /// started, and the caller must not resume it: nothing would hold it any more, so no later
+    /// `cancelAll` could stop it, and its joiners were already answered by that `cancelAll`.
+    @discardableResult
+    static func remember(_ url: URL, generation: Int, task: URLSessionTask) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard generations[url] == generation else { return }
+        guard generations[url] == generation else { return false }
         tasks[url] = task
+        return true
     }
 
     /// Every joiner gets the same answer, once, on the main thread.
@@ -362,7 +366,14 @@ private extension CacheManager {
                     VideoDownloads.finish(url, generation: generation, .failure("Error moving video file to cache: \(error.localizedDescription)"))
                 }
             }
-            VideoDownloads.remember(url, generation: generation, task: task)
+            // Filed and resumed only while still current. A `cancelAll` that ran while this block
+            // waited on the background queue already answered the joiners; resuming here would
+            // start a transfer that nothing can cancel (a whole clip over mobile data for a
+            // viewer that is gone).
+            guard VideoDownloads.remember(url, generation: generation, task: task) else {
+                task.cancel()
+                return
+            }
             onTask?(task)
             task.resume()
         }
