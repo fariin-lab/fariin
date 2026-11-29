@@ -1278,10 +1278,13 @@ struct ScheduledPlusButton: UIViewRepresentable {
             Haptics.prepare(.light)
             if let b { ChatComposerView.AttachSource.use(b) }
         }, for: .touchDown)
-        b.addAction(UIAction { _ in
+        // The source is claimed again here: VoiceOver, Full Keyboard Access and Switch Control
+        // send only this action, with no touch-down, and the sheet then flew from the chat's +.
+        b.addAction(UIAction { [weak b] _ in
             Haptics.impact(.light)
+            if let b { ChatComposerView.AttachSource.use(b) }
             c.action()
-        }, for: .touchUpInside)
+        }, for: .primaryActionTriggered)
         return b
     }
 
