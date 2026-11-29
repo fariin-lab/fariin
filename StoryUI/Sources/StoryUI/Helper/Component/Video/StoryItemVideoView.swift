@@ -939,9 +939,21 @@ final class StoryItemVideoView: UIView {
         // the author's photo, blurred, at the lowest rank, so anything real replaces it. Owner
         // 2026-11-20: a black card for seconds after signing back in.
         if blurThumbImage == nil, let a = authorPhoto, !a.isEmpty,
-           let img = StoryPosterSource.provider?(a) {
+           let img = StoryPosterSource.provider?(a) ?? StoryUIImages.cachedNow?(a) {
             blurThumbImage = img
             setCover(img, rank: .blurThumb)
+        }
+        // ⛔ NEVER A BARE WHEEL ON BLACK (owner 2026-11-29, build 1274). The header draws the face
+        // through `StoryUIImages`; when its memory misses too, its disk read lands a moment later at
+        // the lowest rank, so any poster or frame that is already up stays.
+        if blurThumbImage == nil, coverRank == nil, let a = authorPhoto, !a.isEmpty,
+           let cached = StoryUIImages.cached {
+            Task { [weak self] in
+                guard let img = await cached(a), let self,
+                      self.coverRank == nil else { return }
+                self.blurThumbImage = img
+                self.setCover(img, rank: .blurThumb)
+            }
         }
         // Nothing cached anywhere: only now does the poster go to the network.
         guard let u = posterURL else { openingFrameFallback(); return }

@@ -458,9 +458,24 @@ final class ImageLoader: UIView {
             // every story cache had just been wiped). The header is drawing that picture right now,
             // so it is in memory; a blurred face beats a grey block that reads as black.
             if let a = self.authorPhoto, !a.isEmpty,
-               let img = StoryPosterSource.provider?(a) {
+               let img = StoryPosterSource.provider?(a) ?? StoryUIImages.cachedNow?(a) {
                 showPreviewBlur(img)
                 return true
+            }
+            // ⛔ NEVER A BARE WHEEL ON BLACK (owner 2026-11-29, build 1274: a first open showed a black
+            // page with the wheel in the middle while the header drew the author's face). The
+            // header reads the avatar through `StoryUIImages`, not the poster cache, so the face it
+            // is drawing was invisible to the lookup above. When even that reader's memory misses,
+            // its disk read lands a moment later and goes under the wheel, unless the photo or a
+            // poster beat it home.
+            if let a = self.authorPhoto, !a.isEmpty, let cached = StoryUIImages.cached {
+                let forStory = imageURL
+                Task { [weak self] in
+                    guard let img = await cached(a), let self,
+                          self.imageURL == forStory, self.imageView.image == nil,
+                          self.previewBlur?.isHidden ?? true else { return }
+                    self.showPreviewBlur(img)
+                }
             }
             return false
         }
