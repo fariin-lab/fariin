@@ -97,17 +97,19 @@ struct ScheduleTimeSheet: View {
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
+        .padding(.top, 20)
+        .padding(.bottom, 8)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
             if h > 0, abs(h - height) > 0.5 { height = h }
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        // ⛔ APPLE'S OWN SHEET (owner 2026-11-29 on build 1274: "why do those sheets look like a
+        // fake/custom sheet? Use Apple's sheet, and use the safe area"). No ground, corner radius or
+        // insets of ours: the system draws the sheet. The measured height is the detent; a height
+        // detent is counted inside the safe area, so the button stays above the home indicator.
         .presentationDetents([.height(height)])
-        .presentationDragIndicator(.hidden)
-        .presentationCornerRadius(32)
+        .presentationDragIndicator(.visible)
     }
 
     /// One row of the card: the label, and the system's compact picker on the right.
