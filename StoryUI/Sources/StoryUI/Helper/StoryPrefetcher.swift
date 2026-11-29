@@ -201,9 +201,15 @@ public enum StoryPrefetcher {
         guard claim(key) else { return }
         CacheManager().loadVideo(from: url, speculative: true, allowsCellular: true,
                                  onTask: { task in lock.lock(); running[key] = (task, window); lock.unlock() },
-                                 completion: { _ in
+                                 completion: { result in
                                      lock.lock(); running.removeValue(forKey: key); lock.unlock()
                                      release(key)
+                                     // ⚠️ ONLY A FILE THAT ARRIVED. Since build 1274 a viewer close
+                                     // (`cancelAll`) answers every cancelled whole download with a
+                                     // failure; a failure here used to start a frame decode and a
+                                     // "file ready" notice for a file that is not there, right as the
+                                     // next story was opening.
+                                     guard case .success = result else { return }
                                      if frame0 { warmFirstFrame(urlString) }
                                      // Owner 2026-10-14: say so, so a prepared neighbour can move
                                      // onto the file BEFORE the turn lands (see `storyWholeFileReady`).
