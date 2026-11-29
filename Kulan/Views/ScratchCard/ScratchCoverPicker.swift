@@ -9,16 +9,25 @@ struct ScratchCoverPicker: View {
     let selected: ScratchCover?
     let onPick: (ScratchCover?) -> Void
 
-    static let sheetHeight: CGFloat = 340
+    /// The sheet's height: room for the title and the two rows of tiles, and for "Send as a Normal
+    /// Photo" when a cover is already picked (340 clipped it). Larger text scrolls inside.
+    static func sheetHeight(selected: ScratchCover?) -> CGFloat { selected == nil ? 340 : 410 }
 
     private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 12), count: 4) }
 
     var body: some View {
+        ScrollView {
+            content
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Scratch Card").font(.system(size: 20, weight: .bold))
+                Text("Scratch Card").font(.title3.weight(.bold))
                 Text("They rub the cover away to see your photo.")
-                    .font(.system(size: 14)).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
             LazyVGrid(columns: columns, spacing: 14) {
                 ForEach(ScratchCover.allCases) { cover in
@@ -31,16 +40,16 @@ struct ScratchCoverPicker: View {
             if selected != nil {
                 Button { onPick(nil) } label: {
                     Text("Send as a Normal Photo")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .font(.callout.weight(.semibold))
+                        .frame(maxWidth: .infinity).frame(minHeight: 44)
                         .liquidGlass(Capsule(), interactive: true)
                 }
                 .buttonStyle(.plain)
             }
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 20)
         .padding(.top, 22)
+        .padding(.bottom, 12)
     }
 
     @ViewBuilder private func tile(_ cover: ScratchCover) -> some View {
@@ -64,7 +73,7 @@ struct ScratchCoverPicker: View {
                     .strokeBorder(selected == cover ? Color(hex: 0x3DA1FD) : Color.white.opacity(0.12),
                                   lineWidth: selected == cover ? 2.5 : 1)
             )
-            Text(cover.title).font(.system(size: 12, weight: .medium))
+            Text(cover.title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
                 .foregroundStyle(selected == cover ? Color(hex: 0x3DA1FD) : .primary)
         }
     }

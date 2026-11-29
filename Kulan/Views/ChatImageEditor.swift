@@ -137,6 +137,9 @@ struct ChatImageEditor: View {
     @State private var viewOnce = false   // view-once: recipient can open the photo exactly once
     @State private var scratchCover: ScratchCover?   // Scratch Card (2026-11-29): nil = a normal photo
     @State private var showScratchPicker = false
+    /// A cover was picked but Scratch Card went off (or locked) before Send: say so, never send the
+    /// photo open instead (2026-11-29 check).
+    @State private var scratchGoneAlert = false
     @State private var penHue = 0.01      // palette slider (0 = white end); default RED (user spec
                                           // 2026-07-14) — 0.01 = the red start of the rainbow band
     @State private var isHighlighter = false
@@ -224,8 +227,16 @@ struct ChatImageEditor: View {
                     if picked != nil { viewOnce = false }
                     showScratchPicker = false
                 }
-                .presentationDetents([.height(ScratchCoverPicker.sheetHeight)])
+                // Dark like the editor under it (the sheet is not inside its environment): the
+                // sheet's own presentation, so its background and the tiles' light borders match.
+                .preferredColorScheme(.dark)
+                .presentationDetents([.height(ScratchCoverPicker.sheetHeight(selected: scratchCover))])
                 .presentationDragIndicator(.visible)
+            }
+            .alert("Scratch Card isn't available", isPresented: $scratchGoneAlert) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Your photo was not sent. Tap Send again to send it as a normal photo.")
             }
     }
 
@@ -733,6 +744,14 @@ struct ChatImageEditor: View {
         // A double tap on Send posted the photo twice (audit, 2026-09-24): nothing disabled the
         // button while the screen was closing. One send per editor.
         guard !sent else { return }
+        // The sender picked a cover, and the Plus state is read live: if Scratch Card went off or
+        // locked meanwhile, the photo must not quietly go out uncovered. The cover is dropped and
+        // the sender told, so the next Send is a normal photo they chose.
+        if scratchCover != nil, !(viewOnce && allowViewOnce), !scratchUsable {
+            scratchCover = nil
+            scratchGoneAlert = true
+            return
+        }
         sent = true
         whenSettled {
             // Audit 2026-11-26 (A56): the JPEG is made off the main thread. A camera original
