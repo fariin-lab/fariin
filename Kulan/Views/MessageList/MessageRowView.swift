@@ -1945,6 +1945,8 @@ final class MessageRowView: UIView {
     /// The OG card — tapping it opens the link (or the person, on a profile card's button).
     /// The link card's press tint (`LinkPreviewBubbleView.setPressed`), for the cell's touches.
     func setLinkCardPressed(_ on: Bool) { linkView?.setPressed(on) }
+    /// The card on show is a quoted / linked channel post (its tap gets a light haptic, owner 2026-11-29).
+    var linkCardIsQuote: Bool { linkView.map { !$0.isHidden && $0.isQuoteCard } ?? false }
     /// The "Forwarded from" block's press tint, for the cell's touches (owner 2026-11-10).
     func setForwardSourcePressed(_ on: Bool) { forwardFromView?.setPressed(on) }
 
