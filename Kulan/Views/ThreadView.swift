@@ -843,7 +843,8 @@ struct ThreadView: View {
             // Followed or joined from the visitor's chat: this same screen carries on (see `becameMember`).
             .onChange(of: guest == nil) { _, member in if member && !preview { becameMember() } }
             // The visitor's switches follow the server's newer preview while the visitor stays here.
-            .onChange(of: guest?.preview) { _, _ in guestPreviewChanged() }
+            // initial: a newer preview that landed between init and the first body is read too.
+            .onChange(of: guest?.preview, initial: true) { _, _ in guestPreviewChanged() }
             // Hold Send > Send with Effect while sendEffects is locked (owner 2026-11-19).
             .sheet(isPresented: $showPlusPage) {
                 NavigationStack { PlusView(asSheet: true) }
