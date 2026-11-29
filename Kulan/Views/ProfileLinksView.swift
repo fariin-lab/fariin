@@ -282,25 +282,22 @@ private struct LinkChipGlass: ViewModifier {
     let tint: Color?
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(iOS 27.0, *) {
-            // ⛔ EXACTLY THE CIRCLES' GLASS ON iOS 27 — owner, 2026-11-17, pill ringed: "use exactly
-            // the liquid glass and colour the call, video, mute buttons use". On 27 the circles are
-            // plain interactive glass that takes its colour from the photo behind it
-            // (`PosterGlassSchemeFix`), so the pill is the same call in a capsule. The flat fill
-            // below stays for iOS 26 only, where tinted glass at this size drew the shadow he
-            // removed on 2026-09-27.
-            content.liquidGlass(Capsule(), interactive: true)
-        } else if let tint {
-            // ⛔ NO SHADOW ON A COLOURED PROFILE — owner, 2026-09-27, the pills ringed over a
-            // coloured profile: "the link badge has a shadow, remove it, make it like the buttons".
-            // A small TINTED glass capsule draws its own drop shadow on iOS 26 (the 70pt circles
-            // below hide theirs at that size), and glass has no switch for it. So with a profile
-            // colour the pill is that same colour, flat, with the circles' thin light rim: what the
-            // circles look like, without the shadow. No colour: plain glass, unchanged.
+        // ⛔ NO SHADOW ON iOS 27 EITHER (owner 2026-11-29, pill ringed on a coloured profile: "before you
+        // removed the shadow, why now it has a shadow, make it like the call, voice, video, mute
+        // buttons"). The small interactive glass capsule draws its own drop shadow on 27 too, and
+        // glass has no switch for it, so with a profile colour every iOS gets the flat pill with the
+        // circles' rim below. No colour: plain glass as before.
+        if let tint {
+            // ⛔ NO SHADOW ON A COLOURED PROFILE — owner, 2026-09-27 and again 2026-11-29: "the link
+            // badge has a shadow, remove it, make it like the buttons". A small glass capsule draws
+            // its own drop shadow (iOS 26 tinted, and iOS 27 interactive too), and glass has no
+            // switch for it. So with a profile colour the pill is that same colour, flat, with the
+            // circles' thin light rim: what the circles look like, without the shadow.
             content
                 .background(Capsule().fill(tint))
                 .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
         } else {
+            // No profile colour: plain glass, as the circles are there.
             content.liquidGlass(Capsule(), interactive: true)
         }
     }
