@@ -35,6 +35,8 @@ struct UserView: View {
     /// The current story's id when it is a video; its speaker shows once the clip is known to carry
     /// sound (`StorySound`). Nil for a photo.
     var videoStoryId: String? = nil
+    /// The story this header is drawn for, so the menu asks about THIS story (`StoryCaptionEditSeam.canEdit`).
+    var storyId: String = ""
     @ObservedObject private var sound = StorySound.shared
 
     @Binding var isPresented: Bool
@@ -126,7 +128,7 @@ struct UserView: View {
         // story I posted included, opens in the story editor. It replaced Edit / Add Caption. On my
         // own ring it sits after the audience item and before Save.
         var editStory: StoryMoreMenu.Item? = nil
-        if StoryCaptionEditSeam.canEditCurrent {
+        if StoryCaptionEditSeam.canEdit?(storyId) ?? StoryCaptionEditSeam.canEditCurrent {
             editStory = StoryMoreMenu.Item(title: "Edit Story", systemImage: "pencil", action: {
                 NotificationCenter.default.post(name: .init("storyActionEditStory"), object: nil)
             })

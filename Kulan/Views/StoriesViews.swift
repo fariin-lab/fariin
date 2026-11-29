@@ -2243,6 +2243,18 @@ struct StoryViewer: View {
             }
     }
 
+    /// ⛔ THE MENU ASKS ABOUT THE STORY IT IS DRAWN FOR — owner 2026-11-29: "Edit Story" showed on my
+    /// repost and did nothing. `canEditCurrent` is written after the header has already drawn the
+    /// new story, so the menu kept the previous story's yes; the listener then refused the repost
+    /// (own stories only, 2026-11-20). See `StoryCaptionEditSeam.canEdit`.
+    private func installEditSeam() {
+        let viewer = self
+        StoryCaptionEditSeam.canEdit = { id -> Bool? in
+            guard let s = viewer.groups.lazy.flatMap(\.stories).first(where: { $0.id == id }) else { return nil }
+            return viewer.canEditCaption(viewer.storyOverride[s.id] ?? s)
+        }
+    }
+
     /// Mine, really up, and not a story whose picture is somebody else's: Fariin's official stories
     /// are not mine to edit here, a placeholder has no document yet, a repost carries another
     /// person's story (owner 2026-11-20: own stories only), a welcome card is the app's, and an
@@ -2615,6 +2627,7 @@ struct StoryViewer: View {
         .onChange(of: currentStoryId, initial: true) { _, _ in
             let s = currentStory
             StoryCaptionEditSeam.canEditCurrent = s.map { canEditCaption($0) } ?? false
+            installEditSeam()   // per story, for the menu; its own func (type-check limit here)
             StoryCaptionEditSeam.hasCaption = s.map { !(captionOverride[$0.id] ?? $0.caption).isEmpty } ?? false
             StorySaveSeam.canSaveCurrent = s.map(Self.othersMaySave) ?? false
         }

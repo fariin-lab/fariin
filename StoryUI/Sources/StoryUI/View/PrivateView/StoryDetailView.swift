@@ -1397,6 +1397,7 @@ private extension StoryDetailView {
                 canPassOn: canPassOn,
                 userId: model.user.id,
                 videoStoryId: getStoryOrNil(with: index).flatMap { $0.config.mediaType == .video ? $0.id : nil },
+                storyId: getStoryOrNil(with: index)?.id ?? "",
                 isPresented: $isPresented
             )
             .opacity(pinching ? 0 : 1)
