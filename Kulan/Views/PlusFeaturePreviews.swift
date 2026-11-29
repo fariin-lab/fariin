@@ -339,7 +339,7 @@ struct PlusFeaturePicture: View {
     var body: some View {
         GeometryReader { g in
             let k = min(g.size.width / Self.size.width, g.size.height / Self.size.height)
-            let moving = active && !reduceMotion
+            let moving = active && !reduceMotion && PlusPictureMotion.moves.contains(id)
             TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !moving)) { ctx in
                 PlusPictureMotion(id: id, t: clock(ctx.date), k: max(k, 0.01), moving: moving)
                     .frame(width: Self.size.width * k, height: Self.size.height * k)
@@ -370,6 +370,13 @@ private struct PlusPictureMotion: View {
     /// Points per picture point.
     let k: CGFloat
     let moving: Bool
+
+    /// The pictures with a loop of their own (Send Effects plays the real effect over its picture
+    /// instead; Shared Wallpaper waits for the owner's new design). The rest never start the clock.
+    static let moves: Set<String> = [
+        "badge", "storyExpiry", "appIcons", "morePins", "profileVisitors", "animatedAvatar",
+        "storyRewatch", "pictureBubbles", "chatKey", "chatFolders", "channelWallpaper",
+    ]
 
     var body: some View {
         if moving {
