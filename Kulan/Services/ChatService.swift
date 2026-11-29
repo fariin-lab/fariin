@@ -6438,7 +6438,10 @@ extension Array {
 /// callers can flatMap unconditionally.
 extension Message {
     func expandedGalleryItems(cid: String) -> [Message] {
-        guard isAlbum else { return [self] }
+        // A Scratch Card photo I have not revealed (2026-11-29) is in no gallery: All Media, the
+        // profile strip and the group media page all come through here, and any of them would open
+        // the photo without the scratching.
+        guard isAlbum else { return ScratchCard.hidesPhoto(self, cid: cid) ? [] : [self] }
         return album.enumerated().compactMap { i, it -> Message? in
             // "Delete for Me" on ONE album photo stores this synthetic id, but nothing consulted
             // HiddenMessages per item, so the photo stayed everywhere and came back on relaunch —

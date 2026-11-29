@@ -5455,7 +5455,8 @@ struct ThreadView: View {
         if m.edited && !m.deleted && canSeeEditHistory {   // 2026-09-24 feature-audit: earlier versions, either side
             out.append(CMAction(title: "Edit History", icon: "clock.arrow.circlepath", badge: "chatMenu.editHistory") { editHistoryTarget = MessageRef(id: m.id) })
         }
-        if m.isImage && !m.viewOnce && savingAllowed {
+        // A Scratch Card photo saves only once it is revealed here (2026-11-29); my own always.
+        if m.isImage && !m.viewOnce && savingAllowed && !ScratchCard.hidesPhoto(m, cid: cid, me: me) {
             out.append(CMAction(title: "Save Image", icon: "square.and.arrow.down", badge: "chatMenu.saveImage") {
                 Task { await saveImageToPhotos(m) }
             })
@@ -11135,6 +11136,7 @@ struct ThreadView: View {
         // Disable Sharing › No Saving, re-checked here so a menu opened before it was switched on
         // cannot save through it.
         guard savingAllowed else { return }
+        guard !ScratchCard.hidesPhoto(m, cid: cid, me: me) else { return }   // scratch first (2026-11-29)
         // A still-UPLOADING album keeps its bytes in localAlbum — the single-image paths below are
         // all nil for it, so the menu's Save Image silently did nothing (audit). Save its photos
         // (video items skipped) with one shared authorization pass.
@@ -12477,7 +12479,8 @@ struct ThreadView: View {
         var items = repo.items
         if let f = items.first, let l = items.last, f.createdAt > l.createdAt { items.reverse() }
         var out: [Message] = []
-        for m in items where !m.deleted && !m.viewOnce && m.sendState == nil {
+        for m in items where !m.deleted && !m.viewOnce && m.sendState == nil
+            && !ScratchCard.hidesPhoto(m, cid: cid, me: me) {   // nor an unrevealed Scratch Card (2026-11-29)
             if !m.album.isEmpty {
                 for (idx, im) in m.album.enumerated() where !im.isVideo {
                     let data: [String: Any] = ["type": "image", "imageUrl": im.imageUrl, "enc": im.enc.asDict,

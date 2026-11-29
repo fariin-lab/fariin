@@ -133,6 +133,9 @@ enum AutoSaveToPhotos {
     /// Offer one message to the camera roll. Returns at once; the fetch and the write run off-main.
     static func consider(_ m: Message, cid: String) {
         guard savesMedia(cid: cid), !m.viewOnce else { return }   // the chat's own choice first (2026-10-18)
+        // Nor a Scratch Card photo nobody has scratched yet (2026-11-29): the camera roll would hold
+        // what the cover hides.
+        guard !ScratchCard.hidesPhoto(m, cid: cid) else { return }
         guard m.authorId != (AuthService.shared.uid ?? "") else { return }   // incoming only
         guard m.isImage || m.isVideo || m.isAlbum else { return }
         // Audit L24: new media only. Nothing sent before saving was switched on, nothing older than
