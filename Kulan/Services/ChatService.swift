@@ -3344,6 +3344,7 @@ enum ChatService {
     static func sendFile(cid: String, data rawData: Data, fileName: String, clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false, audioArt: Data? = nil,
                          caption: String = "", songTitle: String? = nil, songArtist: String? = nil, replyTo: ReplyRef? = nil,
                          capture: ScheduleCapture? = nil) async throws {
+        if !forwarded { RecentTags.recordSoon(caption) }   // composer tag suggestions (local)
         // owner 2026-11-28 (Scheduled Messages): with `capture` the whole file is uploaded first and
         // the finished message (with its fileUrl) goes to `capture`, not the chat.
         // A scheduled send (owner 2026-11-28) shows no "sending a file…": nothing is being sent now.
