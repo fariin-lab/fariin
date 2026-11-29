@@ -360,11 +360,11 @@ struct PlusFeaturePicture: View {
     }
 }
 
-/// owner 2026-11-29: one small loop per picture, showing what the feature does. Each picture is one
-/// flat image, so a moving piece is the same image cut to that piece's outline (`PlusCut`, in the
-/// picture's own 340x230 points) and moved over the still picture. A piece only grows, slides along
-/// its own cut, or changes colour, so no seam or second copy ever shows; at rest (not moving) it is
-/// the plain picture. Everything is drawn from `t` alone: no state, nothing left running.
+/// owner 2026-11-29: "add small animation to all feature previews", then "don't change the Plus UI"
+/// and no decoration. Each picture stays exactly as drawn; only its own parts move, one calm motion
+/// per page that hints at the feature, then a long hold. A moving part is the same image cut to that
+/// part's outline (`PlusCut`, in the picture's own 340x230 points); the cuts together cover the
+/// whole picture, so at rest every page is the plain image. Everything is drawn from `t` alone.
 private struct PlusPictureMotion: View {
     let id: String
     /// Seconds into the loop (`PlusMotion.loop`).
@@ -401,7 +401,7 @@ private struct PlusPictureMotion: View {
         case "chatKey": chatKey
         case "chatFolders": folders
         case "channelWallpaper": channelWallpaper
-        default: picture   // sendEffects plays the real effect over it; sharedWallpaper waits for the owner's pick
+        default: picture
         }
     }
 
@@ -411,9 +411,9 @@ private struct PlusPictureMotion: View {
         Image("plus_pic_\(id)").resizable().interpolation(.high)
     }
 
-    /// The picture cut to one piece.
+    /// The picture cut to one piece (even-odd, so a cut can have holes).
     private func part(_ cut: PlusCut) -> some View {
-        picture.mask { cut }
+        picture.mask { cut.fill(style: FillStyle(eoFill: true)) }
     }
 
     /// A point of the picture as a unit point, for scale and turn anchors.
@@ -421,113 +421,101 @@ private struct PlusPictureMotion: View {
         UnitPoint(x: x / PlusFeaturePicture.size.width, y: y / PlusFeaturePicture.size.height)
     }
 
-    private var tint: Color { PlusFeaturePicture.color(PlusFeaturePicture.tints[id] ?? 0x0590F7) }
-
-    /// A small four-point sparkle at a picture point, `v` 0 (gone) ... 1 (full).
-    private func sparkle(_ x: CGFloat, _ y: CGFloat, _ side: CGFloat, _ v: Double) -> some View {
-        PlusSparkleShape()
-            .fill(tint.opacity(0.85))
-            .frame(width: side * k, height: side * k)
-            .scaleEffect(max(v, 0.001))
-            .rotationEffect(.degrees(40 * v))
-            .opacity(v)
-            .position(x: x * k, y: y * k)
+    /// 0 before `start`, then a spring with no bounce (critically damped) that reaches 1 after
+    /// `length` seconds and stays there.
+    private func settle(_ start: Double, _ length: Double) -> Double {
+        let u = min(1, max(0, (t - start) / length))
+        let a = 7.0
+        let done = 1 - (1 + a) * exp(-a)
+        return min(1, (1 - (1 + a * u) * exp(-a * u)) / done)
     }
 
-    /// A soft band of light crossing the picture's drawn shapes, `p` 0 ... 1 across.
-    private func shine(_ p: Double) -> some View {
-        LinearGradient(stops: [.init(color: .white.opacity(0), location: 0),
-                               .init(color: .white.opacity(0.5), location: 0.5),
-                               .init(color: .white.opacity(0), location: 1)],
-                       startPoint: .leading, endPoint: .trailing)
-            .frame(width: 54 * k, height: 320 * k)
-            .rotationEffect(.degrees(18))
-            .offset(x: (CGFloat(p) * 1.5 - 0.75) * PlusFeaturePicture.size.width * k)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .mask { picture }
-            .opacity(p > 0 && p < 1 ? 1 : 0)
-    }
+    /// Eased 0 ... 1 between two times (the loop's quiet way back to its first frame).
+    private func ease(_ a: Double, _ b: Double) -> Double { plusRamp(t, a, b) }
 
     // MARK: The pictures
 
-    /// Plus Badge: the star pops, a light crosses it, three sparkles twinkle round it.
+    /// Plus Badge: the star settles in from a little smaller and tilted, then rests.
     private var badge: some View {
-        let pop = 1 + 0.09 * plusBump(t, 0.15, 0.75) - 0.025 * plusBump(t, 0.75, 1.1)
-        return ZStack {
-            picture
-            shine(plusRamp(t, 0.55, 1.45))
-        }
-        .scaleEffect(pop, anchor: at(183, 111))
-        .overlay {
-            ZStack {
-                sparkle(272, 64, 15, plusBump(t, 0.7, 1.5))
-                sparkle(100, 84, 11, plusBump(t, 1.0, 1.8))
-                sparkle(246, 172, 10, plusBump(t, 1.3, 2.1))
-            }
-        }
+        let v = settle(0.1, 0.7) * (1 - ease(4.7, 5.2))
+        return picture
+            .scaleEffect(0.9 + 0.1 * v, anchor: at(183, 111))
+            .rotationEffect(.degrees(-6 * (1 - v)), anchor: at(183, 111))
+            .opacity(0.4 + 0.6 * v)
     }
 
-    /// Story Length: 6h, 12h and 24h lift in turn, then 48h pops and its line draws under it.
+    /// Story Length: the blue line steps under 6h, 12h, 24h and lands on 48h.
     private var storyLength: some View {
-        let line = max(0.001, plusRamp(t, 1.15, 1.6) * (1 - plusRamp(t, 4.75, 5.1)))
+        // Centre and width of each label; the line is drawn under 48h, 82 points wide, centred at 273.
+        let centres: [Double] = [62, 122, 187, 273]
+        let widths: [Double] = [30, 42, 46, 82]
+        let steps = [settle(0.9, 0.55), settle(1.7, 0.55), settle(2.5, 0.55), ease(4.6, 5.2)]
+        let order = [1, 2, 3, 0]
+        var c = centres[0], w = widths[0]
+        for (i, f) in steps.enumerated() {
+            c += (centres[order[i]] - c) * f
+            w += (widths[order[i]] - w) * f
+        }
         return ZStack {
-            part(.box(0, 0, 89, 230)).offset(y: -4 * k * plusBump(t, 0.2, 0.6))
-            part(.box(89, 0, 64.5, 230)).offset(y: -4 * k * plusBump(t, 0.45, 0.85))
-            part(.box(153.5, 0, 65, 230)).offset(y: -4 * k * plusBump(t, 0.7, 1.1))
-            part(.box(218.5, 0, 121.5, 142))
-                .scaleEffect(1 + 0.12 * plusBump(t, 1.0, 1.5), anchor: at(271.5, 115))
+            part(.box(0, 0, 340, 142))
+            part(.box(0, 142, 218.5, 88))
             part(.box(218.5, 142, 121.5, 88))
-                .scaleEffect(x: line, y: 1, anchor: at(232, 154))
+                .scaleEffect(x: w / 82, y: 1, anchor: at(273, 154))
+                .offset(x: (c - 273) * k)
         }
     }
 
-    /// App Icons: the icon in front hops with a little wiggle, as if just picked.
+    /// App Icons: the two icons behind close in a few degrees and fan back out. Each turns about
+    /// the top of the front icon's edge, so its hidden side only ever goes further behind it.
     private var appIcons: some View {
-        let hop = plusBump(t, 0.3, 1.3)
-        let wiggle = 3 * sin(2 * Double.pi * (t - 0.3) / 0.5) * hop
+        let v = settle(0.4, 0.7) - settle(1.5, 0.8)
+        let front = CGRect(x: 104.3, y: 38.7, width: 131, height: 131)
+        let shadow = CGRect(x: 134, y: 169.7, width: 71, height: 60.3)
         return ZStack {
-            picture
-            // Grows more than it turns, so it always covers the still icon under it.
-            part(.round(CGRect(x: 104.3, y: 38.7, width: 131, height: 131), 30))
-                .scaleEffect(1 + 0.07 * hop, anchor: at(169.8, 104.2))
-                .rotationEffect(.degrees(wiggle), anchor: at(169.8, 104.2))
-                .opacity(hop > 0.001 ? 1 : 0)
-        }
-        .overlay {
-            ZStack {
-                sparkle(258, 34, 13, plusBump(t, 0.9, 1.7))
-                sparkle(84, 178, 10, plusBump(t, 1.2, 2.0))
-            }
+            part(.sides(CGRect(x: 0, y: 0, width: 170, height: 230), front, 30, shadow))
+                .rotationEffect(.degrees(-2.5 * v), anchor: at(104.3, 38.7))
+            part(.sides(CGRect(x: 170, y: 0, width: 170, height: 230), front, 30, shadow))
+                .rotationEffect(.degrees(2.5 * v), anchor: at(235.3, 38.7))
+            part(.box(shadow.minX, shadow.minY, shadow.width, shadow.height))
+            part(.round(front, 30))
         }
     }
 
-    /// More Pins: the arrow nudges on and the 10 pops.
+    /// More Pins: the arrow slides out of the 5, then the 10 settles in.
     private var morePins: some View {
-        let pop = plusBump(t, 0.7, 1.3)
+        let out = 1 - ease(4.7, 5.2)
+        let arrow = settle(0.3, 0.6) * out
+        let ten = settle(0.8, 0.7) * out
         return ZStack {
             part(.box(0, 0, 131, 230))
-            part(.box(131, 0, 70, 230)).offset(x: 7 * k * plusBump(t, 0.3, 0.8))
-            part(.box(201, 0, 139, 230)).scaleEffect(1 + 0.14 * pop, anchor: at(250.5, 114))
+            part(.box(131, 0, 70, 230))
+                .offset(x: -10 * k * (1 - arrow))
+                .opacity(arrow)
+            part(.box(201, 0, 139, 230))
+                .scaleEffect(0.9 + 0.1 * ten, anchor: at(250.5, 114))
+                .opacity(ten)
         }
-        .overlay { sparkle(306, 78, 13, plusBump(t, 0.9, 1.7)) }
     }
 
-    /// Profile Visitors: the top row slides in, a new visitor arriving.
+    /// Profile Visitors: the visitor rows arrive one by one.
     private var visitors: some View {
-        let shown = plusRamp(t, 0.1, 0.7) * (1 - plusRamp(t, 4.75, 5.15))
+        let out = 1 - ease(4.7, 5.2)
+        let tops: [CGFloat] = [0, 92, 156]
+        let heights: [CGFloat] = [92, 64, 74]
         return ZStack {
-            part(.box(0, 92, 340, 138))
-            part(.box(0, 0, 340, 92))
-                .offset(x: 36 * k * (1 - shown))
-                .opacity(shown)
+            ForEach(0..<3, id: \.self) { i in
+                let v = settle(0.1 + 0.25 * Double(i), 0.6) * out
+                part(.box(0, tops[i], 340, heights[i]))
+                    .offset(x: 24 * k * (1 - v))
+                    .opacity(v)
+            }
         }
     }
 
-    /// Animated Avatar: the photo inside the ring slowly zooms in and out, like a playing clip,
-    /// and the play button breathes. The zoom is centred on the button, so the button in the
-    /// photo stays under the button drawn on top.
+    /// Animated Avatar: the photo inside the ring slowly zooms in and out. The zoom is centred on
+    /// the play button, so the button in the photo stays under the button drawn on top.
     private var animatedAvatar: some View {
-        let zoom = 1 + 0.06 * (0.5 - 0.5 * cos(2 * Double.pi * t / PlusMotion.loop))
+        let zoom = 1 + 0.05 * (0.5 - 0.5 * cos(2 * Double.pi * t / PlusMotion.loop))
         let play = at(275.5, 173.5)
         return ZStack {
             picture
@@ -535,73 +523,56 @@ private struct PlusPictureMotion: View {
                 .scaleEffect(zoom, anchor: play)
                 .mask { PlusCut.oval(CGPoint(x: 222.2, y: 120.2), 77.4) }
             part(.oval(CGPoint(x: 275.5, y: 173.5), 19.6))
-                .scaleEffect(zoom + 0.07 * plusBump(t, 0.4, 1.0), anchor: play)
+                .scaleEffect(zoom, anchor: play)
         }
     }
 
-    /// Story Rewatch: the ring turns grey (watched), the colour runs back round it, then the
-    /// rewatch arrow spins once.
+    /// Story Rewatch: the ring's own colour runs once round the photo, then rests.
     private var rewatch: some View {
-        let grey = plusRamp(t, 0, 0.35)
-        let back = plusRamp(t, 0.6, 2.0)
-        let chip = CGPoint(x: 248, y: 175.7)
+        let run = settle(0.3, 1.3)
+        let shown = 1 - ease(4.7, 5.2)
         return ZStack {
+            // The picture without its ring, the ring drawn back along its own path, the 2x chip on top.
             picture
-            Circle()
-                .trim(from: back, to: 1)
-                .stroke(Color(white: 0.8), lineWidth: 6.4 * k)
-                .rotationEffect(.degrees(-90))
-                .frame(width: 148.3 * k, height: 148.3 * k)
-                .position(x: 170 * k, y: 115.7 * k)
-                .opacity(grey)
-            ZStack {
-                part(.round(CGRect(x: 213.4, y: 159.7, width: 69.2, height: 31.9), 15.95))
-                part(.oval(CGPoint(x: 234, y: 175.8), 8))
-                    .rotationEffect(.degrees(360 * plusRamp(t, 2.0, 2.7)), anchor: at(234, 175.8))
-            }
-            .scaleEffect(1 + 0.1 * plusBump(t, 1.95, 2.45), anchor: at(chip.x, chip.y))
+                .mask {
+                    ZStack {
+                        Rectangle()
+                        ring(to: 1).blendMode(.destinationOut)
+                    }
+                    .compositingGroup()
+                }
+            picture
+                .mask { ring(to: run) }
+                .opacity(shown)
+            part(.round(CGRect(x: 213.4, y: 159.7, width: 69.2, height: 31.9), 15.95))
         }
     }
 
-    /// Picture Bubbles: the bubbles float gently and sparkles twinkle round them.
-    private var bubbles: some View {
-        let float = sin(2 * Double.pi * t / PlusMotion.loop)
-        return picture
-            .offset(y: -3 * k * float)
-            .rotationEffect(.degrees(0.8 * float), anchor: at(175, 100))
-            .overlay {
-                ZStack {
-                    sparkle(304, 64, 13, plusBump(t, 0.4, 1.2))
-                    sparkle(44, 150, 11, plusBump(t, 1.6, 2.4))
-                    sparkle(240, 196, 10, plusBump(t, 2.8, 3.6))
-                }
-            }
-    }
-
-    /// Chat Key: the shield clicks shut (a small press and spring back) and two rings ripple out.
-    private var chatKey: some View {
-        let press = 1 - 0.06 * plusBump(t, 0.3, 0.55) + 0.05 * plusBump(t, 0.55, 0.95)
-        return picture
-            .scaleEffect(press, anchor: at(170, 90))
-            .background {
-                ZStack {
-                    ripple(plusRamp(t, 0.55, 1.7))
-                    ripple(plusRamp(t, 0.85, 2.0))
-                }
-            }
-    }
-
-    private func ripple(_ p: Double) -> some View {
+    /// The story ring's band, from the top clockwise to `to` (0 ... 1).
+    private func ring(to: Double) -> some View {
         Circle()
-            .stroke(tint.opacity(0.45 * (1 - p)), lineWidth: 2.5 * k)
-            .frame(width: (100 + 90 * p) * k, height: (100 + 90 * p) * k)
-            .position(x: 170 * k, y: 90 * k)
-            .opacity(p > 0 && p < 1 ? 1 : 0)
+            .trim(from: 0, to: max(0.0001, to))
+            .stroke(lineWidth: 6.6 * k)
+            .rotationEffect(.degrees(-90))
+            .frame(width: 148.3 * k, height: 148.3 * k)
+            .position(x: 170 * k, y: 115.7 * k)
     }
 
-    /// Chat Folders: the folder in front lifts twice, as tabs being picked.
+    /// Picture Bubbles: the bubbles drift a few points, up and back.
+    private var bubbles: some View {
+        let drift = 0.5 - 0.5 * cos(2 * Double.pi * t / PlusMotion.loop)
+        return picture.offset(x: 1.5 * k * drift, y: -3 * k * drift)
+    }
+
+    /// Chat Key: the shield turns a little, like a key, and back.
+    private var chatKey: some View {
+        let turn = settle(0.3, 0.5) - settle(1.0, 0.6)
+        return picture.rotationEffect(.degrees(-8 * turn), anchor: at(170, 90))
+    }
+
+    /// Chat Folders: the folder in front lifts once, holds, and settles back.
     private var folders: some View {
-        let lift = plusBump(t, 0.3, 1.0) + plusBump(t, 2.6, 3.3)
+        let lift = settle(0.3, 0.6) - settle(2.6, 0.7)
         let front: [CGPoint] = [
             CGPoint(x: 141, y: 77.5), CGPoint(x: 269, y: 77.5), CGPoint(x: 279, y: 90),
             CGPoint(x: 276.5, y: 130), CGPoint(x: 267, y: 178), CGPoint(x: 250, y: 185.6),
@@ -612,21 +583,21 @@ private struct PlusPictureMotion: View {
             picture
             // Lifts less than it grows, so the still folder never shows under it.
             part(.poly(front))
-                .scaleEffect(1 + 0.05 * lift, anchor: at(205, 131))
-                .offset(y: -2.5 * k * lift)
+                .scaleEffect(1 + 0.04 * lift, anchor: at(205, 131))
+                .offset(y: -2 * k * lift)
                 .opacity(lift > 0.001 ? 1 : 0)
         }
     }
 
-    /// Channel Wallpaper: the card in front changes its wallpaper colour, purple to pink to mint
-    /// and back. The cut runs through the card's white edge, which a hue turn leaves white.
+    /// Channel Wallpaper: the front card's wallpaper crossfades to pink and back. The cut runs
+    /// through the card's white edge, which a hue turn leaves white.
     private var channelWallpaper: some View {
-        let hue = 55 * plusRamp(t, 0.6, 1.2) - 150 * plusRamp(t, 2.0, 2.6) + 95 * plusRamp(t, 3.2, 3.8)
+        let pink = ease(0.6, 1.4) * (1 - ease(3.0, 3.8))
         return ZStack {
             picture
             part(.round(CGRect(x: 238.2 - 60.95, y: 115.8 - 84.5, width: 121.9, height: 169), 23.5, turn: 10))
-                .hueRotation(.degrees(hue))
-                .opacity(abs(hue) > 0.01 ? 1 : 0)
+                .hueRotation(.degrees(55))
+                .opacity(pink)
         }
     }
 }
@@ -639,6 +610,8 @@ private enum PlusCut: Shape {
     case round(CGRect, CGFloat, turn: Double = 0)
     case oval(CGPoint, CGFloat)
     case poly([CGPoint])
+    /// A side of the App Icons fan: `area` minus the front icon and the shadow under it.
+    case sides(CGRect, CGRect, CGFloat, CGRect)
 
     func path(in rect: CGRect) -> Path {
         let size = PlusFeaturePicture.size
@@ -662,6 +635,10 @@ private enum PlusCut: Shape {
         case let .poly(points):
             p.addLines(points)
             p.closeSubpath()
+        case let .sides(area, front, corner, shadow):
+            p = Path(area)
+                .subtracting(Path(roundedRect: front, cornerRadius: corner, style: .continuous))
+                .subtracting(Path(shadow))
         }
         return p.applying(fit)
     }
