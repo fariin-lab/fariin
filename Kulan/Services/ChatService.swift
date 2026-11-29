@@ -1041,7 +1041,7 @@ enum ChatService {
                     convUpdate["lastMessage"] = left
                     convUpdate["lastSender"] = me
                 }
-                txn.updateData(convUpdate, forDocument: convRef)
+                txn.updateData(FirestorePayload.update(convUpdate, "leave"), forDocument: convRef)
                 return nil
             }, completion: { _, error in
                 if let error { cont.resume(throwing: error) } else { cont.resume() }
@@ -1710,7 +1710,7 @@ enum ChatService {
         ]
         if countsAsUnread { convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1)) }
         if answering { convUpdate["accepted"] = true }   // owner 2026-10-18, see `answering` above
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         try await commitTextInTurn(batch, turn: turn, clientId: clientId)
     }
 
@@ -1743,13 +1743,15 @@ enum ChatService {
     }
 
     static func freshGroupMembers(_ cid: String, _ cached: [String]?) async -> [String]? {
-        guard !cid.contains("_") else { return cached }
+        // A caller's list is cleaned like a server read (H-44): a "" or "~*/[]" entry would make
+        // "unreadCount.<id>" a field path Firestore raises on (crash 2026-11-29).
+        guard !cid.contains("_") else { return cached.map(SafeId.members) }
         if let hit = sealMembersLock.withLock({ sealMembersConfirmed[cid] }),
            Date().timeIntervalSince(hit.at) < 10 {
             return hit.users
         }
         guard let snap = try? await db.collection("conversations").document(cid).getDocument(source: .server),
-              let users = (snap.data()?["users"] as? [String]).map(SafeId.members) else { return cached }   // H-44
+              let users = (snap.data()?["users"] as? [String]).map(SafeId.members) else { return cached.map(SafeId.members) }   // H-44
         let plain = (snap.data()?["e2ee"] as? Bool) == false
         sealMembersLock.withLock {
             sealMembersConfirmed[cid] = (users, Date())
@@ -1905,7 +1907,7 @@ enum ChatService {
         // 2026-10-19 groups v2: words in the clear say they are a member's (Conversation.lastPlainTag).
         if !summary.hasPrefix("enc") { convUpdate["lastPlainTag"] = Conversation.plainTag(summary) }
         if countsAsUnread { ServerUnread.bump(&convUpdate, members: members, me: uid) }   // H-6
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         try await commitTextInTurn(batch, turn: turn, clientId: clientId)
     }
 
@@ -2456,7 +2458,7 @@ enum ChatService {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: true)
 
         // Hidden diagnostic (owner, 2026-10-17): ms since the send tap for each step. Sizes and
@@ -2638,7 +2640,7 @@ enum ChatService {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: true)
     }
 
@@ -2874,7 +2876,7 @@ enum ChatService {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: true)
     }
 
@@ -2963,7 +2965,7 @@ enum ChatService {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: true)
     }
 
@@ -3074,7 +3076,7 @@ enum ChatService {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: false)
         return msgRef.documentID
     }
@@ -3331,7 +3333,7 @@ enum ChatService {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         // Mailman model: the SENDER's copy lives on their own device from day one — the
         // server object exists only to deliver, and the recipient deletes it on pickup. Kept BEFORE
         // the message is announced, and the send stops if it did not land: a full disk used to let
@@ -3477,7 +3479,7 @@ enum ChatService {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: false)
 
         let url: String
@@ -3643,7 +3645,7 @@ enum ChatService {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: false)
 
         // One after another, so a ten-song pick does not hold ten uploads open at once.
@@ -3763,7 +3765,7 @@ enum ChatService {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: true)
     }
 
@@ -4462,7 +4464,7 @@ enum ChatService {
             try Task.checkCancellation()
             let batch = db.batch()
             batch.setData(ServerUnread.mark(msg, group: !targetCid.contains("_")), forDocument: msgRef)
-            batch.updateData(convUpdate, forDocument: convRef)
+            batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
             try await batch.commit()
             if let clientId, m.isImage || m.isVideo { await MediaSend.shared.markItemDone(clientId) }
             DiagLog.add("FWD# instant type=\(msg["type"] as? String ?? "?") files=\(parts.count) "
@@ -4646,7 +4648,7 @@ enum ChatService {
             .collection("messages").document(messageId)
         let convRef = db.collection("conversations").document(cid)
         guard let emoji else {
-            guard (try? await ref.updateData(["reactions.\(uid)": FieldValue.delete()])) != nil else { return false }
+            guard (try? await ref.updateData(FirestorePayload.update(["reactions.\(uid)": FieldValue.delete()], "react"))) != nil else { return false }
             // If MY reaction was the one being previewed in the chat list, retract it.
             let cs = try? await convRef.getDocument()
             if (cs?.data()?["lastReactionBy"] as? String) == uid {
@@ -4670,7 +4672,7 @@ enum ChatService {
         do {
             // Preview only once the reaction itself landed (2026-09-24 audit): reacting to a message
             // deleted meanwhile failed here, and the chat list still said "Reacted 🙏" about nothing.
-            guard (try? await ref.updateData(["reactions.\(uid)": enc])) != nil else { return false }
+            guard (try? await ref.updateData(FirestorePayload.update(["reactions.\(uid)": enc], "react"))) != nil else { return false }
             // Surface it in the chat list ("Reacted 🙏") — a separate best-effort write, so the
             // reaction itself still lands even if this one is rejected. Deliberately does NOT
             // bump updatedAt: a reaction shouldn't reorder chats or re-arm unread; the list
@@ -5776,7 +5778,7 @@ enum ChatService {
         // D5 (owner 2026-11-12): my read mark on this phone, up to everything the server had.
         LocalMessageDB.shared.markRead(cid: cid, uid: me, upTo: serverAt)
         if marked { update["markedUnread.\(me)"] = FieldValue.delete() }
-        try? await db.collection("conversations").document(cid).updateData(update)
+        try? await db.collection("conversations").document(cid).updateData(FirestorePayload.update(update, "resetUnread"))
     }
 
     /// Manually flag a chat as unread — shows a plain DOT until reopened, never a number.
@@ -5796,7 +5798,7 @@ enum ChatService {
         // A channel I follow: the newest post counts as unread again, on my own entry (2026-10-28).
         if let posts = followedChannelPosts(cid) { ChannelService.markUnread(cid: cid, posts: posts); return }
         try? await db.collection("conversations").document(cid)
-            .updateData(["markedUnread.\(uid)": true])
+            .updateData(FirestorePayload.update(["markedUnread.\(uid)": true], "markUnread"))
     }
 
     /// Mark this conversation read up to now (drives the other person's read receipts).
