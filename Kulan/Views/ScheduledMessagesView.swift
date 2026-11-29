@@ -23,6 +23,8 @@ struct ScheduleTimeSheet: View {
     @State private var silent: Bool
     /// The content's own height, measured, so the sheet fits it. A first guess until measured.
     @State private var height: CGFloat = 300
+    /// The sheet's own bottom safe area (the home indicator strip), read from the system.
+    @State private var safeBottom: CGFloat = 0
     private let minDate: Date
     private let maxDate: Date
     private var dark: Bool { scheme == .dark }
@@ -104,11 +106,18 @@ struct ScheduleTimeSheet: View {
             if h > 0, abs(h - height) > 0.5 { height = h }
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        // ⛔ APPLE'S OWN SHEET (owner 2026-11-29 on build 1274: "why do those sheets look like a
-        // fake/custom sheet? Use Apple's sheet, and use the safe area"). No ground, corner radius or
-        // insets of ours: the system draws the sheet. The measured height is the detent; a height
-        // detent is counted inside the safe area, so the button stays above the home indicator.
-        .presentationDetents([.height(height)])
+        // ⛔ PRESENTED LIKE THE SHARE STORY SHEET (owner 2026-11-29 on build 1274: "fix safe areas,
+        // DON'T change the background, make it like the share sheet, that one uses safe areas").
+        // Our solid ground runs under the home indicator to the screen edge; the content stays
+        // inside the safe area, and the detent is the content PLUS the system's bottom safe area
+        // (as `ShareStorySheet.sheetHeight` adds `bottomSafeInset`), so the button sits above the
+        // indicator by the system's own inset, not a number of ours. The system's corners and
+        // grabber, as on the share sheet.
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { b in
+            if abs(b - safeBottom) > 0.5 { safeBottom = b }
+        }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .presentationDetents([.height(height + safeBottom)])
         .presentationDragIndicator(.visible)
     }
 
