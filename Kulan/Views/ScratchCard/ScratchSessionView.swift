@@ -1026,7 +1026,8 @@ extension ScratchSessionView: UIGestureRecognizerDelegate {
     /// The tap outside closes only when it is really outside and nothing is going on: not while the
     /// card flies in, not on the card itself, and not while a finger is rubbing (a second finger or
     /// a palm brushing the dim would otherwise close the card mid-stroke and lose the progress).
-    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+    // `override`: UIView already declares this selector, and the session is a UIView (CI 2026-11-29).
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard !busy, !pressed, pendingBegin == nil else { return false }
         return !cardFrame.contains(g.location(in: self))
     }
