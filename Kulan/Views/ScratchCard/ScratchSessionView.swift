@@ -1,7 +1,5 @@
 import UIKit
 import CoreHaptics
-import CoreImage
-import CoreImage.CIFilterBuiltins
 
 // SCRATCH CARD: THE SCRATCH SESSION (owner 2026-11-29, numbers from the approved demo
 // fariin-plans/scratch-card-demo.html).
@@ -14,7 +12,12 @@ import CoreImage.CIFilterBuiltins
 // back into the bubble (~0.34 s) and the photo is marked revealed on this phone.
 //
 // Everything that moves per frame (stickers, tilt, the grain's drift, the mask upload) runs on one
-// display link that exists only while this overlay is up.
+// display link that exists only while this overlay is up, capped at 60 Hz.
+//
+// 2026-11-29 check: the heavy work (decode, downsize, the blurred still) is done off the main thread
+// by `ScratchCard.loadPhoto` before this opens; the card takes the bubble's own shape so the flights
+// scale it evenly; a rotation or window resize closes it; a touch on the card while it lands is a
+// scratch, never a tap outside.
 
 @MainActor
 final class ScratchSessionView: UIView {
@@ -30,7 +33,8 @@ final class ScratchSessionView: UIView {
     static func present(image: UIImage, cover: ScratchCover, seed: String, sourceKey: String,
                         cid: String, mid: String, onRevealed: @escaping () -> Void) {
         guard current == nil, let window = AppWindow.keyWindow else { return }
-        let source = MediaOpenRects.liveRect(sourceKey)
+        // The bubble's own view or nothing: a recorded rect can belong to a recycled cell.
+        let source = MediaOpenRects.liveViewRect(sourceKey)
         // The bubble steps aside first, so the frozen chat behind the card has the hole it came from.
         MediaSourceVisibility.shared.hide(sourceKey)
         let snapshot = window.snapshotView(afterScreenUpdates: true)
@@ -90,6 +94,11 @@ final class ScratchSessionView: UIView {
     private var lastTick: CFTimeInterval = 0
     private var lastGrain: CFTimeInterval = 0
     private var hintGen = 0
+    /// A finger that came down on the card while it was still flying in: it starts scratching the
+    /// moment the card lands (2026-11-29 check), where it is by then.
+    private var pendingBegin: CGPoint?
+    /// The size this was laid out for. Any other (a rotation, a window resize) closes it.
+    private var builtSize: CGSize = .zero
 
     // The mask: white = cover kept, cleared = scratched away.
     private var maskContext: CGContext?
@@ -140,20 +149,26 @@ final class ScratchSessionView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func build() {
+        builtSize = bounds.size
         if let backdrop {
             backdrop.frame = bounds
+            backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             backdrop.isUserInteractionEnabled = false
             addSubview(backdrop)
         } else {
             backgroundColor = .black
         }
         dim.frame = bounds
+        dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         dim.backgroundColor = UIColor.black.withAlphaComponent(0.28)
         dim.alpha = 0
-        dim.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapOutside)))
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapOutside))
+        tap.delegate = self
+        dim.addGestureRecognizer(tap)
         addSubview(dim)
 
-        cardFrame = Self.cardRect(in: bounds, safe: AppWindow.keyWindow?.safeAreaInsets ?? .zero, image: image)
+        cardFrame = Self.cardRect(in: bounds, safe: AppWindow.keyWindow?.safeAreaInsets ?? .zero,
+                                  image: image, source: sourceRect)
         let local = CGRect(origin: .zero, size: cardFrame.size)
 
         flyView.frame = cardFrame
@@ -179,12 +194,13 @@ final class ScratchSessionView: UIView {
         photoView.clipsToBounds = true
         card.addSubview(photoView)
 
-        // The cover: the photo blurred and drawn 8% larger (no soft edges at the border), the tint.
+        // The cover: the photo's blurred still, the same bitmap the bubble draws (`ScratchStill`,
+        // made off main by `loadPhoto`), drawn 8% larger (no soft edges at the border), the tint.
         film.frame = local
         card.addSubview(film)
         filmImage.frame = local.insetBy(dx: -local.width * 0.04, dy: -local.height * 0.04)
-        filmImage.contentMode = .scaleToFill
-        filmImage.image = Self.blurred(image, for: local.size) ?? image
+        filmImage.contentMode = .scaleAspectFill
+        filmImage.image = Self.still(for: image, key: mid)
         film.addSubview(filmImage)
         tints = ScratchArt.tintLayers(for: cover)
         for t in tints {
@@ -208,9 +224,7 @@ final class ScratchSessionView: UIView {
         glare.colors = [UIColor.white.withAlphaComponent(0.42).cgColor, UIColor.white.withAlphaComponent(0).cgColor]
         glare.startPoint = CGPoint(x: 0.5, y: 0.5)
         glare.endPoint = CGPoint(x: 1, y: 1)
-        let gr = hypot(local.width, local.height) * 0.42
-        glare.bounds = CGRect(x: 0, y: 0, width: gr * 2, height: gr * 2)
-        glare.position = CGPoint(x: local.midX, y: local.midY)
+        placeGlare(at: CGPoint(x: local.midX, y: local.midY))
         glare.opacity = 0
         card.layer.addSublayer(glare)
 
@@ -235,10 +249,12 @@ final class ScratchSessionView: UIView {
         // Touches land on a flat twin of the card, so the tilt never bends where the finger is.
         touchPad.frame = cardFrame
         touchPad.isMultipleTouchEnabled = false
-        touchPad.isUserInteractionEnabled = false   // on once the card has landed
+        // On while the card flies in too: a touch there is held for the landing (`pendingBegin`),
+        // so it never falls through to the dim and closes the card as a tap outside.
         touchPad.onBegan = { [weak self] p in self?.touchBegan(p) }
         touchPad.onMoved = { [weak self] pts in self?.touchMoved(pts) }
         touchPad.onEnded = { [weak self] in self?.touchEnded() }
+        touchPad.onCancelled = { [weak self] in self?.touchCancelled() }
         touchPad.isAccessibilityElement = true
         touchPad.accessibilityLabel = "Scratch card"
         touchPad.accessibilityHint = "Rub to reveal the photo."
@@ -258,13 +274,17 @@ final class ScratchSessionView: UIView {
 
         caption.text = "Rub to reveal"
         caption.textColor = .white
-        caption.font = .systemFont(ofSize: 15, weight: .medium)
+        caption.font = UIFontMetrics(forTextStyle: .subheadline)
+            .scaledFont(for: .systemFont(ofSize: 15, weight: .medium), maximumPointSize: 24)
+        caption.adjustsFontSizeToFitWidth = true
+        caption.minimumScaleFactor = 0.8
         caption.textAlignment = .center
         caption.layer.shadowColor = UIColor.black.cgColor
         caption.layer.shadowOpacity = 0.4
         caption.layer.shadowRadius = 8
         caption.layer.shadowOffset = .zero
-        caption.frame = CGRect(x: 16, y: cardFrame.maxY + 16, width: bounds.width - 32, height: 22)
+        caption.frame = CGRect(x: 16, y: cardFrame.maxY + 16, width: bounds.width - 32,
+                               height: (caption.font.lineHeight + 4).rounded(.up))
         caption.alpha = 0
         caption.isAccessibilityElement = false
         addSubview(caption)
@@ -282,10 +302,18 @@ final class ScratchSessionView: UIView {
         addSubview(closeButton)
     }
 
-    /// The card in the middle: as wide as the screen allows (to 380 pt), the photo's own shape
-    /// (clamped), room left above for the X and below for the words.
-    private static func cardRect(in b: CGRect, safe: UIEdgeInsets, image: UIImage) -> CGRect {
-        let aspect = min(1.6, max(0.6, image.size.height / max(1, image.size.width)))
+    /// The card in the middle: as wide as the screen allows (to 380 pt), room left above for the X
+    /// and below for the words. Its shape is the bubble's own (the photo's when the bubble cannot
+    /// be found, clamped as the bubble clamps it), so the flights out of and back into the bubble
+    /// scale it evenly, never squashed or stretched.
+    private static func cardRect(in b: CGRect, safe: UIEdgeInsets, image: UIImage, source: CGRect?) -> CGRect {
+        let shape: CGFloat
+        if let source, source.width > 1, source.height > 1 {
+            shape = source.height / source.width
+        } else {
+            shape = image.size.height / max(1, image.size.width)
+        }
+        let aspect = min(2.857, max(0.35, shape))
         var w = min(b.width - 48, 380)
         var h = w * aspect
         let maxH = b.height - safe.top - safe.bottom - 170
@@ -294,34 +322,28 @@ final class ScratchSessionView: UIView {
         return CGRect(x: (b.width - w) / 2, y: top, width: w, height: h).integral
     }
 
-    /// The photo, small and blurred, for the cover (the demo's heavy blur). CoreImage on a quarter
-    /// size copy: cheap, and nothing of the photo is readable through it.
-    private static func blurred(_ image: UIImage, for size: CGSize) -> UIImage? {
-        let small = CGSize(width: max(8, (size.width / 4).rounded()), height: max(8, (size.height / 4).rounded()))
-        let fmt = UIGraphicsImageRendererFormat.default()
-        fmt.scale = 1
-        let down = UIGraphicsImageRenderer(size: small, format: fmt).image { _ in
-            let s = image.size
-            let k = max(small.width / max(1, s.width), small.height / max(1, s.height))
-            let w = s.width * k, h = s.height * k
-            image.draw(in: CGRect(x: (small.width - w) / 2, y: (small.height - h) / 2, width: w, height: h))
-        }
-        guard let ci = CIImage(image: down) else { return down }
-        let f = CIFilter.gaussianBlur()
-        f.inputImage = ci.clampedToExtent()
-        f.radius = 6
-        guard let out = f.outputImage?.cropped(to: ci.extent),
-              let cg = CIContext(options: nil).createCGImage(out, from: ci.extent) else { return down }
-        return UIImage(cgImage: cg)
+    /// The photo's blurred still for the cover: the one `loadPhoto` made off the main thread, or
+    /// made here when the session was opened some other way.
+    private static func still(for image: UIImage, key: String) -> UIImage {
+        if let hit = ScratchStill.cached(key), hit.sharp { return hit.image }
+        guard let made = ScratchStill.make(from: .image(image)) else { return image }
+        ScratchStill.store(made, sharp: true, for: key)
+        return made
     }
 
+    /// One byte per point, alpha only (a mask reads nothing else): a sixteenth of the old 2x RGBA
+    /// bitmap, so the copy and upload on each frame of a rub stay small. The strokes have a soft
+    /// edge, so one pixel per point does not show. RGBA only if the phone refuses an alpha context.
     private func makeMask() {
-        let scale = min(2, max(1, AppWindow.keyWindow?.traitCollection.displayScale ?? 2))
+        let scale: CGFloat = 1
         let pw = Int((size.width * scale).rounded(.up)), ph = Int((size.height * scale).rounded(.up))
         guard pw > 0, ph > 0,
               let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+                                  space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
+                ?? CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
+                             space: CGColorSpaceCreateDeviceRGB(),
+                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
         ctx.setFillColor(UIColor.white.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: pw, height: ph))
         // Points, top-left origin, as UIKit.
@@ -362,10 +384,11 @@ final class ScratchSessionView: UIView {
 
     // MARK: - Open / close
 
+    /// One scale for both axes (the card has the bubble's shape), centred on the bubble.
     private func flightTransform(to target: CGRect) -> CGAffineTransform {
-        let sx = target.width / max(1, cardFrame.width), sy = target.height / max(1, cardFrame.height)
+        let k = target.width / max(1, cardFrame.width)
         return CGAffineTransform(translationX: target.midX - cardFrame.midX, y: target.midY - cardFrame.midY)
-            .scaledBy(x: sx, y: sy)
+            .scaledBy(x: k, y: k)
     }
 
     private func open() {
@@ -375,9 +398,13 @@ final class ScratchSessionView: UIView {
         let landed: () -> Void = { [weak self] in
             guard let self, !self.closing else { return }
             self.busy = false
-            self.touchPad.isUserInteractionEnabled = true
             UIAccessibility.post(notification: .screenChanged, argument: self.touchPad)
-            self.scheduleHint(after: 1)
+            if let p = self.pendingBegin {
+                self.pendingBegin = nil
+                self.touchBegan(p)
+            } else {
+                self.scheduleHint(after: 1)
+            }
         }
         UIView.animate(withDuration: 0.28) {
             self.dim.alpha = 1
@@ -404,12 +431,21 @@ final class ScratchSessionView: UIView {
         return true
     }
 
+    /// A rotation or a window resize: the frozen chat and the card were laid out for the old size,
+    /// so the card fades away (no reveal) and the chat is live again at once.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard builtSize != .zero, bounds.size != builtSize, !closing else { return }
+        close(fade: true)
+    }
+
     /// Back into the bubble (or a fade when it cannot be found). After a reveal the chat repaints the
     /// bubble first, so it is the photo the card lands on.
-    private func close() {
+    private func close(fade: Bool = false) {
         guard !closing else { return }
         closing = true
         busy = true
+        pendingBegin = nil
         touchPad.isUserInteractionEnabled = false
         endStroke(check: false)
         hideHint()
@@ -420,15 +456,36 @@ final class ScratchSessionView: UIView {
             self.closeButton.alpha = 0
         }
         tiltTarget = .zero
-        let target = MediaOpenRects.liveRect(sourceKey)
+        // The bubble's own view or nothing (a recorded rect can be a recycled cell's): no bubble,
+        // no landing, a fade.
+        let target = fade ? nil : MediaOpenRects.liveViewRect(sourceKey)
+        // The chat moved under the frozen picture (a new message scrolled it): the picture fades
+        // during the flight, so the card lands on the live chat where the bubble really is.
+        let moved: Bool = {
+            guard let target, let from = sourceRect else { return false }
+            return abs(target.midX - from.midX) > 2 || abs(target.midY - from.midY) > 2
+                || abs(target.width - from.width) > 2
+        }()
         let finish: () -> Void = { [weak self] in
             guard let self else { return }
             self.haptics.land()
             if MediaSourceVisibility.shared.hiddenId == self.sourceKey { MediaSourceVisibility.shared.reveal() }
             self.stopLink()
-            self.haptics.stop()
+            // The engine stops after the land tap has played: stopping it at once cut the tap.
+            let haptics = self.haptics
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                haptics.stop()
+            }
+            // VoiceOver goes back to the message it came from, not to the top of the screen.
+            let focus = Self.accessibleView(MediaOpenRects.liveView(self.sourceKey))
             self.removeFromSuperview()
             if Self.current === self { Self.current = nil }
+            UIAccessibility.post(notification: .screenChanged, argument: focus)
+        }
+        if fade {
+            UIView.animate(withDuration: 0.2, animations: { self.alpha = 0 }, completion: { _ in finish() })
+            return
         }
         if reduceMotion || target == nil {
             UIView.animate(withDuration: 0.15, animations: { self.flyView.alpha = 0 }, completion: { _ in finish() })
@@ -436,19 +493,35 @@ final class ScratchSessionView: UIView {
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        tiltNow = .zero   // else the next frame rebuilds the old tilt from it
         tiltView.layer.transform = CATransform3DIdentity
         glare.opacity = 0
         CATransaction.commit()
         UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
                        options: [.beginFromCurrentState], animations: {
             self.flyView.transform = self.flightTransform(to: target!)
+            if moved { self.backdrop?.alpha = 0 }
         }, completion: { _ in finish() })
+    }
+
+    /// The view VoiceOver can land on for `v`: itself or the nearest ancestor that is an element.
+    private static func accessibleView(_ v: UIView?) -> UIView? {
+        var c = v
+        while let x = c {
+            if x.isAccessibilityElement { return x }
+            c = x.superview
+        }
+        return v
     }
 
     // MARK: - Touches
 
     private func touchBegan(_ p: CGPoint) {
-        guard !busy, !closing else { return }
+        guard !closing else { return }
+        if busy {   // still flying in: held for the landing
+            pendingBegin = p
+            return
+        }
         hideHint()
         pressed = true
         setFinger(p)
@@ -472,22 +545,51 @@ final class ScratchSessionView: UIView {
     }
 
     private func touchMoved(_ points: [CGPoint]) {
+        if pendingBegin != nil, let p = points.last {
+            pendingBegin = p
+            return
+        }
         guard pressed, let p = points.last else { return }
         setFinger(p)
         if drawing { queue.append(contentsOf: points) }
     }
 
-    private func touchEnded() { endStroke(check: true) }
+    private func touchEnded() {
+        if pendingBegin != nil {   // a tap on the card while it landed: nothing to do
+            pendingBegin = nil
+            return
+        }
+        endStroke(check: true)
+    }
+
+    /// The system took the touch (a call, Control Center, the app going inactive): the stroke ends
+    /// but the finger was never lifted, so it never reveals; the hint comes back instead.
+    private func touchCancelled() {
+        pendingBegin = nil
+        let wasDrawing = drawing
+        endStroke(check: false)
+        if wasDrawing, !revealed, !closing { scheduleHint(after: 1) }
+    }
 
     private func setFinger(_ p: CGPoint) {
         finger = p
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        glare.position = p
-        CATransaction.commit()
+        placeGlare(at: p)
         let nx = max(-1, min(1, p.x / max(1, size.width) * 2 - 1))
         let ny = max(-1, min(1, p.y / max(1, size.height) * 2 - 1))
         tiltTarget = CGPoint(x: nx, y: ny)
+    }
+
+    /// The light under the finger, sized as the demo's radial gradient: it ends at 42% of the way
+    /// to the card's farthest corner, so it is small near the middle and larger near an edge.
+    private func placeGlare(at p: CGPoint) {
+        let w = size.width, h = size.height
+        let far = max(hypot(p.x, p.y), hypot(w - p.x, p.y), hypot(p.x, h - p.y), hypot(w - p.x, h - p.y))
+        let r = max(1, far * 0.42)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glare.bounds = CGRect(x: 0, y: 0, width: r * 2, height: r * 2)
+        glare.position = p
+        CATransaction.commit()
     }
 
     private func setGlare(on: Bool) {
@@ -622,6 +724,8 @@ final class ScratchSessionView: UIView {
     private func startLink() {
         guard link == nil else { return }
         let l = CADisplayLink(target: ScratchLinkProxy(self), selector: #selector(ScratchLinkProxy.fire))
+        // 60 Hz at most: a ProMotion screen would otherwise double the mask uploads for nothing.
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         l.add(to: .main, forMode: .common)
         link = l
     }
@@ -750,6 +854,13 @@ final class ScratchSessionView: UIView {
         revealed = true
         drawing = false
         queue = []
+        // As the demo: the press ends with the reveal (glare off, no finger, tilt back to flat).
+        if pressed {
+            pressed = false
+            setGlare(on: false)
+        }
+        finger = nil
+        tiltTarget = .zero
         hideHint()
         caption.text = ""
         haptics.reveal()
@@ -786,6 +897,9 @@ final class ScratchSessionView: UIView {
         r.shadowOpacity = 0.6
         r.shadowRadius = 12
         r.shadowOffset = .zero
+        // The ring's own outline as the shadow's shape: without one the shadow is worked out
+        // offscreen on every frame of the ripple, the busiest frames of the reveal.
+        r.shadowPath = r.path?.copy(strokingWithWidth: 2, lineCap: .round, lineJoin: .round, miterLimit: 1)
         r.opacity = 0
         fxHost.addSublayer(r)
         let s = CABasicAnimation(keyPath: "transform.scale")
@@ -888,11 +1002,22 @@ final class ScratchSessionView: UIView {
     }
 }
 
+extension ScratchSessionView: UIGestureRecognizerDelegate {
+    /// The tap outside closes only when it is really outside and nothing is going on: not while the
+    /// card flies in, not on the card itself, and not while a finger is rubbing (a second finger or
+    /// a palm brushing the dim would otherwise close the card mid-stroke and lose the progress).
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard !busy, !pressed, pendingBegin == nil else { return false }
+        return !cardFrame.contains(g.location(in: self))
+    }
+}
+
 /// The card's flat twin that takes the touches (coalesced samples, in card points).
 private final class ScratchTouchPad: UIView {
     var onBegan: ((CGPoint) -> Void)?
     var onMoved: (([CGPoint]) -> Void)?
     var onEnded: (() -> Void)?
+    var onCancelled: (() -> Void)?
     private weak var tracked: UITouch?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -916,7 +1041,7 @@ private final class ScratchTouchPad: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = tracked, touches.contains(t) else { return }
         tracked = nil
-        onEnded?()
+        onCancelled?()
     }
 }
 
@@ -988,7 +1113,34 @@ private final class ScratchTouchPad: UIView {
 extension ScratchCard {
     /// The photo under a received card, for the session: memory, then disk, then the sealed file
     /// opened as the viewer opens it. Nil when it cannot be had (the caller says so).
+    ///
+    /// Ready to draw when it returns (2026-11-29 check): decoded and cut to what the card can show,
+    /// and the cover's blurred still made, all off the main thread, so the tap only snapshots and
+    /// springs the card.
     static func loadPhoto(_ m: Message, cid: String) async -> UIImage? {
+        guard let raw = await rawPhoto(m, cid: cid) else { return nil }
+        let key = m.id
+        return await Task.detached(priority: .userInitiated) {
+            let photo = ScratchCard.preparedPhoto(raw)
+            if ScratchStill.cached(key)?.sharp != true, let still = ScratchStill.make(from: .image(photo)) {
+                ScratchStill.store(still, sharp: true, for: key)
+            }
+            return photo
+        }.value
+    }
+
+    /// Decoded now and no bigger than the card needs (1600 px on the long side; the card is at most
+    /// 380 pt wide). A photo from bytes is otherwise decoded at full size on its first draw, on main.
+    private static func preparedPhoto(_ image: UIImage) -> UIImage {
+        let s = image.size
+        let long = max(s.width, s.height)
+        guard long > 0 else { return image }
+        let k = min(1, 1600 / long)
+        let target = CGSize(width: max(1, (s.width * k).rounded()), height: max(1, (s.height * k).rounded()))
+        return image.preparingThumbnail(of: target) ?? image
+    }
+
+    private static func rawPhoto(_ m: Message, cid: String) async -> UIImage? {
         if let local = m.localImageData, let ui = UIImage(data: local) { return ui }
         guard let s = m.imageUrl, !s.isEmpty else { return nil }
         if let hit = DiskImageCache.shared.memoryImage(s) { return hit }
