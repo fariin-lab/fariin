@@ -297,9 +297,11 @@ struct ManageStoragePage: View {
                 // the page until the last file was gone.
                 Task {
                     await Task.detached(priority: .userInitiated) {
-                        VideoCache.removeAll()
+                        // The streams go first (the SessionWipe order): a promotion they finish
+                        // adopts a clear clip into VideoCache, so VideoCache is emptied after them.
                         ChatVideoStream.removeAll()
                         EncVideoStream.removeAll()
+                        VideoCache.removeAll()
                         AudioCache.removeAll()
                     }.value
                     refresh()
