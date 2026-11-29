@@ -1765,13 +1765,15 @@ struct ChatsView: View {
     }
     /// The doors at the top of the list (owner 2026-11-24), only the ones holding something. Not
     /// under a folder, a filter or a search: those narrow the list to chats.
+    /// Archived Chats row swiped away on this phone (owner 2026-11-29). Per device, not synced.
+    @AppStorage("chatList.archiveDoorHidden") private var archiveDoorHidden = false
     private var listDoors: [ChatListDoor] {
         // Shared with Android: on All only, with no folder and no search (and not while selecting).
         guard !folderFilterOn, chatFilter == 0, searchTrimmed.isEmpty, !selecting else { return [] }
         var out: [ChatListDoor] = []
         let archivedChats = (repo.conversations + [OfficialChannelStore.shared.listEntry].compactMap { $0 })
             .filter { $0.isArchived(me) && !$0.isCleared(me) && (Flags.groupsEnabled || !$0.isGroup) }
-        if !archivedChats.isEmpty {
+        if !archivedChats.isEmpty, !archiveDoorHidden {
             // Owner 2026-11-28 (the reference app's archive row): the names of the archived chats,
             // newest first, as the second line, and a grey badge with how many of them are unread.
             let newest = archivedChats.sorted { $0.updatedAtMillis > $1.updatedAtMillis }
@@ -2386,7 +2388,7 @@ struct ChatsView: View {
         let hidden = chatFolders.tabsHidden
         // Smooth, not a pop (owner 2026-11-20): the bar slides and fades, the list follows.
         return Button { withAnimation(.smooth(duration: 0.32)) { chatFolders.setTabsHidden(!hidden) } } label: {
-            Label { Text(hidden ? "Show Folder Tabs" : "Hide Folder Tabs") } icon: { MenuIcon(system: "folder") }
+            Label { Text(hidden ? "Show Tabs" : "Hide Tabs") } icon: { MenuIcon(system: "folder") }
         }
     }
 
@@ -2539,6 +2541,13 @@ struct ChatsView: View {
             // he has no drawing of his own for it and asked for the one that already fits.
             menuFilterSection
             if chatFolders.hasFolders { folderTabsToggle }
+            // Only while the Archived Chats row is hidden (owner 2026-11-29): the second way back to
+            // the archive besides a pull down at the top of the list.
+            if archiveDoorHidden {
+                Button { archiveDoorHidden = false } label: {
+                    Label { Text("Show Archived Chats") } icon: { MenuIcon("ic_archive") }
+                }
+            }
             // ⛔ NOTHING ELSE — owner 2026-11-24 (both apps): the menu stays minimal. Message Requests,
             // Chat Key and Archive left it. Archive and Message Requests each have their own row at
             // the top of the chat list whenever they hold something; Chat Key lives in Settings >
@@ -2790,17 +2799,17 @@ struct ChatsView: View {
         }
         if chatFolders.canAddFolder {
             let cid = conv.id
-            let create = UIAction(title: "New Folder…", image: ChatListIcon.symbol("folder.badge.plus")) { _ in
+            let create = UIAction(title: "New Tab…", image: ChatListIcon.symbol("folder.badge.plus")) { _ in
                 path.append(ChatFolderRoute.create(prefill: [cid]))
             }
             // Its own section under the folders, the way a menu sets its "make one" row apart.
             picks.append(UIMenu(title: "", options: .displayInline, children: [create]))
         }
         if !picks.isEmpty {
-            out.append(UIMenu(title: "Add to Folder", image: ChatListIcon.symbol("folder.badge.plus"), children: picks))
+            out.append(UIMenu(title: "Add to Tab", image: ChatListIcon.symbol("folder.badge.plus"), children: picks))
         }
         if let current = chatFolders.current, current.kind == .custom, current.covers(conv, me: me) {
-            out.append(UIAction(title: "Remove from This Folder", image: ChatListIcon.symbol("folder.badge.minus")) { _ in
+            out.append(UIAction(title: "Remove from This Tab", image: ChatListIcon.symbol("folder.badge.minus")) { _ in
                 chatFolders.remove(chat: conv, from: current.id, me: me)
             })
         }
@@ -3104,6 +3113,9 @@ struct ChatsView: View {
                 case .requests: path.append(RequestsRoute.requests)
                 }
             },
+            archiveDoorHidden: archiveDoorHidden,
+            onHideArchiveDoor: { withAnimation { archiveDoorHidden = true } },
+            onShowArchiveDoor: { withAnimation { archiveDoorHidden = false } },
             activityPinned: ActivityStore.shared.pinned,
             onToggleActivityPin: { ActivityStore.shared.setPinned(!ActivityStore.shared.pinned) },
             // While the folder tabs show, the card is drawn inside their panel instead (owner
@@ -3402,11 +3414,11 @@ struct ChatsView: View {
                             // 2026-11-20, tabs redesign): one centred line and the way
                             // to change the folder. The tabs above are the way back.
                             VStack(spacing: 20) {
-                                Text("No chats in this folder right now.")
+                                Text("No chats in this tab right now.")
                                     .font(.subheadline)
                                     .foregroundStyle(Color(uiColor: .secondaryLabel))
                                     .multilineTextAlignment(.center)
-                                Button("Edit Folder") { path.append(ChatFolderRoute.edit(folder)) }
+                                Button("Edit Tab") { path.append(ChatFolderRoute.edit(folder)) }
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Color.fariinAction)
                             }
@@ -4134,10 +4146,13 @@ struct ChatsView: View {
             // The reference apps keep the tabs away until search is closed. `.hidden`, still never
             // `.visible`: when search closes this falls back to `.automatic` (see the note above).
             .toolbar(selecting || !path.isEmpty || searchPresented ? .hidden : .automatic, for: .tabBar)
-            // Second tap on Chats (TabReselect): close the open chat first, then scroll to the top.
+            // Second tap on Chats (TabReselect): close the open chat first; on a folder tab, go back
+            // to All Chats (owner 2026-11-29); on All Chats, scroll to the top.
             .onReceive(NotificationCenter.default.publisher(for: TabReselect.note)) { note in
                 guard (note.object as? Int) == 2 else { return }
-                if !path.isEmpty { path = NavigationPath() } else { TabReselect.popOrScrollToTop() }
+                if !path.isEmpty { path = NavigationPath() }
+                else if folderFilterOn, !selecting, !searchPresented { chatFilter = 0; chatFolders.select(ChatFolder.allChats.id) }
+                else { TabReselect.popOrScrollToTop() }
             }
             // (The archive is PUSHED now — see `archiveRoute` on the navigationDestination above.)
             .sheet(isPresented: $showMyQR) { MyQRView() }

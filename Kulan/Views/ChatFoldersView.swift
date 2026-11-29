@@ -61,7 +61,7 @@ extension ChatFolder.ChatType {
     }
 }
 
-// MARK: - The Chat Folders page
+// MARK: - The Chat Folders page (titled "Tabs" since 2026-11-29)
 
 struct ChatFoldersPage: View {
     private var store = ChatFoldersStore.shared
@@ -81,7 +81,7 @@ struct ChatFoldersPage: View {
                         .font(.system(size: 44))
                         .foregroundStyle(Color.fariinAction)
                         .padding(.top, 6)
-                    Text("Sort your chats into folders and switch between them at the top of your chat list.")
+                    Text("Sort your chats into tabs and switch between them at the top of your chat list.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -92,30 +92,15 @@ struct ChatFoldersPage: View {
                 .listRowInsets(EdgeInsets())
             }
 
-            // Only where Plus can be had (owner 2026-11-28): the suggested folders are free, so the
-            // page no longer opens on a Plus wall; people Plus is not shown to see no Plus at all.
-            if store.customLocked {
-                Section {
-                    Button { PlusStore.presentLocked(feature: "chatFolders") } label: {
-                        HStack(spacing: 12) {
-                            PlusBadgeImage(size: 22)
-                            Text("Fariin Plus").foregroundStyle(Color.primary)
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                } footer: {
-                    Text("Make your own folders with Fariin Plus. Folders you already made stay on your chat list and can be changed again with it.")
-                }
-            }
+            // No "Fariin Plus" card here (owner 2026-11-29): the locked "Create a Folder" row below
+            // carries the Plus star and opens the Plus gate, which is where people learn about it.
 
             Section {
                 if store.featureOn {
                     Button { creating = true } label: {
                         HStack(spacing: 12) {
                             ChatFolderIcon(icon: ("plus", true))
-                            Text("Create a Folder").foregroundStyle(canAdd ? Color.fariinAction : Color.secondary)
+                            Text("Create a Tab").foregroundStyle(canAdd ? Color.fariinAction : Color.secondary)
                         }
                     }
                     .disabled(!canAdd)
@@ -129,13 +114,13 @@ struct ChatFoldersPage: View {
                         HStack(spacing: 12) {
                             ChatFolderIcon(icon: ("plus", true))
                             HStack(spacing: 6) {
-                                Text("Create a Folder").foregroundStyle(Color.fariinAction)
+                                Text("Create a Tab").foregroundStyle(Color.fariinAction)
                                 PlusLockedMark()
                             }
                             Spacer()
                         }
                     }
-                    .accessibilityLabel("Create a Folder, Fariin Plus")
+                    .accessibilityLabel("Create a Tab, Fariin Plus")
                     .moveDisabled(true)
                     .deleteDisabled(true)
                 }
@@ -174,10 +159,10 @@ struct ChatFoldersPage: View {
                     if let i = idx.first, i < list.count, list[i].kind != .all { pendingDelete = list[i] }
                 }
             } header: {
-                Text("Folders").textCase(nil)
+                Text("Tabs").textCase(nil)
             } footer: {
                 if store.folders.count > 1 {
-                    Text("Tap Edit to drag folders into the order you want on your chat list.")
+                    Text("Tap Edit to drag tabs into the order you want on your chat list.")
                 }
             }
 
@@ -210,7 +195,7 @@ struct ChatFoldersPage: View {
                 }
             }
         }
-        .navigationTitle("Chat Folders")
+        .navigationTitle("Tabs")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if store.folders.count > 1 {
@@ -220,7 +205,7 @@ struct ChatFoldersPage: View {
         .navigationDestination(isPresented: $creating) { ChatFolderEditor(original: nil) }
         .navigationDestination(item: $editing) { f in ChatFolderEditor(original: f) }
         .sheet(isPresented: $showPlus) { NavigationStack { PlusView(asSheet: true) } }
-        .alert("Delete Folder?", isPresented: Binding(get: { pendingDelete != nil },
+        .alert("Delete Tab?", isPresented: Binding(get: { pendingDelete != nil },
                                                       set: { if !$0 { pendingDelete = nil } })) {
             Button("Delete", role: .destructive) {
                 if let f = pendingDelete { store.remove(f.id) }
@@ -228,7 +213,7 @@ struct ChatFoldersPage: View {
             }
             Button("Cancel", role: .cancel) { pendingDelete = nil }
         } message: {
-            Text("The chats stay in your chat list. Only the folder \"\(pendingDelete?.name ?? "")\" goes.")
+            Text("The chats stay in your chat list. Only the tab \"\(pendingDelete?.name ?? "")\" goes.")
         }
         .alert("Couldn't Save", isPresented: Binding(get: { store.saveError != nil },
                                                     set: { if !$0 { store.saveError = nil } })) {
@@ -307,13 +292,13 @@ struct ChatFolderEditor: View {
     var body: some View {
         List {
             Section {
-                TextField("Folder Name", text: $draft.name)
+                TextField("Tab Name", text: $draft.name)
                     .onChange(of: draft.name) { _, v in
                         // Characters as the person sees them, the same unit the server counts.
                         if v.count > ChatFolder.nameMax { draft.name = String(v.prefix(ChatFolder.nameMax)) }
                     }
             } header: {
-                Text("Folder Name").textCase(nil)
+                Text("Tab Name").textCase(nil)
             }
 
             Section {
@@ -337,7 +322,7 @@ struct ChatFolderEditor: View {
             } header: {
                 Text("Included Chats").textCase(nil)
             } footer: {
-                Text("Choose types of chats, or single chats, that show in this folder.")
+                Text("Choose types of chats, or single chats, that show in this tab.")
             }
 
             Section {
@@ -354,24 +339,24 @@ struct ChatFolderEditor: View {
             } header: {
                 Text("Exceptions").textCase(nil)
             } footer: {
-                Text("Chats here never show in this folder.")
+                Text("Chats here never show in this tab.")
             }
 
             Section {
                 Toggle("Only Show Unread Chats", isOn: $draft.unreadOnly).tint(.green)
                 Toggle("Include Muted Chats", isOn: $draft.includeMuted).tint(.green)
             } footer: {
-                Text("These apply to every chat in this folder, including chats you added one by one.")
+                Text("These apply to every chat in this tab, including chats you added one by one.")
             }
 
             if original != nil {
                 Section {
-                    Button("Delete Folder", role: .destructive) { confirmDelete = true }
+                    Button("Delete Tab", role: .destructive) { confirmDelete = true }
                         .frame(maxWidth: .infinity)
                 }
             }
         }
-        .navigationTitle(original == nil ? "New Folder" : "Edit Folder")
+        .navigationTitle(original == nil ? "New Tab" : "Edit Tab")
         .navigationBarTitleDisplayMode(.inline)
         // Unsaved changes (gap G8): the system back button (and its edge swipe) gives way to Cancel,
         // which asks before anything is thrown away.
@@ -404,14 +389,14 @@ struct ChatFolderEditor: View {
                 }
             }
         }
-        .alert("Delete Folder?", isPresented: $confirmDelete) {
+        .alert("Delete Tab?", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) {
                 if let original { store.remove(original.id) }
                 dismiss()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The chats stay in your chat list. Only the folder goes.")
+            Text("The chats stay in your chat list. Only the tab goes.")
         }
         // The system alert: the centred liquid-glass one on iOS 26, stacked buttons, the red one
         // for the step that loses work. An alert, not a confirmationDialog, which iOS 26 turns into
@@ -420,7 +405,7 @@ struct ChatFolderEditor: View {
             Button("Discard", role: .destructive) { dismiss() }
             Button("Keep Editing", role: .cancel) {}
         } message: {
-            Text("What you changed in this folder is not saved yet.")
+            Text("What you changed in this tab is not saved yet.")
         }
     }
 
@@ -538,10 +523,10 @@ struct ChatFolderChatPicker: View {
                         .fontWeight(.semibold)
                 }
             }
-            .alert("Folder Is Full", isPresented: $full) {
+            .alert("Tab Is Full", isPresented: $full) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("A folder can hold up to \(ChatFolder.chatsMax) chats picked one by one.")
+                Text("A tab can hold up to \(ChatFolder.chatsMax) chats picked one by one.")
             }
         }
     }
@@ -691,10 +676,10 @@ struct ChatFolderBar: View {
             }
         }
         if f.kind == .all {
-            items.append(TabMenuItem(title: "Folder Settings", image: icon("folder", system: true),
+            items.append(TabMenuItem(title: "Tab Settings", image: icon("folder", system: true),
                                      action: { actions.manage() }))
         } else {
-            items.append(TabMenuItem(title: "Edit Folder", image: icon("pencil", system: true),
+            items.append(TabMenuItem(title: "Edit Tab", image: icon("pencil", system: true),
                                      action: { actions.edit(f) }))
         }
         return items

@@ -96,7 +96,7 @@ enum PlusLimitKind {
         case .pins:
             return "You can pin up to \(free) chats. Fariin Plus lets you pin up to \(plus)."
         case .folders:
-            return "You can make up to \(free) folders. Fariin Plus lets you make up to \(plus)."
+            return "You can make up to \(free) tabs. Fariin Plus lets you make up to \(plus)."
         }
     }
 }

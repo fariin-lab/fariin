@@ -98,6 +98,7 @@ struct ChatListDoor: Equatable {
     var unreadChats: Int = 0
     var id: String { "door.\(kind.rawValue)" }
     static func isDoor(_ id: String) -> Bool { id.hasPrefix("door.") }
+    static let archiveId = "door.archive"
 }
 
 struct ChatListRenderState: Equatable {
@@ -437,6 +438,11 @@ struct ChatListTable: UIViewControllerRepresentable {
     /// Archive and Message Requests at the very top (owner 2026-11-24); only the ones holding something.
     var doors: [ChatListDoor] = []
     var onOpenDoor: (ChatListDoor.Kind) -> Void = { _ in }
+    /// Archived Chats row hidden on this phone (owner 2026-11-29): swipe left on it hides it, a
+    /// pull down past the top of the list brings it back.
+    var archiveDoorHidden: Bool = false
+    var onHideArchiveDoor: () -> Void = {}
+    var onShowArchiveDoor: () -> Void = {}
     /// Pinned on this phone (owner 2026-11-09): the row then heads the Pinned section.
     var activityPinned: Bool = false
     var onToggleActivityPin: () -> Void = {}
@@ -906,6 +912,9 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         }
     }
 
+    /// How far past the open top a pull has to go to bring a hidden Archived Chats row back.
+    private static let archivePullDistance: CGFloat = 70
+
     /// The last `ChatListTable.listKey`, nil before the first update.
     private var lastListKey: String?
 
@@ -965,12 +974,11 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             tableView.setContentOffset(tableView.contentOffset, animated: false)
             ListAvatarVideos.shared.noteScrollEnded()
         }
-        // Only while the table still shows `last`: two switches before the rows caught up would
-        // otherwise file the first folder's place under the second one.
-        if !listSwitchOwed, !listOffsetOwed {
-            let below = tableView.contentOffset.y + restingTop()
-            if below > 0.5 { scrollMemory[last] = below } else { scrollMemory.removeValue(forKey: last) }
-        }
+        // ⛔ EVERY FOLDER OPENS AT ITS TOP NOW (owner 2026-11-29: "leave tab 2 scrolled down, go to
+        // tab 1, come back: tab 2 must start fresh from the first chat"). Nothing is written down
+        // for the folder being left, so `settleListSwitch` always finds no place and goes to the top.
+        // (The 2026-11-21 per-folder memory is retired; the clean switch itself stays.)
+        scrollMemory.removeAll()
         listSwitchOwed = true
         listOffsetOwed = false
         guard tableView.window != nil, !tableView.isDragging, !tableView.isDecelerating,
@@ -2216,7 +2224,10 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         // The Activity row swipes (Pin only) but has no Select circle: not editable in Select mode.
         // `parent.selecting`, not `isEditing`, which a swipe itself turns on.
         if rowId(at: indexPath) == ActivityStore.rowId { return !(host?.parent.selecting ?? false) }
-        if let id = rowId(at: indexPath), ChatListDoor.isDoor(id) { return false }   // a door: no swipe, no circle
+        if let id = rowId(at: indexPath), ChatListDoor.isDoor(id) {
+            // The archive door swipes (Hide only, owner 2026-11-29); no circle, no other door swipes.
+            return id == ChatListDoor.archiveId && !(host?.parent.selecting ?? false)
+        }
         return ChatListSection(rawValue: indexPath.section) != .people
     }
 
@@ -2232,6 +2243,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             pin.backgroundColor = .systemOrange
             return UISwipeActionsConfiguration(actions: [pin])
         }
+        if rowId(at: indexPath) == ChatListDoor.archiveId { return UISwipeActionsConfiguration(actions: []) }
         guard let c = conversation(at: indexPath), let p = host?.parent else { return nil }
         let read = UIContextualAction(style: .normal, title: c.hasUnreadMark(p.me) ? "Read" : "Unread") { _, _, done in
             p.onToggleRead(c); done(true)
@@ -2277,6 +2289,20 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             mute.backgroundColor = .systemIndigo
             let cfg = UISwipeActionsConfiguration(actions: [mute])
             cfg.performsFirstActionWithFullSwipe = false
+            return cfg
+        }
+        // ⛔ THE ARCHIVED CHATS ROW HIDES (owner 2026-11-29, the reference app's way): swipe left,
+        // the row collapses away through the normal diff (its door leaves `doors`). It comes back
+        // with a pull down past the top of the list, or from the filter menu. Per phone.
+        if rowId(at: indexPath) == ChatListDoor.archiveId, let p = host?.parent {
+            let hide = UIContextualAction(style: .normal, title: "Hide") { _, _, done in
+                done(true)
+                DispatchQueue.main.async { p.onHideArchiveDoor() }
+            }
+            hide.image = ChatListIcon.symbol("eye.slash.fill")
+            hide.backgroundColor = .systemGray
+            let cfg = UISwipeActionsConfiguration(actions: [hide])
+            cfg.performsFirstActionWithFullSwipe = true
             return cfg
         }
         guard let c = conversation(at: indexPath), let p = host?.parent else { return nil }
@@ -2559,6 +2585,12 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        // A pull down well past the top brings a hidden Archived Chats row back (owner 2026-11-29).
+        if let p = host?.parent, p.archiveDoorHidden, !p.selecting, !searchCoversList,
+           scrollView.contentOffset.y + restingTop() < -Self.archivePullDistance {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            DispatchQueue.main.async { p.onShowArchiveDoor() }
+        }
         guard !decelerate else { return }   // the flick is still running; wait for it
         ListAvatarVideos.shared.noteScrollEnded()
         flushDeferredState()

@@ -241,7 +241,8 @@ struct GetStartedBanner: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 16)
-        .liquidGlass(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        // ⛔ NO CARD (owner 2026-11-29: "remove that card, don't use a card here"): the title, the X
+        // and the circles sit straight on the chat list's background; no glass, border or shadow.
         .padding(.horizontal, 14)
         .padding(.top, 40 + 12)
         .padding(.bottom, 20)

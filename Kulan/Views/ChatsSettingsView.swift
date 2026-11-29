@@ -26,8 +26,6 @@ struct ChatsSettingsView: View {
     /// UserDefaults and the Keychain, which publish nothing; reading `version` here is what makes
     /// SwiftUI ask again after the key page has been and gone.
     private var pinState = ChatPinState.shared
-    /// @Observable: the Chat Folders row follows Plus (and the folders' count) live.
-    private var folders = ChatFoldersStore.shared
 
     private var chatCount: Int { ConversationsRepository.shared.conversations.count }
 
@@ -53,21 +51,7 @@ struct ChatsSettingsView: View {
             }
             }
 
-            // Chat folders (owner 2026-11-28): for everyone, free; only making one's own folder is
-            // Fariin Plus (the page shows that row), so this row carries no Plus mark.
-            Section {
-                NavigationLink { ChatFoldersPage() } label: {
-                    HStack(spacing: 6) {
-                        Text("Chat Folders")
-                        Spacer()
-                        if folders.folders.count > 1 {
-                            Text("\(folders.folders.count)").foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            } footer: {
-                Text("Sort your chats into folders and switch between them at the top of your chat list.")
-            }
+            // (The Tabs row moved to the main Settings list, owner 2026-11-29.)
 
             Section {
                 // Audit 2026-09-24: the switch only wrote the flag. Photos access was asked for later,
