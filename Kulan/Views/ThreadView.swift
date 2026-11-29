@@ -4034,7 +4034,9 @@ struct ThreadView: View {
                 // indicator and the pin button stay where they are.
                 ZStack(alignment: .leading) {
                 HStack(spacing: 10) {
-                if let m = msg, m.isImage, let url = m.imageUrl {
+                // An unscratched Scratch Card shows no picture here (2026-11-29 check), as its
+                // reply thumbnail: the bar would show what the cover hides.
+                if let m = msg, m.isImage, let url = m.imageUrl, !ScratchCard.hidesPhoto(m, cid: cid, me: me) {
                     SecureImageView(imageUrl: url, enc: m.enc, cid: cid)
                         .frame(width: 32, height: 32)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -5195,7 +5197,7 @@ struct ThreadView: View {
             })
         }
         let isPinned = repo.pinnedMessageIds.contains(m.id)
-        if isPinned || !m.viewOnce {
+        if isPinned || (!m.viewOnce && m.scratch == nil) {   // a Scratch Card is never pinned, as view-once
             items.append(UIAction(title: isPinned ? "Unpin" : "Pin",
                                   image: isPinned ? UIImage(systemName: "pin.slash")
                                                  : UIImage(named: "ic_pin_menu")?.withRenderingMode(.alwaysTemplate)) { _ in
@@ -5483,7 +5485,7 @@ struct ThreadView: View {
         if isGroup && mine && m.sendState == nil && conversation?.isChannel != true {
             out.append(CMAction(title: "Info", icon: "info.circle", badge: "chatMenu.info") { infoTarget = MessageRef(id: m.id) })
         }
-        if canPin && delivered && !m.viewOnce {   // no view-once: the pinned bar shows its thumbnail. See `delivered` above — a pin on a clientId can never resolve
+        if canPin && delivered && !m.viewOnce && m.scratch == nil {   // no view-once (nor a Scratch Card, 2026-11-29): the pinned bar shows its thumbnail. See `delivered` above — a pin on a clientId can never resolve
             out.append(CMAction(title: isPinned ? "Unpin" : "Pin", icon: isPinned ? "pin.slash" : "ic_pin_menu", badge: "chatMenu.pin") {
                 togglePin(m)
             })
@@ -6963,7 +6965,8 @@ struct ThreadView: View {
     // Older builds render the unknown marker as the graceful "newer version" notice.
     private func togglePin(_ m: Message) {
         // A view-once item is never pinned: the bar would show its thumbnail on both phones.
-        if m.viewOnce && !repo.pinnedMessageIds.contains(m.id) { return }
+        // Nor a Scratch Card (2026-11-29 check): the bar and the pinned list are seen by everyone.
+        if (m.viewOnce || m.scratch != nil) && !repo.pinnedMessageIds.contains(m.id) { return }
         if repo.pinnedMessageIds.contains(m.id) {
             Task { await ChatService.removePinnedMessage(cid, m.id) }   // the reference app posts no unpin notice
         } else if repo.pinnedMessageIds.count < Limits.pinnedMessagesPerChat {
@@ -16399,6 +16402,16 @@ struct MessageBubble: View, Equatable {
                     }
                     .frame(width: box.width, height: box.height)
                     .clipped()   // a tall captioned photo fills+crops — never bleeds over the caption below
+                    // A Scratch Card's cover, the chat bubble's own view (2026-11-29 check): this
+                    // bubble draws the pinned list and the archived chat's peek, which showed the
+                    // photo open. Mine always, theirs until scratched on this phone (`showsCover`).
+                    .overlay {
+                        if message.scratch != nil, !message.deleted,
+                           isMe || !ScratchReveal.isRevealed(cid: cid, mid: message.id) {
+                            ScratchCoverTile(cover: ScratchCard.cover(message.scratch) ?? .plain, seed: message.id)
+                                .allowsHitTesting(false)   // the tap still reaches the bubble's own handler
+                        }
+                    }
                     // Native zoom hero (same mechanism as the story close): the viewer grows out of this
                     // bubble and the drag-down dismiss shrinks back into it, following the finger.
                     .modifier(MediaRectReporter(id: message.id, scope: .chat))   // live bubble rect
@@ -17785,4 +17798,14 @@ private struct CallRowWidthCap: ViewModifier {
         let base = (fromRow && rowWidth > 0) ? rowWidth : AppWindow.bounds.width
         return content.frame(maxWidth: base * 0.7, alignment: alignment)
     }
+}
+
+/// The Scratch Card cover over a photo in the SwiftUI surfaces (the pinned list, an archived chat's
+/// peek, Storage tiles): the same view the chat bubble draws, seeded by the message id so its
+/// stickers sit where the bubble's do. Takes no touches.
+struct ScratchCoverTile: UIViewRepresentable {
+    let cover: ScratchCover
+    let seed: String
+    func makeUIView(context: Context) -> ScratchBubbleCover { ScratchBubbleCover(frame: .zero) }
+    func updateUIView(_ v: ScratchBubbleCover, context: Context) { v.configure(cover: cover, seed: seed) }
 }
