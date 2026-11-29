@@ -117,6 +117,7 @@ jobs:
           # story crash that had already shipped two builds earlier. Rewrite this block before every
           # ship, in the same breath as deciding to ship.
           TF_CHANGELOG: |
+            THIS BUILD: custom emoji in messages should move now. Please open a chat with custom emoji and wait 20 seconds (it sends a short log).
             THIS BUILD: FIXES FROM TESTING.
             Channels open with their posts already there (no empty page while it slides in). Owner extras follow the new @nan name.
             Video: Full Screen no longer closes the video on big iPhones; no black flash when a video starts; the video reopened from the floating window keeps Fariin's colours.

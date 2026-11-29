@@ -221,17 +221,25 @@ final class CustomEmojiGlyphs {
     /// the same size. Words without custom emoji come back untouched, and all views are parked.
     func apply(_ attr: NSAttributedString, to label: UILabel) -> NSAttributedString {
         var items: [(index: Int, key: String, attachment: NSTextAttachment)] = []
-        if attr.length > 0, label.bounds.width > 0, (attr.string as NSString).range(of: "\u{FFFC}").location != NSNotFound {
+        if attr.length > 0, (attr.string as NSString).range(of: "\u{FFFC}").location != NSNotFound {
+            var keyed = 0, attached = 0, pictured = 0
             attr.enumerateAttribute(CustomEmojiText.keyAttribute, in: NSRange(location: 0, length: attr.length)) { v, r, stop in
                 guard let k = v as? String else { return }
                 for i in r.location..<NSMaxRange(r) {
+                    keyed += 1
                     guard items.count < Self.perBubble else { stop.pointee = true; return }
-                    if let a = attr.attribute(.attachment, at: i, effectiveRange: nil) as? NSTextAttachment, a.image != nil {
+                    // Any attachment carrying the key (build 1272 logged nothing at all): when its
+                    // picture is not readable through `image`, the still comes from the key itself.
+                    if let a = attr.attribute(.attachment, at: i, effectiveRange: nil) as? NSTextAttachment {
+                        attached += 1
+                        if a.image != nil { pictured += 1 }
                         items.append((i, k, a))
                     }
                 }
             }
+            CEMODiag.log("enter w=\(Int(label.bounds.width)) keyed=\(keyed) attached=\(attached) pictured=\(pictured)")
         }
+        if label.bounds.width <= 0 { items = [] }
         guard !items.isEmpty else { reset(); return attr }
 
         let rects = Self.rects(attr, at: items.map { $0.index }, in: label.bounds.size)
@@ -246,7 +254,8 @@ final class CustomEmojiGlyphs {
             if v.superview !== label { v.removeFromSuperview(); label.addSubview(v) }
             v.frame = r
             v.onScreen = onScreen
-            v.show(it.key, still: it.attachment.image)
+            v.show(it.key, still: it.attachment.image
+                   ?? CustomEmojiText.still(it.key, side: max(1, it.attachment.bounds.width)))
             let blank = NSTextAttachment(image: Self.clear)
             blank.bounds = it.attachment.bounds
             out.addAttribute(.attachment, value: blank, range: NSRange(location: it.index, length: 1))
