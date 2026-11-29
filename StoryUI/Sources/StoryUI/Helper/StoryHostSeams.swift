@@ -114,6 +114,11 @@ public enum StorySaveSeam {
     public static var canSaveCurrent = false
 }
 
+/// One diagnostic line into the app's own log (the host wires its `DiagLog`). Nil writes nothing.
+public enum StoryDiagSeam {
+    public static var log: ((String) -> Void)?
+}
+
 public enum StoryPosterSource {
     /// Must be synchronous and memory-only — it is called on the main thread on the frame a story
     /// opens, which is the whole point of it.
