@@ -336,6 +336,10 @@ struct ScheduledMessagesView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
+            // ⛔ owner 2026-11-29: the header was grey with the keyboard up and navy without. Once the
+            // list ran under the header (keyboard up), the system's own top edge drew its grey over
+            // our wallpaper band. Off, as on the Tag sheet: the band alone, always the wallpaper.
+            .scrollEdgeEffectHidden(true, for: .top)
             if count == 0 { emptyState }
         }
         .safeAreaInset(edge: .top, spacing: 0) { header(count) }
