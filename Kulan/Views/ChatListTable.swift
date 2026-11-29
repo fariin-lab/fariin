@@ -981,6 +981,14 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         scrollMemory.removeAll()
         listSwitchOwed = true
         listOffsetOwed = false
+        // ⛔ A SWITCH SEEN AT THE TOP IS A DIFF, NOT A CROSS-FADE (owner 2026-11-29: "switching tabs
+        // must move like the reference app's filter switch"). Chats in both folders slide to their
+        // new places, the others fade out and in, the headings ride the same transaction (`apply`).
+        // Only when the list already rests at its top: a diff keeps `contentOffset`, and "every
+        // folder opens at its top" means a scrolled list still takes the snapshot path below, which
+        // jumps to the top under the fade. Reduce Motion keeps the cross-fade as well.
+        listSwitchDiffs = listSwitchCanDiff()
+        if listSwitchDiffs { return false }
         guard tableView.window != nil, !tableView.isDragging, !tableView.isDecelerating,
               let shot = tableView.snapshotView(afterScreenUpdates: false) else { return true }
         shot.frame = tableView.frame
@@ -990,6 +998,21 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
                        animations: { shot.alpha = 0 },
                        completion: { _ in shot.removeFromSuperview() })
         return true
+    }
+
+    /// The switch now on its way to `apply` animates as a row diff (see `noteListKey`).
+    private var listSwitchDiffs = false
+
+    /// A switch may run as a row diff: on screen, nothing moving, at the open top, in front of him,
+    /// no search over the list, and Reduce Motion off. Anything else takes the cross-fade.
+    private func listSwitchCanDiff() -> Bool {
+        guard hasEverApplied, tableView.window != nil, !UIAccessibility.isReduceMotionEnabled,
+              !tableView.isDragging, !tableView.isDecelerating, !isInTransition,
+              !searchCoversList, !searchHold,
+              !ConversationsRepository.shared.catchingUp,
+              UIApplication.shared.applicationState == .active else { return false }
+        let top = tableView.adjustedContentInset.top
+        return abs(tableView.contentOffset.y + top) < 1 && abs(restingTop() - top) < 0.5
     }
 
     /// The second half of a switch, once `apply` has loaded the new rows and the card has been
@@ -1654,8 +1677,21 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         // move and keep rows that only happen to be in both, at the old folder's scroll place.
         // `settleListSwitch` then puts the folder at its own place. A state held back for a scroll
         // or a flight is older than this one and is dropped, so it can never replay the old folder.
+        // A switch that `noteListKey` cleared for a diff (list at its top, on screen) goes on to the
+        // ordinary transaction below with its own fades and timing (`switching`); one that arrives
+        // unanimated (a replay after a transition) is loaded plainly, as before.
+        var switchDiff = false
+        if listSwitchOwed, listSwitchDiffs, animated, tableView.window != nil {
+            listSwitchOwed = false
+            listSwitchDiffs = false
+            listOffsetOwed = false   // already at its top, and nothing may scroll under the flight
+            deferredState = nil
+            switchDiff = true
+        }
+        let switching = switchDiff   // a constant, for the transaction's closures
         if listSwitchOwed {
             listSwitchOwed = false
+            listSwitchDiffs = false
             listOffsetOwed = true
             deferredState = nil
             if tableView.isEditing, !(host?.parent.selecting ?? false) {
@@ -1698,7 +1734,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         // straight to their places. A send or a new message in front of him still animates.
         let liveChange = !ConversationsRepository.shared.catchingUp
             && UIApplication.shared.applicationState == .active
-        let rowAnimation: UITableView.RowAnimation = animated && liveChange ? .automatic : .none
+        let rowAnimation: UITableView.RowAnimation = animated && (liveChange || switching) ? .automatic : .none
 
         let work = {
             // ⛔ A SWIPED ROW THAT IS ABOUT TO BE DELETED LOSES ITS PLATTER FIRST, AND NOT INSIDE THE
@@ -1752,10 +1788,14 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             // space of the section header above it, and that header is clear and drawn over cells.
             // A re-sort (delete + insert of the same chat) keeps `.automatic`; a real removal —
             // archive, delete, hide — fades in place and never enters the header's space.
+            // A folder switch fades both ways: a row coming in from another folder has no "from"
+            // to slide out of, and `.automatic` would drop it in from the section's edge.
             let deleteAnimation: UITableView.RowAnimation =
-                rowAnimation == .none ? .none : (changes.removesRows ? .fade : rowAnimation)
+                rowAnimation == .none ? .none : (changes.removesRows || switching ? .fade : rowAnimation)
+            let insertAnimation: UITableView.RowAnimation =
+                rowAnimation == .none ? .none : (switching ? .fade : rowAnimation)
             if !changes.deletes.isEmpty { self.tableView.deleteRows(at: changes.deletes, with: deleteAnimation) }
-            if !changes.inserts.isEmpty { self.tableView.insertRows(at: changes.inserts, with: rowAnimation) }
+            if !changes.inserts.isEmpty { self.tableView.insertRows(at: changes.inserts, with: insertAnimation) }
             // ⚠️ NO ANIMATION CONSTANT ON A MOVE, because `moveRow` does not take one. Its timing is
             // the block's, which is the other half of why the pin flight and the rows closing behind
             // it are one movement rather than two that happen to overlap.
@@ -1830,10 +1870,17 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             configureChatCell(cell, id: id, content: fresh)
         }
 
+        // Counted, not a plain flag: a folder switch may open its transaction while the last one is
+        // still landing (a second tab tapped mid-flight), and the first landing must not lower the
+        // fence while the second flight is still moving cells.
+        rowFlights += 1
         isAnimatingRows = true
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in
             guard let self else { return }
+            self.rowFlights -= 1
+            guard self.rowFlights <= 0 else { return }
+            self.rowFlights = 0
             self.isAnimatingRows = false
             // 2026-09-24 audit: Select mode asked for while the rows were flying goes on first, so
             // the ticks below and any replayed snapshot land on the editing state they expect.
@@ -1870,7 +1917,14 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         }
         // `live` too (2026-10-27): a moveRow takes the block's timing, so a catch-up must be in the
         // zero-length wrapper or its moves still fly even with `.none` row animations.
-        if animated && liveChange {
+        if switching {
+            // ⛔ THE ONE PLACE THIS FILE SETS ITS OWN ROW TIMING, and only for a folder switch (the
+            // pin flight above stays UIKit's stock animation). Owner 2026-11-29: about 0.3 s and
+            // springy, like the reference app's filter switch. Critically damped, so no bounce;
+            // `.beginFromCurrentState` lets the next tab's switch take over rows mid-flight.
+            UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) { work() }
+        } else if animated && liveChange {
             work()
         } else {
             UIView.animate(withDuration: 0) { work() }
@@ -1881,6 +1935,8 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     /// True from the moment a row transaction opens until its animation has actually finished.
     /// Everything that would reach into a live cell asks this first.
     private var isAnimatingRows = false
+    /// Row transactions opened and not yet landed; `isAnimatingRows` drops only when it reaches 0.
+    private var rowFlights = 0
     /// A text-size change that arrived while a gate was up, owed until every gate clears. See
     /// `reloadForTextSizeChange`.
     private var textSizeReloadWasDeferred = false
