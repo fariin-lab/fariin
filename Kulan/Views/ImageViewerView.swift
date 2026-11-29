@@ -1776,10 +1776,12 @@ struct ViewOnceVideoPage: View {
         if m.authorId != AuthService.shared.uid {
             ViewedOnce.burnImage(cid: cid, messageId: m.id)
         }
-        if capturing { paused = true; return }
         // One thing plays at a time, and with sound: the voice note on the floating bar stops, and
         // the session goes to .playback (off the main thread, as VideoPlayerScreen does) so the
         // silent switch or a session left at .ambient does not mute the one viewing this clip gets.
+        // This runs before the recording check: a page opened while recording is on starts paused,
+        // and the tap that plays it after recording stops needs the same session.
+        if capturing { paused = true }
         VoiceNotePlayer.shared.pause()
         await Task.detached(priority: .userInitiated) {
             let session = AVAudioSession.sharedInstance()
