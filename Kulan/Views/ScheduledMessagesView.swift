@@ -820,7 +820,9 @@ struct ScheduledMessagesView: View {
                 do {
                     try await store.edit(item, text: typed)
                 } catch {
-                    if editing == nil && text.isEmpty {
+                    // A newer edit of this row is saving (the store runs them in order): its words
+                    // stand, this one's do not come back to the bar.
+                    if editOverrides[item.id] == words && editing == nil && text.isEmpty {
                         editing = item
                         text = typed
                     }
