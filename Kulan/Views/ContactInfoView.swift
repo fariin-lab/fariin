@@ -1301,7 +1301,8 @@ struct ContactInfoView: View {
             // Audit: strip videos were routed into the IMAGE viewer, which guards on imageUrl (nil
             // for videos) and spun forever. Same player + routing the gallery uses.
             .fullScreenCover(item: $viewerVideo) { msg in
-                VideoPlayerScreen(message: msg, cid: cid, clipProvider: { nil }, rectScope: .profile)
+                VideoPlayerScreen(message: msg, cid: cid, clipProvider: { nil }, rectScope: .profile,
+                                  onForcedClose: { viewerVideo = nil })
             }
             // (No story cover here any more: the ring opens through `StoryDoor`, the same
             // presentation and the same drag-down close as the chat list — and because the hero

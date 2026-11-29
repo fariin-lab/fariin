@@ -90,7 +90,7 @@ struct AlbumScreenView: View {
                             albumMessage: { id in id == message.id ? message : nil })
         }
         .fullScreenCover(item: $viewerVideo) { m in
-            VideoPlayerScreen(message: m, cid: cid, rectScope: .album)
+            VideoPlayerScreen(message: m, cid: cid, rectScope: .album, onForcedClose: { viewerVideo = nil })
         }
     }
 

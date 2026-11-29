@@ -417,7 +417,8 @@ struct GroupInfoView: View {
                 ImageViewerView(message: msg, cid: cid, rectScope: .profile)
             }
             .fullScreenCover(item: $viewerVideo) { msg in
-                VideoPlayerScreen(message: msg, cid: cid, clipProvider: { nil }, rectScope: .profile)
+                VideoPlayerScreen(message: msg, cid: cid, clipProvider: { nil }, rectScope: .profile,
+                                  onForcedClose: { viewerVideo = nil })
             }
     }
 

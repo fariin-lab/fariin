@@ -98,7 +98,8 @@ struct ChatStorageView: View {
             ImageViewerView(message: msg, cid: cid, rectScope: .gallery)
         }
         .fullScreenCover(item: $viewerVideo) { msg in
-            VideoPlayerScreen(message: msg, cid: cid, clipProvider: { nil }, rectScope: .gallery)
+            VideoPlayerScreen(message: msg, cid: cid, clipProvider: { nil }, rectScope: .gallery,
+                              onForcedClose: { viewerVideo = nil })
         }
     }
 

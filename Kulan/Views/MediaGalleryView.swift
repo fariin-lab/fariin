@@ -489,7 +489,8 @@ struct MediaGalleryView: View {
         .fullScreenCover(item: $viewerVideo) { msg in
             VideoPlayerScreen(message: msg, cid: cid,
                               clipProvider: { gridFrame == .zero ? nil : gridFrame },
-                              rectScope: .gallery)
+                              rectScope: .gallery,
+                              onForcedClose: { viewerVideo = nil })
         }
         .alert("Delete \(selecting ? "\(selection.count) item\(selection.count == 1 ? "" : "s")" : "item")?",
                isPresented: $confirmDelete) {

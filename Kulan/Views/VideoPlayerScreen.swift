@@ -37,6 +37,9 @@ struct VideoPlayerScreen: View {
     /// poster lands only the controls show (fading in over it, as the reference gallery's bars do);
     /// the black, the picture and the sound wait for the landing. Everywhere else it opens landed.
     @ObservedObject var arrival = EditorArrival(landed: true)
+    /// The PiP close's UIKit fallback (`closeForPiP`) took the screen down behind SwiftUI's back:
+    /// the presenter sets its cover item to nil here, or the same clip could not open again.
+    var onForcedClose: (() -> Void)? = nil
     @State private var shareItems: [Any]?
     @State private var saveError = false
     /// Save was pressed before the clip was on this phone: the alert says so, not "permission".
@@ -752,11 +755,13 @@ struct VideoPlayerScreen: View {
     private func closeForPiP() {
         instantDismiss()
         let life = lifetime
+        let forced = onForcedClose
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             guard !life.closed else { return }
             let host = life.host
             DiagLog.add("VPIP# dismiss ignored, host=\(host != nil)")
             host?.dismiss(animated: false)
+            forced?()
         }
     }
 

@@ -893,7 +893,8 @@ struct PublicGroupInfoView: View {
             MediaGalleryView(cid: p.cid, title: p.title, photoUrl: p.photoUrl, isGroup: !p.isChannel)
         }
         .fullScreenCover(item: $viewerVideo) { msg in
-            VideoPlayerScreen(message: msg, cid: p.cid, clipProvider: { nil }, rectScope: .profile)
+            VideoPlayerScreen(message: msg, cid: p.cid, clipProvider: { nil }, rectScope: .profile,
+                              onForcedClose: { viewerVideo = nil })
         }
         .sheet(item: $profile) { m in
             NavigationStack {

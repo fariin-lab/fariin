@@ -2189,7 +2189,8 @@ struct ThreadView: View {
                               clipProvider: { MediaOpenRects.clipRect },
                               onDeleteForMe: { m in deleteForMe(m) },   // 2026-09-24 decision D16
                               quoteSource: quotedVideo(msg)?.source,
-                              arrival: viewerVideoArrival)
+                              arrival: viewerVideoArrival,
+                              onForcedClose: { viewerVideo = nil })
                 .ignoresSafeArea(.keyboard)   // as the photo covers: the keys never lay it out
                 // No transition modifier: the poster flies via MediaOpen before this presents,
                 // exactly like photos. One pipeline, both directions.
