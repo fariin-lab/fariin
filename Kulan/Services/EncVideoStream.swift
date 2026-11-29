@@ -246,7 +246,9 @@ final class EncVideoStream: NSObject {
         let held: Int64? = queue.sync {
             guard let e = entry(id, url, enc, via) else { return nil }
             // A buffer of the entry's own, so `dropKey` zeroes the only copy (the caller zeroes its own).
-            if let old = e.key { var o = old; e.key = nil; Self.sodium.utils.zero(&o) }
+            // The old key is zeroed in place: a local copy would share its storage, and zeroing
+            // that copy would only clear a fresh copy-on-write buffer.
+            if e.key != nil { Self.sodium.utils.zero(&e.key!) }
             e.key = key.withUnsafeBufferPointer { Bytes($0) }
             if let via { e.via = via }
             e.fillAll = fillAll
@@ -286,8 +288,15 @@ final class EncVideoStream: NSObject {
     private func dropKey(_ e: Entry) {
         if e.key != nil { Self.sodium.utils.zero(&e.key!) }
         e.key = nil
-        for i in e.opened.indices { e.opened[i].pt.resetBytes(in: e.opened[i].pt.startIndex ..< e.opened[i].pt.endIndex) }
+        // In place, through the array: `serve` answers with its own copies, so each cached chunk's
+        // buffer is held only here and the reset clears the real bytes.
+        for i in e.opened.indices { Self.wipe(&e.opened[i].pt) }
         e.opened.removeAll()
+    }
+
+    /// Clears a cache-owned plaintext chunk in place before it is dropped.
+    private static func wipe(_ d: inout Data) {
+        d.resetBytes(in: d.startIndex ..< d.endIndex)
     }
 
     // MARK: - Resource loader
@@ -331,7 +340,12 @@ final class EncVideoStream: NSObject {
             let lo = Int(at - base)
             let hi = Int(min(end, base + Int64(pt.count)) - base)
             guard lo < hi else { break }
-            d.respond(with: pt.subdata(in: lo ..< hi))
+            // A copy of its own for AVFoundation, so the cached chunk is never shared with a
+            // buffer the player still holds and can be zeroed later.
+            let part = pt.withUnsafeBytes { raw -> Data in
+                Data(bytes: raw.baseAddress!.advanced(by: lo), count: hi - lo)
+            }
+            d.respond(with: part)
             at += Int64(hi - lo)
             budget -= Int64(hi - lo)
         }
@@ -366,7 +380,10 @@ final class EncVideoStream: NSObject {
               Int64(ct.count) == r.upperBound - r.lowerBound else { return nil }
         if let pt = EncV2.openChunk(ct, i: i, key: key, prefix: e.prefix, layout: e.layout) {
             e.opened.append((i, pt))
-            if e.opened.count > Self.openCacheSize { e.opened.removeFirst() }
+            if e.opened.count > Self.openCacheSize {
+                Self.wipe(&e.opened[0].pt)
+                e.opened.removeFirst()
+            }
             return pt
         }
         let n = (e.bad[i] ?? 0) + 1
