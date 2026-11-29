@@ -653,10 +653,7 @@ private struct TagChatsSkeleton: View {
         VStack(spacing: 0) {
             ForEach(Self.widths.indices, id: \.self) { i in ChatRowSkeleton(previewWidth: Self.widths[i]) }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .clipped()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        .pinnedTop()
     }
 }
 
@@ -684,9 +681,20 @@ private struct TagStoriesSkeleton: View {
             }
         }
         .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .clipped()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        .pinnedTop()
+    }
+}
+
+private extension View {
+    /// Laid from the top of the page and cut at its bottom. A flexible frame around content taller
+    /// than the page reports the content's height and the page centres it, which pushed the first
+    /// skeleton row up under the tab bar (owner 2026-11-29, TF screenshot). A clear box takes the
+    /// page's size whatever the content is, and the content hangs from its top.
+    func pinnedTop() -> some View {
+        Color.clear
+            .overlay(alignment: .top) { self }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
