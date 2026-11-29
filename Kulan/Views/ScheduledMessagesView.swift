@@ -185,6 +185,9 @@ struct ScheduledMessagesView: View {
     /// was wasted work).
     @State private var decoded = ScheduledDecodeCache()
     @State private var editing: ScheduledItem?
+    /// New words shown in a bubble the moment Done is tapped, while the edit is sealed and saved
+    /// (owner 2026-11-29: the bubble took a while to change). Dropped once saved or refused.
+    @State private var editOverrides: [String: String] = [:]
     @State private var job: Job?
     @State private var busy = false
     // The chat's own attach sheet (owner 2026-11-29: the "+" opened a different menu). The same
@@ -635,11 +638,19 @@ struct ScheduledMessagesView: View {
 
     @ViewBuilder
     private func row(_ item: ScheduledItem, header: String?, first: Bool, last: Bool) -> some View {
-        let m = decoded.message(for: item)
+        let m = shownMessage(item)
+        let override = editOverrides[item.id]
         ScheduledRowView(message: m, ctx: rowContext, cid: cid, header: header, first: first, last: last,
-                         key: "\(item.id)|\(item.msgJSON.hashValue)|\(item.shownAt.timeIntervalSince1970)|\(header ?? "-")|\(first)|\(last)|\(lookKey)",
+                         key: "\(item.id)|\(item.msgJSON.hashValue)|\(item.shownAt.timeIntervalSince1970)|\(header ?? "-")|\(first)|\(last)|\(lookKey)|\(override ?? "-")",
                          menu: { uiMenu(item, m) })
             .frame(maxWidth: .infinity)
+    }
+
+    /// The row's message as drawn: with the new words while an edit is still saving.
+    private func shownMessage(_ item: ScheduledItem) -> Message {
+        var m = decoded.message(for: item)
+        if let t = editOverrides[item.id] { m.text = t }
+        return m
     }
 
     /// The long-press menu (owner 2026-11-29): a UIKit menu on the row itself, so the lift is the
@@ -770,15 +781,27 @@ struct ScheduledMessagesView: View {
 
     private func sendTapped() {
         if let item = editing {
-            let words = text
-            busy = true
+            // The new words show at once and the bar is free; the seal and the save run behind.
+            // Refused: the bubble goes back to its old words, the edit comes back to the bar (if
+            // the bar is still empty) and the usual error shows.
+            let typed = text
+            let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !words.isEmpty || item.type != "text" else { return }
+            editOverrides[item.id] = words
+            editing = nil
+            text = ""
+            fieldFocused = false
             Task {
-                defer { busy = false }
                 do {
-                    try await store.edit(item, text: words)
-                    editing = nil
-                    text = ""
-                } catch { ToastNotice.show(ScheduledMessages.message(for: error)) }
+                    try await store.edit(item, text: typed)
+                } catch {
+                    if editing == nil && text.isEmpty {
+                        editing = item
+                        text = typed
+                    }
+                    ToastNotice.show(ScheduledMessages.message(for: error))
+                }
+                editOverrides[item.id] = nil
             }
             return
         }
