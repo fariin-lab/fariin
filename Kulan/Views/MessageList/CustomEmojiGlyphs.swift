@@ -252,7 +252,8 @@ final class CustomEmojiGlyphs {
     func apply(_ attr: NSAttributedString, to label: UILabel) -> NSAttributedString {
         var items: [(index: Int, key: String, attachment: NSTextAttachment)] = []
         if attr.length > 0, (attr.string as NSString).range(of: "\u{FFFC}").location != NSNotFound {
-            var keyed = 0, attached = 0, pictured = 0
+            var keyed = 0, attached = 0, pictured = 0, own = 0
+            var rawBounds = ""   // the first attachment's own `bounds`, to see if they survive to here
             attr.enumerateAttribute(CustomEmojiText.keyAttribute, in: NSRange(location: 0, length: attr.length)) { v, r, stop in
                 guard let k = v as? String else { return }
                 for i in r.location..<NSMaxRange(r) {
@@ -263,11 +264,15 @@ final class CustomEmojiGlyphs {
                     if let a = attr.attribute(.attachment, at: i, effectiveRange: nil) as? NSTextAttachment {
                         attached += 1
                         if a.image != nil { pictured += 1 }
+                        if a is CustomEmojiText.EmojiAttachment { own += 1 }
+                        if rawBounds.isEmpty {
+                            rawBounds = "\(Int(a.bounds.minY))/\(Int(a.bounds.width))x\(Int(a.bounds.height))"
+                        }
                         items.append((i, k, a))
                     }
                 }
             }
-            CEMODiag.log("enter w=\(Int(label.bounds.width)) keyed=\(keyed) attached=\(attached) pictured=\(pictured)")
+            CEMODiag.log("enter w=\(Int(label.bounds.width)) keyed=\(keyed) attached=\(attached) pictured=\(pictured) own=\(own) raw=\(rawBounds)")
         }
         if label.bounds.width <= 0 { items = [] }
         lastAttr = attr
@@ -290,8 +295,7 @@ final class CustomEmojiGlyphs {
                 // Not placed: the label keeps drawing its still, the real one if the plan held a blank.
                 if placeholder {
                     if let img = CustomEmojiText.cachedStill(it.key, side: side) {
-                        let real = NSTextAttachment(image: img)
-                        real.bounds = Self.drawnBounds(it.attachment)
+                        let real = CustomEmojiText.EmojiAttachment.make(image: img, rect: Self.drawnBounds(it.attachment))
                         out.addAttribute(.attachment, value: real, range: NSRange(location: it.index, length: 1))
                     } else if askedStills.insert("\(Int(side))|\(it.key)").inserted {
                         // Not cached yet (or evicted): drawn off main, then these words go in again.
@@ -313,8 +317,8 @@ final class CustomEmojiGlyphs {
                    ? CustomEmojiText.cachedStill(it.key, side: side) : it.attachment.image)
             // Clear, at the size it is drawn: the bounds may not survive to the label (see
             // `drawnBounds`), and then a 1 pt image would close the words up.
-            let blank = NSTextAttachment(image: CustomEmojiText.placeholder(side: side))
-            blank.bounds = Self.drawnBounds(it.attachment)
+            let blank = CustomEmojiText.EmojiAttachment.make(image: CustomEmojiText.placeholder(side: side),
+                                                             rect: Self.drawnBounds(it.attachment))
             out.addAttribute(.attachment, value: blank, range: NSRange(location: it.index, length: 1))
         }
         for v in views.dropFirst(used) { v.park() }
@@ -342,7 +346,12 @@ final class CustomEmojiGlyphs {
     /// `bounds`; TextKit then draws the picture at its own size, sitting on the baseline. So an empty
     /// `bounds` means: the image's size, origin (0, 0). Used for placing, for the clear stand-in (which
     /// must keep the same size or the words would move) and for the still's side.
+    /// Since 2026-11-29 every custom emoji is an `EmojiAttachment`, whose fixed rect is what TextKit
+    /// and the label lay out (it answers `attachmentBounds` itself), so that rect is read first.
     static func drawnBounds(_ a: NSTextAttachment) -> CGRect {
+        if let e = a as? CustomEmojiText.EmojiAttachment, e.emojiRect.width > 0, e.emojiRect.height > 0 {
+            return e.emojiRect
+        }
         let b = a.bounds
         if b.width > 0, b.height > 0 { return b }
         let img = a.image ?? a.image(forBounds: .zero, textContainer: nil, characterIndex: 0)
@@ -355,10 +364,18 @@ final class CustomEmojiGlyphs {
             return hit.rects
         }
         var why: [String] = []
-        var out = textKit1(s, at: indices, in: size, why: &why)
+        // The label centres its words in its frame by ITS OWN layout's height, so the moving views
+        // are shifted by that same amount (not by TextKit 1's height, which can differ by a line).
+        let drawn = CustomEmojiText.labelSize(s, width: size.width)
+        if let d = drawn, ceil(d.height) > size.height + 0.5 {
+            // The label cannot draw every line in the frame the row was measured for.
+            CEMODiag.log("clip measured=\(Int(size.height)) drawn=\(Int(ceil(d.height))) w=\(Int(size.width)) n=\(indices.count)", always: true)
+        }
+        let labelH = drawn.map { ceil($0.height) }
+        var out = textKit1(s, at: indices, in: size, labelH: labelH, why: &why)
         let one = out.compactMap { $0 }.count
         if out.contains(where: { $0 == nil }) {
-            let two = textKit2(s, at: indices, in: size, why: &why)
+            let two = textKit2(s, at: indices, in: size, labelH: labelH, why: &why)
             out = zip(out, two).map { $0 ?? $1 }
         }
         let upToTwo = out.compactMap { $0 }.count
@@ -391,7 +408,7 @@ final class CustomEmojiGlyphs {
     }
 
     private static func textKit1(_ s: NSAttributedString, at indices: [Int], in size: CGSize,
-                                 why: inout [String]) -> [CGRect?] {
+                                 labelH: CGFloat?, why: inout [String]) -> [CGRect?] {
         let storage = NSTextStorage(attributedString: s)
         let lm = NSLayoutManager()
         storage.addLayoutManager(lm)
@@ -400,7 +417,7 @@ final class CustomEmojiGlyphs {
         tc.lineBreakMode = .byWordWrapping
         lm.addTextContainer(tc)
         lm.ensureLayout(for: tc)
-        let usedHeight = lm.usedRect(for: tc).height
+        let usedHeight = labelH ?? lm.usedRect(for: tc).height
         let dy = max(0, ((size.height - usedHeight) / 2).rounded(.down))
         var out: [CGRect?] = []
         for i in indices {
@@ -426,7 +443,7 @@ final class CustomEmojiGlyphs {
     }
 
     private static func textKit2(_ s: NSAttributedString, at indices: [Int], in size: CGSize,
-                                 why: inout [String]) -> [CGRect?] {
+                                 labelH: CGFloat?, why: inout [String]) -> [CGRect?] {
         let content = NSTextContentStorage()
         let tlm = NSTextLayoutManager()
         content.addTextLayoutManager(tlm)
@@ -436,7 +453,7 @@ final class CustomEmojiGlyphs {
         tlm.textContainer = tc
         content.attributedString = s
         tlm.ensureLayout(for: tlm.documentRange)
-        let usedHeight = tlm.usageBoundsForTextContainer.height
+        let usedHeight = labelH ?? tlm.usageBoundsForTextContainer.height
         let dy = max(0, ((size.height - usedHeight) / 2).rounded(.down))
         let start = content.documentRange.location
         var out: [CGRect?] = []
@@ -660,10 +677,17 @@ final class ComposerEmojiOverlay: NSObject {
 /// lines flag the log for upload. Remove once the cause is found.
 enum CEMODiag {
     private static var count = 0
-    static func log(_ line: String) {
-        guard count < 60 else { return }
-        count += 1
+    /// `always` lines (`clip`) have a budget of their own, so the first chat's lines cannot use it up.
+    private static var alwaysCount = 0
+    static func log(_ line: String, always: Bool = false) {
+        if always {
+            guard alwaysCount < 30 else { return }
+            alwaysCount += 1
+        } else {
+            guard count < 60 else { return }
+            count += 1
+        }
         DiagLog.add("CEMO# " + line)
-        if count == 1 { DiagLog.flagForUpload(after: 20) }
+        if count + alwaysCount == 1 { DiagLog.flagForUpload(after: 20) }
     }
 }

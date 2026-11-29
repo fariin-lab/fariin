@@ -168,8 +168,17 @@ final class ComposerBannerView: UIView, UIGestureRecognizerDelegate {
         case .text(let t):
             detailIcon.isHidden = true
             bars.isHidden = true
-            detail.text = t
-            detail.font = b.style == .link ? M.caption2 : M.caption
+            let font = b.style == .link ? M.caption2 : M.caption
+            detail.font = font
+            if !b.detailEmoji.isEmpty, t.contains(CustomEmojiText.alt) {
+                // The pictures, not the ⭐ (`CustomEmojiText.inline`; one that cannot be drawn keeps it).
+                let words = NSMutableAttributedString(string: t, attributes: [
+                    .font: font, .foregroundColor: UIColor.secondaryLabel])
+                CustomEmojiText.inline(words, links: b.detailEmoji, font: font)
+                detail.attributedText = words
+            } else {
+                detail.text = t
+            }
             detail.isHidden = t.isEmpty
         case .labelled(let symbol, let t):
             detailIcon.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11))
