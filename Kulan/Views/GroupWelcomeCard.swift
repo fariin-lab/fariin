@@ -13,6 +13,11 @@ struct GroupWelcomeCard: View {
     @State private var showEdit = false
     @State private var showAdd = false
     @State private var showLink = false
+    @ObservedObject private var pendingPhoto = PendingGroupPhoto.shared
+
+    /// A photo saved on this phone shows at once, before its upload lands (owner 2026-11-29), as on
+    /// the channel admin card: this card also opens Edit Group.
+    private var photo: String? { pendingPhoto.url(for: conv.id, fallback: conv.avatarUrl) }
 
     // The admin's own right, not just "is an admin" (2026-10-19 fix round): an admin without
     // Change group info / Invite users saw tiles whose writes were then refused. Members by the
@@ -40,9 +45,9 @@ struct GroupWelcomeCard: View {
         VStack(spacing: 14) {
             VStack(spacing: 10) {
                 Button { if canEdit { showEdit = true } } label: {
-                    AvatarView(name: conv.title, photoUrl: conv.avatarUrl, size: 92)
+                    AvatarView(name: conv.title, photoUrl: photo, size: 92)
                         .overlay(alignment: .bottomTrailing) {
-                            if canEdit && (conv.avatarUrl ?? "").isEmpty {
+                            if canEdit && (photo ?? "").isEmpty {
                                 // His camera icon in the same glass as the three buttons under the
                                 // card (owner 2026-10-28: no blue; was a fixed blue with a dark ring).
                                 Image("ic_group_camera").renderingMode(.template).resizable().scaledToFit()
@@ -93,12 +98,12 @@ struct GroupWelcomeCard: View {
         .liquidGlass(RoundedRectangle(cornerRadius: 36, style: .continuous))
         .padding(.horizontal, 20)
         .sheet(isPresented: $showEdit) {
-            EditGroupView(cid: conv.id, title: conv.title, photoUrl: conv.avatarUrl,
+            EditGroupView(cid: conv.id, title: conv.title, photoUrl: photo,
                           description: conv.groupDescription)
         }
         .sheet(isPresented: $showAdd) { AddMembersSheet(cid: conv.id, existing: Set(conv.users)) }
         .sheet(isPresented: $showLink) {
-            InviteLinkSheet(cid: conv.id, groupTitle: conv.title, groupPhoto: conv.avatarUrl,
+            InviteLinkSheet(cid: conv.id, groupTitle: conv.title, groupPhoto: photo,
                             initialCode: conv.inviteCode)
         }
     }

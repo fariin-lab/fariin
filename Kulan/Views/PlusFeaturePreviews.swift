@@ -337,20 +337,57 @@ struct PlusFeaturePicture: View {
     var active: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var startedAt = Date()
+    /// The loop second drawn, still, while nothing in the picture moves (`PlusPictureMotion.holds`);
+    /// nil while it moves. The 60 fps timeline only runs outside the holds.
+    @State private var holdAt: Double?
+
+    private var moving: Bool { active && !reduceMotion && PlusPictureMotion.moves.contains(id) }
 
     var body: some View {
         GeometryReader { g in
             let k = min(g.size.width / Self.size.width, g.size.height / Self.size.height)
-            let moving = active && !reduceMotion && PlusPictureMotion.moves.contains(id)
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !moving)) { ctx in
-                PlusPictureMotion(id: id, t: clock(ctx.date), k: max(k, 0.01), moving: moving)
-                    .frame(width: Self.size.width * k, height: Self.size.height * k)
-                    .frame(width: g.size.width, height: g.size.height)
+            Group {
+                if moving, let h = holdAt {
+                    PlusPictureMotion(id: id, t: h, k: max(k, 0.01), moving: true)
+                } else {
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !moving)) { ctx in
+                        PlusPictureMotion(id: id, t: clock(ctx.date), k: max(k, 0.01), moving: moving)
+                    }
+                }
             }
+            .frame(width: Self.size.width * k, height: Self.size.height * k)
+            .frame(width: g.size.width, height: g.size.height)
         }
         .onAppear { startedAt = Date() }
         .onChange(of: active) { _, on in
             if on { startedAt = Date() }
+        }
+        // perf (2026-11-29): most pictures move for a second or two and then hold for about three.
+        // Every frame of the hold drew the same masked stacks again; it is now one still frame,
+        // and this wakes the timeline when the next move starts.
+        .task(id: "\(moving)|\(startedAt.timeIntervalSince1970)") { await runHolds() }
+    }
+
+    /// Switches between the timeline and the still frame at the hold edges, until the page stops.
+    private func runHolds() async {
+        guard moving, let holds = PlusPictureMotion.holds[id], !holds.isEmpty else {
+            holdAt = nil
+            return
+        }
+        while !Task.isCancelled {
+            let s = clock(Date())
+            let wait: Double
+            if let h = holds.first(where: { s >= $0.from && s < $0.to }) {
+                // Mid-hold the still frame is the hold's own (every second of it draws the same).
+                let at = (h.from + h.to) / 2
+                if holdAt != at { holdAt = at }
+                wait = h.to - s
+            } else {
+                if holdAt != nil { holdAt = nil }
+                let next = holds.map { $0.from }.filter { $0 > s }.min() ?? PlusMotion.loop
+                wait = next - s
+            }
+            try? await Task.sleep(for: .seconds(max(0.02, wait)))
         }
     }
 
@@ -378,6 +415,21 @@ private struct PlusPictureMotion: View {
     static let moves: Set<String> = [
         "badge", "storyExpiry", "appIcons", "morePins", "profileVisitors", "animatedAvatar",
         "storyRewatch", "pictureBubbles", "chatKey", "chatFolders", "channelWallpaper",
+    ]
+
+    /// The stretches of each loop (seconds, `from ..< to`) in which nothing in the picture changes,
+    /// read off the timings in the scenes below; keep them in step when a timing changes. The
+    /// cosine pictures (animatedAvatar, pictureBubbles) never hold.
+    static let holds: [String: [(from: Double, to: Double)]] = [
+        "badge": [(0.8, 4.7)],
+        "storyExpiry": [(0, 0.9), (3.05, 4.6)],
+        "appIcons": [(0, 0.4), (2.3, PlusMotion.loop)],
+        "morePins": [(0, 0.3), (1.5, 4.7)],
+        "profileVisitors": [(1.2, 4.7)],
+        "storyRewatch": [(1.6, 4.7)],
+        "chatKey": [(0, 0.3), (1.6, PlusMotion.loop)],
+        "chatFolders": [(0, 0.3), (0.9, 2.6), (3.3, PlusMotion.loop)],
+        "channelWallpaper": [(0, 0.6), (1.4, 3.0), (3.8, PlusMotion.loop)],
     ]
 
     var body: some View {

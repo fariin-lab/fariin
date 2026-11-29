@@ -1,5 +1,6 @@
 import SwiftUI
 import FirebaseAuth
+import Observation
 
 // HASHTAG SUGGESTIONS IN THE COMPOSER (owner 2026-11-29: typing "#f" lists the tags I used before,
 // #fanproj, #f2f2f2, #fan, most recent first; a tap puts the whole tag in with a space after it).
@@ -33,7 +34,10 @@ enum RecentTags {
 
     /// The tag bodies (no '#' or '$'), as last written, the newest first.
     @MainActor static var all: [String] {
+        // Read so a view that listed the tags draws again once the first-run seed lands.
+        _ = RecentTagsRevision.shared.n
         let k = key
+        seedIfNeeded(k)
         if let c = cache, cacheKey == k { return c }
         let list = (UserDefaults.standard.array(forKey: k) as? [String]) ?? []
         cache = list
@@ -45,15 +49,81 @@ enum RecentTags {
         body.precomposedStringWithCanonicalMapping.lowercased()
     }
 
-    /// Files the tags in a sent text: each moves to the front, written as it was typed this time.
-    @MainActor static func record(from text: String) {
-        guard text.contains("#") || text.contains("$") else { return }
+    /// The tag bodies in `text`, in the order they were typed.
+    private static func bodies(in text: String) -> [String] {
+        guard text.contains("#") || text.contains("$") else { return [] }
         let ns = text as NSString
-        let found = BubbleText.tagRanges(in: text)
+        return BubbleText.tagRanges(in: text)
             .sorted { $0.location < $1.location }
             .map { ns.substring(with: $0) }
             .map { String($0.dropFirst()) }
             .filter { !$0.isEmpty && $0.count <= 64 }
+    }
+
+    // MARK: First run: the tags I already used
+
+    /// How many stored rows the one-off seed looks at (newest first).
+    private static let seedRowLimit = 3000
+    @MainActor private static var seeding: Set<String> = []
+
+    /// Once per account on this phone (owner 2026-11-29: "#f" must list #fanproj, #f2f2f2, #fan,
+    /// tags sent before this build): reads MY OWN messages already stored on this phone (the same
+    /// local file the tag sheet's My Chats tab reads), newest first, and files their tags after the
+    /// ones recorded since. Nothing leaves the phone. The flag goes with `clearAll` at sign-out.
+    @MainActor private static func seedIfNeeded(_ k: String) {
+        guard let uid = Auth.auth().currentUser?.uid, !uid.isEmpty else { return }
+        let flag = k + ".seeded"
+        guard !seeding.contains(uid), !UserDefaults.standard.bool(forKey: flag) else { return }
+        seeding.insert(uid)
+        Task { @MainActor in
+            let read: [String]? = await withCheckedContinuation { c in
+                LocalMessageDB.shared.searchIfReadable(uid: uid, needles: ["#", "$"], limit: RecentTags.seedRowLimit) { found in
+                    guard let found else { c.resume(returning: nil); return }
+                    // The tag pass over up to `seedRowLimit` rows is regex work: kept off the main
+                    // thread so the first '#' typed in a composer does not hitch.
+                    DispatchQueue.global(qos: .utility).async {
+                        c.resume(returning: RecentTags.seedBodies(found, uid: uid))
+                    }
+                }
+            }
+            // The local file could not be read (app in the background, file failed to open): no
+            // flag, so the next launch tries again. `uid` stays in `seeding` so this run does not
+            // retry on every keystroke.
+            guard let old = read else { return }
+            // Held until the end: the `all` read below would otherwise start a second seed.
+            defer { RecentTags.seeding.remove(uid) }
+            guard RecentTags.key == k else { return }   // signed out or switched account meanwhile
+            var list = RecentTags.all
+            let have = Set(list.map { RecentTags.canon($0) })
+            for body in old where !have.contains(RecentTags.canon(body)) { list.append(body) }
+            if list.count > RecentTags.cap { list = Array(list.prefix(RecentTags.cap)) }
+            RecentTags.cache = list
+            RecentTags.cacheKey = k
+            UserDefaults.standard.set(list, forKey: k)
+            UserDefaults.standard.set(true, forKey: flag)
+            RecentTagsRevision.shared.n &+= 1
+        }
+    }
+
+    /// Off the main thread: the tags in MY OWN messages among `found` (newest first), each once,
+    /// at most `cap`.
+    private static func seedBodies(_ found: [LocalMessageDB.Found], uid: String) -> [String] {
+        var old: [String] = []
+        var seen = Set<String>()
+        for f in found {
+            if old.count >= cap { break }
+            let m = f.message
+            guard m.authorId == uid, !m.deleted, !m.isSystem, !m.viewOnce else { continue }
+            for body in bodies(in: m.text) {
+                if seen.insert(canon(body)).inserted { old.append(body) }
+            }
+        }
+        return old
+    }
+
+    /// Files the tags in a sent text: each moves to the front, written as it was typed this time.
+    @MainActor static func record(from text: String) {
+        let found = bodies(in: text)
         guard !found.isEmpty else { return }
         var list = all
         // The first tag in the message ends up first, the way it was typed.
@@ -95,10 +165,12 @@ enum RecentTags {
 
     // The tag being typed right before the caret: '#' then letters, digits or '_' (or nothing yet),
     // or '$' then at least one ASCII letter; not glued to a word before it ("a#b" is no tag).
+    // Anchored with \z, not $: '$' also matches before a trailing newline, so "#fo\n" still read
+    // as the token and the replace then ate the newline.
     private static let hashRegex = try? NSRegularExpression(
-        pattern: "(?<![\\p{L}\\p{M}\\p{N}_#$])#[\\p{L}\\p{M}\\p{N}_]*$")
+        pattern: "(?<![\\p{L}\\p{M}\\p{N}_#$])#[\\p{L}\\p{M}\\p{N}_]*\\z")
     private static let cashRegex = try? NSRegularExpression(
-        pattern: "(?<![\\p{L}\\p{M}\\p{N}_#$])\\$[A-Za-z]{1,8}$")
+        pattern: "(?<![\\p{L}\\p{M}\\p{N}_#$])\\$[A-Za-z]{1,8}\\z")
 
     /// The token ("#fa", "$f", "#") ending at the end of `head`, or nil.
     static func token(in head: String) -> String? {
@@ -117,6 +189,13 @@ enum RecentTags {
         let keep = String(head.dropLast(t.count))
         return keep + tag + (tail.first?.isWhitespace == true ? "" : " ")
     }
+}
+
+/// Bumped when the first-run seed fills the list, so a composer that already asked draws again.
+@MainActor @Observable
+final class RecentTagsRevision {
+    static let shared = RecentTagsRevision()
+    var n = 0
 }
 
 /// The card over the composer: one row per tag, a round accent "#" (or "$") and the tag. The same

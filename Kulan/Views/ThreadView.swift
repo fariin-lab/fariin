@@ -842,6 +842,9 @@ struct ThreadView: View {
             }
             // Followed or joined from the visitor's chat: this same screen carries on (see `becameMember`).
             .onChange(of: guest == nil) { _, member in if member && !preview { becameMember() } }
+            // The visitor's switches follow the server's newer preview while the visitor stays here.
+            // initial: a newer preview that landed between init and the first body is read too.
+            .onChange(of: guest?.preview, initial: true) { _, _ in guestPreviewChanged() }
             // Hold Send > Send with Effect while sendEffects is locked (owner 2026-11-19).
             .sheet(isPresented: $showPlusPage) {
                 NavigationStack { PlusView(asSheet: true) }
@@ -3502,6 +3505,21 @@ struct ThreadView: View {
             addChannelCard(g, to: &data)
         }
         return Conversation(id: cid, data: data)
+    }
+
+    /// A visitor's Disable Sharing, Quotes and reactions came from the preview the chat opened with,
+    /// which can be a stale copy kept on this phone. The join page hands over the server's newer
+    /// answer (`PublicGroupGuest.preview`), and the open chat takes its switches here.
+    private func guestPreviewChanged() {
+        guard let g = guest, !g.joined else { return }
+        let p = g.preview
+        repo.noForwarding = p.noForwarding
+        repo.noSaving = p.noSaving
+        // Only the stand-in conversation (never one from the chat list) takes the preview's switches.
+        guard cachedConv != nil,
+              !ConversationsRepository.shared.conversations.contains(where: { $0.id == cid }) else { return }
+        if let q = p.quotesOff { cachedConv?.quotesOff = q }
+        if let mode = p.reactMode { cachedConv?.reactMode = mode; cachedConv?.reactList = p.reactList }
     }
 
     /// ⛔ ONE CHANNEL CARD BEFORE AND AFTER FOLLOWING (owner 2026-11-02). `ChannelFollowerCard` draws
@@ -9421,6 +9439,9 @@ struct ThreadView: View {
         let split = mentionSplit
         guard let head = RecentTags.replacingToken(in: split.head, tail: split.tail, with: tag) else { return }
         input = head + split.tail
+        // The bar only moves its caret when told where (as insertMention does); without this
+        // it set the text and left the caret at the end.
+        caretAfterMention = (input, head.utf16.count)
         composerCaret = head.utf16.count
         UISelectionFeedbackGenerator().selectionChanged()
     }
