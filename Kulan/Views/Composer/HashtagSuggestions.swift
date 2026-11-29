@@ -76,22 +76,18 @@ enum RecentTags {
         guard !seeding.contains(uid), !UserDefaults.standard.bool(forKey: flag) else { return }
         seeding.insert(uid)
         Task { @MainActor in
-            let found: [LocalMessageDB.Found] = await withCheckedContinuation { c in
-                LocalMessageDB.shared.search(uid: uid, needles: ["#", "$"], limit: RecentTags.seedRowLimit) { c.resume(returning: $0) }
+            let old: [String] = await withCheckedContinuation { c in
+                LocalMessageDB.shared.search(uid: uid, needles: ["#", "$"], limit: RecentTags.seedRowLimit) { found in
+                    // The tag pass over up to `seedRowLimit` rows is regex work: kept off the main
+                    // thread so the first '#' typed in a composer does not hitch.
+                    DispatchQueue.global(qos: .utility).async {
+                        c.resume(returning: RecentTags.seedBodies(found, uid: uid))
+                    }
+                }
             }
             // Held until the end: the `all` read below would otherwise start a second seed.
             defer { RecentTags.seeding.remove(uid) }
             guard RecentTags.key == k else { return }   // signed out or switched account meanwhile
-            var old: [String] = []
-            var seen = Set<String>()
-            for f in found {
-                if old.count >= RecentTags.cap { break }
-                let m = f.message
-                guard m.authorId == uid, !m.deleted, !m.isSystem, !m.viewOnce else { continue }
-                for body in RecentTags.bodies(in: m.text) {
-                    if seen.insert(RecentTags.canon(body)).inserted { old.append(body) }
-                }
-            }
             var list = RecentTags.all
             let have = Set(list.map { RecentTags.canon($0) })
             for body in old where !have.contains(RecentTags.canon(body)) { list.append(body) }
@@ -102,6 +98,22 @@ enum RecentTags {
             UserDefaults.standard.set(true, forKey: flag)
             RecentTagsRevision.shared.n &+= 1
         }
+    }
+
+    /// Off the main thread: the tags in MY OWN messages among `found` (newest first), each once,
+    /// at most `cap`.
+    private static func seedBodies(_ found: [LocalMessageDB.Found], uid: String) -> [String] {
+        var old: [String] = []
+        var seen = Set<String>()
+        for f in found {
+            if old.count >= cap { break }
+            let m = f.message
+            guard m.authorId == uid, !m.deleted, !m.isSystem, !m.viewOnce else { continue }
+            for body in bodies(in: m.text) {
+                if seen.insert(canon(body)).inserted { old.append(body) }
+            }
+        }
+        return old
     }
 
     /// Files the tags in a sent text: each moves to the front, written as it was typed this time.
