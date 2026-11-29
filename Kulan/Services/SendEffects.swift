@@ -16,7 +16,7 @@ enum SendEffect: String, CaseIterable {
     /// These move the message's own bubble instead of drawing over the screen (`BubbleEffects`).
     /// An older build reads an id it does not know as no effect at all (`Message` drops it), so it
     /// shows a plain bubble.
-    case slam
+    case slam, loud
 
     var title: String {
         switch self {
@@ -25,6 +25,7 @@ enum SendEffect: String, CaseIterable {
         case .balloons: return "Balloons"
         case .fireworks: return "Fireworks"
         case .slam: return "Slam"
+        case .loud: return "Loud"
         }
     }
 
@@ -35,13 +36,14 @@ enum SendEffect: String, CaseIterable {
         case .balloons: return "balloon.fill"
         case .fireworks: return "fireworks"
         case .slam: return "arrow.down.to.line"
+        case .loud: return "speaker.wave.3.fill"
         }
     }
 
     /// Played on the message's own bubble in the list (`BubbleEffects`), not in the effect window.
     var onBubble: Bool {
         switch self {
-        case .slam: return true
+        case .slam, .loud: return true
         default: return false
         }
     }
@@ -468,7 +470,7 @@ private final class EffectPlayer: NSObject {
         case .confetti: makeConfetti(size, scale)
         case .balloons: makeBalloons(size, scale)
         case .fireworks: makeFireworks(size, scale)
-        case .slam: break   // played on the bubble (`BubbleEffects`), never in this window
+        case .slam, .loud: break   // played on the bubble (`BubbleEffects`), never in this window
         }
         total = (parts.map { $0.delay + $0.life }.max() ?? 0) + 0.05
         CATransaction.begin()

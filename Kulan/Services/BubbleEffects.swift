@@ -73,6 +73,7 @@ enum BubbleEffects {
         }
         switch effect {
         case .slam: slam(box, isMe: isMe, list: list, raise: raise)
+        case .loud: loud(box, isMe: isMe, raise: raise)
         default: break
         }
     }
@@ -115,6 +116,38 @@ enum BubbleEffects {
             puff.start()
             jolt(list)
         }
+    }
+
+    /// Loud: the bubble swells to 2.2 times its size in 0.17 s, shakes (a 5 degree turn and a few
+    /// points side to side, five times, easing off) for 0.8 s, then springs back to its size.
+    private static func loud(_ box: UIView, isMe: Bool, raise: UIView?) {
+        let duration: CFTimeInterval = 1.42
+        let size = box.bounds.size
+        let pivot = CGPoint(x: isMe ? 1 : 0, y: 0.5)
+        let anims = sampled(duration) { t in
+            let opacity = Float(min(1, t / 0.09))
+            if t < 0.17 {
+                let p = CGFloat(t / 0.17)
+                let s = 0.6 + 1.6 * (1 - (1 - p) * (1 - p))
+                return (pivoted(size, pivot, sx: s, sy: s), opacity)
+            }
+            if t < 0.96 {
+                let q = CGFloat((t - 0.17) / 0.79), w = q * .pi * 2 * 5, ease = 1 - q * 0.5
+                let rot = sin(w) * 5 * .pi / 180 * ease
+                let x = sin(w + 1.3) * 3 * ease
+                return (pivoted(size, pivot, tx: x, sx: 2.2, sy: 2.2, rot: rot), opacity)
+            }
+            let s = 1 + 1.2 * (1 - spring(CGFloat(t - 0.96), w: 24, z: 0.55))
+            return (pivoted(size, pivot, sx: s, sy: s), opacity)
+        }
+        add(anims, to: box, duration: duration, raise: raise)
+    }
+
+    /// A damped spring's step response, 0 -> 1, at `t` seconds (`w` its speed, `z` its damping).
+    private static func spring(_ t: CGFloat, w: CGFloat, z: CGFloat) -> CGFloat {
+        guard t > 0 else { return 0 }
+        let wd = w * (1 - z * z).squareRoot()
+        return 1 - exp(-z * w * t) * (cos(wd * t) + (z * w / wd) * sin(wd * t))
     }
 
     /// The whole chat dips 7 pt and comes back, 0.34 s (a slam's landing).
