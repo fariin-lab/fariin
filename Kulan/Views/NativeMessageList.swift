@@ -3942,8 +3942,9 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
                 DiagLog.add("FLASH# send land cid=\(self.cid.suffix(5)) restricted=\(self.captureOn) fly=\(flySource != nil && !self.captureOn) rows=\(ids.count)")
             }
             // A bubble effect (Slam, Loud: owner 2026-11-29) brings the bubble in itself, so the
-            // flight from the field stays out of its way.
-            let bubbleFx = BubbleEffects.waitingEffect(ids.last ?? "", cid: self.cid)?.onBubble == true
+            // flight from the field stays out of its way. `layoutIfNeeded` above may already have
+            // shown the row and taken the effect, so one taken a moment ago counts too.
+            let bubbleFx = BubbleEffects.pendingOrRecent(ids.last ?? "", cid: self.cid)?.onBubble == true
             if let source = flySource, !self.captureOn, !bubbleFx {
                 self.flyOwnSendIntoPlace(id: ids.last ?? "", source: source)
             } else {

@@ -24,6 +24,10 @@ enum BubbleEffects {
         let at: CFTimeInterval
     }
     private static var waiting: [String: Waiting] = [:]
+    /// Effects taken in the last few seconds, so a caller that asks a moment after the row
+    /// already played it (`pendingOrRecent`) still knows the bubble brings itself in.
+    private static var recent: [String: Waiting] = [:]
+    private static let recentFor: CFTimeInterval = 4
     /// How long an effect waits for its row before it is dropped.
     private static let keepFor: CFTimeInterval = 6
 
@@ -45,7 +49,17 @@ enum BubbleEffects {
     static func take(_ mid: String, cid: String) -> SendEffect? {
         guard let e = waitingEffect(mid, cid: cid) else { return nil }
         waiting[mid] = nil
+        let now = CACurrentMediaTime()
+        recent = recent.filter { now - $0.value.at < recentFor }
+        recent[mid] = Waiting(effect: e, cid: cid, at: now)
         return e
+    }
+
+    /// The effect message `mid` is waiting to play, or played in the last few seconds.
+    static func pendingOrRecent(_ mid: String, cid: String) -> SendEffect? {
+        if let e = waitingEffect(mid, cid: cid) { return e }
+        guard let r = recent[mid], r.cid == cid, CACurrentMediaTime() - r.at < recentFor else { return nil }
+        return r.effect
     }
 
     static var hasWaiting: Bool {
