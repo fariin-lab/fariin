@@ -42,7 +42,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         // The screen scale for stills drawn off the main thread (the chat list's custom emoji).
         TGSSticker.captureScreenScale()
         // The custom emoji stills the notification banners show (owner 2026-11-29, NotifEmojiStills).
-        NotifEmojiStills.start()
+        // Foreground only: a background launch (VoIP push, silent push) must not spend its few
+        // seconds drawing stills. Also once on the first activation; the refresh coalesces.
+        if application.applicationState != .background { NotifEmojiStills.start() }
+        NotifEmojiStills.startOnFirstActivation()
         // Large PERSISTENT URLCache — this is the story viewer's cache tier (StoryUI's image loader +
         // its AVPlayer both read URLCache.shared first). It was left at the tiny iOS default, so warmed
         // story images/videos were evicted between launches and re-downloaded. A 100 MB memory / 1 GB

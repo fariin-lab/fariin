@@ -30,6 +30,21 @@ enum NotifEmojiStills {
         refresh(after: 10)
     }
 
+    private static var activeWatch: NSObjectProtocol?
+
+    /// `start` once, the first time the app comes to the foreground (a background launch waits for
+    /// it). Main thread.
+    static func startOnFirstActivation() {
+        guard activeWatch == nil else { return }
+        activeWatch = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            guard let w = activeWatch else { return }
+            NotificationCenter.default.removeObserver(w)
+            activeWatch = nil
+            start()
+        }
+    }
+
     /// Draws every still that is missing (coalesced: calls while one waits are one pass). Any thread.
     static func refresh(after delay: TimeInterval = 2) {
         let go: Bool = lock.withLock {
