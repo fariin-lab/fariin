@@ -248,11 +248,11 @@ enum WireBody {
         m.edited = bool("edited")
         m.deletedBy = str("deletedBy")
         m.viewOnce = bool("viewOnce")
-        // The map, as on Firestore; a bare id (this build's first bodies) still reads. Never on a
-        // view-once photo, which is view-once only (as the Firestore parser).
-        if !m.deleted, !m.viewOnce {
-            if let id = ScratchCard.parse(w["scratch"]) { m.scratch = id }
-            else if let s = str("scratch") { m.scratch = (ScratchCover(rawValue: s) ?? .plain).rawValue }
+        // Read exactly as the Firestore parser (Message(id:data:)): the map, a bare id (this build's
+        // first bodies) or `true` is a cover, nil/false is none. Only on a photo that is still there
+        // and not view-once (a view-once photo is view-once only).
+        if !m.deleted, !m.viewOnce, m.type == "image" {
+            m.scratch = ScratchCard.parse(w["scratch"])
         }
         m.consumed = bool("consumed")
         m.held = bool("held")
