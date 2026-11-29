@@ -12,6 +12,9 @@ public struct StoryView: View {
     
     @StateObject private var viewModel = StoryViewModel()
     @Binding private var isPresented: Bool
+    /// This viewer's own visit, and the newest one to have appeared (see `onDisappear`).
+    @State private var visit = UUID()
+    private static var newestVisit: UUID?
     
     // Private properties
     private var stories: [StoryUIModel]
@@ -166,8 +169,24 @@ public struct StoryView: View {
             .ignoresSafeArea()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onChange(of: viewModel.currentStoryUser) { new in onUserChanged?(new) }   // mark each viewed bucket
-            .onAppear { startStory() }
+            .onAppear {
+                Self.newestVisit = visit
+                startStory()
+            }
             .onDisappear {
+                // ⛔ ONLY THE NEWEST VIEWER TEARS DOWN THE SHARED STATE — owner 2026-11-29: a repost's
+                // "Abdi >" pill opened the original as a black page with an endless spinner. That hop
+                // swaps the content of the SAME screen (`StoryDoor.swapToOwnStory`, `replaceContent`),
+                // so the new viewer appears first and the old one disappears after it. The old one's
+                // cleanup below is process wide: it paused the new story, released its players, and
+                // `cancelAll` threw away the download the new clip had just joined, whose answer then
+                // never came (`VideoDownloads.cancelAll`). A viewer that has been replaced leaves all
+                // of that to its successor, which runs it when it closes in turn.
+                guard Self.newestVisit == visit else {
+                    NotificationCenter.default.removeObserver(self)
+                    return
+                }
+                Self.newestVisit = nil
                 stopVideo()
                 // ⚠️ AND THE TRANSFERS THEMSELVES, which nothing anywhere in the app could stop.
                 // `cancelStaleWindow` only ever ran from inside the viewer, on an item change, so

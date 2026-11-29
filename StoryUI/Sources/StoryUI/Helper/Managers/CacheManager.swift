@@ -204,11 +204,17 @@ private enum VideoDownloads {
             return false
         }
         waiting[url] = [completion]
+        nextGeneration += 1
+        generations[url] = nextGeneration
         return true
     }
 
-    static func remember(_ url: URL, task: URLSessionTask) {
-        lock.lock(); tasks[url] = task; lock.unlock()
+    /// Only while that download is still the current one: a task started after `cancelAll` forgot
+    /// its url must not be filed over a newer download's.
+    static func remember(_ url: URL, generation: Int, task: URLSessionTask) {
+        lock.lock(); defer { lock.unlock() }
+        guard generations[url] == generation else { return }
+        tasks[url] = task
     }
 
     /// Every joiner gets the same answer, once, on the main thread.
@@ -222,13 +228,50 @@ private enum VideoDownloads {
 
     /// Stop everything still in flight. The viewer is gone; nothing running was asked for by anyone
     /// who is still looking.
+    ///
+    /// ⚠️ EVERY JOINER IS STILL ANSWERED (owner 2026-11-29: an endless spinner on a story's clip). The
+    /// waiting lists used to be dropped here unanswered, and a live player that had joined one of
+    /// these downloads then waited for a completion that could never come. They get the failure,
+    /// which the item view turns into streaming the remote url. And a cancelled task's own late
+    /// completion must not answer (and wipe) a NEWER download of the same url started after this.
     static func cancelAll() {
         lock.lock()
         let running = tasks
+        let dropped = waiting
         tasks.removeAll()
         waiting.removeAll()
+        generations.removeAll()
         lock.unlock()
         running.values.forEach { $0.cancel() }
+        guard !dropped.isEmpty else { return }
+        DispatchQueue.main.async {
+            for callbacks in dropped.values {
+                callbacks.forEach { $0(.failure("Video download cancelled")) }
+            }
+        }
+    }
+
+    /// Which download of a url is the current one. A new one is numbered at `join`, and `cancelAll`
+    /// forgets them all, so a cancelled task's late completion can tell it no longer owns the url.
+    private static var generations: [URL: Int] = [:]
+    private static var nextGeneration = 0
+
+    /// The number of the download this caller has just started (right after `join` said start).
+    static func generation(_ url: URL) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return generations[url] ?? -1
+    }
+
+    /// The task's own completion: answers only if its download is still the current one for this
+    /// url. One cancelled by `cancelAll` (whose joiners were already answered there) leaves a newer
+    /// download of the same url alone.
+    static func finish(_ url: URL, generation: Int, _ result: Result<URL>) {
+        lock.lock()
+        let current = generations[url] == generation
+        if current { generations.removeValue(forKey: url) }
+        lock.unlock()
+        guard current else { return }
+        finish(url, result)
     }
 }
 
@@ -254,6 +297,7 @@ private extension CacheManager {
         // handed the task: the one who started it owns cancelling it, so a speculative warm cannot
         // cancel a download the live player has since joined.
         guard VideoDownloads.join(url, completion) else { return }
+        let generation = VideoDownloads.generation(url)
         let backgroundQueue = DispatchQueue.global(qos: .background)
 
         backgroundQueue.async { [weak self] in
@@ -300,7 +344,7 @@ private extension CacheManager {
             // to throw away a clip that had already been paid for in full.
             let task = session.downloadTask(with: request) { (tempLocalUrl, response, error) in
                 if let error = error {
-                    VideoDownloads.finish(url, .failure("Error downloading video: \(error.localizedDescription)"))
+                    VideoDownloads.finish(url, generation: generation, .failure("Error downloading video: \(error.localizedDescription)"))
                     return
                 }
 
@@ -308,7 +352,7 @@ private extension CacheManager {
                       let response = response as? HTTPURLResponse,
                       response.statusCode == 200
                 else {
-                    VideoDownloads.finish(url, .failure("Error: Invalid response or no data"))
+                    VideoDownloads.finish(url, generation: generation, .failure("Error: Invalid response or no data"))
                     return
                 }
 
@@ -317,12 +361,12 @@ private extension CacheManager {
                         try FileManager.default.removeItem(at: destinationUrl)
                     }
                     try FileManager.default.moveItem(at: tempLocalUrl, to: destinationUrl)
-                    VideoDownloads.finish(url, .success(destinationUrl))
+                    VideoDownloads.finish(url, generation: generation, .success(destinationUrl))
                 } catch {
-                    VideoDownloads.finish(url, .failure("Error moving video file to cache: \(error.localizedDescription)"))
+                    VideoDownloads.finish(url, generation: generation, .failure("Error moving video file to cache: \(error.localizedDescription)"))
                 }
             }
-            VideoDownloads.remember(url, task: task)
+            VideoDownloads.remember(url, generation: generation, task: task)
             onTask?(task)
             task.resume()
         }
