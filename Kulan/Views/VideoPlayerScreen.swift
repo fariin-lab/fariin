@@ -134,6 +134,8 @@ struct VideoPlayerScreen: View {
         var itemStatus: NSKeyValueObservation?
         /// The audio session is up, so `play()` may run (see `startPlayer`).
         var audioReady = false
+        /// The controller presenting this viewer, for the PiP close's UIKit fallback (`closeForPiP`).
+        weak var host: UIViewController?
     }
     /// A plain clip is playing through `ChatVideoStream` and has not drawn its first frame yet.
     @State private var streaming = false
@@ -247,7 +249,14 @@ struct VideoPlayerScreen: View {
         // slow start); the window being up is the real signal, so the viewer closes on it, whichever
         // way PiP started (button, back, leaving the app and coming back).
         .onChange(of: pip.active) { _, up in
-            guard up, pip.owns(player), !dismissing, !lifetime.closed, !pipClosing else { return }
+            if up {
+                DiagLog.add("VPIP# up owns=\(pip.owns(player)) dismissing=\(dismissing) closed=\(lifetime.closed) closing=\(pipClosing)")
+            }
+            // ⛔ 2026-11-29 (owner, build 1273: the viewer still stayed behind the window). `owns`
+            // is no longer required: a window that came up while this viewer is open is this
+            // viewer's clip (`viewerAppeared` ends any older one), and a player swapped by a stream
+            // fallback made `owns` false and kept the viewer open.
+            guard up, !dismissing, !lifetime.closed, !pipClosing else { return }
             pipClosing = true
             pipStarting = false
             // Sideways (Full Screen, or the phone turned): upright first, then go, so the chat under
@@ -255,12 +264,13 @@ struct VideoPlayerScreen: View {
             if fullScreen || isLandscape {
                 if fullScreen { setFullScreen(false) } else { holdPortraitUntilUpright() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    if !lifetime.closed { instantDismiss() }
+                    if !lifetime.closed { closeForPiP() }
                 }
                 return
             }
-            instantDismiss()
+            closeForPiP()
         }
+        .background(HostFinder { lifetime.host = $0 })
         // Landed: the sound starts with the picture (held while the poster was in the air).
         .onChange(of: arrival.landed) { _, landed in
             // A layer that got its picture while the content was still hidden under the flying
@@ -734,6 +744,20 @@ struct VideoPlayerScreen: View {
         var t = Transaction()
         t.disablesAnimations = true
         withTransaction(t) { dismiss() }
+    }
+
+    /// The close for a floating window. ⛔ Owner, builds 1272 + 1273: the window came up and the
+    /// viewer stayed behind it, though both builds already called `instantDismiss` here. If the
+    /// SwiftUI close has not taken a moment later, the presenting controller closes it directly.
+    private func closeForPiP() {
+        instantDismiss()
+        let life = lifetime
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard !life.closed else { return }
+            let host = life.host
+            DiagLog.add("VPIP# dismiss ignored, host=\(host != nil)")
+            host?.dismiss(animated: false)
+        }
     }
 
     // MARK: - The mid-screen play button
@@ -1395,10 +1419,41 @@ struct VideoPlayerScreen: View {
             guard !lifetime.closed else { return }
             // The window being up closes the viewer (`onChange(of: pip.active)`, which also turns
             // upright first when sideways); here only when that has not already run (review 2026-11-28).
-            if ok { if !pipClosing && !fullScreen && !isLandscape { pipClosing = true; instantDismiss() } }
+            DiagLog.add("VPIP# reply ok=\(ok) closing=\(pipClosing)")
+            if ok { if !pipClosing && !fullScreen && !isLandscape { pipClosing = true; closeForPiP() } }
             else if orClose { closeNormally() }
         }
         return true
+    }
+}
+
+/// Hands back the controller that presents the screen it sits in (the PiP close's fallback).
+private struct HostFinder: UIViewRepresentable {
+    let found: (UIViewController) -> Void
+    func makeUIView(context: Context) -> Probe { Probe(found: found) }
+    func updateUIView(_ uiView: Probe, context: Context) {}
+
+    final class Probe: UIView {
+        let found: (UIViewController) -> Void
+        init(found: @escaping (UIViewController) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            // The nearest controller up the chain that was presented (the cover's host).
+            var r: UIResponder? = self
+            while let next = r?.next {
+                if let vc = next as? UIViewController, vc.presentingViewController != nil {
+                    found(vc)
+                    return
+                }
+                r = next
+            }
+        }
     }
 }
 
