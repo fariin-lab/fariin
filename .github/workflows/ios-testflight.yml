@@ -117,18 +117,15 @@ jobs:
           # story crash that had already shipped two builds earlier. Rewrite this block before every
           # ship, in the same breath as deciding to ship.
           TF_CHANGELOG: |
-            THIS BUILD: custom emoji in messages should move now. Please open a chat with custom emoji and wait 20 seconds (it sends a short log).
-            THIS BUILD: FIXES FROM TESTING.
-            Channels open with their posts already there (no empty page while it slides in). Owner extras follow the new @nan name.
-            Video: Full Screen no longer closes the video on big iPhones; no black flash when a video starts; the video reopened from the floating window keeps Fariin's colours.
-            Channel comments: the reply bar follows the keyboard (no jump when you tap it).
-            Typing: the emoji/sticker button stays in the field, so custom emoji go between words.
-            Group and channel photos: a new photo shows at once for everyone.
-            Archived Chats row shows the chats' names and a grey unread badge. Hold Send shows only Schedule Message. Scheduled Messages opens as a sheet in your chat's own look.
-            Custom emoji move in sent messages. The keyboard button stays with the emoji panel open. Text files never open under the close button.
-            Hashtag page: My Chats on a plain page with real names; Stories tiles show the story and open/close from the tile.
-            Video: Full Screen turns sideways; back from Full Screen turns upright first; the PiP window's full-screen button reopens the video.
-            Fariin Plus page: new pictures (real people, real wallpapers, smaller bubbles, centred star) and the real send effects play on the Send Effects page.
+            THIS BUILD: custom emoji in messages should move now (3 ways to place them). Open a chat with custom emoji and wait 20 seconds (it sends a short log).
+            PiP: the video viewer closes when the small window comes up; the same video opens again after.
+            Channel photo shows at once after Save. Live wallpapers: the top bar takes the wallpaper's colour.
+            Scheduled Messages: your chat's bubbles (channel posts in channels), full height, the chat's attach menu, photos/files show at once, short new date sheet, new clock icon.
+            Hashtags: skeletons instead of spinners, chat-list sized rows, plain empty text; typing # suggests tags you used before.
+            Video: Play always in the middle, download in the corner pill; group/channel videos play while downloading.
+            Stories: original story from a repost opens (no endless spinner) and closes back to the avatar; no Edit Story on reposts.
+            Chats: tapping Chats goes back to All Chats; tabs open at the top; swipe left hides Archived Chats (pull down to show). Chat Folders is now Tabs, in Settings between Account and Devices. Subscription row on the first frame.
+            Plus previews: a small looping animation on every page. View-once ring uses the bubble's colours. Reply bar in channel comments rides up with the keyboard.
             PLEASE TEST: video Full Screen and back; PiP then the window's full-screen button; schedule a message and open the sheet; type custom emoji with the panel open.
 
             EARLIER: NEW FARIIN PLUS PAGES.
