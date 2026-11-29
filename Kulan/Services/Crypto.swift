@@ -49,12 +49,34 @@ struct EncMeta: Codable, Equatable, Hashable {
     /// sealed for the old phone's key. Read only from a backup body (WireBody), never from a
     /// Firestore document, and never in `asDict`, so it is never sent.
     var fk: String? = nil
+    /// encV 2 (CHUNKED-VIDEO-ENCRYPTION-SPEC.md section 7): the file is sealed in 128 KiB chunks
+    /// (`EncV2`), so it can be opened, and played, piece by piece. Missing = v1, one secretbox.
+    /// `v` stays 1 either way: it names the key wrap, which is the same. `cs` = chunk size, `ps` =
+    /// plaintext length. Every copy of an `enc` (forwards, album tiles, backups) must keep them.
+    var encV: Int? = nil
+    var cs: Int? = nil
+    var ps: Int? = nil
 
     var asDict: [String: Any] {
         var d: [String: Any] = ["v": v, "n": n, "k": k, "kn": kn]
         if let w { d["w"] = w }
         if let a { d["a"] = a }
+        if let encV { d["encV"] = encV }
+        if let cs { d["cs"] = cs }
+        if let ps { d["ps"] = ps }
         return d
+    }
+
+    /// Chunked (encV 2) file.
+    var isChunked: Bool { encV == EncV2.version }
+    /// A file format newer than this build reads (`encV` present but not one we know): show
+    /// "update the app", never try to open it.
+    var isUnknownFormat: Bool { encV != nil && encV != EncV2.version }
+    /// This meta with another key wrap, keeping the chunk fields.
+    func keepingFormat(of src: EncMeta) -> EncMeta {
+        var m = self
+        m.encV = src.encV; m.cs = src.cs; m.ps = src.ps
+        return m
     }
 
     /// 2026-10-19 groups v2 (owner): a file stored IN THE CLEAR, in a group that is no longer
@@ -1171,6 +1193,18 @@ final class Crypto {
         // ⛔ GROUPS ONLY (owner 2026-10-23). A 1:1 file is always sealed; a "plain" meta in a 1:1 is
         // a file nobody sealed, and showing it would pass it off as end-to-end. Refused.
         if meta.isPlain { return Self.isGroupCid(cid) ? cipher : nil }
+        // encV 2 (chunked video): the same key routes, then the chunk loop instead of one secretbox.
+        // Any chunk that fails, a wrong size or header, or an unknown format = nil, never part of it.
+        if meta.encV != nil {
+            guard meta.isChunked, meta.v == 1 else { return nil }
+            guard var key = await openFileKey(meta, cid: cid), key.count == 32 else {
+                if meta.w == nil, meta.fk == nil { refreshKeyAfterFailure(otherUid(cid), item: meta.kn) }
+                Telemetry.event(.warning, component: "crypto", code: "decrypt_file_failed")
+                return nil
+            }
+            defer { sodium.utils.zero(&key) }
+            return EncV2.open(cipher, key: key, meta: meta)
+        }
         // L-4: a restored backup row carries its open file key; the wraps are for the old phone.
         if let fk = meta.fk, let key = Data(base64Encoded: fk), key.count == 32,
            let dataNonce = Data(base64Encoded: meta.n),
@@ -1255,7 +1289,8 @@ final class Crypto {
         if targetIsGroup && targetPlain { return nil }
         guard meta.v == 1, var fileKey = await openFileKey(meta, cid: fromCid), fileKey.count == 32 else { return nil }
         defer { sodium.utils.zero(&fileKey) }
-        return try await wrapFileKey(fileKey, nonce: meta.n, toCid: toCid, members: members)
+        // encV 2: the bytes are copied as they are, so the chunk fields go with the new wrap.
+        return try await wrapFileKey(fileKey, nonce: meta.n, toCid: toCid, members: members)?.keepingFormat(of: meta)
     }
 
     /// `fileKey` wrapped for the people of `toCid` exactly the way the two send functions wrap it
@@ -1318,6 +1353,9 @@ final class Crypto {
     /// files anyway; the key opens this file only. nil = not a sealed file, or a key this phone
     /// cannot open (the caller then sends the old way).
     func fileKeyForClearCopy(_ meta: EncMeta, fromCid: String) async -> (n: String, k: String)? {
+        // encV 2: the server opens one secretbox only, so a chunked file goes the old way (this
+        // phone opens it and the plain group gets a fresh upload).
+        guard meta.encV == nil else { return nil }
         guard meta.v == 1, !meta.n.isEmpty, let nonce = Data(base64Encoded: meta.n), nonce.count == 24,
               let fileKey = await openFileKey(meta, cid: fromCid), fileKey.count == 32 else { return nil }
         return (meta.n, Data(fileKey).base64EncodedString())
@@ -1325,7 +1363,8 @@ final class Crypto {
 
     /// The file key out of `meta` as this phone holds it in chat `cid`: the key half of
     /// `decryptBytes`, with the same routes (my group wrap, a released group key, the 1:1 wrap).
-    private func openFileKey(_ meta: EncMeta, cid: String) async -> Bytes? {
+    /// Also the key the encV 2 player (`EncVideoStream`) opens chunks with. Zero it after use.
+    func openFileKey(_ meta: EncMeta, cid: String) async -> Bytes? {
         if let fk = meta.fk, let key = Data(base64Encoded: fk), key.count == 32 { return Bytes(key) }   // L-4
         if let wraps = meta.w, let author = meta.a {
             func released() -> Bytes? { Self.isGroupCid(cid) ? releasedKey(meta.n) : nil }
@@ -1557,6 +1596,43 @@ final class Crypto {
     func sealBytesForGroup(_ data: Data, members: [String], cid: String) async throws -> (cipher: Data, meta: EncMeta) {
         if !GroupCrypto.sealNewMessages, await ChatService.groupIsPlain(cid) { return (data, .plain) }
         return try await encryptBytesForGroup(data, members: members)
+    }
+
+    // MARK: - Chunked video (encV 2)
+
+    /// Remote switch `chunkedVideo` (config/features, admin panel). Default OFF: a phone without encV
+    /// 2 decoding (every Android build so far, iOS before this one) cannot open such a clip. Turn it
+    /// on only once both apps' decoding builds are the required minimum. Off = every clip is sealed
+    /// exactly as before. Read at each send, so turning it off applies at once.
+    static var chunkedVideoSend: Bool { RemoteFeatures.value("chunkedVideo", default: false) }
+
+    /// A chat video sealed for `cid`: encV 2 (chunked, plays while it downloads) when the switch is
+    /// on and the clip has its index first; otherwise exactly the v1 seal (`encryptBytes` /
+    /// `sealBytesForGroup`). `members` = the group's members, nil for a 1:1.
+    func encryptVideo(_ cid: String, _ video: Data, members: [String]?) async throws -> (cipher: Data, meta: EncMeta) {
+        func v1() async throws -> (cipher: Data, meta: EncMeta) {
+            if let members { return try await sealBytesForGroup(video, members: members, cid: cid) }
+            return try await encryptBytes(cid, video)
+        }
+        guard Self.chunkedVideoSend, !video.isEmpty, EncV2.isFaststart(video) else { return try await v1() }
+        // A plain group stores its files in the clear; nothing to chunk-seal.
+        if members != nil, !GroupCrypto.sealNewMessages, await ChatService.groupIsPlain(cid) { return (video, .plain) }
+        guard var fileKey = sodium.randomBytes.buf(length: 32), fileKey.count == 32,
+              let prefix = sodium.randomBytes.buf(length: 16), prefix.count == 16 else { return try await v1() }
+        defer { sodium.utils.zero(&fileKey) }
+        // Sealed (and self-checked) before the wrap, so a seal fault falls back to v1 cleanly.
+        guard let cipher = EncV2.seal(video, key: fileKey, prefix: prefix) else {
+            Telemetry.event(.warning, component: "crypto", code: "encv2_seal_failed")
+            return try await v1()
+        }
+        let n = Data(prefix + [UInt8](repeating: 0, count: 8)).base64EncodedString()
+        guard var meta = try await wrapFileKey(fileKey, nonce: n, toCid: cid, members: members) else {
+            throw NSError(domain: "Crypto", code: 5, userInfo: [NSLocalizedDescriptionKey: "keys not ready"])
+        }
+        meta.encV = EncV2.version
+        meta.cs = Int(EncV2.chunkSize)
+        meta.ps = video.count
+        return (cipher, meta)
     }
 }
 
