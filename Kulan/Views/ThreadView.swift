@@ -17673,13 +17673,7 @@ struct ListedConversation: Equatable {
         let me = AuthService.shared.uid ?? ""
         conv = c
         title = c?.displayName(me)
-        // A group photo saved on this phone shows at once, before its upload lands (owner
-        // 2026-11-29), as on the info page and the in-chat cards.
-        if let c, c.isGroup {
-            photo = PendingGroupPhoto.shared.url(for: c.id, fallback: c.displayPhoto(me))
-        } else {
-            photo = c?.displayPhoto(me)
-        }
+        photo = c?.displayPhoto(me)
     }
 }
 
@@ -17689,8 +17683,6 @@ struct ListedConversation: Equatable {
 struct OneConversationWatch: View {
     let cid: String
     let onChange: (ListedConversation) -> Void
-    /// A new group photo's stand-in comes and goes without the conversation changing.
-    @ObservedObject private var pendingPhoto = PendingGroupPhoto.shared
     var body: some View {
         let v = ListedConversation(ConversationsRepository.shared.conversations.first { $0.id == cid })
         Color.clear
