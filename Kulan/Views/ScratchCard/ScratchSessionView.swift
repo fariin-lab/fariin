@@ -427,10 +427,12 @@ final class ScratchSessionView: UIView {
             return
         }
         flyView.transform = flightTransform(to: sourceRect!)
-        UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.74, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState], animations: {
-            self.flyView.transform = .identity
-        }, completion: { _ in landed() })
+        // ⛔ owner 2026-11-29 ("looks jumping, use my animation"): the 0.74 spring overshot and
+        // wobbled. The photo viewer's own open spring (critically damped, no bounce) instead.
+        let a = UIViewPropertyAnimator(duration: MediaOpen.duration, timingParameters: MediaOpen.spring)
+        a.addAnimations { self.flyView.transform = .identity }
+        a.addCompletion { _ in landed() }
+        a.startAnimation()
     }
 
     @objc private func tapOutside() { close() }
@@ -467,7 +469,7 @@ final class ScratchSessionView: UIView {
         touchPad.isUserInteractionEnabled = false
         endStroke(check: false)
         hideHint()
-        if revealed { onRevealed() }
+        if revealed { tellRevealed() }
         UIView.animate(withDuration: 0.28) {
             self.dim.alpha = 0
             self.caption.alpha = 0
@@ -515,11 +517,27 @@ final class ScratchSessionView: UIView {
         tiltView.layer.transform = CATransform3DIdentity
         glare.opacity = 0
         CATransaction.commit()
-        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState], animations: {
+        // Nothing else runs during the flight: the frame loop's work is done (tilt flat, cover gone
+        // or kept), and every frame it ran was a frame the flight could drop.
+        stopLink()
+        // The photo viewer's close spring, the same as the open above (owner 2026-11-29: "not smooth").
+        let a = UIViewPropertyAnimator(duration: MediaOpen.duration, timingParameters: MediaOpen.spring)
+        a.addAnimations {
             self.flyView.transform = self.flightTransform(to: target!)
             if moved { self.backdrop?.alpha = 0 }
-        }, completion: { _ in finish() })
+        }
+        a.addCompletion { _ in finish() }
+        a.startAnimation()
+    }
+
+    /// The chat repaints the bubble as a photo once, as early as possible: during the pause after a
+    /// reveal, while the bubble is hidden under the card, rather than in the first frame of the
+    /// flight back, where the repaint made the flight stutter (owner 2026-11-29).
+    private var toldRevealed = false
+    private func tellRevealed() {
+        guard !toldRevealed else { return }
+        toldRevealed = true
+        onRevealed()
     }
 
     /// The view VoiceOver can land on for `v`: itself or the nearest ancestor that is an element.
@@ -901,6 +919,8 @@ final class ScratchSessionView: UIView {
             ripple(at: p)
             burst(at: p)
         }
+        // The bubble repaints now, under the card, so the flight back has nothing else to do.
+        after(0.3) { [weak self] in self?.tellRevealed() }
         after(reduceMotion ? 0.4 : 0.76) { [weak self] in self?.close() }
     }
 
