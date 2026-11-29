@@ -367,15 +367,40 @@ final class LinkPreviewBubbleView: UIView {
     /// springing back still reads as the press. Reduce Motion: the tint only, no scale.
     /// Only the card's own box (`backing`) scales; nothing reads its frame back for hit tests.
     private static let pressedScale = CGAffineTransform(scaleX: 0.97, y: 0.97)
+    /// When the press came on. A quick tap delivers press and release in the same frame (owner
+    /// 2026-11-29: "sometimes working, sometimes not"): the release then animated from what was on
+    /// screen, which was still the unpressed card, so nothing moved. A release that soon plays the
+    /// whole press itself: down over 0.08s, then the spring back.
+    private var pressedAt: CFTimeInterval = 0
     func setPressed(_ on: Bool) {
         pressDim.frame = backing.bounds
         let scales = isQuoteCard && !UIAccessibility.isReduceMotionEnabled
         if on {
+            pressedAt = CACurrentMediaTime()
             pressDim.layer.removeAllAnimations()
             pressDim.alpha = 1
             if scales {
                 backing.layer.removeAnimation(forKey: "transform")
                 backing.transform = Self.pressedScale
+            }
+        } else if CACurrentMediaTime() - pressedAt < 0.1 {
+            pressedAt = 0
+            UIView.performWithoutAnimation {
+                pressDim.alpha = 0
+                backing.transform = .identity
+            }
+            UIView.animate(withDuration: 0.08, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                self.pressDim.alpha = 1
+                if scales { self.backing.transform = Self.pressedScale }
+            } completion: { _ in
+                UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction]) {
+                    self.pressDim.alpha = 0
+                }
+                guard scales else { return }
+                UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.6,
+                               initialSpringVelocity: 0, options: [.allowUserInteraction]) {
+                    self.backing.transform = .identity
+                }
             }
         } else {
             UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
