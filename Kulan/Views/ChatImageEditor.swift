@@ -642,6 +642,11 @@ struct ChatImageEditor: View {
                         }
                         .accessibilityLabel("Scratch Card")
                         .accessibilityValue(scratchCover.map { "\($0.title) cover" } ?? "Off")
+                        // ⛔ ONE OR THE OTHER (owner 2026-11-29: "I can send View Once and Scratch"):
+                        // with View Once on, Scratch Card is greyed out and takes no tap, so the two
+                        // never look chosen together. Turn View Once off to pick a cover.
+                        .disabled(viewOnce && allowViewOnce)
+                        .opacity(viewOnce && allowViewOnce ? 0.35 : 1)
                     }
                     Spacer()
                 }
@@ -696,6 +701,10 @@ struct ChatImageEditor: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // The same rule the other way: a cover picked greys View Once out.
+                    .disabled(scratchCover != nil)
+                    .opacity(scratchCover != nil ? 0.35 : 1)
+                    .accessibilityHint(scratchCover != nil ? "Not with a Scratch Card. Remove the cover first." : "")
                     }
                 }
                 .padding(.leading, 16).padding(.trailing, allowViewOnce ? 4 : 16).frame(minHeight: 40)
