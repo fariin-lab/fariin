@@ -17885,5 +17885,5 @@ struct ScratchCoverTile: UIViewRepresentable {
     let cover: ScratchCover
     let seed: String
     func makeUIView(context: Context) -> ScratchBubbleCover { ScratchBubbleCover(frame: .zero) }
-    func updateUIView(_ v: ScratchBubbleCover, context: Context) { v.configure(cover: cover, seed: seed) }
+    func updateUIView(_ v: ScratchBubbleCover, context: Context) { v.configure(cover: cover, seed: seed, showsPill: false) }   // small tiles: cover only, no pill
 }
