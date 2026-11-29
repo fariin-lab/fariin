@@ -1765,13 +1765,15 @@ struct ChatsView: View {
     }
     /// The doors at the top of the list (owner 2026-11-24), only the ones holding something. Not
     /// under a folder, a filter or a search: those narrow the list to chats.
+    /// Archived Chats row swiped away on this phone (owner 2026-11-29). Per device, not synced.
+    @AppStorage("chatList.archiveDoorHidden") private var archiveDoorHidden = false
     private var listDoors: [ChatListDoor] {
         // Shared with Android: on All only, with no folder and no search (and not while selecting).
         guard !folderFilterOn, chatFilter == 0, searchTrimmed.isEmpty, !selecting else { return [] }
         var out: [ChatListDoor] = []
         let archivedChats = (repo.conversations + [OfficialChannelStore.shared.listEntry].compactMap { $0 })
             .filter { $0.isArchived(me) && !$0.isCleared(me) && (Flags.groupsEnabled || !$0.isGroup) }
-        if !archivedChats.isEmpty {
+        if !archivedChats.isEmpty, !archiveDoorHidden {
             // Owner 2026-11-28 (the reference app's archive row): the names of the archived chats,
             // newest first, as the second line, and a grey badge with how many of them are unread.
             let newest = archivedChats.sorted { $0.updatedAtMillis > $1.updatedAtMillis }
@@ -2539,6 +2541,13 @@ struct ChatsView: View {
             // he has no drawing of his own for it and asked for the one that already fits.
             menuFilterSection
             if chatFolders.hasFolders { folderTabsToggle }
+            // Only while the Archived Chats row is hidden (owner 2026-11-29): the second way back to
+            // the archive besides a pull down at the top of the list.
+            if archiveDoorHidden {
+                Button { archiveDoorHidden = false } label: {
+                    Label { Text("Show Archived Chats") } icon: { MenuIcon("ic_archive") }
+                }
+            }
             // ⛔ NOTHING ELSE — owner 2026-11-24 (both apps): the menu stays minimal. Message Requests,
             // Chat Key and Archive left it. Archive and Message Requests each have their own row at
             // the top of the chat list whenever they hold something; Chat Key lives in Settings >
@@ -3104,6 +3113,9 @@ struct ChatsView: View {
                 case .requests: path.append(RequestsRoute.requests)
                 }
             },
+            archiveDoorHidden: archiveDoorHidden,
+            onHideArchiveDoor: { withAnimation { archiveDoorHidden = true } },
+            onShowArchiveDoor: { withAnimation { archiveDoorHidden = false } },
             activityPinned: ActivityStore.shared.pinned,
             onToggleActivityPin: { ActivityStore.shared.setPinned(!ActivityStore.shared.pinned) },
             // While the folder tabs show, the card is drawn inside their panel instead (owner
