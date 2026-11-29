@@ -354,7 +354,14 @@ final class ScratchBubbleCover: UIView {
     /// `showsPill`: the "Scratch" pill is for the receiver's card only. My own card wears the cover
     /// with no pill (a tap on it opens the photo, there is nothing to scratch), and so does a card
     /// still uploading (its ring sits in the middle).
+    /// Every message id a cover has been drawn on (the seed is the message id). The photo viewer's
+    /// close reads it: landing the photo on a covered bubble fades the photo out over the cover
+    /// instead of swapping in one frame (owner 2026-11-29, the sender's own card: "no transition").
+    /// A revealed card also stays listed; fading onto its own photo looks the same as a swap.
+    static var coveredIds = Set<String>()
+
     func configure(cover: ScratchCover, seed: String, showsPill: Bool) {
+        Self.coveredIds.insert(seed)
         pillWanted = showsPill
         applyPill()
         if shown?.cover == cover, shown?.seed == seed { restartDrift(); return }

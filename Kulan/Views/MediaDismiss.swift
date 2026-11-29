@@ -595,6 +595,9 @@ struct MediaDismissHost: UIViewRepresentable {
                 // Resolved OUTSIDE the animation closure: reading `parent` inside it needs an explicit
                 // self capture, and the value cannot change mid-flight anyway.
                 let landingRadius = parent.targetId().map { MediaOpenRects.cornerRadius($0) } ?? 14
+                let landsOnCover = parent.targetId()
+                    .flatMap { $0.split(separator: "|").last.map(String.init) }
+                    .map { ScratchBubbleCover.coveredIds.contains($0) } ?? false
                 let storyEditor = parent.style == .storyEditor
                 let spring = UISpringTimingParameters(
                     dampingRatio: 1,     // the reference app: springDamping 1, no overshoot on a landing
@@ -637,6 +640,14 @@ struct MediaDismissHost: UIViewRepresentable {
                     // is invisible. Revealing after would flash the empty tile.
                     self.restoreSource()
                     self.dismissViewer()
+                    // A Scratch Card bubble wears its cover, not this photo: a one-frame swap from
+                    // photo to cover read as a jump (owner 2026-11-29). The photo fades off the cover.
+                    if landsOnCover {
+                        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut], animations: {
+                            c.alpha = 0
+                        }, completion: { _ in self.endFlight(copy: c, wrap: flightWrap) })
+                        return
+                    }
                     // The copy lives in the WINDOW now, so the cover's teardown no longer removes it.
                     // Drop it a tick later, once the dismissal has the real content underneath.
                     // Its OWN copy and wrap, captured above, never whatever `self` points at by now.
