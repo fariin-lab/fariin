@@ -801,7 +801,8 @@ struct ScheduledMessagesView: View {
                     }
                     ToastNotice.show(ScheduledMessages.message(for: error))
                 }
-                editOverrides[item.id] = nil
+                // Only our own override: a later edit of this row may still be saving.
+                if editOverrides[item.id] == words { editOverrides[item.id] = nil }
             }
             return
         }
