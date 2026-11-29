@@ -220,12 +220,14 @@ enum ScratchStill {
             let w = s.width * k, h = s.height * k
             photo.draw(in: CGRect(x: (small.width - w) / 2, y: (small.height - h) / 2, width: w, height: h))
         }
-        guard let ci = CIImage(image: down) else { return down }
+        // No blur, no still: the 96 px copy is still a readable photo, so on any failure nothing of
+        // it leaves here and the cover draws its theme gradient only.
+        guard let ci = CIImage(image: down) else { return nil }
         let f = CIFilter.gaussianBlur()
         f.inputImage = ci.clampedToExtent()
         f.radius = radius
         guard let out = f.outputImage?.cropped(to: ci.extent),
-              let cg = context.createCGImage(out, from: ci.extent) else { return down }
+              let cg = context.createCGImage(out, from: ci.extent) else { return nil }
         return UIImage(cgImage: cg)
     }
 
