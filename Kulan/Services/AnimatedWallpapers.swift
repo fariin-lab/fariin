@@ -28,6 +28,50 @@ struct AnimatedWallpaper: Identifiable, Equatable {
         case .aurora, .stars: return true
         }
     }
+
+    /// ⛔ THE COLOUR OF THE TOP OF THE SCREEN in this mode, for the chat header's tint (owner
+    /// 2026-11-29, build 1273: on a navy live wallpaper the header was a pale grey band; a still
+    /// wallpaper lays a copy of its own top edge there, a moving one had only white or black).
+    /// Measured once, not per frame: each shader ported to the CPU once (a throwaway script) and
+    /// averaged over the top 150pt of a phone screen at eight points of the loop. Sparse stars and
+    /// particles are left out of the average; they barely move it. If a shader's colours change,
+    /// measure again. Doodles take the top corners of their theme's ground.
+    func topColor(_ dark: Bool) -> UIColor {
+        let hex: UInt
+        switch look {
+        case .liquidMetal: hex = dark ? 0x496074 : 0xB1C7DC
+        case .water: hex = dark ? 0x253443 : 0x44B6C8
+        case .liquidGlow: hex = dark ? 0x163085 : 0x5484F4
+        case .liquidEdge: hex = dark ? 0x18233C : 0xDAE2F4
+        case .aurora(let p):
+            switch p {
+            case 0: hex = dark ? 0x050912 : 0x191C30
+            case 1: hex = dark ? 0x070613 : 0x1B1931
+            default: hex = dark ? 0x080611 : 0x1C192F
+            }
+        case .stars: hex = dark ? 0x04050F : 0x151836
+        case .particles(let k):
+            switch k {
+            case 0: hex = dark ? 0x101525 : 0xB6CAE2
+            case 1: hex = dark ? 0x0E131B : 0x90A1B5
+            default: hex = dark ? 0x080815 : 0xECE2F3
+            }
+        case .doodles(let theme):
+            let themes = ChatWallpapers.all.filter { $0.pattern }
+            let corners = theme < themes.count ? (dark ? themes[theme].darkCorners : themes[theme].lightCorners) : []
+            if corners.count >= 2 {
+                let a: UInt = corners[0], b: UInt = corners[1]
+                let r: UInt = (((a >> 16) & 0xFF) + ((b >> 16) & 0xFF)) / 2
+                let g: UInt = (((a >> 8) & 0xFF) + ((b >> 8) & 0xFF)) / 2
+                let bl: UInt = ((a & 0xFF) + (b & 0xFF)) / 2
+                hex = (r << 16) | (g << 8) | bl
+            } else {
+                hex = corners.first ?? (dark ? 0x000000 : 0xFFFFFF)
+            }
+        }
+        return UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                       blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
 }
 
 enum AnimatedWallpapers {
