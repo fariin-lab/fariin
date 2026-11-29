@@ -9421,6 +9421,9 @@ struct ThreadView: View {
         let split = mentionSplit
         guard let head = RecentTags.replacingToken(in: split.head, tail: split.tail, with: tag) else { return }
         input = head + split.tail
+        // The bar only moves its caret when told where (as insertMention does); without this
+        // it set the text and left the caret at the end.
+        caretAfterMention = (input, head.utf16.count)
         composerCaret = head.utf16.count
         UISelectionFeedbackGenerator().selectionChanged()
     }
