@@ -1,6 +1,8 @@
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
+import AVFoundation
+import ImageIO
 
 // MARK: - Schedule Message sheet (owner 2026-11-29: Fariin's own short sheet)
 //
@@ -190,35 +192,62 @@ struct ScheduledMessagesView: View {
     @State private var showFiles = false
     @FocusState private var fieldFocused: Bool
 
+    /// Messages being sealed, uploaded and handed to the server right now (owner 2026-11-29).
+    @State private var pending: [PendingScheduled] = []
+
     /// What the picker is open for.
     enum Job: Identifiable {
         case text(String)
         case reschedule(ScheduledItem)
-        case photo(Data)
-        case video(URL)
-        case file(Data, String)
+        /// Photos, videos and files, each its own scheduled message, in this order.
+        case media([ScheduledMedia])
         var id: String {
             switch self {
             case .text: return "text"
             case .reschedule(let i): return "re-" + i.id
-            case .photo: return "photo"
-            case .video: return "video"
-            case .file: return "file"
+            case .media: return "media"
             }
         }
         var initial: Date? { if case .reschedule(let i) = self { return i.at } else { return nil } }
     }
 
+    /// One row of the list: a message waiting on the server, or one still on its way there.
+    private struct Entry: Identifiable {
+        let id: String
+        let authorId: String
+        let at: Date?
+        let whenOnline: Bool
+        let shownAt: Date
+        var item: ScheduledItem?
+        var pending: PendingScheduled?
+    }
+
     private struct DaySection: Identifiable {
         let id: String
         let title: String
-        let items: [ScheduledItem]
+        let items: [Entry]
+    }
+
+    /// Waiting messages and the ones still uploading, in the order they go (when online last).
+    private var entries: [Entry] {
+        var out: [Entry] = store.waiting(cid).map {
+            Entry(id: $0.id, authorId: $0.authorId, at: $0.at, whenOnline: $0.whenOnline,
+                  shownAt: $0.shownAt, item: $0)
+        }
+        out += pending.map {
+            Entry(id: $0.id, authorId: $0.message.authorId, at: $0.at, whenOnline: $0.whenOnline,
+                  shownAt: $0.message.createdAt, pending: $0)
+        }
+        return out.sorted { a, b in
+            if a.whenOnline != b.whenOnline { return !a.whenOnline }
+            return a.shownAt < b.shownAt
+        }
     }
 
     private var sections: [DaySection] {
         let cal = Calendar.current
         var out: [DaySection] = []
-        for item in store.waiting(cid) {
+        for item in entries {
             let key: String, label: String
             if item.whenOnline || item.at == nil {
                 key = "online"; label = "Scheduled until online"
@@ -240,7 +269,7 @@ struct ScheduledMessagesView: View {
     }
 
     var body: some View {
-        let count = store.waiting(cid).count
+        let count = store.waiting(cid).count + pending.count
         ZStack {
             ScrollView {
                 // The chat's own rows carry their own margins, date pill and cluster gaps.
@@ -249,8 +278,14 @@ struct ScheduledMessagesView: View {
                         ForEach(Array(s.items.enumerated()), id: \.element.id) { i, item in
                             let prev = i > 0 ? s.items[i - 1].authorId : nil
                             let next = i + 1 < s.items.count ? s.items[i + 1].authorId : nil
-                            row(item, header: i == 0 ? s.title : nil,
-                                first: prev != item.authorId, last: next != item.authorId)
+                            let header = i == 0 ? s.title : nil
+                            if let waiting = item.item {
+                                row(waiting, header: header,
+                                    first: prev != item.authorId, last: next != item.authorId)
+                            } else if let p = item.pending {
+                                pendingRow(p, header: header,
+                                           first: prev != item.authorId, last: next != item.authorId)
+                            }
                         }
                     }
                 }
@@ -291,7 +326,7 @@ struct ScheduledMessagesView: View {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url) else { ToastNotice.show("This file can't be read."); return }
-            job = .file(data, url.lastPathComponent)
+            job = .media([.file(data, name: url.lastPathComponent)])
         }
     }
 
@@ -391,6 +426,14 @@ struct ScheduledMessagesView: View {
             }
     }
 
+    /// A message on its way (owner 2026-11-29: photos and files took long to appear). Drawn at once
+    /// from the phone's own copy, as the chat's sending bubble, while it seals and uploads.
+    private func pendingRow(_ p: PendingScheduled, header: String?, first: Bool, last: Bool) -> some View {
+        ScheduledRowView(message: p.message, ctx: rowContext, cid: cid, header: header, first: first, last: last,
+                         key: "\(p.id)|\(header ?? "-")|\(first)|\(last)|\(lookKey)")
+            .frame(maxWidth: .infinity)
+    }
+
     // MARK: Composer
 
     private var composer: some View {
@@ -486,31 +529,90 @@ struct ScheduledMessagesView: View {
         job = .text(words)
     }
 
+    /// ⛔ THE BUBBLE FIRST, THEN THE WORK (owner 2026-11-29: photos and files sent from this sheet
+    /// took a long time to show). Before, nothing appeared until the photo was sealed, uploaded and
+    /// the server had answered, and the send button stayed dimmed meanwhile. Now each message shows
+    /// at once as the chat's sending bubble (the phone's own preview), and every item seals and
+    /// uploads on its own task, side by side, as chat sends do. The server publishes in `at` order,
+    /// so items picked together are a millisecond apart and still go out in pick order.
     private func run(_ j: Job, at: Date?, whenOnline: Bool, silent: Bool) {
-        // A media item takes the words in the field as its caption, the way a send does.
-        let caption: String = { if case .text = j { return "" }; return text.trimmingCharacters(in: .whitespacesAndNewlines) }()
-        let typed = text
-        if case .reschedule = j {} else { text = "" }
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                switch j {
-                case .text(let words):
+        switch j {
+        case .reschedule(let item):
+            Task {
+                do { try await store.reschedule(item, at: at, whenOnline: whenOnline) }
+                catch { ToastNotice.show(ScheduledMessages.message(for: error)) }
+            }
+        case .text(let words):
+            let typed = text
+            text = ""
+            let id = Self.localId()
+            var bubble = Message(localText: words, authorId: me, clientId: id, replyTo: nil, sendState: .sending)
+            bubble.createdAt = at ?? Date()
+            pending.append(PendingScheduled(id: id, message: bubble, at: at, whenOnline: whenOnline))
+            Task {
+                do {
                     try await store.scheduleText(cid: cid, text: words, at: at, whenOnline: whenOnline, silent: silent)
-                case .reschedule(let item):
-                    try await store.reschedule(item, at: at, whenOnline: whenOnline)
-                case .photo(let data):
-                    try await store.schedulePhoto(cid: cid, data: data, caption: caption, at: at, whenOnline: whenOnline, silent: silent)
-                case .video(let url):
+                } catch {
+                    if text.isEmpty { text = typed }   // the words come back
+                    ToastNotice.show(ScheduledMessages.message(for: error))
+                }
+                pending.removeAll { $0.id == id }
+            }
+        case .media(var list):
+            // Words left in the field ride as the first item's caption, the way a send does.
+            let field = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !field.isEmpty, let first = list.first, first.caption.isEmpty {
+                list[0] = first.withCaption(field)
+                text = ""
+            }
+            for (i, media) in list.enumerated() {
+                schedule(media, at: at.map { $0.addingTimeInterval(Double(i) * 0.002) },
+                         whenOnline: whenOnline, silent: silent)
+            }
+        }
+    }
+
+    private static func localId() -> String { "sched-local-" + UUID().uuidString }
+
+    /// One photo, video or file: its bubble now (a small preview made off the main thread), then
+    /// the seal, upload and hand-over, exactly as `ChatService` does for a send.
+    private func schedule(_ media: ScheduledMedia, at: Date?, whenOnline: Bool, silent: Bool) {
+        let id = Self.localId()
+        let me = self.me, cid = self.cid
+        let shown = at ?? Date()
+        Task {
+            var bubble: Message
+            switch media {
+            case .photo(let data, let caption, _):
+                let pv = await ScheduledPreview.photo(data)
+                bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
+                                 authorId: me, clientId: id, sendState: .sending)
+                bubble.text = caption
+            case .video(let url, let caption):
+                let pv = await ScheduledPreview.video(url)
+                bubble = Message(localVideoThumb: pv.thumb, duration: pv.duration,
+                                 width: Double(pv.size.width), height: Double(pv.size.height),
+                                 authorId: me, clientId: id, sendState: .sending)
+                bubble.text = caption
+            case .file(let data, let name):
+                bubble = Message(localFileName: name, fileSize: data.count, authorId: me, clientId: id, sendState: .sending)
+            }
+            bubble.createdAt = shown
+            pending.append(PendingScheduled(id: id, message: bubble, at: at, whenOnline: whenOnline))
+            do {
+                switch media {
+                case .photo(let data, let caption, let hd):
+                    try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
+                                                  at: at, whenOnline: whenOnline, silent: silent)
+                case .video(let url, let caption):
                     try await store.scheduleVideo(cid: cid, url: url, caption: caption, at: at, whenOnline: whenOnline, silent: silent)
                 case .file(let data, let name):
                     try await store.scheduleFile(cid: cid, data: data, fileName: name, at: at, whenOnline: whenOnline, silent: silent)
                 }
             } catch {
-                if case .reschedule = j {} else if text.isEmpty { text = typed }   // the words come back
                 ToastNotice.show(ScheduledMessages.message(for: error))
             }
+            pending.removeAll { $0.id == id }
         }
     }
 
@@ -552,12 +654,12 @@ struct ScheduledMessagesView: View {
             guard let movie = try? await item.loadTransferable(type: ScheduledMovie.self) else {
                 ToastNotice.show("This video can't be sent."); return
             }
-            job = .video(movie.url)
+            job = .media([.video(movie.url, caption: "")])
         } else {
             guard let data = try? await item.loadTransferable(type: Data.self) else {
                 ToastNotice.show("This photo can't be sent."); return
             }
-            job = .photo(data)
+            job = .media([.photo(data, caption: "", hd: false)])
         }
     }
 }
@@ -670,5 +772,67 @@ struct ScheduledRowView: UIViewRepresentable {
         host.cell.configure(model, plan: plan, cid: cid)
         host.cell.setOnScreen(true)
         host.setNeedsLayout()
+    }
+}
+
+/// A scheduled message still on its way to the server, drawn from the phone's own copy.
+struct PendingScheduled: Identifiable {
+    let id: String
+    var message: Message
+    let at: Date?
+    let whenOnline: Bool
+}
+
+/// One picked item for the Scheduled sheet; each becomes its own scheduled message.
+enum ScheduledMedia {
+    case photo(Data, caption: String, hd: Bool)
+    case video(URL, caption: String)
+    case file(Data, name: String)
+
+    var caption: String {
+        switch self {
+        case .photo(_, let c, _), .video(_, let c): return c
+        case .file: return ""
+        }
+    }
+
+    func withCaption(_ c: String) -> ScheduledMedia {
+        switch self {
+        case .photo(let d, _, let hd): return .photo(d, caption: c, hd: hd)
+        case .video(let u, _): return .video(u, caption: c)
+        case .file: return self
+        }
+    }
+}
+
+/// Small previews for the sending bubble, made off the main thread (no full decode of the photo).
+enum ScheduledPreview {
+    static func photo(_ data: Data) async -> (thumb: Data, size: CGSize) {
+        await Task.detached(priority: .userInitiated) { () -> (thumb: Data, size: CGSize) in
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 800,
+            ]
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+                  let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+                return (Data(), CGSize(width: 1, height: 1))
+            }
+            let ui = UIImage(cgImage: cg)
+            return (ui.jpegData(compressionQuality: 0.7) ?? Data(), CGSize(width: cg.width, height: cg.height))
+        }.value
+    }
+
+    static func video(_ url: URL) async -> (thumb: Data, size: CGSize, duration: Double) {
+        let asset = AVURLAsset(url: url)
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 800, height: 800)
+        let duration = ((try? await asset.load(.duration))?.seconds).flatMap { $0.isFinite ? $0 : nil } ?? 0
+        guard let cg = try? await gen.image(at: .zero).image else {
+            return (Data(), CGSize(width: 16, height: 9), duration)
+        }
+        let ui = UIImage(cgImage: cg)
+        return (ui.jpegData(compressionQuality: 0.7) ?? Data(), CGSize(width: cg.width, height: cg.height), duration)
     }
 }
