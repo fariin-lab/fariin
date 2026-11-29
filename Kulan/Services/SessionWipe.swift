@@ -384,9 +384,12 @@ enum SessionWipe {
     private nonisolated static func wipeReceivedMedia() {
         UserDefaults.standard.removeObject(forKey: keptMediaKey)
         AudioCache.removeAll()                  // decrypted voice notes on disk
-        VideoCache.removeAll()                  // decrypted videos on disk
+        // The streams FIRST: each waits for its own work, and a clip being promoted when the wipe
+        // starts moves its whole clear file into VideoCache when it finishes. Wiped before them,
+        // VideoCache would take that file in after its wipe and keep it for the next account.
         ChatVideoStream.removeAll()             // partly streamed plain videos
         EncVideoStream.removeAll()              // partly streamed sealed (encV 2) videos, ciphertext only
+        VideoCache.removeAll()                  // decrypted videos on disk
         // `wipeEverything` rather than `clear`: the owned tier is spared by every cache-management
         // path, and an account leaving the device is not cache management.
         DiskImageCache.shared.wipeEverything()
