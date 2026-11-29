@@ -363,7 +363,7 @@ struct ScheduledMessagesView: View {
 
     /// Picked files, one scheduled message each. Only the size is looked at here (attributes, not a
     /// read): the chat's 25 MB cap refuses a bigger file at once, with the chat's words. The file
-    /// itself is read off the main thread in `schedule`, after its bubble shows (it was read whole
+    /// itself is read off the main thread in `scheduleAll`, after its bubble shows (it was read whole
     /// here, on the main thread, before the Files page could even close).
     private static func fileJob(_ urls: [URL]) -> Job? {
         var list: [ScheduledMedia] = []
@@ -415,7 +415,7 @@ struct ScheduledMessagesView: View {
 
     /// Photos and videos in their order; the caption rides on the first. The attach sheet closes
     /// and the time picker opens at once: each photo is made into a JPEG off the main thread in
-    /// `schedule`, after its sending bubble shows (all of them were encoded here first, so Send
+    /// `scheduleAll`, after its sending bubble shows (all of them were encoded here first, so Send
     /// did nothing visible for a second or more on an album).
     private func scheduleMixed(_ items: [ScheduledPick], caption: String, hd: Bool) {
         var out: [ScheduledMedia] = []
@@ -1226,11 +1226,11 @@ struct PendingScheduled: Identifiable {
 
 enum ScheduledMedia {
     case photo(Data, caption: String, hd: Bool)
-    /// A picked photo not yet made into a JPEG (an album or mixed pick); `schedule` encodes it
+    /// A picked photo not yet made into a JPEG (an album or mixed pick); `scheduleAll` encodes it
     /// off the main thread after its bubble shows.
     case image(UIImage, caption: String, hd: Bool)
     case video(URL, caption: String)
-    /// The picked file's URL (read in `schedule`, off the main thread) and its size on disk.
+    /// The picked file's URL (read in `scheduleAll`, off the main thread) and its size on disk.
     case file(URL, name: String, size: Int)
 
     var caption: String {
