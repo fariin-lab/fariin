@@ -255,7 +255,7 @@ struct PlusFeaturePreview: View {
             // rounds while the page is in view: a new number plays the next effect, every
             // `effectGap` seconds, until the page leaves (the task is cancelled with it).
             // Reduce Motion: the still picture only, no effect, like the other pages.
-            let all = SendEffect.allCases
+            let all = SendEffect.screenFour
             let plays = active && !reduceMotion
             PlusFeaturePicture(id: id, active: active)
                 .overlay {
@@ -2662,7 +2662,7 @@ private struct SendEffectsScene: View {
 
     var body: some View {
         let dark = scheme == .dark
-        let effects = SendEffect.allCases
+        let effects = SendEffect.screenFour
         let fx = effects[round % effects.count]
         let choosing = s >= 0.2 && s < 1.0
         let sent = s >= 1.0 && s < PlusMotion.reset

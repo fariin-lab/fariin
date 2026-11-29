@@ -12,6 +12,18 @@ enum SendEffect: String, CaseIterable {
     /// lib/plus.js `FX_IDS`: hearts, confetti, balloons, sparkles), and messages already sent carry
     /// "sparkles". So the id on the wire stays; only the label, icon and drawing changed.
     case fireworks = "sparkles"
+    /// ⛔ THE BUBBLE EFFECTS (owner 2026-11-29, added after the first four, same menu, same look).
+    /// These move the message's own bubble instead of drawing over the screen (`BubbleEffects`).
+    /// An older build reads an id it does not know as no effect at all (`Message` drops it), so it
+    /// shows a plain bubble.
+    case slam, loud
+    /// Invisible Ink: the words stay under dust until rubbed, every time (`InkCoverView`). It is
+    /// drawn by the row from the message's `fx`, nothing plays at the send or the arrival.
+    case ink
+    /// Echo (owner 2026-11-29): copies of the message's bubble fly across the screen from right to
+    /// left, in many sizes, for about three seconds. A screen effect, but it needs the bubble's
+    /// picture, so it starts from the row like the bubble effects (`BubbleEffects`).
+    case echo
 
     var title: String {
         switch self {
@@ -19,6 +31,10 @@ enum SendEffect: String, CaseIterable {
         case .confetti: return "Confetti"
         case .balloons: return "Balloons"
         case .fireworks: return "Fireworks"
+        case .slam: return "Slam"
+        case .loud: return "Loud"
+        case .ink: return "Invisible Ink"
+        case .echo: return "Echo"
         }
     }
 
@@ -28,8 +44,28 @@ enum SendEffect: String, CaseIterable {
         case .confetti: return "party.popper.fill"
         case .balloons: return "balloon.fill"
         case .fireworks: return "fireworks"
+        case .slam: return "arrow.down.to.line"
+        case .loud: return "speaker.wave.3.fill"
+        case .ink: return "eye.slash.fill"
+        case .echo: return "square.stack.fill"
         }
     }
+
+    /// Played on the message's own bubble in the list (`BubbleEffects`), not in the effect window.
+    var onBubble: Bool {
+        switch self {
+        case .slam, .loud: return true
+        default: return false
+        }
+    }
+
+    /// Started from the message's row in the list (`BubbleEffects`): the bubble effects, and Echo,
+    /// which copies the bubble's picture.
+    var needsRow: Bool { onBubble || self == .echo }
+
+    /// The four that draw over the whole screen with no message of their own: the Plus feature
+    /// preview plays these, as it always has.
+    static let screenFour: [SendEffect] = [.hearts, .confetti, .balloons, .fireworks]
 
     /// The menu row's picture; a symbol this system does not have falls back to sparkles.
     var menuImage: UIImage? {
@@ -115,7 +151,18 @@ enum SendEffects {
             guard let id = ids.last(where: { play[$0] != nil }),
                   let effect = play[id].flatMap(SendEffect.init(rawValue:)),
                   stillShowing(), UIApplication.shared.applicationState == .active else { return }
-            Self.play(effect)
+            Self.play(effect, mid: id, cid: cid)
+        }
+    }
+
+    /// Plays `effect` for message `mid` of chat `cid`: a bubble effect on that message's bubble in
+    /// the list (`BubbleEffects`), any other over the whole screen.
+    static func play(_ effect: SendEffect, mid: String, cid: String) {
+        if effect == .ink { return }   // the row draws it (`InkCoverView`)
+        if effect.needsRow {
+            BubbleEffects.play(effect, mid: mid, cid: cid)
+        } else {
+            play(effect)
         }
     }
 
@@ -131,8 +178,16 @@ enum SendEffects {
     /// keys and menu. Now it gets a window of its own one level above the highest window on screen,
     /// never key (the field keeps its keyboard), that refuses every touch (the chat stays usable).
     static func play(_ effect: SendEffect) {
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        guard !UIAccessibility.isReduceMotionEnabled, !effect.needsRow, effect != .ink else { return }
         EffectPlayer.start(effect)
+    }
+
+    /// Echo: `picture` (the message's bubble, drawn at `frame` in window coordinates) flies across
+    /// the screen in about thirty copies. Reduce Motion: nothing is shown, like the other screen
+    /// effects.
+    static func playEcho(_ picture: UIImage, from frame: CGRect) {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        EffectPlayer.start(.echo, echo: (picture, frame))
     }
 
     /// The Fariin Plus feature preview: the same effect, drawn inside `view` (its size, its light or
@@ -140,7 +195,7 @@ enum SendEffects {
     /// Reduce Motion: nothing is shown, as for a real message.
     @discardableResult
     static func play(_ effect: SendEffect, in view: UIView) -> () -> Void {
-        guard !UIAccessibility.isReduceMotionEnabled else { return {} }
+        guard !UIAccessibility.isReduceMotionEnabled, !effect.needsRow, effect != .ink else { return {} }
         let player = EffectPlayer.start(effect, in: view)
         return { [weak player] in player?.stop() }
     }
@@ -193,7 +248,7 @@ private final class EffectRoot: UIViewController {
 
 /// How a piece is drawn each frame.
 private enum FXLook {
-    case heart, confetti, balloon, popRing, rocket, ember, spark, flash, crackle
+    case heart, confetti, balloon, popRing, rocket, ember, spark, flash, crackle, echo
 }
 
 /// One piece of an effect: a layer moved by hand every frame with simple physics (gravity or lift,
@@ -324,6 +379,9 @@ private struct Particle {
             sy *= shrink * (1 + min(speed / 260, 1.6))
             alpha = pow(1 - u, 1.2)
             if u > 0.6 { alpha *= 0.55 + 0.45 * sin(a * 48 + swayPhase) }
+        case .echo:
+            // A copy of the bubble gliding straight across: in fast, steady, out at the end.
+            alpha = Particle.fade(a, life, inTime: life * 0.08, outPart: 0.15)
         case .flash:
             let k = 0.5 + (1 - (1 - u) * (1 - u))
             sx *= k
@@ -376,11 +434,12 @@ private func fxColor(_ hex: UInt) -> UIColor {
 private final class EffectPlayer: NSObject {
     private static var running: [EffectPlayer] = []
 
-    static func start(_ effect: SendEffect) {
+    static func start(_ effect: SendEffect, echo: (UIImage, CGRect)? = nil) {
         // Two at once at most (two effects arriving together); the older one makes room.
         if running.count >= 2, let oldest = running.first { oldest.finish() }
         guard let window = EffectWindow.make(), let root = window.rootViewController?.view else { return }
         let p = EffectPlayer(effect: effect, window: window, root: root)
+        p.echo = echo
         running.append(p)
         p.begin()
     }
@@ -408,6 +467,8 @@ private final class EffectPlayer: NSObject {
     private var total: CFTimeInterval = 2.5
     private var dark = false
     private var resignObserver: NSObjectProtocol?
+    /// Echo's picture of the bubble and where the bubble is (window coordinates).
+    private var echo: (UIImage, CGRect)?
 
     private init(effect: SendEffect, window: UIWindow?, root: UIView) {
         self.effect = effect
@@ -439,6 +500,8 @@ private final class EffectPlayer: NSObject {
         case .confetti: makeConfetti(size, scale)
         case .balloons: makeBalloons(size, scale)
         case .fireworks: makeFireworks(size, scale)
+        case .echo: makeEcho(size, scale)
+        case .slam, .loud, .ink: break   // played on the bubble (`BubbleEffects`), never in this window
         }
         total = (parts.map { $0.delay + $0.life }.max() ?? 0) + 0.05
         CATransaction.begin()
@@ -522,6 +585,36 @@ private final class EffectPlayer: NSObject {
 
     private static func r(_ lo: CGFloat, _ hi: CGFloat) -> CGFloat { CGFloat.random(in: lo...hi) }
     private static func rt(_ lo: Double, _ hi: Double) -> CFTimeInterval { Double.random(in: lo...hi) }
+
+    // MARK: Echo: copies of the bubble flying right to left, near ones big and on top.
+
+    private func makeEcho(_ s: CGSize, _ scale: CGFloat) {
+        guard let echo else { return }
+        let (picture, from) = echo
+        guard picture.size.width > 1, picture.size.height > 1 else { return }
+        let n = s.width < 420 ? 30 : 38
+        var pieces: [Particle] = []
+        for i in 0..<n {
+            let first = i == 0
+            // Most copies small, a few big (the square of a random number leans low).
+            let k: CGFloat = first ? 1 : 0.45 + Self.r(0, 1) * Self.r(0, 1) * 2.1 + Self.r(0, 0.3)
+            let w = picture.size.width * k
+            // The first one is the message itself, leaving its place up and to the left.
+            let y0 = first ? from.midY : 30 + Self.r(0, 1) * max(1, s.height - 110)
+            let y1 = first ? from.midY - 120 : y0 + Self.r(-45, 45)
+            let x0 = first ? from.midX : s.width + 10 + Self.r(0, 60) + w / 2
+            let x1 = -w / 2 - 40
+            let life = 1.1 + 0.7 * Self.rt(0, 1) / Double(k + 0.4)
+            var p = Particle(layer: layer(picture), look: .echo, x: x0, y: y0,
+                             vx: (x1 - x0) / CGFloat(life), vy: (y1 - y0) / CGFloat(life),
+                             delay: first ? 0 : 0.06 + Double(i) / Double(n) * 1.0 + Self.rt(0, 0.15),
+                             life: life, size: k)
+            p.opacity = 0.96
+            pieces.append(p)
+        }
+        // Bigger copies are nearer: added last, drawn on top.
+        parts.append(contentsOf: pieces.sorted { $0.size < $1.size })
+    }
 
     // MARK: Hearts: glossy hearts rising from the bottom, far ones small and soft, near ones crisp.
 

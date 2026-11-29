@@ -813,6 +813,8 @@ final class MessageRowView: UIView {
     /// Custom emoji in the words, moving over the label (owner 2026-11-28, `CustomEmojiGlyphs`).
     private let emojiGlyphs = CustomEmojiGlyphs()
     private let metaLabel = UILabel()
+    /// Invisible Ink's dust over the words (owner 2026-11-29); made on the first ink row.
+    private var inkView: InkCoverView?
 
     private var mediaView: MediaBubbleView?
 
@@ -1226,7 +1228,38 @@ final class MessageRowView: UIView {
     /// the story-reply card are the bubble's siblings, because they sit outside its box by design.
     /// A notice or a call row never touches them, so a cell recycled from a group bubble onto a
     /// system notice kept somebody's name and face floating over it.
+    /// ⛔ INVISIBLE INK (owner 2026-11-29): a text bubble sent with it wears dust over its words,
+    /// which hides them through the label's mask until rubbed (`InkCoverView`).
+    private func applyInk(_ b: BubblePlan, model m: MessageRowModel) {
+        guard case .bubble(let row) = m.content, row.ink, b.text.width > 1, b.text.height > 1 else {
+            clearInk()
+            return
+        }
+        let v = inkView ?? {
+            let v = InkCoverView()
+            inkView = v
+            return v
+        }()
+        if v.superview !== bubbleBox { bubbleBox.addSubview(v) }
+        bubbleBox.insertSubview(v, aboveSubview: bodyLabel)
+        let area = b.text.insetBy(dx: -6, dy: -4).intersection(CGRect(origin: .zero, size: b.bubble.size))
+        v.isHidden = false
+        v.show(id: m.id, frame: area, color: b.textColor, onScreen: mediaOnScreen)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        v.textMask.frame = area.offsetBy(dx: -b.text.minX, dy: -b.text.minY)
+        CATransaction.commit()
+        if bodyLabel.layer.mask !== v.textMask { bodyLabel.layer.mask = v.textMask }
+    }
+
+    private func clearInk() {
+        guard let v = inkView else { return }
+        if bodyLabel.layer.mask === v.textMask { bodyLabel.layer.mask = nil }
+        if !v.isHidden { v.hide() }
+    }
+
     private func hideBubbleChrome() {
+        clearInk()
         emojiGlyphs.reset()   // the bubble is hidden: its moving custom emoji stop (owner 2026-11-28)
         avatarView?.isHidden = true
         senderLabel?.isHidden = true
@@ -1563,6 +1596,7 @@ final class MessageRowView: UIView {
         setExpiryTimer(metaChrome(m).expiresAt, bornAt: metaChrome(m).bornAt, over: b)
         metaLabel.frame = b.meta
         metaLabel.isHidden = b.meta == .zero
+        applyInk(b, model: m)
 
         applyMedia(b, model: m, cid: cid)
         applyAlbum(b, model: m, cid: cid)
@@ -2967,6 +3001,7 @@ final class MessageRowView: UIView {
         mediaOnScreen = on
         mediaView?.setOnScreen(on)
         emojiGlyphs.setOnScreen(on)   // custom emoji in the words move only on screen (owner 2026-11-28)
+        inkView?.setOnScreen(on)      // Invisible Ink's dust moves only on screen (owner 2026-11-29)
         for v in reactionViews { v.onScreenHint = on }
     }
     /// The last on-screen word from the cell, handed to reaction pills made after it.
