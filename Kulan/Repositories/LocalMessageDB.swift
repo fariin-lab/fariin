@@ -1154,13 +1154,14 @@ extension LocalMessageDB {
                 Self.fillThumbnail(&s, from: m)
             }
             // Custom emoji in the words (owner 2026-11-29): which ⭐ is which emoji, for the list to
-            // draw their pictures. Its stills are drawn here, off the main thread, for the list.
+            // draw their pictures. ⚠️ ONLY RECORDED HERE, NEVER DRAWN (deep check 2026-11-29): this read
+            // runs on the DB queue after every filing burst, for EVERY chat, and rlottie here held up
+            // the open chat's reads and writes behind it (and redrew whatever the still cache had
+            // dropped, on every reload). The rows on screen draw their own (`ChatRow.withCustomEmoji`).
             if !deleted, text.contains(CustomEmojiText.alt), let raw = Self.column(stmt, 5), raw != "{}",
                let data = raw.data(using: .utf8), let m = try? Self.decoder.decode(Message.self, from: data),
                m.text == text {
                 s.customEmoji = m.textLinks.filter { CustomEmojiText.isMarker($0.url) }
-                let side = CustomEmojiText.side(for: UIFont.preferredFont(forTextStyle: .subheadline))
-                for e in CustomEmojiText.spans(s.customEmoji) { _ = CustomEmojiText.still(e.key, side: side) }
             }
             out[cid] = s
         }
