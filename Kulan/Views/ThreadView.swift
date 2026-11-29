@@ -259,6 +259,11 @@ struct ThreadView: View {
     /// picks up a stale one.
     struct QuotedVideoOpen { let messageId: String; let cid: String; let source: QuoteViewerSource }
     @State private var viewedOnceTick = 0            // bump after consuming a view-once photo → bubbles refresh
+    // A Scratch Card revealed here (2026-11-29 check): keys only the row half of the caches, and the
+    // row's own probe carries the reveal, so one reveal rebuilds one row, not the whole chat.
+    @State private var scratchRevealTick = 0
+    /// The photo load of the Scratch Card being opened (`openScratch`); cancelled on leaving the chat.
+    @State private var scratchLoad: (id: UUID, task: Task<Void, Never>)?
     /// Bumped when a message or album tile is hidden "for me", so the row re-measures. The hide is a
     /// process-wide set with no observation of its own; without this the album kept its OLD height
     /// in the layout cache while the mosaic re-solved to a new one.
@@ -1916,6 +1921,7 @@ struct ThreadView: View {
         }
         .onDisappear {
             QuotePreviewOverlay.current?.dismiss(animated: false)
+            scratchLoad?.task.cancel(); scratchLoad = nil   // a Scratch Card still loading never opens over another screen
             liveListener?.remove(); liveListener = nil
             WallpaperStore.shared.endPairNoteVisit(cid)   // the "set for both" note, once seen, stays gone
             inputFocused = false
@@ -2033,10 +2039,12 @@ struct ThreadView: View {
                 .ignoresSafeArea()
         }
         .fullScreenCover(item: $editImage) { wrap in
-            ChatImageEditor(source: wrap.image) { data, caption, hd, viewOnce in
+            // Labelled (2026-11-29 check): `onSendScratch` is the last closure parameter now, and an
+            // unlabelled trailing closure could bind to it, leaving a normal photo's Send a no-op.
+            ChatImageEditor(source: wrap.image, onSend: { data, caption, hd, viewOnce in
                 // Caption travels INSIDE the image message (one bubble).
                 Task { await sendPhoto(data, viewOnce: viewOnce, caption: caption, quality: PhotoQuality(hd: hd)) }
-            }
+            })
             .scratchSend(when: scratchSendAllowed) { data, caption, hd, cover in
                 Task { await sendPhoto(data, caption: caption, quality: PhotoQuality(hd: hd), scratch: cover) }
             }
@@ -4678,7 +4686,7 @@ struct ThreadView: View {
         // never redrew. In the key AND in the live row's value (the rule below).
         let liveKey = liveDocs.isEmpty && !repo.items.contains(where: { $0.liveCard != nil }) ? "-"
             : "\(liveDocs.map { "\($0.key)\($0.value.ended)\($0.value.until.timeIntervalSince1970)" }.sorted().joined(separator: ",")):\(Int(liveNow.timeIntervalSince1970 / 60))"
-        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(openingFileIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10
+        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(scratchRevealTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(openingFileIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10
         if sigCache.key != key {
             var out: [String: String] = [:]
             out.reserveCapacity(repo.items.count)
@@ -4715,7 +4723,8 @@ struct ThreadView: View {
                 let delivered = ticks && deliveredCutoff >= m.createdAt.timeIntervalSince1970 * 1000   // chat #84
                 // View-once consumption (audit M2), the bubble flips to "Opened" only via reconfigure.
                 // `consumed` is the other side's open, which is what the sender's bubble shows.
-                let once = m.viewOnce ? "\(ViewedOnce.contains(m.id))\(m.consumed)" : "-"
+                let once = m.viewOnce ? "\(ViewedOnce.contains(m.id))\(m.consumed)"
+                    : "S\(scratchRevealToken(m))"   // a Scratch Card's reveal (its own, or its reply's thumbnail)
                 // Search match (audit M3) — matching rows re-render their term highlight per keystroke.
                 let match = term.isEmpty ? "-" : (m.text.localizedCaseInsensitiveContains(term) ? "M\(term.hashValue)" : "-")
                 // Story-reply rows: the card ⇄ "Story unavailable" flip must reconfigure AND
@@ -4887,15 +4896,20 @@ struct ThreadView: View {
         let orig: Message?
         let quoteFlags: Int
         let name: String?, avatar: String?, verified: Bool
+        /// A Scratch Card revealed on this phone (the bubble drops its cover).
+        let scratchRevealed: Bool
         init(msg: Message, geo: RowGeometry, read: Bool, delivered: Bool, selected: Bool, highlighted: Bool,
-             term: String, orig: Message?, quoteFlags: Int, name: String?, avatar: String?, verified: Bool) {
+             term: String, orig: Message?, quoteFlags: Int, name: String?, avatar: String?, verified: Bool,
+             scratchRevealed: Bool) {
             self.msg = msg; self.geo = geo; self.read = read; self.delivered = delivered
             self.selected = selected; self.highlighted = highlighted; self.term = term; self.orig = orig
             self.quoteFlags = quoteFlags; self.name = name; self.avatar = avatar; self.verified = verified
+            self.scratchRevealed = scratchRevealed
         }
         static func == (a: UikitRowProbe, b: UikitRowProbe) -> Bool {
             a.read == b.read && a.delivered == b.delivered && a.selected == b.selected
                 && a.highlighted == b.highlighted && a.quoteFlags == b.quoteFlags && a.verified == b.verified
+                && a.scratchRevealed == b.scratchRevealed
                 && a.geo == b.geo && a.term == b.term && a.name == b.name && a.avatar == b.avatar
                 && a.msg == b.msg && a.orig == b.orig
         }
@@ -4960,6 +4974,7 @@ struct ThreadView: View {
         add("\(selectedIds.count):\(selectedIds.hashValue)")
         add(searchActive ? searchTerm : "")
         add("\(repo.expiryTick)")
+        add("\(scratchRevealTick)")   // a reveal: each row's probe says whether it is the one
         k += "§"
         add("\(repo.iBlocked)"); add("\(readReceiptsOn)"); add("\(dark)")
         add("\(chatHasWallpaper):\(wallpaperBlur?.id ?? 0)")
@@ -5146,7 +5161,18 @@ struct ThreadView: View {
             term: term, orig: orig, quoteFlags: quoteFlags,
             name: ctx.isGroup ? personName(m.authorId) : nil,
             avatar: ctx.isGroup ? conversation?.photos[m.authorId] : nil,
-            verified: ctx.isGroup && VerificationIndex.of(m.authorId)?.showsBadge == true)
+            verified: ctx.isGroup && VerificationIndex.of(m.authorId)?.showsBadge == true,
+            scratchRevealed: scratchRevealToken(m) != 0)
+    }
+
+    /// What a reveal moves on this row: bit 1, its own Scratch Card was scratched here; bit 2, the
+    /// card its reply quotes was (the quote's thumbnail appears). 0 for every other row.
+    private func scratchRevealToken(_ m: Message) -> Int {
+        var t = 0
+        if m.scratch != nil, ScratchReveal.isRevealed(cid: cid, mid: m.id) { t |= 1 }
+        if let r = m.replyTo, !r.isStatus, let o = loadedMessage(id: r.id), o.scratch != nil,
+           ScratchReveal.isRevealed(cid: cid, mid: o.id) { t |= 2 }
+        return t
     }
 
     /// The row kinds whose model reads nothing beyond its probe: a text, an emoji or a single photo,
@@ -12412,22 +12438,39 @@ struct ThreadView: View {
     /// The scratch session for a received Scratch Card (owner 2026-11-29): the photo is read first
     /// (it is under the cover, so it is already here or downloading), then the card springs out of
     /// its bubble. A reveal repaints the rows so the bubble shows the photo when the card lands.
+    ///
+    /// 2026-11-29 check: the load is ONE tracked task (a second tap while it runs does nothing, and
+    /// leaving the chat cancels it, so the card never springs up over another screen), and the card
+    /// opens through `MediaPresentGate`, which lowers a typing keyboard and waits for it to be gone.
+    /// The frozen chat and the bubble's rect are then read where the list has settled, not with the
+    /// composer still raised.
     private func openScratch(_ m: Message) {
-        guard !ScratchSessionView.isOpen else { return }
+        guard !ScratchSessionView.isOpen, scratchLoad == nil else { return }
         let key = MediaOpenRects.key(.chat, m.id)
         let cover = ScratchCard.cover(m.scratch) ?? .plain
-        let chat = cid
-        lowerKeysForMedia()
-        Task { @MainActor in
-            guard let image = await ScratchCard.loadPhoto(m, cid: chat) else {
+        let chat = cid, mid = m.id, uid = me
+        let token = UUID()
+        let task = Task { @MainActor in
+            defer { if scratchLoad?.id == token { scratchLoad = nil } }
+            let image = await ScratchCard.loadPhoto(m, cid: chat)
+            guard !Task.isCancelled else { return }
+            guard let image else {
                 showJumpToast("Couldn't load photo")
                 return
             }
-            ScratchSessionView.present(image: image, cover: cover, seed: m.id, sourceKey: key,
-                                       cid: chat, mid: m.id) {
-                viewedOnceTick += 1
+            // Still there and still hidden: a delete or a reveal meanwhile leaves nothing to scratch.
+            guard let live = repo.items.first(where: { $0.id == mid }),
+                  ScratchCard.hidesPhoto(live, cid: chat, me: uid) else { return }
+            MediaPresentGate.present {
+                guard !ScratchSessionView.isOpen else { return }
+                ScratchSessionView.present(image: image, cover: cover, seed: mid, sourceKey: key,
+                                           cid: chat, mid: mid) {
+                    scratchRevealTick += 1   // only this row (and a reply quoting it) rebuilds
+                }
             }
+            lowerKeysForMedia()   // the field's focus state follows the resign the gate made
         }
+        scratchLoad = (token, task)
     }
 
     private func showChatPhoto(_ m: Message) {
