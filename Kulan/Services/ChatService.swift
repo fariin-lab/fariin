@@ -5441,6 +5441,7 @@ enum ChatService {
         // allowEmpty: a photo/video/album/file losing its caption (owner 2026-11-15). The empty
         // text is stored as "" exactly as a caption-less send stores it; nothing to seal.
         guard !t.isEmpty || allowEmpty else { return }
+        RecentTags.recordSoon(t)   // composer tag suggestions (local): a tag added in an edit too
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
         // Re-seal for the group (author = me, since only the author may edit) or the 1:1 pair.
@@ -5522,6 +5523,7 @@ enum ChatService {
                                  group: [String]? = nil, bold: [NSRange] = [], links: [TextLink] = [],
                                  progressId: String? = nil) async throws -> String {
         let t = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        RecentTags.recordSoon(t)   // composer tag suggestions (local): a tag added in an edit too
         var resolved = await freshGroupMembers(cid, group)
         if resolved == nil, !cid.contains("_") { resolved = try await groupDocMembers(cid) }
         let members = resolved
