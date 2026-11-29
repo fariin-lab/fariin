@@ -32,7 +32,7 @@ struct SubscriptionsView: View {
         .init(id: "translate", icon: "character.bubble", title: "Translate Chats",
               detail: "Read any message in your own language.",
               more: "Messages in another language show a Translate button. Your own messages are sent as you wrote them."),
-        .init(id: "folders", icon: "folder", title: "More Folders and Pins",
+        .init(id: "folders", icon: "folder", title: "More Tabs and Pins",
               detail: "Up to 20 tabs and 10 pinned chats.",
               more: "Sort your chats into more tabs and keep more of them pinned at the top of your list."),
         .init(id: "stickers", icon: "face.smiling", title: "Extra Stickers and Reactions",
