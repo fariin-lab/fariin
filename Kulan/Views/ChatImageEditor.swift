@@ -32,6 +32,9 @@ struct ChatImageEditor: View {
     /// fade in during the flight, as the reference picker's do) and shows only its tools until the
     /// flying copy lands. Default = already landed, for every other caller.
     @ObservedObject var arrival = EditorArrival(landed: true)
+    /// False from the Scheduled sheet: no view-once toggle, since a scheduled photo is sent without
+    /// it and would otherwise go out permanent without a word. Declared last (memberwise order).
+    var allowViewOnce: Bool = true
     private var arrived: Bool { arrival.landed }
     @Environment(\.dismiss) private var dismiss
 
@@ -626,6 +629,7 @@ struct ChatImageEditor: View {
                     .onChange(of: caption) { _, v in if v.count > Limits.captionMaxChars { caption = String(v.prefix(Limits.captionMaxChars)) } }
                             .padding(.vertical, 9)   // vertical centering for a single line
                     }
+                    if allowViewOnce {
                     Button {
                         viewOnce.toggle()
                         if viewOnce { caption = ""; captionFocused = false }
@@ -638,8 +642,9 @@ struct ChatImageEditor: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    }
                 }
-                .padding(.leading, 16).padding(.trailing, 4).frame(minHeight: 40)
+                .padding(.leading, 16).padding(.trailing, allowViewOnce ? 4 : 16).frame(minHeight: 40)
                 .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
                 .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minY }) { captionTopY = $0 }
                 Button { send() } label: {
@@ -694,7 +699,7 @@ struct ChatImageEditor: View {
             let picture = flattenImage()
             let quality: CGFloat = hd ? 0.95 : 0.85
             let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
-            let sendHD = hd, sendViewOnce = viewOnce
+            let sendHD = hd, sendViewOnce = viewOnce && allowViewOnce
             settling = true
             Task { @MainActor in
                 let data = await Task.detached(priority: .userInitiated) {

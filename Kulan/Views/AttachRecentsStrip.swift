@@ -214,6 +214,9 @@ struct AttachRecentsStrip: View {
     /// The sheet is at full height. The month pill shows only then (owner 2026-10-23). Declared
     /// last, after `onScrolledARow`: the call site passes the arguments in this order.
     var sheetFull: Bool = false
+    /// False from the Scheduled sheet: no view-once toggle (a scheduled photo is sent without it).
+    /// Declared last, after `sheetFull`: the arguments are matched by position too.
+    var allowViewOnce: Bool = true
     @FocusState private var captionFocused: Bool
     /// The KEYBOARD's state, which is not the same thing as `captionFocused`. The composer moved off
     /// its focus flag for exactly this reason — focus flips a beat before the keys move, and on one
@@ -438,7 +441,7 @@ struct AttachRecentsStrip: View {
                 // View Once: the "1" toggle inside the caption field, for a single photo.
                 // When on, the photo self-destructs after the recipient opens it once — and the caption is
                 // cleared + disabled.
-                if selectedIds.count == 1 {
+                if selectedIds.count == 1 && allowViewOnce {
                     Button {
                         viewOnce.toggle()
                         if viewOnce { caption = ""; captionFocused = false }
@@ -1094,7 +1097,7 @@ struct AttachRecentsStrip: View {
 
     private func sendSelected() {
         let ids = selectedIds
-        let onceWanted = viewOnce && ids.count == 1
+        let onceWanted = viewOnce && ids.count == 1 && allowViewOnce
         let wantHD = hd
         let byId = resolveSelected(ids)   // global store, NOT the visible album (cross-album selection)
         let cap = caption.trimmingCharacters(in: .whitespacesAndNewlines)

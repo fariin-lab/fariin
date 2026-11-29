@@ -445,7 +445,8 @@ struct ScheduledMessagesView: View {
             inAlbum: $attachInAlbum,
             albumsInstant: $attachAlbumsInstant,
             onScrolledARow: { attachScrolled = $0 },
-            sheetFull: attachFull)
+            sheetFull: attachFull,
+            allowViewOnce: false)
             .contentMargins(.bottom, attachHasSelection ? 0 : Self.attachBarHeight - Self.attachRestDip,
                             for: .scrollContent)
             .overlay(alignment: .bottom) { attachSourceBar }
@@ -468,7 +469,8 @@ struct ScheduledMessagesView: View {
                                     closeAttach(then: .media([.photo(data, caption: caption, hd: hd)]))
                                 },
                                 selfDismissOnSend: false,
-                                arrival: w.arrival)
+                                arrival: w.arrival,
+                                allowViewOnce: false)
                     .presentationBackground(.clear)
             }
             .fullScreenCover(item: $editVideo) { w in
@@ -945,9 +947,20 @@ struct ScheduledRowView: UIViewRepresentable {
             super.layoutSubviews()
             cell.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
         }
+
+        /// The row's media plays only while the row is in a window: off when the list drops it
+        /// (scrolled away or the sheet closed), back on when it returns.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { cell.setOnScreen(false) } else if !key.isEmpty { cell.setOnScreen(true) }
+        }
     }
 
     func makeUIView(context: Context) -> Host { Host(frame: .zero) }
+
+    static func dismantleUIView(_ host: Host, coordinator: ()) {
+        host.cell.setOnScreen(false)
+    }
 
     func updateUIView(_ host: Host, context: Context) {
         show(in: host, width: host.width > 0 ? host.width : AppWindow.bounds.width)
@@ -977,8 +990,9 @@ struct ScheduledRowView: UIViewRepresentable {
         let plan = MessageRowLayout.plan(model, width: width)
         host.height = plan.height
         host.cell.frame = CGRect(x: 0, y: 0, width: width, height: plan.height)
+        host.cell.setOnScreen(false)   // the old row's media stops before the cell shows a new one
         host.cell.configure(model, plan: plan, cid: cid)
-        host.cell.setOnScreen(true)
+        host.cell.setOnScreen(host.window != nil)
         host.setNeedsLayout()
     }
 }
