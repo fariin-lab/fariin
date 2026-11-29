@@ -295,13 +295,14 @@ final class ScheduledMessages {
     // MARK: Errors
 
     enum ScheduleError: LocalizedError {
-        case nothing, media, unreadable, fileTooBig
+        case nothing, media, photo, unreadable, fileTooBig
         /// The exported video's size in MB, over `Limits.videoMessageBytes`.
         case videoTooBig(Int)
         var errorDescription: String? {
             switch self {
             case .nothing: return "There is nothing to schedule."
             case .media: return "This video can't be sent."
+            case .photo: return "This photo can't be sent."
             case .unreadable: return "This file can't be read."
             case .fileTooBig: return "File too large (max \(Limits.fileUploadBytes / (1024*1024)) MB)."
             case .videoTooBig(let mb):

@@ -413,28 +413,21 @@ struct ScheduledMessagesView: View {
         editPhoto = SchedPhotoWrap(image: ui, arrival: arrival)
     }
 
-    /// Photos and videos in their order, photos made into JPEGs off the main thread; the caption
-    /// rides on the first.
+    /// Photos and videos in their order; the caption rides on the first. The attach sheet closes
+    /// and the time picker opens at once: each photo is made into a JPEG off the main thread in
+    /// `schedule`, after its sending bubble shows (all of them were encoded here first, so Send
+    /// did nothing visible for a second or more on an album).
     private func scheduleMixed(_ items: [ScheduledPick], caption: String, hd: Bool) {
-        Task {
-            let images: [UIImage] = items.compactMap { (pick: ScheduledPick) -> UIImage? in
-                if case .image(let ui) = pick { return ui }
-                return nil
+        var out: [ScheduledMedia] = []
+        for it in items {
+            let cap = out.isEmpty ? caption : ""
+            switch it {
+            case .image(let ui): out.append(.image(ui, caption: cap, hd: hd))
+            case .video(let url): out.append(.video(url, caption: cap))
             }
-            var jpegs = await ScheduledPreview.jpegs(images, hd: hd)[...]
-            var out: [ScheduledMedia] = []
-            for it in items {
-                let cap = out.isEmpty ? caption : ""
-                switch it {
-                case .image:
-                    if let d = jpegs.popFirst() { out.append(.photo(d, caption: cap, hd: hd)) }
-                case .video(let url):
-                    out.append(.video(url, caption: cap))
-                }
-            }
-            guard !out.isEmpty else { return }
-            closeAttach(then: .media(out))
         }
+        guard !out.isEmpty else { return }
+        closeAttach(then: .media(out))
     }
 
     private var attachPanel: some View {
@@ -893,6 +886,11 @@ struct ScheduledMessagesView: View {
                 bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
                                  authorId: me, clientId: id, sendState: .sending)
                 bubble.text = caption
+            case .image(let ui, let caption, _):
+                let pv = await ScheduledPreview.photo(ui)
+                bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
+                                 authorId: me, clientId: id, sendState: .sending)
+                bubble.text = caption
             case .video(let url, let caption):
                 let pv = await ScheduledPreview.video(url)
                 bubble = Message(localVideoThumb: pv.thumb, duration: pv.duration,
@@ -907,6 +905,12 @@ struct ScheduledMessagesView: View {
             do {
                 switch media {
                 case .photo(let data, let caption, let hd):
+                    try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
+                                                  at: at, whenOnline: whenOnline, silent: silent)
+                case .image(let ui, let caption, let hd):
+                    guard let data = await ScheduledPreview.jpeg(ui, hd: hd) else {
+                        throw ScheduledMessages.ScheduleError.photo
+                    }
                     try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
                                                   at: at, whenOnline: whenOnline, silent: silent)
                 case .video(let url, let caption):
@@ -1169,13 +1173,16 @@ struct PendingScheduled: Identifiable {
 /// One picked item for the Scheduled sheet; each becomes its own scheduled message.
 enum ScheduledMedia {
     case photo(Data, caption: String, hd: Bool)
+    /// A picked photo not yet made into a JPEG (an album or mixed pick); `schedule` encodes it
+    /// off the main thread after its bubble shows.
+    case image(UIImage, caption: String, hd: Bool)
     case video(URL, caption: String)
     /// The picked file's URL (read in `schedule`, off the main thread) and its size on disk.
     case file(URL, name: String, size: Int)
 
     var caption: String {
         switch self {
-        case .photo(_, let c, _), .video(_, let c): return c
+        case .photo(_, let c, _), .image(_, let c, _), .video(_, let c): return c
         case .file: return ""
         }
     }
@@ -1183,6 +1190,7 @@ enum ScheduledMedia {
     func withCaption(_ c: String) -> ScheduledMedia {
         switch self {
         case .photo(let d, _, let hd): return .photo(d, caption: c, hd: hd)
+        case .image(let ui, _, let hd): return .image(ui, caption: c, hd: hd)
         case .video(let u, _): return .video(u, caption: c)
         case .file: return self
         }
@@ -1191,9 +1199,27 @@ enum ScheduledMedia {
 
 /// Small previews for the sending bubble, made off the main thread (no full decode of the photo).
 enum ScheduledPreview {
-    static func jpegs(_ images: [UIImage], hd: Bool) async -> [Data] {
-        await Task.detached(priority: .userInitiated) { () -> [Data] in
-            images.compactMap { $0.jpegData(compressionQuality: hd ? 0.95 : 0.85) }
+    /// The photo to send, as the album path made it (quality 0.95 for HD, else 0.85).
+    static func jpeg(_ image: UIImage, hd: Bool) async -> Data? {
+        await Task.detached(priority: .userInitiated) { () -> Data? in
+            image.jpegData(compressionQuality: hd ? 0.95 : 0.85)
+        }.value
+    }
+
+    /// The sending bubble's small picture of a picked photo (at most 800 px on its long side).
+    static func photo(_ image: UIImage) async -> (thumb: Data, size: CGSize) {
+        await Task.detached(priority: .userInitiated) { () -> (thumb: Data, size: CGSize) in
+            let px = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+            guard px.width >= 1, px.height >= 1 else { return (Data(), CGSize(width: 1, height: 1)) }
+            let k = min(1, 800 / max(px.width, px.height))
+            let target = CGSize(width: max(1, (px.width * k).rounded()), height: max(1, (px.height * k).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let data = UIGraphicsImageRenderer(size: target, format: format).jpegData(withCompressionQuality: 0.7) { _ in
+                image.draw(in: CGRect(origin: .zero, size: target))
+            }
+            return (data, target)
         }.value
     }
 
