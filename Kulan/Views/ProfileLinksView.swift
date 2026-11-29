@@ -289,7 +289,14 @@ private struct LinkChipGlass: ViewModifier {
             // (`PosterGlassSchemeFix`), so the pill is the same call in a capsule. The flat fill
             // below stays for iOS 26 only, where tinted glass at this size drew the shadow he
             // removed on 2026-09-27.
-            content.liquidGlass(Capsule(), interactive: true)
+            //
+            // ⛔ AND NO SHADOW ON 27 EITHER — owner 2026-11-29, the pill ringed again on iOS 27: "I
+            // see shadow". Glass this small draws its own drop shadow on 27 too, and glass has no
+            // switch for it. The shadow lies OUTSIDE the capsule, so the glass is clipped to its own
+            // capsule: everything inside (refraction, rim, colour from the photo) stays, the shadow
+            // cannot be drawn. Not interactive: the press bloat would be cut by the same clip.
+            content.liquidGlass(Capsule(), interactive: false)
+                .clipShape(Capsule())
         } else if let tint {
             // ⛔ NO SHADOW ON A COLOURED PROFILE — owner, 2026-09-27, the pills ringed over a
             // coloured profile: "the link badge has a shadow, remove it, make it like the buttons".
@@ -301,7 +308,9 @@ private struct LinkChipGlass: ViewModifier {
                 .background(Capsule().fill(tint))
                 .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
         } else {
-            content.liquidGlass(Capsule(), interactive: true)
+            // No profile colour: plain glass, clipped for the same reason as on 27 (no shadow).
+            content.liquidGlass(Capsule(), interactive: false)
+                .clipShape(Capsule())
         }
     }
 }
