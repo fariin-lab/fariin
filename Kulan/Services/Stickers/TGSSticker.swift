@@ -44,13 +44,39 @@ enum TGSSticker {
         let key = "\(url.path)#\(Int(side))\(fullest ? "#full" : "")" as NSString
         if let hit = stills.object(forKey: key) { return hit }
         guard let data = try? Data(contentsOf: url), let doc = TGSDoc(data) else { return nil }
-        let scale = UIScreen.main.scale
+        let scale = screenScale
         let px = max(1, Int(side * scale))
         guard let cg = fullest ? doc.fullestStill(px) : doc.still(px) else { return nil }
         let img = UIImage(cgImage: cg, scale: scale, orientation: .up)
         stills.setObject(img, forKey: key)
         return img
     }
+
+    /// The cached still only, never drawn here: for a body on the main thread that must not
+    /// run rlottie (the chat list row, `CustomEmojiText.cachedStill`).
+    static func cachedStill(url: URL, side: CGFloat, fullest: Bool = false) -> UIImage? {
+        stills.object(forKey: "\(url.path)#\(Int(side))\(fullest ? "#full" : "")" as NSString)
+    }
+
+    /// The screen's scale, safe to read from any thread. `UIScreen` belongs to the main thread, so
+    /// it is read there (and remembered); a render queue gets the remembered value. Captured at
+    /// launch (`captureScreenScale`), so a queue that draws before any main-thread still was made
+    /// still gets the real scale, not the fallback.
+    static var screenScale: CGFloat {
+        if Thread.isMainThread {
+            let s = MainActor.assumeIsolated { UIScreen.main.scale }
+            scaleLock.lock(); mainScale = s; scaleLock.unlock()
+            return s
+        }
+        scaleLock.lock(); defer { scaleLock.unlock() }
+        return mainScale > 0 ? mainScale : 3
+    }
+
+    /// Remembers the screen's scale for the render queues. Call on the main thread.
+    static func captureScreenScale() { _ = screenScale }
+
+    private static let scaleLock = NSLock()
+    private static var mainScale: CGFloat = 0
 
     /// The panel tile's still: the shipped `_still.png` when there is one, else drawn by rlottie,
     /// all off the main thread. `done` runs on main.

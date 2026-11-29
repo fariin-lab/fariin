@@ -5291,6 +5291,10 @@ struct ChatRow: View, Equatable {
     // nearest deadline (mute expiry or just past midnight), flips this, and re-arms.
     @State private var clockTick = false
 
+    /// Bumped when a custom emoji still this row missed has been drawn off the main thread
+    /// (`withCustomEmoji`), so the row repaints with the picture.
+    @State private var emojiTick = 0
+
     // Skip re-rendering a row whose conversation is unchanged, even when the parent body re-runs on
     // every snapshot (typing/unread/presence on OTHER chats). Conversation is Equatable → covers
     // lastMessage/unread/updatedAt/pinned/muted/etc.; decryption/avatars/time only recompute on change.
@@ -5504,7 +5508,7 @@ struct ChatRow: View, Equatable {
         guard !emoji.isEmpty else { return senderStyled(text, tint: tint) }
         let p = lastSenderPrefix
         let named = !p.isEmpty && text.hasPrefix(p)
-        let body = Self.withCustomEmoji(named ? String(text.dropFirst(p.count)) : text, links: emoji)
+        let body = withCustomEmoji(named ? String(text.dropFirst(p.count)) : text, links: emoji)
             .foregroundStyle(tint)
         return named ? Text(p).bold().foregroundStyle(.primary) + body : body
     }
@@ -5512,21 +5516,30 @@ struct ChatRow: View, Equatable {
     /// The words with each custom emoji (positions in `words`) as a picture the size of an emoji
     /// glyph in `.subheadline`, centred on the capitals as the bubbles place theirs. One whose
     /// picture is not here keeps its alt emoji.
-    private static func withCustomEmoji(_ words: String, links: [TextLink]) -> Text {
+    /// ⚠️ NEVER DRAWN HERE: only the cache is read (the list's summary load draws them ahead). A miss
+    /// shows the alt emoji now, and its still is drawn off the main thread, then this row repaints
+    /// (`emojiTick`). rlottie in this body hitched the chat list's scroll.
+    private func withCustomEmoji(_ words: String, links: [TextLink]) -> Text {
+        _ = emojiTick
         let ns = words as NSString
         let font = UIFont.preferredFont(forTextStyle: .subheadline)
         let side = CustomEmojiText.side(for: font)
         var out = Text(verbatim: "")
         var at = 0
+        var missing: [String] = []
         for e in CustomEmojiText.spans(links).sorted(by: { $0.range.location < $1.range.location }) {
             let r = e.range
-            guard r.location >= at, NSMaxRange(r) <= ns.length,
-                  let img = CustomEmojiText.still(e.key, side: side) else { continue }
+            guard r.location >= at, NSMaxRange(r) <= ns.length else { continue }
+            guard let img = CustomEmojiText.cachedStill(e.key, side: side) else { missing.append(e.key); continue }
             if r.location > at { out = out + Text(verbatim: ns.substring(with: NSRange(location: at, length: r.location - at))) }
             out = out + Text(Image(uiImage: img)).baselineOffset((font.capHeight - side) / 2)
             at = NSMaxRange(r)
         }
         if at < ns.length { out = out + Text(verbatim: ns.substring(from: at)) }
+        if !missing.isEmpty {
+            let tick = _emojiTick
+            CustomEmojiText.renderStills(missing, side: side) { tick.wrappedValue &+= 1 }
+        }
         return out
     }
     /// The emoji shown as the row's trailing badge — the same fresh-reaction test the preview text

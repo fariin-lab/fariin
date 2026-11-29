@@ -61,6 +61,38 @@ enum CustomEmojiText {
         return TGSSticker.still(url: url, side: side, fullest: true)
     }
 
+    /// `still` from the cache only, never drawn on the calling thread. Nil on a miss.
+    static func cachedStill(_ key: String, side: CGFloat) -> UIImage? {
+        guard let url = CustomReaction.url(key) else { return nil }
+        return TGSSticker.cachedStill(url: url, side: side, fullest: true)
+    }
+
+    private static let renderQueue = DispatchQueue(label: "CustomEmojiStills", qos: .userInitiated)
+    private static let pendingLock = NSLock()
+    private static var pending = Set<String>()
+
+    /// Draws the stills of `keys` off the main thread (the chat list row: rlottie in a row's body
+    /// hitched the scroll). `done` runs on main once, when at least one new picture is in the cache.
+    /// A still already being drawn is not drawn twice.
+    @MainActor static func renderStills(_ keys: [String], side: CGFloat, _ done: @escaping () -> Void) {
+        TGSSticker.captureScreenScale()   // read here, on main, before the queue draws
+        let urls: [URL] = keys.compactMap { k in
+            guard let url = CustomReaction.url(k) else { return nil }
+            let tag = "\(url.path)#\(Int(side))"
+            pendingLock.lock(); defer { pendingLock.unlock() }
+            return pending.insert(tag).inserted ? url : nil
+        }
+        guard !urls.isEmpty else { return }
+        renderQueue.async {
+            var drew = false
+            for url in urls {
+                if TGSSticker.still(url: url, side: side, fullest: true) != nil { drew = true }
+                pendingLock.lock(); pending.remove("\(url.path)#\(Int(side))"); pendingLock.unlock()
+            }
+            if drew { DispatchQueue.main.async { done() } }
+        }
+    }
+
     /// One attachment character carrying `attrs` (font, colour) plus the key.
     static func attachment(_ key: String, image: UIImage, font: UIFont,
                            attrs: [NSAttributedString.Key: Any]) -> NSAttributedString {
