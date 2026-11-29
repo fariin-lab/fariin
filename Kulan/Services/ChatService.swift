@@ -2289,8 +2289,12 @@ enum ChatService {
 
     static func sendImage(cid: String, data rawData: Data, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, viewOnce: Bool = false, caption: String = "", forwarded: Bool = false,
                           quality: PhotoQuality = .default, prepared: Bool = false, quote: String? = nil,
-                          capture: ScheduleCapture? = nil) async throws {
-        if !forwarded { RecentTags.recordSoon(caption) }   // composer tag suggestions (local)
+                          capture: ScheduleCapture? = nil, scratch: ScratchCover? = nil) async throws {
+        if !forwarded { RecentTags.recordSoon(caption) }
+        // A Scratch Card photo (2026-11-29) is never also view-once, and publishes no picture of
+        // itself to the chat list (see `hidesThumb`): the list would show what the cover hides.
+        let scratch = viewOnce ? nil : scratch
+        let hidesThumb = viewOnce || scratch != nil   // composer tag suggestions (local)
         // owner 2026-11-28 (Scheduled Messages): with `capture` the photo is sealed and uploaded as
         // always, and the finished message goes to `capture` instead of the chat.
         // A scheduled send (owner 2026-11-28) shows no "sending a photo…": nothing is being sent now.
@@ -2409,6 +2413,7 @@ enum ChatService {
         if let replyEnc { imgMsg["replyTo"] = replyEnc }
         if let clientId { imgMsg["clientId"] = clientId }   // reconcile the optimistic bubble
         if viewOnce { imgMsg["viewOnce"] = true }           // view-once photo
+        if let scratch { imgMsg["scratch"] = ScratchCard.wire(scratch) }   // Scratch Card (2026-11-29)
         if let o = await sealedOrigin(forwardOriginNow, cid: cid, members: members) { imgMsg["origin"] = o }   // sealed in a sealed chat (bug 3)
         if forwarded {
             imgMsg["forwarded"] = true
@@ -2424,7 +2429,7 @@ enum ChatService {
             capture.take(ServerUnread.mark(imgMsg, group: !cid.contains("_")),
                          summary: (forwarded ? Conversation.forwardMark : "") + (viewOnce ? "View-once photo" : "📷 Photo"),
                          files: ["chat/\(cid)/\(msgRef.documentID).enc"], members: members, mid: msgRef.documentID,
-                         conv: viewOnce ? nil : (["lastImageUrl": url, "lastImageEnc": meta.asDict] as [String: Any]))
+                         conv: hidesThumb ? nil : (["lastImageUrl": url, "lastImageEnc": meta.asDict] as [String: Any]))
             return
         }
         batch.setData(ServerUnread.mark(imgMsg, group: !cid.contains("_")), forDocument: msgRef)
@@ -2435,7 +2440,7 @@ enum ChatService {
             "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
-        if !viewOnce { convUpdate["lastImageUrl"] = url; convUpdate["lastImageEnc"] = meta.asDict }
+        if !hidesThumb { convUpdate["lastImageUrl"] = url; convUpdate["lastImageEnc"] = meta.asDict }
         if let members {
             ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
@@ -3941,8 +3946,9 @@ enum ChatService {
             } else { throw ForwardError.sourceUnavailable }
             // .high: a forward keeps the size the photo was sent at (an HD photo stays HD); it is
             // only re-encoded, never shrunk to Standard.
+            // A Scratch Card stays one when forwarded (2026-11-29): the next person scratches too.
             try await sendImage(cid: targetCid, data: bytes, clientId: clientId, caption: m.text, forwarded: forwarded,
-                                quality: .high, quote: quoteKept)
+                                quality: .high, quote: quoteKept, scratch: ScratchCard.cover(m.scratch))
         } else if m.isAlbum {
             // The album forwards as ONE album, grouped like the original — the owner rejected
             // the reference app's break-apart-into-singles ("is broke is send one by one"). Each item
@@ -5153,7 +5159,7 @@ enum ChatService {
             ($0["imageUrl"] as? String)?.isEmpty == false && $0["enc"] is [String: Any]
         }
         if let u = d["imageUrl"] as? String, let e = d["enc"] as? [String: Any],
-           (d["viewOnce"] as? Bool) != true {
+           (d["viewOnce"] as? Bool) != true, d["scratch"] == nil {   // a Scratch Card shows no picture (2026-11-29)
             update["lastImageUrl"] = u; update["lastImageEnc"] = e
             update["lastImages"] = FieldValue.delete()
         } else if !deletedNewest, (d["type"] as? String) == "video", (d["viewOnce"] as? Bool) != true,

@@ -10567,6 +10567,7 @@ struct ThreadView: View {
             var p = Message(localImageData: data, width: m.width ?? 1, height: m.height ?? 1,
                             authorId: me, clientId: clientId, sendState: .sending)
             p.text = m.text; p.viewOnce = m.viewOnce; p.replyTo = m.replyTo   // retry keeps the quote too
+            p.scratch = m.scratch   // and the Scratch Card cover (2026-11-29)
             p.quoteId = m.quoteId   // and a quoted channel post (never written, so still unspent)
             p.quoteMediaOnly = m.quoteMediaOnly
             repo.addPending(p)
@@ -10579,7 +10580,7 @@ struct ThreadView: View {
                     try await ChatService.sendImage(cid: cid, data: data, replyTo: m.replyTo, clientId: clientId,
                                                     group: isGroup ? groupMembers : nil,
                                                     viewOnce: m.viewOnce, caption: m.text, prepared: true,
-                                                    quote: m.quoteId)
+                                                    quote: m.quoteId, scratch: ScratchCard.cover(m.scratch))
                 }
             }
         } else if m.isGif, let url = m.imageUrl, !url.isEmpty {
@@ -11067,7 +11068,7 @@ struct ThreadView: View {
     }
 
     private func sendPhoto(_ data: Data, viewOnce: Bool = false, caption: String = "",
-                           quality: PhotoQuality = .default) async {
+                           quality: PhotoQuality = .default, scratch: ScratchCover? = nil) async {
         // Demo: no local representation for media (repo.addDemoMessage, used by send()/sendMarker(),
         // is text-only), so short-circuit rather than run a real upload against a person who does
         // not exist — it would only hang or fail (audit).
@@ -11099,6 +11100,7 @@ struct ThreadView: View {
             var pending = Message(localImageData: preview, width: Double(size.width), height: Double(size.height),
                                   authorId: me, clientId: clientId, sendState: .sending)
             pending.viewOnce = viewOnce
+            pending.scratch = viewOnce ? nil : scratch?.rawValue   // Scratch Card (2026-11-29)
             pending.text = caption   // caption rides inside the image bubble
             pending.replyTo = reply
             pending.quoteId = quote
@@ -11110,7 +11112,7 @@ struct ThreadView: View {
         // letting it run to completion in the background (audit).
         await runRegisteredSend(clientId) {
             try await ChatService.sendImage(cid: cid, data: preview, replyTo: reply, clientId: clientId, group: isGroup ? groupMembers : nil, viewOnce: viewOnce, caption: caption,
-                                            prepared: true, quote: quote)
+                                            prepared: true, quote: quote, scratch: scratch)
         }
     }
 
@@ -11876,7 +11878,8 @@ struct ThreadView: View {
         // url + key pair the list already uses for a photo message's own thumbnail. Never for a
         // one-time photo, whose picture must not be copied anywhere.
         let thumbs: [(url: String, enc: EncMeta?)] = {
-            guard let m = targetMessage, !m.viewOnce else { return [] }
+            // Nor a Scratch Card's (2026-11-29): the list would show what its cover hides.
+            guard let m = targetMessage, !m.viewOnce, m.scratch == nil else { return [] }
             if m.isAlbum {
                 return m.album.prefix(3).compactMap { item -> (url: String, enc: EncMeta?)? in
                     let url = item.imageUrl

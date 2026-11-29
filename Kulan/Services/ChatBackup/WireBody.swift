@@ -117,6 +117,7 @@ enum WireBody {
         flag("deleted", m.deleted)
         put("deletedBy", m.deletedBy)
         flag("viewOnce", m.viewOnce)
+        put("scratch", m.scratch)   // Scratch Card cover id (2026-11-29)
         flag("consumed", m.consumed)
         flag("held", m.held)
         if let s = m.disappearSeconds { w["disappearSeconds"] = s }
@@ -245,6 +246,7 @@ enum WireBody {
         m.edited = bool("edited")
         m.deletedBy = str("deletedBy")
         m.viewOnce = bool("viewOnce")
+        if !m.deleted, let s = str("scratch") { m.scratch = (ScratchCover(rawValue: s) ?? .plain).rawValue }
         m.consumed = bool("consumed")
         m.held = bool("held")
         m.disappearSeconds = int("disappearSeconds")

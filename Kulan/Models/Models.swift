@@ -723,6 +723,10 @@ struct Message: Identifiable, Equatable, Codable {
     /// The send effect the author picked (`fx`, Fariin Plus sendEffects, owner 2026-11-19): one of
     /// `SendEffect`'s ids, nil = none. Played only after the server confirms it (`SendEffects`).
     var fx: String? = nil
+    /// A Scratch Card photo (owner 2026-11-29, `scratch: {v: 1, cover: "<id>"}`): the cover's id, one
+    /// of `ScratchCover`'s (an unknown one reads as "plain", still covered). nil = a normal photo. The
+    /// photo itself is sealed exactly as any other; the cover is drawn on the phone.
+    var scratch: String? = nil
     /// Bold spans in the text, [location, length] in UTF-16 units (`fmt`, channel posts owner
     /// 2026-11-07, every chat 2026-11-11). Nil = plain.
     var boldSpans: [[Int]]? = nil
@@ -906,6 +910,7 @@ struct Message: Identifiable, Equatable, Codable {
         m.bubbleStyle = nil
         m.bubbleDecor = false
         m.fx = nil
+        m.scratch = nil
         m.boldSpans = nil
         m.linkSpans = nil
         m.localImageData = nil; m.localAudioData = nil; m.localFile = false; m.localMediaURL = nil
@@ -1165,6 +1170,7 @@ struct Message: Identifiable, Equatable, Codable {
         case callerUid, callOutcome, callVideo, callDuration, callJoinedUids, callRungUids
         case quoteId, bubbleStyle, bubbleDecor, boldSpans, linkSpans
         case fx   // 2026-11-19 send effects (optional, older caches decode)
+        case scratch   // 2026-11-29 Scratch Card photos (optional, older caches decode)
         case quoteSnap   // 2026-11-19: the quoted card's copy from the message (optional, older caches decode)
         case quoteMediaOnly   // 2026-11-21: the quote's text hidden (optional, older caches decode)
         case origin   // owner 2026-11-15: the media cache key by file (`MediaOrigin`)
@@ -1307,6 +1313,11 @@ struct Message: Identifiable, Equatable, Codable {
         self.bubbleDecor = data["bsd"] as? Bool ?? false
         // A send effect (owner 2026-11-19): only a known id, never on a deleted message.
         if let f = data["fx"] as? String, SendEffect(rawValue: f) != nil, (data["deleted"] as? Bool) != true { self.fx = f }
+        // A Scratch Card photo (2026-11-29): only on a photo that is still there. The tombstone keeps
+        // the key on older rules (it is not on their strip list), so a deleted one must not read it.
+        if (data["deleted"] as? Bool) != true, (data["type"] as? String) == "image" {
+            self.scratch = ScratchCard.parse(data["scratch"])
+        }
         // Bold spans, opened like the text when sealed; checked against the text's length.
         // In a 1:1 only a sealed one over sealed text (owner 2026-11-11, the hardening above).
         if let raw = data["fmt"] as? String, !raw.isEmpty,
