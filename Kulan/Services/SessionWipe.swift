@@ -454,6 +454,7 @@ enum SessionWipe {
         ]
         for k in exact { d.removeObject(forKey: k) }
         HiddenMessages.clear()   // stored key + its in-memory mirror
+        ScratchReveal.clear()    // which Scratch Card photos this account revealed here (2026-11-29)
         HiddenLast.clear()       // the sealed "line before" of chats whose newest I deleted (J-34)
         LastGoodPreview.clear()   // each chat's last chat-list line (2026-11-15)
         LocalLineMatch.clear()    // the server line each chat's newest was first seen with (H-31)

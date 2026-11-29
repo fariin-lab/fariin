@@ -65,6 +65,7 @@ extension ScreenshotSnapshot {
             // Content that was never meant to be kept stays out of the picture: view-once media,
             // rows this phone cannot read, and calls (they are not part of the conversation text).
             if m.viewOnce || m.notForMe || m.sealUnreadable == true || m.isCall || m.deleted { continue }
+            if ScratchCard.hidesPhoto(m, cid: cid, me: me) { continue }   // an unrevealed Scratch Card (2026-11-29)
             guard let kind = kind(of: m) else { continue }
             let isMe = m.authorId == me
             out.append(ShotMessage(

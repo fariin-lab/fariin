@@ -200,6 +200,9 @@ struct ChatStorageView: View {
     @ViewBuilder private func tileArt(_ item: Item) -> some View {
         let m = item.message
         switch item.kind {
+        case .photo where ScratchCard.hidesPhoto(m, cid: cid):
+            // A Scratch Card not scratched yet (2026-11-29 check): its cover, never the photo.
+            ScratchCoverTile(cover: ScratchCard.cover(m.scratch) ?? .plain, seed: m.id)
         case .photo, .gif, .video:
             if let url = m.imageUrl ?? m.thumbUrl {
                 SecureImageView(imageUrl: url, enc: m.imageUrl != nil ? m.enc : m.thumbEnc, cid: cid,
@@ -298,6 +301,10 @@ struct ChatStorageView: View {
             return
         }
         switch item.kind {
+        // An unscratched Scratch Card opens no viewer here (2026-11-29 check): it is scratched in
+        // the chat. A tap starts choosing, as an album's does, so it can still be cleared.
+        case .photo where ScratchCard.hidesPhoto(item.message, cid: cid):
+            withAnimation(.easeInOut(duration: 0.2)) { selecting = true; selected.insert(item.id) }
         // Flies out of its tile and back into it, the All Media page's open (owner 2026-10-21).
         case .photo, .gif: flyOpen(item.message, poster: item.message.imageUrl) { viewerImage = item.message }
         case .video: flyOpen(item.message, poster: item.message.thumbUrl) { viewerVideo = item.message }

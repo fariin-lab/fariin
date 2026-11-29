@@ -259,6 +259,11 @@ struct ThreadView: View {
     /// picks up a stale one.
     struct QuotedVideoOpen { let messageId: String; let cid: String; let source: QuoteViewerSource }
     @State private var viewedOnceTick = 0            // bump after consuming a view-once photo → bubbles refresh
+    // A Scratch Card revealed here (2026-11-29 check): keys only the row half of the caches, and the
+    // row's own probe carries the reveal, so one reveal rebuilds one row, not the whole chat.
+    @State private var scratchRevealTick = 0
+    /// The photo load of the Scratch Card being opened (`openScratch`); cancelled on leaving the chat.
+    @State private var scratchLoad: (id: UUID, task: Task<Void, Never>)?
     /// Bumped when a message or album tile is hidden "for me", so the row re-measures. The hide is a
     /// process-wide set with no observation of its own; without this the album kept its OLD height
     /// in the layout cache while the mosaic re-solved to a new one.
@@ -1923,6 +1928,7 @@ struct ThreadView: View {
         }
         .onDisappear {
             QuotePreviewOverlay.current?.dismiss(animated: false)
+            scratchLoad?.task.cancel(); scratchLoad = nil   // a Scratch Card still loading never opens over another screen
             liveListener?.remove(); liveListener = nil
             WallpaperStore.shared.endPairNoteVisit(cid)   // the "set for both" note, once seen, stays gone
             inputFocused = false
@@ -2040,9 +2046,14 @@ struct ThreadView: View {
                 .ignoresSafeArea()
         }
         .fullScreenCover(item: $editImage) { wrap in
-            ChatImageEditor(source: wrap.image) { data, caption, hd, viewOnce in
+            // Labelled (2026-11-29 check): `onSendScratch` is the last closure parameter now, and an
+            // unlabelled trailing closure could bind to it, leaving a normal photo's Send a no-op.
+            ChatImageEditor(source: wrap.image, onSend: { data, caption, hd, viewOnce in
                 // Caption travels INSIDE the image message (one bubble).
                 Task { await sendPhoto(data, viewOnce: viewOnce, caption: caption, quality: PhotoQuality(hd: hd)) }
+            })
+            .scratchSend(when: scratchSendAllowed) { data, caption, hd, cover in
+                Task { await sendPhoto(data, caption: caption, quality: PhotoQuality(hd: hd), scratch: cover) }
             }
         }
         .fullScreenCover(item: $mediaToApprove) { wrap in
@@ -4038,7 +4049,9 @@ struct ThreadView: View {
                 // indicator and the pin button stay where they are.
                 ZStack(alignment: .leading) {
                 HStack(spacing: 10) {
-                if let m = msg, m.isImage, let url = m.imageUrl {
+                // An unscratched Scratch Card shows no picture here (2026-11-29 check), as its
+                // reply thumbnail: the bar would show what the cover hides.
+                if let m = msg, m.isImage, let url = m.imageUrl, !ScratchCard.hidesPhoto(m, cid: cid, me: me) {
                     SecureImageView(imageUrl: url, enc: m.enc, cid: cid)
                         .frame(width: 32, height: 32)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -4680,7 +4693,7 @@ struct ThreadView: View {
         // never redrew. In the key AND in the live row's value (the rule below).
         let liveKey = liveDocs.isEmpty && !repo.items.contains(where: { $0.liveCard != nil }) ? "-"
             : "\(liveDocs.map { "\($0.key)\($0.value.ended)\($0.value.until.timeIntervalSince1970)" }.sorted().joined(separator: ",")):\(Int(liveNow.timeIntervalSince1970 / 60))"
-        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(openingFileIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10
+        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(scratchRevealTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(openingFileIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10
         if sigCache.key != key {
             var out: [String: String] = [:]
             out.reserveCapacity(repo.items.count)
@@ -4717,7 +4730,8 @@ struct ThreadView: View {
                 let delivered = ticks && deliveredCutoff >= m.createdAt.timeIntervalSince1970 * 1000   // chat #84
                 // View-once consumption (audit M2), the bubble flips to "Opened" only via reconfigure.
                 // `consumed` is the other side's open, which is what the sender's bubble shows.
-                let once = m.viewOnce ? "\(ViewedOnce.contains(m.id))\(m.consumed)" : "-"
+                let once = m.viewOnce ? "\(ViewedOnce.contains(m.id))\(m.consumed)"
+                    : "S\(scratchRevealToken(m))"   // a Scratch Card's reveal (its own, or its reply's thumbnail)
                 // Search match (audit M3) — matching rows re-render their term highlight per keystroke.
                 let match = term.isEmpty ? "-" : (m.text.localizedCaseInsensitiveContains(term) ? "M\(term.hashValue)" : "-")
                 // Story-reply rows: the card ⇄ "Story unavailable" flip must reconfigure AND
@@ -4889,15 +4903,20 @@ struct ThreadView: View {
         let orig: Message?
         let quoteFlags: Int
         let name: String?, avatar: String?, verified: Bool
+        /// A Scratch Card revealed on this phone (the bubble drops its cover).
+        let scratchRevealed: Bool
         init(msg: Message, geo: RowGeometry, read: Bool, delivered: Bool, selected: Bool, highlighted: Bool,
-             term: String, orig: Message?, quoteFlags: Int, name: String?, avatar: String?, verified: Bool) {
+             term: String, orig: Message?, quoteFlags: Int, name: String?, avatar: String?, verified: Bool,
+             scratchRevealed: Bool) {
             self.msg = msg; self.geo = geo; self.read = read; self.delivered = delivered
             self.selected = selected; self.highlighted = highlighted; self.term = term; self.orig = orig
             self.quoteFlags = quoteFlags; self.name = name; self.avatar = avatar; self.verified = verified
+            self.scratchRevealed = scratchRevealed
         }
         static func == (a: UikitRowProbe, b: UikitRowProbe) -> Bool {
             a.read == b.read && a.delivered == b.delivered && a.selected == b.selected
                 && a.highlighted == b.highlighted && a.quoteFlags == b.quoteFlags && a.verified == b.verified
+                && a.scratchRevealed == b.scratchRevealed
                 && a.geo == b.geo && a.term == b.term && a.name == b.name && a.avatar == b.avatar
                 && a.msg == b.msg && a.orig == b.orig
         }
@@ -4962,6 +4981,7 @@ struct ThreadView: View {
         add("\(selectedIds.count):\(selectedIds.hashValue)")
         add(searchActive ? searchTerm : "")
         add("\(repo.expiryTick)")
+        add("\(scratchRevealTick)")   // a reveal: each row's probe says whether it is the one
         k += "§"
         add("\(repo.iBlocked)"); add("\(readReceiptsOn)"); add("\(dark)")
         add("\(chatHasWallpaper):\(wallpaperBlur?.id ?? 0)")
@@ -5148,7 +5168,18 @@ struct ThreadView: View {
             term: term, orig: orig, quoteFlags: quoteFlags,
             name: ctx.isGroup ? personName(m.authorId) : nil,
             avatar: ctx.isGroup ? conversation?.photos[m.authorId] : nil,
-            verified: ctx.isGroup && VerificationIndex.of(m.authorId)?.showsBadge == true)
+            verified: ctx.isGroup && VerificationIndex.of(m.authorId)?.showsBadge == true,
+            scratchRevealed: scratchRevealToken(m) != 0)
+    }
+
+    /// What a reveal moves on this row: bit 1, its own Scratch Card was scratched here; bit 2, the
+    /// card its reply quotes was (the quote's thumbnail appears). 0 for every other row.
+    private func scratchRevealToken(_ m: Message) -> Int {
+        var t = 0
+        if m.scratch != nil, ScratchReveal.isRevealed(cid: cid, mid: m.id) { t |= 1 }
+        if let r = m.replyTo, !r.isStatus, let o = loadedMessage(id: r.id), o.scratch != nil,
+           ScratchReveal.isRevealed(cid: cid, mid: o.id) { t |= 2 }
+        return t
     }
 
     /// The row kinds whose model reads nothing beyond its probe: a text, an emoji or a single photo,
@@ -5199,7 +5230,7 @@ struct ThreadView: View {
             })
         }
         let isPinned = repo.pinnedMessageIds.contains(m.id)
-        if isPinned || !m.viewOnce {
+        if isPinned || (!m.viewOnce && m.scratch == nil) {   // a Scratch Card is never pinned, as view-once
             items.append(UIAction(title: isPinned ? "Unpin" : "Pin",
                                   image: isPinned ? UIImage(systemName: "pin.slash")
                                                  : UIImage(named: "ic_pin_menu")?.withRenderingMode(.alwaysTemplate)) { _ in
@@ -5459,7 +5490,8 @@ struct ThreadView: View {
         if m.edited && !m.deleted && canSeeEditHistory {   // 2026-09-24 feature-audit: earlier versions, either side
             out.append(CMAction(title: "Edit History", icon: "clock.arrow.circlepath", badge: "chatMenu.editHistory") { editHistoryTarget = MessageRef(id: m.id) })
         }
-        if m.isImage && !m.viewOnce && savingAllowed {
+        // A Scratch Card photo saves only once it is revealed here (2026-11-29); my own always.
+        if m.isImage && !m.viewOnce && savingAllowed && !ScratchCard.hidesPhoto(m, cid: cid, me: me) {
             out.append(CMAction(title: "Save Image", icon: "square.and.arrow.down", badge: "chatMenu.saveImage") {
                 Task { await saveImageToPhotos(m) }
             })
@@ -5486,7 +5518,7 @@ struct ThreadView: View {
         if isGroup && mine && m.sendState == nil && conversation?.isChannel != true {
             out.append(CMAction(title: "Info", icon: "info.circle", badge: "chatMenu.info") { infoTarget = MessageRef(id: m.id) })
         }
-        if canPin && delivered && !m.viewOnce {   // no view-once: the pinned bar shows its thumbnail. See `delivered` above — a pin on a clientId can never resolve
+        if canPin && delivered && !m.viewOnce && m.scratch == nil {   // no view-once (nor a Scratch Card, 2026-11-29): the pinned bar shows its thumbnail. See `delivered` above — a pin on a clientId can never resolve
             out.append(CMAction(title: isPinned ? "Unpin" : "Pin", icon: isPinned ? "pin.slash" : "ic_pin_menu", badge: "chatMenu.pin") {
                 togglePin(m)
             })
@@ -6388,6 +6420,9 @@ struct ThreadView: View {
                 // A video whose clip has not arrived yet draws its poster (see the builder) but has
                 // nothing to play; without this it fell into the PHOTO branch below.
                 guard m.type != "video" || m.isVideo else { return }
+                // A Scratch Card I have not revealed (owner 2026-11-29) opens the scratch session,
+                // never the viewer. My own opens the viewer like any photo.
+                if ScratchCard.hidesPhoto(m, cid: cid, me: me) { openScratch(m); return }
                 let key = MediaOpenRects.key(.chat, m.id)
                 if m.isVideo {
                     openVideo(m, rectKey: key)
@@ -6963,7 +6998,8 @@ struct ThreadView: View {
     // Older builds render the unknown marker as the graceful "newer version" notice.
     private func togglePin(_ m: Message) {
         // A view-once item is never pinned: the bar would show its thumbnail on both phones.
-        if m.viewOnce && !repo.pinnedMessageIds.contains(m.id) { return }
+        // Nor a Scratch Card (2026-11-29 check): the bar and the pinned list are seen by everyone.
+        if (m.viewOnce || m.scratch != nil) && !repo.pinnedMessageIds.contains(m.id) { return }
         if repo.pinnedMessageIds.contains(m.id) {
             Task { await ChatService.removePinnedMessage(cid, m.id) }   // the reference app posts no unpin notice
         } else if repo.pinnedMessageIds.count < Limits.pinnedMessagesPerChat {
@@ -7382,6 +7418,9 @@ struct ThreadView: View {
         m.sendState == nil && !m.isCall && !m.isSystem && !m.deleted && !m.viewOnce
             && m.text != "🔒" && m.text != "…"   // unopened: a forward would send the placeholder itself
             && !repo.noForwarding   // Disable Sharing (2026-10-03), from this chat's own listener
+            // A Scratch Card I have not scratched (2026-11-29 check): the copy would be MINE, and
+            // my own cards are never held back, so it opened and saved with no scratching.
+            && !ScratchCard.hidesPhoto(m, cid: cid, me: me)
     }
 
     /// Forward itself. A message carrying a quote card forwards with that card since 2026-11-17
@@ -8091,6 +8130,9 @@ struct ThreadView: View {
     /// A message a picked photo or video can replace the media of (or add media to): plain text, a
     /// photo, a video or an album. A file, poll, location or contact card keeps what it is.
     static func takesMediaEdit(_ m: Message) -> Bool {
+        // A Scratch Card keeps its photo: the reveal is per message, so a new photo would open
+        // already scratched where the old one was revealed (2026-11-29 check). Caption edits stay.
+        if m.scratch != nil { return false }
         if m.isImage || m.isVideo || m.isAlbum { return true }
         guard (m.type ?? "text") == "text", m.poll == nil, !m.isFeatureMarker else { return false }
         return !m.text.hasPrefix(Message.contactMarker) && !m.text.hasPrefix(Message.locationMarker)
@@ -8486,6 +8528,10 @@ struct ThreadView: View {
                             selfDismissOnSend: false,
                             sourceKey: wrap.sourceKey,
                             arrival: wrap.arrival ?? EditorArrival(landed: true))
+            .scratchSend(when: scratchSendAllowed) { data, caption, hd, cover in
+                Task { await sendPhoto(data, caption: caption, quality: PhotoQuality(hd: hd), scratch: cover) }
+                showAttachPanel = false
+            }
             // Clear, so a drag-close fades the editor down to the SHEET underneath, not to black.
             // The editor paints its own black at rest.
             .presentationBackground(.clear)
@@ -10574,6 +10620,7 @@ struct ThreadView: View {
             var p = Message(localImageData: data, width: m.width ?? 1, height: m.height ?? 1,
                             authorId: me, clientId: clientId, sendState: .sending)
             p.text = m.text; p.viewOnce = m.viewOnce; p.replyTo = m.replyTo   // retry keeps the quote too
+            p.scratch = m.scratch   // and the Scratch Card cover (2026-11-29)
             p.quoteId = m.quoteId   // and a quoted channel post (never written, so still unspent)
             p.quoteMediaOnly = m.quoteMediaOnly
             repo.addPending(p)
@@ -10586,7 +10633,7 @@ struct ThreadView: View {
                     try await ChatService.sendImage(cid: cid, data: data, replyTo: m.replyTo, clientId: clientId,
                                                     group: isGroup ? groupMembers : nil,
                                                     viewOnce: m.viewOnce, caption: m.text, prepared: true,
-                                                    quote: m.quoteId)
+                                                    quote: m.quoteId, scratch: ScratchCard.cover(m.scratch))
                 }
             }
         } else if m.isGif, let url = m.imageUrl, !url.isEmpty {
@@ -11073,8 +11120,12 @@ struct ThreadView: View {
         load.onScreen = { better in flight.replace(image: better); arrival.image = better }
     }
 
+    /// Scratch Card (owner 2026-11-29) is offered in the single-photo editor, never on a channel post
+    /// (nobody scratches a broadcast) nor while a message's media is being replaced.
+    private var scratchSendAllowed: Bool { conversation?.isChannel != true && editingMessage == nil }
+
     private func sendPhoto(_ data: Data, viewOnce: Bool = false, caption: String = "",
-                           quality: PhotoQuality = .default) async {
+                           quality: PhotoQuality = .default, scratch: ScratchCover? = nil) async {
         // Demo: no local representation for media (repo.addDemoMessage, used by send()/sendMarker(),
         // is text-only), so short-circuit rather than run a real upload against a person who does
         // not exist — it would only hang or fail (audit).
@@ -11106,6 +11157,7 @@ struct ThreadView: View {
             var pending = Message(localImageData: preview, width: Double(size.width), height: Double(size.height),
                                   authorId: me, clientId: clientId, sendState: .sending)
             pending.viewOnce = viewOnce
+            pending.scratch = viewOnce ? nil : scratch?.rawValue   // Scratch Card (2026-11-29)
             pending.text = caption   // caption rides inside the image bubble
             pending.replyTo = reply
             pending.quoteId = quote
@@ -11117,7 +11169,7 @@ struct ThreadView: View {
         // letting it run to completion in the background (audit).
         await runRegisteredSend(clientId) {
             try await ChatService.sendImage(cid: cid, data: preview, replyTo: reply, clientId: clientId, group: isGroup ? groupMembers : nil, viewOnce: viewOnce, caption: caption,
-                                            prepared: true, quote: quote)
+                                            prepared: true, quote: quote, scratch: scratch)
         }
     }
 
@@ -11126,6 +11178,7 @@ struct ThreadView: View {
         // Disable Sharing › No Saving, re-checked here so a menu opened before it was switched on
         // cannot save through it.
         guard savingAllowed else { return }
+        guard !ScratchCard.hidesPhoto(m, cid: cid, me: me) else { return }   // scratch first (2026-11-29)
         // A still-UPLOADING album keeps its bytes in localAlbum — the single-image paths below are
         // all nil for it, so the menu's Save Image silently did nothing (audit). Save its photos
         // (video items skipped) with one shared authorization pass.
@@ -11883,7 +11936,8 @@ struct ThreadView: View {
         // url + key pair the list already uses for a photo message's own thumbnail. Never for a
         // one-time photo, whose picture must not be copied anywhere.
         let thumbs: [(url: String, enc: EncMeta?)] = {
-            guard let m = targetMessage, !m.viewOnce else { return [] }
+            // Nor a Scratch Card's (2026-11-29): the list would show what its cover hides.
+            guard let m = targetMessage, !m.viewOnce, m.scratch == nil else { return [] }
             if m.isAlbum {
                 return m.album.prefix(3).compactMap { item -> (url: String, enc: EncMeta?)? in
                     let url = item.imageUrl
@@ -12388,6 +12442,59 @@ struct ThreadView: View {
     /// photos in their place. A 1:1 chat keeps the single photo. View-once, GIFs, unsent and
     /// deleted messages are never in the pager.
     /// Sets the cover's state only; `openPhoto` runs it inside `MediaPresentGate.present`.
+    /// The scratch session for a received Scratch Card (owner 2026-11-29): the photo is read first
+    /// (it is under the cover, so it is already here or downloading), then the card springs out of
+    /// its bubble. A reveal repaints the rows so the bubble shows the photo when the card lands.
+    ///
+    /// 2026-11-29 check: the load is ONE tracked task (a second tap while it runs does nothing, and
+    /// leaving the chat cancels it, so the card never springs up over another screen), and the card
+    /// opens through `MediaPresentGate`, which lowers a typing keyboard and waits for it to be gone.
+    /// The frozen chat and the bubble's rect are then read where the list has settled, not with the
+    /// composer still raised.
+    private func openScratch(_ m: Message) {
+        guard !ScratchSessionView.isOpen, scratchLoad == nil else { return }
+        let key = MediaOpenRects.key(.chat, m.id)
+        let cover = ScratchCard.cover(m.scratch) ?? .plain
+        let chat = cid, mid = m.id, uid = me
+        let token = UUID()
+        // The token is held until the gated block runs, so leaving the chat (onDisappear clears it)
+        // also cancels an open still waiting on the keyboard or a closing viewer.
+        let release: () -> Void = { if scratchLoad?.id == token { scratchLoad = nil } }
+        let task = Task { @MainActor in
+            let image = await ScratchCard.loadPhoto(m, cid: chat)
+            guard !Task.isCancelled else { release(); return }
+            guard let image else {
+                release()
+                showJumpToast("Couldn't load photo")
+                return
+            }
+            // Still there and still hidden: a delete or a reveal meanwhile leaves nothing to scratch.
+            guard let live = repo.items.first(where: { $0.id == mid }),
+                  ScratchCard.hidesPhoto(live, cid: chat, me: uid) else { release(); return }
+            MediaPresentGate.present {
+                // Still this open (not cancelled by leaving the chat), and the photo still hidden.
+                guard scratchLoad?.id == token else { return }
+                scratchLoad = nil
+                guard !ScratchSessionView.isOpen,
+                      let live = repo.items.first(where: { $0.id == mid }),
+                      ScratchCard.hidesPhoto(live, cid: chat, me: uid) else { return }
+                ScratchSessionView.present(image: image, cover: cover, seed: mid, sourceKey: key,
+                                           cid: chat, mid: mid) {
+                    scratchRevealTick += 1   // only this row (and a reply quoting it) rebuilds
+                }
+            }
+            // Belt: the gate keeps only the newest queued block, so one replaced there never runs.
+            // The token goes after the gate's longest wait (keyboard 0.45 s + a closing viewer 0.6 s);
+            // a block arriving later finds it gone and does nothing.
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                release()
+            }
+            lowerKeysForMedia()   // the field's focus state follows the resign the gate made
+        }
+        scratchLoad = (token, task)
+    }
+
     private func showChatPhoto(_ m: Message) {
         if !m.viewOnce, let conv = conversation, conv.isGroup || conv.isChannel {
             let gallery = chatPhotoGallery()
@@ -12446,7 +12553,8 @@ struct ThreadView: View {
         var items = repo.items
         if let f = items.first, let l = items.last, f.createdAt > l.createdAt { items.reverse() }
         var out: [Message] = []
-        for m in items where !m.deleted && !m.viewOnce && m.sendState == nil {
+        for m in items where !m.deleted && !m.viewOnce && m.sendState == nil
+            && !ScratchCard.hidesPhoto(m, cid: cid, me: me) {   // nor an unrevealed Scratch Card (2026-11-29)
             if !m.album.isEmpty {
                 for (idx, im) in m.album.enumerated() where !im.isVideo {
                     let data: [String: Any] = ["type": "image", "imageUrl": im.imageUrl, "enc": im.enc.asDict,
@@ -13316,6 +13424,8 @@ struct ThreadView: View {
     /// shows the bytes already in hand rather than nothing — the cached branch can only find a url
     /// that has finished.
     private func replyThumb(_ r: Message) -> ChatComposerBanner.Thumb? {
+        // A Scratch Card photo I have not revealed (2026-11-29) shows no picture in the reply bar.
+        if ScratchCard.hidesPhoto(r, cid: cid, me: me) { return nil }
         // 2026-10-17 (owner): a sticker shows itself in the reply card, not just "🙂 Sticker". The
         // app's own art is on this phone; one I made or saved is too. Its first frame is enough.
         if r.isSticker, let s = r.sticker, let url = StickerStore.shared.fileURL(for: s) {
@@ -16357,6 +16467,16 @@ struct MessageBubble: View, Equatable {
                     }
                     .frame(width: box.width, height: box.height)
                     .clipped()   // a tall captioned photo fills+crops — never bleeds over the caption below
+                    // A Scratch Card's cover, the chat bubble's own view (2026-11-29 check): this
+                    // bubble draws the pinned list and the archived chat's peek, which showed the
+                    // photo open. Mine always, theirs until scratched on this phone (`showsCover`).
+                    .overlay {
+                        if message.scratch != nil, !message.deleted,
+                           isMe || !ScratchReveal.isRevealed(cid: cid, mid: message.id) {
+                            ScratchCoverTile(cover: ScratchCard.cover(message.scratch) ?? .plain, seed: message.id)
+                                .allowsHitTesting(false)   // the tap still reaches the bubble's own handler
+                        }
+                    }
                     // Native zoom hero (same mechanism as the story close): the viewer grows out of this
                     // bubble and the drag-down dismiss shrinks back into it, following the finger.
                     .modifier(MediaRectReporter(id: message.id, scope: .chat))   // live bubble rect
@@ -17756,4 +17876,14 @@ private struct CallRowWidthCap: ViewModifier {
         let base = (fromRow && rowWidth > 0) ? rowWidth : AppWindow.bounds.width
         return content.frame(maxWidth: base * 0.7, alignment: alignment)
     }
+}
+
+/// The Scratch Card cover over a photo in the SwiftUI surfaces (the pinned list, an archived chat's
+/// peek, Storage tiles): the same view the chat bubble draws, seeded by the message id so its
+/// stickers sit where the bubble's do. Takes no touches.
+struct ScratchCoverTile: UIViewRepresentable {
+    let cover: ScratchCover
+    let seed: String
+    func makeUIView(context: Context) -> ScratchBubbleCover { ScratchBubbleCover(frame: .zero) }
+    func updateUIView(_ v: ScratchBubbleCover, context: Context) { v.configure(cover: cover, seed: seed) }
 }

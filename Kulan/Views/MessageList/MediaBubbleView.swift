@@ -101,6 +101,8 @@ final class MediaBubbleView: UIView {
     private var ring: UploadRingView?
     /// A quote sent with its text hidden: the channel on the media (2026-11-21). Made on first use.
     private var quoteChip: QuoteChipView?
+    /// A Scratch Card photo's cover (owner 2026-11-29), right above the picture. Made on first use.
+    private var scratchCover: ScratchBubbleCover?
     private var flightKey = ""
     private var visibilityToken: AnyCancellable?
 
@@ -198,6 +200,7 @@ final class MediaBubbleView: UIView {
         ring?.alpha = a
         download.alpha = a
         quoteChip?.alpha = a
+        scratchCover?.alpha = a
     }
 
     /// The channel chip's frame in this view, when one is shown (a hidden-text quote's media).
@@ -262,6 +265,36 @@ final class MediaBubbleView: UIView {
                                       ?? m.blurhash.flatMap { BlurHash.decode($0) })
             }
         }
+        // ⛔ A SCRATCH CARD'S COVER IS SET IN THE SAME PASS AS ITS PICTURE (owner 2026-11-29), so a
+        // reused row can never draw the photo open for a frame before the cover comes back.
+        if m.kind == .photo, let id = m.scratchCover, let cover = ScratchCard.cover(id) {
+            let v = scratchCover ?? {
+                let v = ScratchBubbleCover(frame: .zero)
+                insertSubview(v, aboveSubview: picture)
+                scratchCover = v
+                return v
+            }()
+            v.isHidden = false
+            v.frame = plan.media
+            // The pill only on a card I still have to scratch, and not while my own send's ring
+            // sits in the middle (2026-11-29 check).
+            v.configure(cover: cover, seed: m.messageId, showsPill: m.scratchLocked && plan.uploadRing == nil)
+            // The cover's blurred still (never a live blur, never the photo under a thin material):
+            // from the photo itself when the phone has it, else from the tiny picture the message
+            // carries. Made off the main thread once per message.
+            let url = m.url, local = m.localData
+            v.setStill(key: m.messageId, sharp: {
+                if let local { return .data(local) }
+                if let url, !url.isEmpty, let img = DiskImageCache.shared.memoryImage(url) { return .image(img) }
+                return nil
+            }, rough: {
+                InlineThumbCache.image(id: m.thumbCacheId, base64: m.inlineThumbBase64)
+                    ?? m.blurhash.flatMap { BlurHash.decode($0) }
+            })
+        } else if let v = scratchCover, !v.isHidden {
+            v.isHidden = true
+            v.reset()
+        }
 
         if let badge = plan.playBadge {
             playBadge.isHidden = false
@@ -323,7 +356,13 @@ final class MediaBubbleView: UIView {
         }
 
         // After the play badge, which it hides while the clip is not on the phone yet.
+        if download.onBadgeShown == nil {
+            // A Scratch Card's pill and the download badge both sit in the middle: the pill steps
+            // aside while the badge is up (2026-11-29 check).
+            download.onBadgeShown = { [weak self] shown in self?.scratchCover?.setPillBlocked(shown) }
+        }
         configureDownload(m, plan: plan, cid: cid)
+        scratchCover?.setPillBlocked(download.isBadgeVisible)
 
         if let chip = m.quoteChip {
             let v = quoteChip ?? {
@@ -349,6 +388,7 @@ final class MediaBubbleView: UIView {
 
     func prepareForReuse() {
         picture.reset()
+        scratchCover?.reset()
         gif?.reset()
         sticker?.reset()
         ring?.stop()
@@ -472,6 +512,10 @@ final class MediaDownloadOverlay {
 
     var alpha: CGFloat = 1 { didSet { badge?.alpha = alpha } }
 
+    /// Told whether the badge is on screen at all (a Scratch Card's pill steps aside for it).
+    var onBadgeShown: ((Bool) -> Void)? { didSet { badge?.onShown = onBadgeShown } }
+    var isBadgeVisible: Bool { badge.map { !$0.isHidden } ?? false }
+
     /// nil, or a file that is already on the phone: nothing is drawn and taps open as before.
     func configure(_ t: Target?, frame: CGRect) {
         reset()
@@ -484,6 +528,7 @@ final class MediaDownloadOverlay {
             let v = MediaDownloadBadge(frame: .zero)
             v.pillInset = pillInset
             v.onPillShown = onPillShown
+            v.onShown = onBadgeShown
             host.addSubview(v)
             badge = v
             return v
@@ -754,7 +799,9 @@ final class MediaDownloadBadge: UIView {
     /// Told whether the size pill is on screen, so the host can step its own duration pill aside
     /// (owner 2026-11-28: the two were drawn one over the other).
     var onPillShown: ((Bool) -> Void)?
-    override var isHidden: Bool { didSet { notePill() } }
+    /// Told whether the badge itself is on screen (`MediaDownloadOverlay.onBadgeShown`).
+    var onShown: ((Bool) -> Void)?
+    override var isHidden: Bool { didSet { notePill(); onShown?(!isHidden) } }
     private func notePill() { onPillShown?(!isHidden && !pill.isHidden) }
 
     override init(frame: CGRect) {

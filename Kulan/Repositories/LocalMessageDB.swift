@@ -1182,7 +1182,8 @@ extension LocalMessageDB {
     private static func fillThumbnail(_ s: inout Summary, from m: Message) {
         switch s.type {
         case "image":
-            guard !m.viewOnce, let u = m.imageUrl, !u.isEmpty, let e = m.enc else { return }
+            // Nor a Scratch Card's (2026-11-29): the chat list would show what the cover hides.
+            guard !m.viewOnce, m.scratch == nil, let u = m.imageUrl, !u.isEmpty, let e = m.enc else { return }
             s.imageUrl = u; s.imageEnc = e
         case "video":
             guard !m.viewOnce, let u = m.thumbUrl, !u.isEmpty, let e = m.thumbEnc else { return }
