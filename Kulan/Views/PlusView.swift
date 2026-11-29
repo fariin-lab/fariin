@@ -736,7 +736,8 @@ private struct PlusFeatureSheet: View {
         // screen at full height, where the words scroll. Large until the first measure lands.
         .presentationDetents([detent])
         .presentationDragIndicator(.visible)
-        .presentationBackground(Color(uiColor: .systemBackground))
+        // No `presentationBackground` (owner 2026-11-29 on build 1274: "Use Apple's sheet"): the
+        // system draws the sheet's ground; the glow above fades to clear over it.
     }
 
     private var detent: PresentationDetent {
