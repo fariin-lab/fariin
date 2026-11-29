@@ -126,6 +126,8 @@ final class EncVideoStream: NSObject {
         var promoted = false
         /// A whole-file open is running on `promoteQueue`; the entry stays until it lands.
         var promoting = false
+        /// False while a full download of the same clip runs beside the player (see `asset`).
+        var fillAll = true
         var preloadEnd: Int64?
         var preloadCellular = false
         var holdsPreloadSlot = false
@@ -197,9 +199,12 @@ final class EncVideoStream: NSObject {
     /// An asset that plays the encV 2 clip `enc` through its partial file, and the ciphertext bytes
     /// already held. `key` = the opened file key (`Crypto.openFileKey`); it is copied, so the caller
     /// zeroes its own. Nil: play it the old way. Call `release` with the asset when done.
+    /// `fillAll` false: a full download of the same clip is already running (one he started), so
+    /// fetch only what the player is waiting for and its read-ahead, never the rest of the file
+    /// (that would bring the whole clip down a second time).
     static func asset(itemId: String, url: String, enc: EncMeta, key: Bytes,
-                      via: (cid: String, mid: String)?) -> (asset: AVURLAsset, held: Int64)? {
-        shared.makeAsset(itemId, url, enc, key, via)
+                      via: (cid: String, mid: String)?, fillAll: Bool = true) -> (asset: AVURLAsset, held: Int64)? {
+        shared.makeAsset(itemId, url, enc, key, via, fillAll: fillAll)
     }
 
     /// The player is gone: stop its transfers, keep what arrived. An asset of another stream is ignored.
@@ -230,7 +235,7 @@ final class EncVideoStream: NSObject {
     // MARK: - Assets
 
     private func makeAsset(_ id: String, _ url: String, _ enc: EncMeta, _ key: Bytes,
-                           _ via: (cid: String, mid: String)?) -> (asset: AVURLAsset, held: Int64)? {
+                           _ via: (cid: String, mid: String)?, fillAll: Bool) -> (asset: AVURLAsset, held: Int64)? {
         guard key.count == 32 else { return nil }
         // The custom scheme only makes AVFoundation ask us; the host part is never fetched as such.
         guard let masked = URL(string: "\(Self.scheme)://clip/\(Self.fileName(id)).mp4") else { return nil }
@@ -244,6 +249,7 @@ final class EncVideoStream: NSObject {
             if let old = e.key { var o = old; e.key = nil; Self.sodium.utils.zero(&o) }
             e.key = key.withUnsafeBufferPointer { Bytes($0) }
             if let via { e.via = via }
+            e.fillAll = fillAll
             e.watchers += 1
             e.failed = false
             e.errors = 0
@@ -414,9 +420,11 @@ final class EncVideoStream: NSObject {
                 wanted.append((r, i == 0 && r.lowerBound < w + Self.chunkCt + EncV2.headerSize))
             }
         }
-        let ph = min(e.playhead, total)
-        wanted += missingPieces(e, from: ph, upTo: total, max: Self.maxFetches).map { ($0, false) }
-        wanted += missingPieces(e, from: 0, upTo: ph, max: Self.maxFetches).map { ($0, false) }
+        if e.fillAll {
+            let ph = min(e.playhead, total)
+            wanted += missingPieces(e, from: ph, upTo: total, max: Self.maxFetches).map { ($0, false) }
+            wanted += missingPieces(e, from: 0, upTo: ph, max: Self.maxFetches).map { ($0, false) }
+        }
 
         for want in wanted {
             let live = fetches.values.filter { $0.entryId == e.id }

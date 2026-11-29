@@ -1201,8 +1201,10 @@ struct VideoPlayerScreen: View {
         // The key is opened first; no key, or a stream that fails, is the full download below.
         let noStream: Bool = await MainActor.run { lifetime.noStream }
         if !noStream, let enc = message.enc, enc.isChunked, EncVideoStream.canStream(enc: enc, url: s),
-           let key = await Crypto.shared.openFileKey(enc, cid: cid) {
-            let streamed: Bool = await MainActor.run { startStream(s, encKey: key) }
+           let key = await Crypto.shared.openFileKey(enc, cid: cid).map(StreamKey.init) {
+            let streamed: Bool = await MainActor.run { startStream(s, encKey: key.bytes) }
+            // The stream keeps a copy of its own; this one is cleared now, whatever happened.
+            key.zero()
             if streamed { return }
         }
         let streamed: Bool = await MainActor.run {
@@ -1240,6 +1242,18 @@ struct VideoPlayerScreen: View {
         await MainActor.run { if permanent { unavailable = true } else { loadFailed = true } }
     }
 
+    /// The opened file key for a sealed stream, in a buffer only this holds, so `zero` clears the
+    /// one copy (a plain array would share its storage with the copies made from it).
+    private final class StreamKey: @unchecked Sendable {
+        var bytes: [UInt8]
+        init(_ b: [UInt8]) { bytes = b }
+        func zero() {
+            let n = bytes.count
+            bytes.withUnsafeMutableBytes { p in if let a = p.baseAddress { _ = memset_s(a, n, 0, n) } }
+            bytes = []
+        }
+    }
+
     /// Start the clip through `ChatVideoStream`. False: download it whole instead.
     @MainActor private func startStream(_ s: String, encKey: [UInt8]? = nil) -> Bool {
         let state = MediaDownloads.shared.state(for: s)
@@ -1251,8 +1265,11 @@ struct VideoPlayerScreen: View {
         }
         let made: (asset: AVURLAsset, held: Int64)?
         if let encKey, let enc = message.enc {
+            // A download he started keeps going beside the stream (below), so the stream fetches
+            // only what the player waits for, not the whole clip a second time.
+            let userDownload = state.isActive && MediaDownloads.shared.isUserRequested(s)
             made = EncVideoStream.asset(itemId: message.id, url: s, enc: enc, key: encKey,
-                                        via: (cid: cid, mid: message.id))
+                                        via: (cid: cid, mid: message.id), fillAll: !userDownload)
         } else {
             made = ChatVideoStream.asset(itemId: message.id, url: s)
         }
