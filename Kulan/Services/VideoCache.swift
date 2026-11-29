@@ -141,6 +141,15 @@ enum VideoCache {
         MediaOrigin.forget(videoKey: messageId)   // a clear sticks: not filled again from another message
     }
 
+    /// Clears the clip of each id that still has one here (own file or alias copy). For the
+    /// view-once sweep: a page killed with the app open left its clear copy behind.
+    static func removePresent(_ messageIds: [String]) {
+        let fm = FileManager.default
+        for id in messageIds where ownFile(id) != nil || fm.fileExists(atPath: aliasURL(id).path) {
+            remove(id)
+        }
+    }
+
     /// A file's byte count, nil when it is not there. For `MediaOrigin`'s size check (bug 4).
     private static func fileBytes(_ u: URL) -> Int? {
         (try? FileManager.default.attributesOfItem(atPath: u.path)[.size] as? NSNumber)?.intValue

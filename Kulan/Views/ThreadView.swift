@@ -2981,6 +2981,7 @@ struct ThreadView: View {
         .task {
             takePendingQuote()   // a function, not inline: body's chain is at the type-checker's limit
             takePendingVoiceNote()
+            ViewedOnce.sweepClearCopies()
         }
         .onAppear {
             cachedConv = openingConversation()
@@ -14396,6 +14397,22 @@ enum ViewedOnce {
             UserDefaults.standard.set(ids, forKey: key)
             mirror = Set(ids)
         }
+    }
+
+    /// Once per launch, on the first chat open: the clear copy of every view-once clip already
+    /// viewed leaves VideoCache. The page removes it on close; an app killed with the page up
+    /// never got there. A photo id has no clip, so it costs one file check.
+    private static var swept = false
+    @MainActor static func sweepClearCopies() {
+        let run: Bool = lock.withLock {
+            if swept { return false }
+            swept = true
+            return true
+        }
+        guard run else { return }
+        let ids = UserDefaults.standard.stringArray(forKey: key) ?? []
+        guard !ids.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { VideoCache.removePresent(ids) }
     }
 
     /// The server burn for a view-once photo (`consumeOnceImage`: deletes the file and strips the

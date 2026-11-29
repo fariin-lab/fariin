@@ -1623,6 +1623,8 @@ struct ViewOnceVideoPage: View {
     @State private var progress: Double = 0
     @State private var capturing = UIScreen.main.isCaptured
     @State private var endToken: NSObjectProtocol?
+    /// The url this page started downloading (nil = the clip was already here, or my own send).
+    @State private var fetching: String?
 
     var body: some View {
         ZStack {
@@ -1696,6 +1698,13 @@ struct ViewOnceVideoPage: View {
             if let endToken { NotificationCenter.default.removeObserver(endToken) }
             endToken = nil
             player = nil
+            // Closed before the clip loaded: stop this page's download and drop any clear copy it
+            // left (the load below also drops one that lands after the close).
+            if let s = fetching, !ViewedOnce.wasShown(message.id) {
+                MediaDownloads.shared.cancel(s)
+                VideoCache.remove(message.id)
+            }
+            fetching = nil
             MediaPresentGate.noteClosed()
         }
     }
@@ -1736,11 +1745,14 @@ struct ViewOnceVideoPage: View {
             let watch = MediaDownloads.shared.observe(s) { state in
                 if let f = state.fraction { prog.wrappedValue = f }
             }
+            fetching = s
             _ = await MediaDownloads.shared.download(
                 s, priority: .user,
                 finish: MediaFetch.videoFinisher(url: s, enc: m.enc, cid: cid,
                                                  messageId: m.id, authorId: m.authorId))
             MediaDownloads.shared.stopObserving(s, watch)
+            // The page closed while the bytes came: a clear copy nobody will watch stays off disk.
+            if Task.isCancelled { VideoCache.remove(m.id); return }
             local = VideoCache.url(for: m.id)
         }
         guard let local, !Task.isCancelled else {
@@ -1755,6 +1767,9 @@ struct ViewOnceVideoPage: View {
         }
         player = p
         ViewedOnce.noteShown(m.id)
+        // Spent now, not only on close: an app killed with the page up still counts it viewed,
+        // and the launch sweep (`ViewedOnce.sweepClearCopies`) clears its copy.
+        if m.authorId != AuthService.shared.uid { ViewedOnce.mark(m.id) }
         if capturing { paused = true } else { p.play() }
         // The server burn as the clip opens, as for the photo. Today's server function burns only
         // view-once IMAGES and answers a video with ok: false (harmless); its video branch is a
