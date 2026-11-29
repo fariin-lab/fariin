@@ -147,10 +147,6 @@ struct ScheduledMessagesView: View {
     private var dark: Bool { scheme == .dark }
     private var store: ScheduledMessages { ScheduledMessages.shared }
 
-    /// owner 2026-11-28 "make it a sheet": half height for a short list (1 to 3 messages, or none),
-    /// full height when there are more, so the list never opens cut in half. Read once at open;
-    /// the person drags between the two after that.
-    @State private var detent: PresentationDetent
     /// The sheet's own box, so the header band's copy of the wallpaper lines up with the picture.
     @State private var sheetSize: CGSize = .zero
 
@@ -159,7 +155,6 @@ struct ScheduledMessagesView: View {
         self.me = me
         self.whenOnlineOffered = whenOnlineOffered
         self.nameFor = nameFor
-        _detent = State(initialValue: ScheduledMessages.shared.waiting(cid).count > 3 ? .large : .medium)
     }
 
     /// This chat's wallpaper and bubble colour, read the way ThreadView reads them (the `version`
@@ -263,9 +258,8 @@ struct ScheduledMessagesView: View {
                     if s != sheetSize { sheetSize = s }
                 }
         }
-        // owner 2026-11-28 "make it a sheet, don't make it a full page": our standard page sheet,
-        // half and full height with the grabber, like the other Fariin sheets.
-        .presentationDetents([.medium, .large], selection: $detent)
+        // owner 2026-11-29: a sheet that opens at FULL height (it opened at half on 1273), grabber kept.
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .task { await store.refresh(cid, force: true) }
         .sheet(item: $job) { j in
