@@ -50,7 +50,8 @@ enum ScratchCover: String, CaseIterable, Identifiable {
     /// Plain has no colour, no stickers and no tilt: only the blurred photo under a light veil.
     var themed: Bool { self != .plain }
 
-    /// Three soft stops for the diagonal gradient (top-left, middle, bottom-right). Our own picks.
+    /// Three soft stops for the diagonal gradient (top-left, middle, bottom-right): the approved
+    /// demo's values exactly (fariin-plans/scratch-card-demo.html), so both apps draw the same card.
     var gradient: [UIColor] {
         func c(_ hex: UInt32) -> UIColor {
             UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
@@ -58,12 +59,12 @@ enum ScratchCover: String, CaseIterable, Identifiable {
         }
         switch self {
         case .plain: return []
-        case .like: return [c(0xD3E8FF), c(0x9CC6F5), c(0xC9E2FF)]
-        case .dislike: return [c(0xE6E8EE), c(0xBCC1CF), c(0xD8DCE6)]
-        case .love: return [c(0xFFDDE8), c(0xFFA9C2), c(0xFFCFDD)]
-        case .fire: return [c(0xFFE5AC), c(0xFFA984), c(0xFFCF98)]
-        case .party: return [c(0xE6D8FF), c(0xC3E2FF), c(0xFFEDBF)]
-        case .poop: return [c(0xF3E5D2), c(0xD8B994), c(0xEDD9C0)]
+        case .like: return [c(0xD6EAFF), c(0xA6CCF7), c(0xCFE4FF)]
+        case .dislike: return [c(0xE8E9EF), c(0xC2C6D3), c(0xDCDFE8)]
+        case .love: return [c(0xFFE1EB), c(0xFFB0C7), c(0xFFD2DF)]
+        case .fire: return [c(0xFFE7B2), c(0xFFAE88), c(0xFFD29C)]
+        case .party: return [c(0xE9DCFF), c(0xC8E5FF), c(0xFFF0C4)]
+        case .poop: return [c(0xF5E8D6), c(0xDBBD99), c(0xEFDCC4)]
         }
     }
 
@@ -80,10 +81,20 @@ enum ScratchCard {
 
     /// The cover id read from a message's `scratch` value, nil when there is none. A cover this build
     /// does not know (a later theme) still covers the photo, drawn as Plain: hiding is the promise.
+    /// So is any other shape a writer might send: a bare cover id ("fire") is that cover, and any
+    /// other value that is there (`true`, a number, a map with no cover) covers as Plain. Only no
+    /// value, null or an explicit `false` leaves the photo open.
     static func parse(_ raw: Any?) -> String? {
-        guard let d = raw as? [String: Any] else { return nil }
-        let c = d["cover"] as? String ?? ""
-        return (ScratchCover(rawValue: c) ?? .plain).rawValue
+        guard let raw, !(raw is NSNull) else { return nil }
+        if let d = raw as? [String: Any] {
+            let c = d["cover"] as? String ?? ""
+            return (ScratchCover(rawValue: c) ?? .plain).rawValue
+        }
+        if let c = raw as? String {
+            return (ScratchCover(rawValue: c) ?? .plain).rawValue
+        }
+        if let b = raw as? Bool, b == false { return nil }
+        return ScratchCover.plain.rawValue
     }
 
     /// The cover for a stored id (unknown → Plain).
@@ -114,16 +125,21 @@ enum ScratchCard {
     }
 
     /// The same, for callers that do not hold the signed-in uid.
+    /// Every ordinary photo returns at once: the uid (a hop onto the auth queue) is read only for a
+    /// message that is a Scratch Card at all.
     static func hidesPhoto(_ m: Message, cid: String) -> Bool {
-        hidesPhoto(m, cid: cid, me: Auth.auth().currentUser?.uid ?? "")
+        guard m.scratch != nil, !m.deleted else { return false }
+        return hidesPhoto(m, cid: cid, me: Auth.auth().currentUser?.uid ?? "")
     }
 }
 
 /// Which received scratch photos were revealed ON THIS PHONE, keyed "<cid>|<mid>". Cleared at
 /// sign-out (`SessionWipe`). Bounded, newest kept. Locked: the row builders may ask off main.
+/// The cap is high (an entry is ~60 bytes, 12000 is under 1 MB) so a busy account, or one with many
+/// disappearing cards, does not push out a card it still has and make it scratch a second time.
 enum ScratchReveal {
     private static let key = "scratch.revealed.v1"
-    private static let cap = 3000
+    private static let cap = 12000
     private static let lock = NSLock()
     private static var mirror: Set<String>?
 
