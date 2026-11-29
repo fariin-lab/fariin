@@ -702,9 +702,11 @@ struct ChatImageEditor: View {
                     }
                     .buttonStyle(.plain)
                     // The same rule the other way: a cover picked greys View Once out.
-                    .disabled(scratchCover != nil)
-                    .opacity(scratchCover != nil ? 0.35 : 1)
-                    .accessibilityHint(scratchCover != nil ? "Not with a Scratch Card. Remove the cover first." : "")
+                    // Only while the cover can really be sent: if Scratch Card went locked or off
+                    // mid-edit, its button can no longer remove the cover, so View Once stays open.
+                    .disabled(scratchCover != nil && scratchUsable)
+                    .opacity(scratchCover != nil && scratchUsable ? 0.35 : 1)
+                    .accessibilityHint(scratchCover != nil && scratchUsable ? "Not with a Scratch Card. Remove the cover first." : "")
                     }
                 }
                 .padding(.leading, 16).padding(.trailing, allowViewOnce ? 4 : 16).frame(minHeight: 40)

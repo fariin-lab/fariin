@@ -643,6 +643,10 @@ struct MediaDismissHost: UIViewRepresentable {
                     // A Scratch Card bubble wears its cover, not this photo: a one-frame swap from
                     // photo to cover read as a jump (owner 2026-11-29). The photo fades off the cover.
                     if landsOnCover {
+                        // The fade keeps the copy (and a clipping wrap the size of the chat) up for
+                        // 0.25 s: they must not eat the chat's taps and scrolls meanwhile.
+                        c.isUserInteractionEnabled = false
+                        flightWrap?.isUserInteractionEnabled = false
                         UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut], animations: {
                             c.alpha = 0
                         }, completion: { _ in self.endFlight(copy: c, wrap: flightWrap) })

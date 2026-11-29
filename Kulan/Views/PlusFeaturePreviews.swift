@@ -433,7 +433,7 @@ private struct PlusPictureMotion: View {
         "chatFolders": [(0, 0.3), (0.9, 2.6), (3.3, PlusMotion.loop)],
         "channelWallpaper": [(0, 0.6), (1.4, 3.0), (3.8, PlusMotion.loop)],
         "sharedWallpaper": [(2.5, 4.7)],
-        "scratchCard": [(2.6, 4.7)],
+        "scratchCard": [(3.0, 4.7)],   // after the fingertip has faded (2.6 ... 3.0)
     ]
 
     var body: some View {
