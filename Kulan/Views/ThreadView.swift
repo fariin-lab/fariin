@@ -2055,7 +2055,7 @@ struct ThreadView: View {
         } message: { Text("This status has expired.") }
         .fullScreenCover(item: $viewerImage, onDismiss: {
             // A view-once photo is consumed the moment the viewer closes: bubble flips to "Viewed".
-            if let m = pendingViewOnceConsume, m.type == "image", !ViewedOnce.wasShown(m.id) {
+            if let m = pendingViewOnceConsume, m.type == "image" || m.type == "video", !ViewedOnce.wasShown(m.id) {
                 // Closed before the picture ever appeared: nothing was seen, so nothing is spent.
                 ViewedOnce.unmark(m.id)
                 pendingViewOnceConsume = nil
@@ -2069,6 +2069,11 @@ struct ThreadView: View {
                 // The viewer already burned it when the picture loaded; this is the second,
                 // harmless call for a viewer that closed before its load finished.
                 if m.type == "image" { ViewedOnce.burnImage(cid: cid, messageId: m.id) }
+                // A view-once video (owner 2026-11-29): its clear copy leaves this phone once seen.
+                if m.type == "video" {
+                    ViewedOnce.burnImage(cid: cid, messageId: m.id)   // ok: false until the server burns videos
+                    VideoCache.remove(m.id)
+                }
                 pendingViewOnceConsume = nil
                 viewedOnceTick += 1
             }
@@ -2083,6 +2088,10 @@ struct ThreadView: View {
                     // exact shape of the view-once photo below: replay freely while the page is
                     // up, and closing it is what spends the listen (the same onDismiss mark).
                     OneTimeVoicePage(message: msg, cid: cid, dark: dark)
+                        .onAppear { if msg.authorId != me { pendingViewOnceConsume = msg } }
+                } else if msg.viewOnce, msg.type == "video" {
+                    // A view-once video (owner 2026-11-29): the photo page's rules, with a player.
+                    ViewOnceVideoPage(message: msg, cid: cid)
                         .onAppear { if msg.authorId != me { pendingViewOnceConsume = msg } }
                 } else if msg.viewOnce {
                     // View-once opens ALONE, on its own page (owner 2026-11-07): no gallery, no drag
@@ -2180,6 +2189,9 @@ struct ThreadView: View {
         .fullScreenCover(item: $videoToApprove) { wrap in
             VideoApprovalView(url: wrap.url) { finalURL, caption, hd in
                 Task { await sendVideo(from: finalURL, caption: caption, hd: hd) }
+            }
+            .viewOnceSend { finalURL, hd in   // owner 2026-11-29: videos get the photo's view-once
+                Task { await sendVideo(from: finalURL, hd: hd, viewOnce: true) }
             }
         }
         // `attachShowAlbums` and `attachInAlbum` are reset with the rest: the sheet reopens on the
@@ -4026,7 +4038,7 @@ struct ThreadView: View {
                     }
                     Text(msg.map { m in
                         m.isAlbum ? (m.text.isEmpty ? "\(m.album.count) Photos" : m.text)
-                        : (m.isGif ? "GIF" : (m.isImage ? (m.viewOnce ? "View-once photo" : "Photo") : (m.isVideo ? "Video" : (m.isAudio ? "Voice message" : (m.isFile ? (m.fileName ?? "File") : m.safeText)))))
+                        : (m.isGif ? "GIF" : (m.isImage ? (m.viewOnce ? "View-once photo" : "Photo") : (m.isVideo ? (m.viewOnce ? "View-once video" : "Video") : (m.isAudio ? "Voice message" : (m.isFile ? (m.fileName ?? "File") : m.safeText)))))
                     } ?? "Tap to view")
                         .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -8426,16 +8438,22 @@ struct ThreadView: View {
                 Task { await sendVideo(from: finalURL, caption: caption, hd: hd) }
                 showAttachPanel = false
             }
+            let sendOnce: (URL, Bool) -> Void = { finalURL, hd in   // view-once (owner 2026-11-29)
+                Task { await sendVideo(from: finalURL, hd: hd, viewOnce: true) }
+                showAttachPanel = false
+            }
             Group {
                 if let load = wrap.load {
                     // Opened on its poster while the file is still arriving (see openAttachVideo).
                     VideoApprovalView(pending: load, onSend: send, selfDismissOnSend: false,
                                       sourceKey: wrap.sourceKey, poster: wrap.poster,
                                       arrival: wrap.arrival ?? EditorArrival(landed: true))
+                        .viewOnceSend(sendOnce)
                 } else {
                     VideoApprovalView(url: wrap.url, onSend: send, selfDismissOnSend: false,
                                       sourceKey: wrap.sourceKey, poster: wrap.poster,
                                       arrival: wrap.arrival ?? EditorArrival(landed: true))
+                        .viewOnceSend(sendOnce)
                 }
             }
             // Clear, so a drag-close fades the editor down to the SHEET underneath, not to black.
@@ -10388,6 +10406,7 @@ struct ThreadView: View {
                             width: m.width ?? 1, height: m.height ?? 1,
                             authorId: me, clientId: clientId, sendState: .sending)
             p.localMediaURL = path; p.text = m.text
+            p.viewOnce = m.viewOnce   // a view-once clip stays view-once on retry
             p.quoteId = m.quoteId   // a quoted channel post rides the retry too, as for photos
             p.quoteMediaOnly = m.quoteMediaOnly   // and its hidden text (2026-11-21)
             repo.addPending(p)
@@ -10408,7 +10427,7 @@ struct ThreadView: View {
                     try await ChatService.sendVideo(cid: cid, video: data, thumbnail: m.localImageData ?? Data(),
                                                     duration: m.duration ?? 0, width: m.width ?? 1, height: m.height ?? 1,
                                                     caption: m.text, clientId: clientId, group: isGroup ? groupMembers : nil,
-                                                    quote: m.quoteId, replyTo: m.replyTo)
+                                                    quote: m.quoteId, replyTo: m.replyTo, viewOnce: m.viewOnce)
                     try? FileManager.default.removeItem(atPath: path)
                 }
             }
@@ -11965,7 +11984,10 @@ struct ThreadView: View {
 
     // Transcode → optimistic thumbnail bubble → E2EE upload (ChatService.sendVideo keeps
     // the sender's copy on-device; the recipient's player deletes the server object).
-    private func sendVideo(from url: URL, caption: String = "", hd: Bool = false) async {
+    /// `viewOnce` (owner 2026-11-29): sent with the view-once photo's fields; no caption, no quote.
+    private func sendVideo(from url: URL, caption rawCaption: String = "", hd: Bool = false,
+                           viewOnce: Bool = false) async {
+        let caption = viewOnce ? "" : rawCaption
         // Demo: as sendPhoto — no local representation for media, so no-op (audit). Still clean up
         // the picked/recorded clip, which every other exit from this function also does.
         if DemoMode.isDemoConversation(cid) {
@@ -11978,7 +12000,9 @@ struct ThreadView: View {
             return
         }
         await takeAttachDraft(caption: caption)
-        let quote = await takeQuoteForMedia()
+        // A view-once clip never carries a quote; the bar stays for the next send (photo parity).
+        let quote: String?
+        if viewOnce { quote = nil } else { quote = await takeQuoteForMedia() }
         // THE BUBBLE COMES FIRST, BEFORE THE TRANSCODE. It used to come after: this function awaited
         // `VideoTranscoder.prepare` and only then had a thumbnail to draw with, so tapping send on a
         // video did nothing visible for as long as the compression took — the owner timed it at 3.88
@@ -12002,6 +12026,7 @@ struct ThreadView: View {
             pending.quoteId = quote
             pending.quoteMediaOnly = quoteHiddenFlag(quote)
             pending.replyTo = reply
+            pending.viewOnce = viewOnce   // the optimistic bubble draws the pill, as for a photo
             repo.addPending(pending)
         }
 
@@ -12029,7 +12054,8 @@ struct ThreadView: View {
             announcedId = try await ChatService.announceVideo(
                 cid: cid, poster: poster.jpeg, duration: poster.duration,
                 width: poster.width, height: poster.height, caption: caption,
-                clientId: clientId, group: isGroup ? groupMembers : nil, quote: quote, replyTo: reply)
+                clientId: clientId, group: isGroup ? groupMembers : nil, quote: quote, replyTo: reply,
+                viewOnce: viewOnce)
         } catch {
             // The announcement itself failing is a dead send: nothing was written, so there is
             // nothing to clean up, and the transcode below would only be wasted work.
@@ -13207,7 +13233,7 @@ struct ThreadView: View {
             return .labelled(symbol: r.callVideo ? "video.fill" : "phone.fill",
                              text: r.callVideo ? "Video call" : "Voice call")
         } else if r.isVideo {
-            return .text("Video")
+            return .text(r.viewOnce ? "View-once video" : "Video")
         } else if r.isFile {
             return .labelled(symbol: "doc.fill", text: r.fileName ?? "File")
         }
@@ -17266,7 +17292,7 @@ func replyQuoteText(_ m: Message) -> String {
     if m.isCall { return m.callVideo ? "📹 Video call" : "📞 Voice call" }
     if m.isAlbum { return "📷 Photos" }
     if m.isImage { return m.viewOnce ? "View-once photo" : "📷 Photo" }
-    if m.isVideo { return "🎥 Video" }
+    if m.isVideo { return m.viewOnce ? "View-once video" : "🎥 Video" }
     if m.isAudio { return "🎤 Voice message" }
     if m.isFile { return "📄 \(m.fileName ?? "Document")" }
     if m.isGif { return "GIF" }

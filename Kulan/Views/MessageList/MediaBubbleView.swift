@@ -414,7 +414,8 @@ final class MediaBubbleView: UIView {
     private func unwatchDownload() { download.reset() }
 
     /// The tap on the media, asked BEFORE it opens anything. See `MediaDownloadOverlay.handleTap`.
-    func handleDownloadTap() -> Bool { download.handleTap() }
+    /// `point` is in this view's coordinates (a video's corner pill takes the download's taps).
+    func handleDownloadTap(at point: CGPoint? = nil) -> Bool { download.handleTap(at: point) }
 }
 
 /// ⛔ ONE RECEIVE-SIDE DOWNLOAD, DRAWN AND TAPPED THE SAME WAY EVERYWHERE — 2026-09-26 media pass.
@@ -585,10 +586,22 @@ final class MediaDownloadOverlay {
             return
         case .failed(true) where t.isVideo:
             DeadMedia.mark(t.itemId)
-        case .none where streams(t), .waitingTap where streams(t), .failed(false) where streams(t):
-            // Nothing to download first: the play button is the control, and the tap streams.
-            v.isHidden = true
+        case .none where t.isVideo, .waitingTap where t.isVideo, .failed(false) where t.isVideo,
+             .downloading where t.isVideo:
+            // ⛔ PLAY IN THE MIDDLE, THE DOWNLOAD IN THE CORNER (owner 2026-11-29, screenshot: a
+            // 37 MB channel clip at "33 MB / 37 MB" with a cancel ring in the middle, nothing to
+            // watch until the last byte). Every video shows Play in the middle and the tap opens the
+            // player: a plain group/channel clip streams there; a sealed one (every 1:1 clip, old
+            // encrypted groups: one MAC over the whole file) joins the same download in the player
+            // and plays at its last byte. The download lives in the small corner pill with its own
+            // arrow (start) or X (cancel), as the reference app draws it.
+            if hiding { cancelHide(v) }
+            v.isHidden = false
             playBadge?.isHidden = false
+            if case .downloading = state {} else { askSizeIfNeeded(t.url) }
+            v.show(state, size: MediaDownloads.shared.knownSize(for: t.url), isVideo: true,
+                   duration: t.durationText, animated: badgeShown, compact: true)
+            badgeShown = true
             return
         case .none where !t.isVideo:
             // A photo with no job yet: the picture view is about to ask. Draw nothing rather than
@@ -641,12 +654,29 @@ final class MediaDownloadOverlay {
     /// The tap on the media, asked BEFORE it opens anything. True when the tap was the download's:
     /// start it (waiting or failed), or cancel it (downloading) — both references. A file that is
     /// here returns false and opens as it always did, so a tap never restarts a finished download.
-    func handleTap() -> Bool {
+    /// `point`: where the tap landed, in the host's coordinates, when the caller knows it. On a clip
+    /// video, only a tap on the corner pill is the download's; anywhere else opens the player.
+    func handleTap(at point: CGPoint? = nil) -> Bool {
         guard let t = target, !isLocal(t) else { return false }
         // Known gone: the player says so in words; a download would only 404 again.
         if t.isVideo, DeadMedia.contains(t.itemId) { return false }
-        // A plain video plays while it downloads: the tap opens the player (2026-11-11).
-        if streams(t) { return false }
+        // A video opens the player (a plain one streams there, 2026-11-11; a sealed one shows the
+        // shared download and plays when it lands). The pill's arrow starts the full download, its
+        // X stops it (owner 2026-11-29).
+        if t.isVideo {
+            guard let point, let v = badge, let host, !v.isHidden,
+                  v.pillHitFrame.contains(v.convert(point, from: host)) else { return false }
+            switch MediaDownloads.shared.state(for: t.url) {
+            case .downloading:
+                MediaDownloads.shared.cancel(t.url)
+            case .done, .failed(true):
+                return false
+            case .none, .waitingTap, .failed(false):
+                MediaFetch.requestVideo(url: t.url, enc: t.enc, cid: t.cid, messageId: t.itemId,
+                                        authorId: t.authorId, priority: .user)
+            }
+            return true
+        }
         switch MediaDownloads.shared.state(for: t.url) {
         case .downloading:
             MediaDownloads.shared.cancel(t.url)
@@ -675,6 +705,10 @@ final class MediaDownloadBadge: UIView {
     private let ring = CAShapeLayer()
     private let pill = UIView()
     private let pillLabel = UILabel()
+    /// The small arrow / X inside the pill when the badge is compact (a clip that streams).
+    private let pillIcon = UIImageView()
+    /// Compact: no disc in the middle (the host's Play stays there), the state rides in the pill.
+    private var compact = false
     private var spinning = false
     var pillInset: CGFloat = 8
     /// Told whether the size pill is on screen, so the host can step its own duration pill aside
@@ -704,8 +738,18 @@ final class MediaDownloadBadge: UIView {
         pillLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         pillLabel.textColor = .white
         pill.addSubview(pillLabel)
+        pillIcon.tintColor = .white
+        pillIcon.contentMode = .center
+        pillIcon.isHidden = true
+        pill.addSubview(pillIcon)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Where a tap counts as the pill's, in this view's coordinates: the pill grown to a finger.
+    var pillHitFrame: CGRect {
+        guard !pill.isHidden else { return .null }
+        return pill.frame.insetBy(dx: -10, dy: -12)
+    }
 
     /// The glyph on show, so a progress tick (many a second) neither rebuilds the symbol image nor
     /// re-runs the change animation.
@@ -713,8 +757,19 @@ final class MediaDownloadBadge: UIView {
 
     /// `animated`: this badge already showed a state for the same item, so a new glyph (arrow to X,
     /// X to retry) cross-fades instead of snapping. The first state after a configure never animates.
+    /// `compact`: a clip that streams (owner 2026-11-29). The middle is left to the host's Play
+    /// button; the pill carries a small arrow (start) or X (stop) beside the size.
     func show(_ state: MediaDownloadState, size: Int64?, isVideo: Bool, duration: String? = nil,
-              animated: Bool = false) {
+              animated: Bool = false, compact: Bool = false) {
+        if compact {
+            showCompact(state, size: size, duration: duration)
+            return
+        }
+        if self.compact {
+            self.compact = false
+            disc.isHidden = false
+            pillIcon.isHidden = true
+        }
         let symbol: String
         var fraction: Double? = nil
         var sizeText: String? = nil
@@ -776,6 +831,46 @@ final class MediaDownloadBadge: UIView {
         setNeedsLayout()
     }
 
+    private var shownPillSymbol: String?
+
+    private func showCompact(_ state: MediaDownloadState, size: Int64?, duration: String?) {
+        if !compact {
+            compact = true
+            stopSpin()
+            disc.isHidden = true
+            shownSymbol = nil
+        }
+        let symbol: String
+        var sizeText: String? = nil
+        switch state {
+        case .downloading(let received, let total):
+            symbol = "xmark"
+            if let t = total ?? size, t > 0 { sizeText = "\(Self.mb(received)) / \(Self.mb(t))" }
+        case .failed:
+            symbol = "arrow.clockwise"
+            if let size { sizeText = Self.mb(size) }
+        case .waitingTap(let total):
+            symbol = "arrow.down"
+            if let t = total ?? size { sizeText = Self.mb(t) }
+        case .none, .done:
+            symbol = "arrow.down"
+            if let size { sizeText = Self.mb(size) }
+        }
+        if symbol != shownPillSymbol {
+            pillIcon.image = UIImage(systemName: symbol,
+                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .bold))
+            shownPillSymbol = symbol
+        }
+        var text = sizeText
+        if let duration, !state.isActive { text = text.map { "\(duration) · \($0)" } ?? duration }
+        // Always up: the arrow is the way to save the whole clip, even before its size is known.
+        pill.isHidden = false
+        pillIcon.isHidden = false
+        pillLabel.text = text ?? ""
+        notePill()
+        setNeedsLayout()
+    }
+
     private func applyGlyph(_ glyph: UIImage?, ringOn: Bool) {
         if let glyph { icon.image = glyph }
         track.isHidden = !ringOn
@@ -820,11 +915,23 @@ final class MediaDownloadBadge: UIView {
             l.path = path
         }
         pillLabel.sizeToFit()
-        let pw = pillLabel.bounds.width + 14, ph: CGFloat = 20
-        pill.frame = CGRect(x: pillInset, y: pillInset, width: pw, height: ph)
+        let ph: CGFloat = 20
+        if compact {
+            // [arrow] 12 / 37 MB: the glyph leads, the words follow.
+            let iconW: CGFloat = 12
+            let textW = pillLabel.text?.isEmpty == false ? pillLabel.bounds.width + 4 : 0
+            let pw = 7 + iconW + textW + 7
+            pill.frame = CGRect(x: pillInset, y: pillInset, width: pw, height: ph)
+            pillIcon.frame = CGRect(x: 7, y: 0, width: iconW, height: ph)
+            pillLabel.frame = CGRect(x: 7 + iconW + 4, y: 0, width: max(0, textW - 4), height: ph)
+            pillLabel.textAlignment = .left
+        } else {
+            let pw = pillLabel.bounds.width + 14
+            pill.frame = CGRect(x: pillInset, y: pillInset, width: pw, height: ph)
+            pillLabel.frame = pill.bounds
+            pillLabel.textAlignment = .center
+        }
         pill.layer.cornerRadius = ph / 2
-        pillLabel.frame = pill.bounds
-        pillLabel.textAlignment = .center
     }
 }
 
@@ -871,8 +978,11 @@ final class AlbumBubbleView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     /// A tap on tile `i` that belongs to its download (start / cancel / retry) rather than the viewer.
-    func handleDownloadTap(tile i: Int) -> Bool {
-        tiles.indices.contains(i) ? tiles[i].handleDownloadTap() : false
+    /// `point`: in this view's coordinates, when known (a video tile's corner pill).
+    func handleDownloadTap(tile i: Int, at point: CGPoint? = nil) -> Bool {
+        guard tiles.indices.contains(i) else { return false }
+        let tile = tiles[i]
+        return tile.handleDownloadTap(at: point.map { tile.convert($0, from: self) })
     }
 
     private func applyVisibility(hiddenId id: String?) {
@@ -1074,7 +1184,7 @@ final class AlbumTileView: UIView {
         download.reset()
     }
 
-    func handleDownloadTap() -> Bool { download.handleTap() }
+    func handleDownloadTap(at point: CGPoint? = nil) -> Bool { download.handleTap(at: point) }
 }
 
 // ── A document ──

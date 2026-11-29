@@ -205,7 +205,8 @@ enum MediaAutoDownloader {
 
             // Through the shared downloader with the video finisher, so a clip the sweep is already
             // fetching is JOINED by the bubble and the player instead of fetched again beside it.
-            if m.isVideo, AutoDownloadPrefs.allowedNow(.videos), VideoCache.url(for: m.id) == nil,
+            // Never a view-once clip (owner 2026-11-29): its clear copy is made only when it is opened.
+            if m.isVideo, !m.viewOnce, AutoDownloadPrefs.allowedNow(.videos), VideoCache.url(for: m.id) == nil,
                !DeadMedia.contains(m.id), let u = m.videoUrl, !u.isEmpty {
                 MediaFetch.requestVideo(url: u, enc: m.enc, cid: cid, messageId: m.id,
                                         authorId: m.authorId, priority: .auto)

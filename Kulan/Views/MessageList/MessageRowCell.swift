@@ -846,7 +846,7 @@ final class MessageRowCell: UICollectionViewCell {
             if rowView.hitsMedia(p) {
                 // Not downloaded yet: the tap starts, cancels or retries the download — the reference
                 // apps' rule — and never opens a viewer onto a file that is not here.
-                if rowView.handleMediaDownloadTap() { return }
+                if rowView.handleMediaDownloadTap(at: p) { return }
                 // Re-publish the rect from where the picture is RIGHT NOW. The one written when
                 // this cell was configured is stale the moment the list scrolls, and a flight from
                 // a stale rect leaves the photo out of its own bubble.
@@ -856,7 +856,7 @@ final class MessageRowCell: UICollectionViewCell {
             }
             if let tile = rowView.albumTileIndex(at: p) {
                 // A tile not downloaded yet: the tap is its download's, as for a single photo.
-                if rowView.handleAlbumDownloadTap(tile: tile) { return }
+                if rowView.handleAlbumDownloadTap(tile: tile, at: p) { return }
                 rowView.refreshFlightRects()
                 delegate?.rowCell(self, didTapAlbumTile: tile)
                 return
