@@ -94,7 +94,14 @@ final class ConfigClient {
         static let sealLiveLocation = BoolKey(name: "sealLiveLocation", def: false)
         /// Send a video as view-once. Off until Android treats a view-once video as view-once (it
         /// only does photos, and would play the clip freely). Receiving one works either way.
+        /// Also requires every iOS build in use to be >= this build: builds up to 1273 mishandle a
+        /// view-once video (poster in the chat list, plays freely, or "Could not load" and marked
+        /// opened unseen), so turn it on only after minBuild is raised. And the server burn
+        /// (consumeOnceImage) must have its video branch first, or the clip stays on the server.
         static let viewOnceVideo = BoolKey(name: "viewOnceVideo", def: false)
+        // `chunkedVideo` (encV 2 sends, read in Crypto.chunkedVideoSend) follows the same rule:
+        // it also requires every iOS build in use to be >= this build (older builds cannot open an
+        // encV 2 clip), so turn it on only after minBuild is raised, and after Android decodes encV 2.
     }
 
     /// The old switches (config/features keys) that apply on the NEXT launch. The rest of the
