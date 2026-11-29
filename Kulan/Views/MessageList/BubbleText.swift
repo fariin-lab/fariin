@@ -455,7 +455,15 @@ enum BubbleText {
         let r = s.boundingRect(with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
                                options: [.usesLineFragmentOrigin, .usesFontLeading],
                                context: nil)
-        return CGSize(width: ceil(r.width), height: ceil(r.height))
+        var out = CGSize(width: ceil(r.width), height: ceil(r.height))
+        // Words with custom emoji (owner 2026-11-29: a channel post lost its last line under the
+        // label): also asked of the label's own layout, and the larger answer kept, so the frame
+        // handed to the label always holds every line it draws (`CustomEmojiText.labelSize`).
+        if CustomEmojiText.hasEmoji(s), let l = CustomEmojiText.labelSize(s, width: width) {
+            out.width = max(out.width, min(ceil(l.width), ceil(max(1, width))))
+            out.height = max(out.height, ceil(l.height))
+        }
+        return out
     }
 
     /// A single line that must never wrap or truncate — the footer, a duration badge, a chip.

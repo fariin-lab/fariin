@@ -51,8 +51,12 @@ enum CustomEmojiText {
         links.compactMap { l in key(l.url).map { (l.range, $0) } }
     }
 
-    /// The side of an inline emoji for a font: a little over the point size, like an emoji glyph.
-    static func side(for font: UIFont) -> CGFloat { (font.pointSize * 1.2).rounded() }
+    /// The side of an inline emoji for a font: a little over the point size, like an emoji glyph, but
+    /// never taller than the font's own line (ascent + descent), so it cannot make its line taller
+    /// (`emojiBounds`). 20 at the 17 pt body size, as before.
+    static func side(for font: UIFont) -> CGFloat {
+        min((font.pointSize * 1.2).rounded(), max(1, floor(font.ascender - font.descender)))
+    }
 
     /// A picture of the emoji (thread-safe, cached by `TGSSticker`). Nil while an uploaded one is
     /// still downloading (asked for here); the alt emoji is drawn meanwhile.
@@ -150,13 +154,93 @@ enum CustomEmojiText {
     /// missing still keeps its alt emoji rather than a blank.
     static let movingPerBubble = 40
 
+    /// ⛔ THE ONE RECT A CUSTOM EMOJI TAKES IN A LINE OF `font` (owner 2026-11-29, channel post
+    /// "⚡Fariin is evolving / More updates soon 🔥": the second line vanished and the 🔥 sat on the
+    /// time row, or the pictures floated half a line above the words). Bubble attachments reached the
+    /// label with EMPTY bounds (build 1274 log `tk1:size 0x0`); an attachment with empty bounds is laid
+    /// out at the picture's own size ON the baseline, about 4 pt taller than a measured line, so a
+    /// 3-line post measured at 61 pt needs about 69 and the label drops its last line, and anything
+    /// placed from the measured rects lands off by that much. Now every place (the bubble's
+    /// measure, the label's draw, the moving views, the field) takes THIS rect, from
+    /// `EmojiAttachment`, which answers it to TextKit 1 and 2 itself instead of trusting `bounds`.
+    /// Centred on the capital letters (as `CustomReaction.pillText`), then kept inside the font's own
+    /// ascent and descent so a line holding an emoji is exactly as tall as one without.
+    static func emojiBounds(for font: UIFont) -> CGRect {
+        let side = Self.side(for: font)
+        var y = (font.capHeight - side) / 2
+        if y + side > font.ascender { y = font.ascender - side }
+        if y < font.descender { y = font.descender }
+        return CGRect(x: 0, y: y, width: side, height: side)
+    }
+
+    /// A custom emoji's attachment: its rect is fixed (`emojiBounds`) and handed to TextKit 1, TextKit 2
+    /// and string drawing by the attachment itself, so the measure and the label's draw can never take
+    /// two different sizes or baselines for it.
+    final class EmojiAttachment: NSTextAttachment {
+        /// Empty only on one rebuilt from an archive (no init sets it then): it falls back to `bounds`.
+        var emojiRect: CGRect = .zero
+
+        static func make(image: UIImage?, rect: CGRect) -> EmojiAttachment {
+            let a = EmojiAttachment(data: nil, ofType: nil)
+            a.image = image
+            a.emojiRect = rect
+            a.bounds = rect
+            return a
+        }
+
+        override func attachmentBounds(for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect,
+                                       glyphPosition position: CGPoint, characterIndex charIndex: Int) -> CGRect {
+            if emojiRect.width > 0 { return emojiRect }
+            return super.attachmentBounds(for: textContainer, proposedLineFragment: lineFrag,
+                                          glyphPosition: position, characterIndex: charIndex)
+        }
+
+        override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
+                                       textContainer: NSTextContainer?, proposedLineFragment: CGRect,
+                                       position: CGPoint) -> CGRect {
+            if emojiRect.width > 0 { return emojiRect }
+            return super.attachmentBounds(for: attributes, location: location, textContainer: textContainer,
+                                          proposedLineFragment: proposedLineFragment, position: position)
+        }
+    }
+
+    /// True when `s` holds at least one custom emoji character.
+    static func hasEmoji(_ s: NSAttributedString) -> Bool {
+        guard s.length > 0, (s.string as NSString).range(of: "\u{FFFC}").location != NSNotFound else { return false }
+        var found = false
+        s.enumerateAttribute(keyAttribute, in: NSRange(location: 0, length: s.length)) { v, _, stop in
+            if v is String { found = true; stop.pointee = true }
+        }
+        return found
+    }
+
+    /// The size a bubble's body label (`MessageRowView.bodyLabel`: any number of lines, word wrapping,
+    /// no line-break strategy) really lays `s` out in at `width`. Words with custom emoji are measured
+    /// this way too (`BubbleText.size`), so the label's frame is never shorter than what it draws.
+    /// Main thread only (a UILabel); nil elsewhere.
+    static func labelSize(_ s: NSAttributedString, width: CGFloat) -> CGSize? {
+        guard Thread.isMainThread, s.length > 0 else { return nil }
+        let w = max(1, width)
+        return MainActor.assumeIsolated { () -> CGSize in
+            let l = sizer
+            l.attributedText = s
+            let fit = l.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
+            l.attributedText = nil
+            return fit
+        }
+    }
+    @MainActor private static let sizer: UILabel = {
+        let l = UILabel()
+        l.numberOfLines = 0
+        l.lineBreakMode = .byWordWrapping
+        l.lineBreakStrategy = []
+        return l
+    }()
+
     /// One attachment character carrying `attrs` (font, colour) plus the key.
     static func attachment(_ key: String, image: UIImage, font: UIFont,
                            attrs: [NSAttributedString.Key: Any], pending: Bool = false) -> NSAttributedString {
-        let side = Self.side(for: font)
-        let a = NSTextAttachment(image: image)
-        // Centred on the capital letters, as the reaction pills place theirs (`CustomReaction.pillText`).
-        a.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
+        let a = EmojiAttachment.make(image: image, rect: emojiBounds(for: font))
         let s = NSMutableAttributedString(attachment: a)
         var all = attrs
         all[.attachment] = a

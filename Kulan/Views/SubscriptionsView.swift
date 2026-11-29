@@ -32,7 +32,7 @@ struct SubscriptionsView: View {
         .init(id: "translate", icon: "character.bubble", title: "Translate Chats",
               detail: "Read any message in your own language.",
               more: "Messages in another language show a Translate button. Your own messages are sent as you wrote them."),
-        .init(id: "folders", icon: "folder", title: "More Tabs and Pins",
+        .init(id: "folders", icon: "ic_tabs", title: "More Tabs and Pins",
               detail: "Up to 20 tabs and 10 pinned chats.",
               more: "Sort your chats into more tabs and keep more of them pinned at the top of your list."),
         .init(id: "stickers", icon: "face.smiling", title: "Extra Stickers and Reactions",
@@ -99,7 +99,8 @@ struct SubscriptionsView: View {
     /// The Settings row's look: a 20pt outline glyph in a 24pt slot, 16pt to the text.
     private func row(_ f: Feature) -> some View {
         HStack(spacing: 16) {
-            Image(systemName: f.icon)
+            Image(glyph: f.icon).resizable().scaledToFit()   // "ic_" = one of ours (Tabs, owner 2026-11-29)
+                .frame(width: 22, height: 22)
                 .font(.system(size: 20))
                 .frame(width: 24)
                 .foregroundStyle(.primary)
@@ -149,7 +150,8 @@ private struct FeatureSheet: View {
                 CloseXButton(diameter: 44) { dismiss() }
             }
             .padding(.horizontal, 16).padding(.top, 14)
-            Image(systemName: feature.icon)
+            Image(glyph: feature.icon).resizable().scaledToFit()
+                .frame(width: 56, height: 56)
                 .font(.system(size: 52, weight: .regular))
                 .foregroundStyle(.primary)
                 .padding(.top, 4)

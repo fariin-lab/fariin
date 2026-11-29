@@ -82,7 +82,11 @@ struct ScheduledItem: Identifiable, Equatable {
         let made = (d["createdAt"] as? NSNumber)?.doubleValue
         createdAt = made.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date()
         self.msg = msg
-        let json = (try? JSONSerialization.data(withJSONObject: msg, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) }
+        // Checked first: on a value JSON cannot hold (a FieldValue, NaN) `data(withJSONObject:)`
+        // raises an Objective-C exception, which `try?` does not catch (2026-11-29).
+        let json = JSONSerialization.isValidJSONObject(msg)
+            ? (try? JSONSerialization.data(withJSONObject: msg, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) }
+            : nil
         msgJSON = json ?? id
     }
 
@@ -125,6 +129,21 @@ final class ScheduledMessages {
     @ObservationIgnored private var editChains: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var editGen: [String: Int] = [:]
     @ObservationIgnored private var editedAt: [String: Date] = [:]
+    /// Messages scheduled from the chat's own field that are still being sealed and handed to the
+    /// server, per chat (owner 2026-11-29: the Scheduled sheet came up only after the server had
+    /// answered). The sheet opens at once and draws these as sending bubbles, the way its own
+    /// sends show (`ScheduledMessagesView.pending`); each goes once the server has it or refused it.
+    private(set) var sending: [String: [PendingScheduled]] = [:]
+
+    func addSending(_ p: PendingScheduled, cid: String) {
+        sending[cid, default: []].append(p)
+    }
+
+    func removeSending(_ id: String, cid: String) {
+        guard var list = sending[cid] else { return }
+        list.removeAll { $0.id == id }
+        if list.isEmpty { sending.removeValue(forKey: cid) } else { sending[cid] = list }
+    }
 
     private var fn: Functions { Functions.functions(region: "me-central1") }
     private var me: String { AuthService.shared.uid ?? "" }
@@ -212,6 +231,16 @@ final class ScheduledMessages {
         return try await submit(cid: cid, cap, at: at, whenOnline: whenOnline, silent: silent)
     }
 
+    /// One GIF (a public url, as the chat's GIF send), with its caption sealed like a photo's.
+    @discardableResult
+    func scheduleGif(cid: String, gif: GiphyService.Gif, caption: String,
+                     at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
+        let cap = ScheduleCapture()
+        try await ChatService.sendGif(cid: cid, url: gif.url, width: gif.width, height: gif.height,
+                                      caption: caption, capture: cap)
+        return try await submit(cid: cid, cap, at: at, whenOnline: whenOnline, silent: silent)
+    }
+
     private func submit(cid: String, _ cap: ScheduleCapture, at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
         guard cap.taken else { throw ScheduleError.nothing }
         var data: [String: Any] = ["cid": cid, "msg": cap.msg, "summary": cap.summary, "silent": silent]
@@ -220,7 +249,7 @@ final class ScheduledMessages {
         if !cap.files.isEmpty { data["files"] = cap.files }
         if let mid = cap.mid, !mid.isEmpty { data["mid"] = mid }
         if let conv = cap.conv, !conv.isEmpty { data["conv"] = conv }
-        let r = try await fn.httpsCallable("scheduleMessage").call(data)
+        let r = try await fn.httpsCallable("scheduleMessage").call(FirestorePayload.callable(data, "scheduleMessage"))
         let id = (r.data as? [String: Any])?["id"] as? String ?? ""
         // Shown at once (the screen opens next), then the server's own list replaces it.
         if !id.isEmpty {
@@ -322,7 +351,7 @@ final class ScheduledMessages {
         }
         msg.removeValue(forKey: "fmt")
         data["msg"] = msg
-        _ = try await fn.httpsCallable("updateScheduledMessage").call(data)
+        _ = try await fn.httpsCallable("updateScheduledMessage").call(FirestorePayload.callable(data, "updateScheduledMessage"))
         var list = items[item.cid] ?? []
         var row = item.row
         row["msg"] = msg
@@ -428,7 +457,8 @@ final class ScheduledMessages {
         let snapshot = items.mapValues { $0.map(\.row) }
         saveTask?.cancel()
         saveTask = Task.detached(priority: .utility) {
-            guard let data = try? JSONSerialization.data(withJSONObject: snapshot) else { return }
+            guard JSONSerialization.isValidJSONObject(snapshot),   // raises otherwise, past `try?`
+                  let data = try? JSONSerialization.data(withJSONObject: snapshot) else { return }
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
@@ -438,6 +468,7 @@ final class ScheduledMessages {
     func reset() {
         saveTask?.cancel()
         items = [:]
+        sending = [:]
         refreshedAt = [:]
         editChains = [:]
         editGen = [:]

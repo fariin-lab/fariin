@@ -98,6 +98,21 @@ final class ChatHeaderView: UIView {
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.9, alpha: 1) : UIColor(white: 0.18, alpha: 1)
     }
 
+    /// ⛔ OVER A WALLPAPER THE LINE STAYS CLOSE TO THE NAME — owner, 2026-11-29, a live wallpaper:
+    /// "last seen" light grey on a light blur, the name above it still readable. The plain greys above
+    /// are tuned for the flat page colour; a wallpaper's header is a picture of uneven brightness, and
+    /// the 0.82 grey lost the contrast the white name kept. Same light/dark decision as the name
+    /// (both resolve through `textRows`' style, set from the measured backdrop), just a step under the
+    /// name's pure white / black. Still solid, so the picture cannot tint it (2026-09-27).
+    static let subtitleOnWallpaperColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.93, alpha: 1) : UIColor(white: 0.2, alpha: 1)
+    }
+
+    /// The member count over a wallpaper: between the line above and the name, as on the page.
+    static let subtitleStrongOnWallpaperColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.97, alpha: 1) : UIColor(white: 0.12, alpha: 1)
+    }
+
     let subtitleLabel: UILabel = {
         let label = UILabel()
         // Secondary, not their full-opacity label: owner, 2026-08-25, with the header on his phone.
@@ -293,7 +308,9 @@ final class ChatHeaderView: UIView {
         // on a 0.3s spring; ours cut "online" → "typing…" → "last seen" in one frame and dropped
         // the name up when the row unhid. Only a CHANGE animates, and never the first configure or
         // a header that is not on screen yet, so the open draws its first frame as it always did.
-        let colorKind = model.subtitleIsLive ? 1 : model.subtitleIsStrong ? 2 : 0
+        // A wallpaper (live or still) gets the stronger pair; `.unspecified` = no wallpaper.
+        let onWallpaper = model.backdrop != .unspecified
+        let colorKind = (model.subtitleIsLive ? 1 : model.subtitleIsStrong ? 2 : 0) + (onWallpaper ? 10 : 0)
         let subtitleKey = SubtitleKey(text: model.subtitle, colorKind: colorKind)
         let changed = subtitleKey != lastSubtitleKey
         let animates = changed && lastSubtitleKey != nil && window != nil
@@ -302,7 +319,9 @@ final class ChatHeaderView: UIView {
         let rowChanges = subtitleRow.isHidden != rowWillHide
         // Typing is the one state that colours the line; everything else is their full-opacity label.
         // `.tintColor` is UIKit's `Color.accentColor`, which is what the SwiftUI line used for typing.
-        let subtitleColor: UIColor = model.subtitleIsLive ? .tintColor : model.subtitleIsStrong ? Self.subtitleStrongColor : Self.subtitleColor
+        let plainColor: UIColor = onWallpaper ? Self.subtitleOnWallpaperColor : Self.subtitleColor
+        let strongColor: UIColor = onWallpaper ? Self.subtitleStrongOnWallpaperColor : Self.subtitleStrongColor
+        let subtitleColor: UIColor = model.subtitleIsLive ? .tintColor : model.subtitleIsStrong ? strongColor : plainColor
         if changed && !animates {
             // First configure, or off screen: placed at once, as before.
             subtitleLabel.text = model.subtitle
@@ -375,7 +394,7 @@ final class ChatHeaderView: UIView {
         }
         // The timer glyph is a template so it re-resolves through `textRows`' style like the labels
         // do; a pre-tinted image would keep light-mode grey over a black wallpaper.
-        secondaryIconView.tintColor = Self.subtitleColor
+        secondaryIconView.tintColor = onWallpaper ? Self.subtitleOnWallpaperColor : Self.subtitleColor
         avatarView.setSquircle(model.squircle)
         avatarView.configure(name: model.name, photoUrl: model.photoUrl, asset: model.avatarAsset)
         avatarView.setVideo(uid: model.videoUid, video: model.video)

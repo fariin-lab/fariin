@@ -140,9 +140,23 @@ import UIKit
     static func headerBackdrop(for cid: String, dark: Bool) -> UIUserInterfaceStyle {
         let store = WallpaperStore.shared
         guard store.hasWallpaper(for: cid) else { return .unspecified }
-        // A moving wallpaper says itself whether its top is dark (nothing still to measure).
+        // A moving wallpaper has nothing still to measure. ⛔ The text follows the SAME colour the
+        // header is tinted with (owner 2026-11-29: "last seen" lost on a live wallpaper): its measured
+        // top colour, darkened by the owner's dimness exactly as `ChatHeaderBlurView` darkens the
+        // tint, judged on the same 0.179 contrast line as a still picture below. Without dimness this
+        // gives the answer `topIsDark` did for every look except the slate doodle theme in light mode
+        // (a near-black top that had dark text); with dimness, a dimmed bright top no longer keeps
+        // dark text on a dark band.
         if case .animated(let id) = store.wallpaper(for: cid), let a = AnimatedWallpapers.find(id) {
-            return a.topIsDark(dark) ? .dark : .light
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, al: CGFloat = 0
+            a.topColor(dark).getRed(&r, green: &g, blue: &b, alpha: &al)
+            let dim = CGFloat(Swift.min(WallpaperDim.max, Swift.max(0, UserDefaults.standard.double(forKey: WallpaperDim.key))))
+            func linear(_ c: CGFloat) -> CGFloat {
+                let v = c * (1 - dim)
+                return v <= 0.04045 ? v / 12.92 : CGFloat(pow(Double((v + 0.055) / 1.055), 2.4))
+            }
+            let lum = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+            return lum < 0.179 ? .dark : .light
         }
         let frame = windowFrame
         guard frame.width > 1, frame.height > 1 else { return .unspecified }

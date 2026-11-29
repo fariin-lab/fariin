@@ -242,8 +242,6 @@ final class ImageLoader: UIView {
     /// Whether a cover (blurred poster, thumb or author photo) was up when the download started. For
     /// the STORYIMG# line only.
     private var floorWasUp = false
-    /// STORYIMG# lines written this launch (capped, see `diag`).
-    private static var diagLines = 0
 
     /// ⛔ THE AUTHOR ASKED FOR THIS STORY NOT TO BE COPIED. Read `CaptureShield` before touching it —
     /// in particular what iOS does and does not promise, which is most of the file.
@@ -842,9 +840,12 @@ final class ImageLoader: UIView {
                     return
                 }
                 await MainActor.run {
-                    if Int(Date().timeIntervalSince(startedAt) * 1000) > Self.slowMs {
-                        Self.diag(requestedURL, status: "\(code)-slow", startedAt: startedAt, blur: blur)
-                    }
+                    // EVERY photo that had to come from the network gets its line now (2026-11-29),
+                    // not only the slow ones: a story that was ready never reaches this, so each
+                    // line here is one the arrival download did not prepare, and `pre=` says why.
+                    let slow = Int(Date().timeIntervalSince(startedAt) * 1000) > Self.slowMs
+                    Self.diag(requestedURL, status: slow ? "\(code)-slow" : "\(code)",
+                              startedAt: startedAt, blur: blur)
                     self.showShimmer(false)
                     guard self.imageURL == requestedURL else { imageIsLoaded(); return }   // reused → don't show stale photo
                     self.apply(ready)
@@ -871,13 +872,19 @@ final class ImageLoader: UIView {
         failedBadge.isHidden = false
     }
 
-    /// "STORYIMG# host=<host> status=<code or err> ms=<time> blur=<0/1>". The host only, never the
-    /// path or its token. At most 20 a launch, so a bad network cannot fill the log. Main thread.
+    /// "STORYIMG# photo host=<host> status=<code or err> ms=<time to the picture> blur=<0/1>
+    /// pre=<what the arrival download did for this url> pass=<since the last arrival pass>
+    /// signed=no". The host only, never the path or its token. Story media is a Storage download
+    /// link whose token does not expire, so there is no signature age to report; `signed=no` says
+    /// so. A failure, or a picture slower than 2 s, asks for the log to be sent (`StoryLoadDiag`
+    /// caps both). Main thread.
     private static func diag(_ url: URL, status: String, startedAt: Date, blur: Bool) {
-        guard diagLines < 20, let log = StoryDiagSeam.log else { return }
-        diagLines += 1
         let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
-        log("STORYIMG# host=\(url.host ?? "-") status=\(status) ms=\(ms) blur=\(blur ? 1 : 0)")
+        let ok = status.count == 3 && status.hasPrefix("2")
+        let key = url.absoluteString
+        StoryLoadDiag.line("STORYIMG# photo host=\(url.host ?? "-") status=\(status) ms=\(ms) blur=\(blur ? 1 : 0)"
+                           + " pre=\(StoryPrefetcher.warmNote(key)) pass=\(StoryPrefetcher.passAge) signed=no",
+                           flag: !ok || ms >= 2_000)
     }
 
 }

@@ -4070,11 +4070,28 @@ final class StoriesRepository {
             MainActor.assumeIsolated {
                 let repo = StoriesRepository.shared
                 if repo.channelStoriesTask != nil, repo.channelStoriesDue { repo.refreshChannelStories() }
+                // 2026-11-29: what the background cut short comes down now (see `prefetchOnArrival`).
+                if repo.listeningUid != nil { repo.rewarmTray() }
+            }
+        }
+        memoryObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { StoriesRepository.shared.pauseArrivalForMemory() }
+        }
+        // Wi-Fi again, or a connection again: what mobile data or the gap refused comes down now.
+        networkObserver = NotificationCenter.default.addObserver(
+            forName: StoryPrefetcher.networkImproved, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                let repo = StoriesRepository.shared
+                guard repo.listeningUid != nil, UIApplication.shared.applicationState == .active else { return }
+                repo.rewarmTray()
             }
         }
     }
     @ObservationIgnored private var swapObserver: NSObjectProtocol?
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
+    @ObservationIgnored private var memoryObserver: NSObjectProtocol?
+    @ObservationIgnored private var networkObserver: NSObjectProtocol?
 
     private var db: Firestore { FirestoreHub.db }
     var mine: StoryGroup?            // my own story (the "My Status" cell)
@@ -4908,13 +4925,60 @@ final class StoriesRepository {
     /// lands through the listener). `others` is unseen-first, so the first twenty are the people
     /// most likely to be opened. `StoryPrefetcher` dedupes in-flight and on-disk files, keeps videos
     /// to Wi-Fi, and stands down in Low Data Mode, so a repeat call costs nothing.
-    private var lastArrivalKey = ""
+    ///
+    /// ⛔ AND IT RUNS AGAIN, NOT ONLY WHEN THE LIST CHANGES — owner 2026-11-29: hours in the app
+    /// without opening Stories, then every story opened on a dark page and a spinner; "it only
+    /// downloads when I enter the app". The same list never ran a second pass, and nothing in the
+    /// pass retries: a download cut by the app going to the background (iOS suspends it, the
+    /// transfer fails), one refused on mobile data, one an error page answered, or the whole-clip
+    /// downloads a viewer close cancels (`StoryPrefetcher.cancelAll`) stayed undone for as long as
+    /// the list stayed the same. Now the same list runs again once `arrivalRepeat` has passed
+    /// (on the next listener tick), and on every return to the app (`rewarmTray`). A repeat costs
+    /// a file check per story: whatever is already on the phone is skipped by `StoryPrefetcher`.
+    @ObservationIgnored private var lastArrivalKey = ""
+    @ObservationIgnored private var lastArrivalAt = Date.distantPast
+    /// After a memory warning: no arrival pass before this.
+    @ObservationIgnored private var arrivalPausedUntil = Date.distantPast
+    private static let arrivalRepeat: TimeInterval = 5 * 60
+
+    /// Back in the app (or the network came back): the same list, warmed again. At most once in 30 s,
+    /// so flicking away and back costs nothing. Its own clock, not `lastArrivalAt`: a pass that ran
+    /// just before the app went away is exactly the one the background cut short.
+    @ObservationIgnored private var lastRewarmAt = Date.distantPast
+    @MainActor func rewarmTray() {
+        guard Date().timeIntervalSince(lastRewarmAt) >= 30 else { return }
+        lastRewarmAt = Date()
+        lastArrivalKey = ""
+        prefetchOnArrival(others)
+        // ONE MORE PASS 75 s LATER. A transfer the background froze can still hold its claim when
+        // the app comes back (`StoryPrefetcher.claim` refuses a second fetch of a url in flight),
+        // and it only lets go once its 60 s request timeout fails it. This pass picks those up.
+        rewarmFollowUp?.cancel()
+        rewarmFollowUp = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 75_000_000_000)
+            guard let self, !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+            self.lastArrivalKey = ""
+            self.prefetchOnArrival(self.others)
+        }
+    }
+    @ObservationIgnored private var rewarmFollowUp: Task<Void, Never>?
+
+    /// The system is short of memory: the speculative story downloads stop, and none start for a
+    /// minute. Not while a story is open (that is the viewer's own lookahead, and it is wanted).
+    @MainActor func pauseArrivalForMemory() {
+        guard !StoryDoorState.shared.isOpen else { return }
+        StoryPrefetcher.cancelAll()
+        lastArrivalKey = ""
+        arrivalPausedUntil = Date().addingTimeInterval(60)
+    }
+
     @MainActor private func prefetchOnArrival(_ groups: [StoryGroup]) {
         // ⛔ NOT WHILE A STORY IS OPEN — owner, 2026-10-11, the cube turn lagging. Watching a story
         // rebuilds the groups, and this re-ran on every rebuild, decoding dozens of full-size
         // pictures in the background during the turn. The viewer runs its own lookahead; this one
         // waits for the next rebuild after it closes.
         if StoryDoorState.shared.isOpen { return }
+        if Date() < arrivalPausedUntil { return }
         var items: [StoryPrefetcher.Item] = []
         // Hidden people are skipped: their cards are not on the page, so nobody is about to open them.
         let wanted = groups.filter { !Self.isDemoAuthor($0.authorUid) && !StoryPrefs.isHidden($0.authorUid) }
@@ -4927,9 +4991,16 @@ final class StoriesRepository {
                                    prefix: s.preloadPrefix))
             }
         }
+        // My own newest story too, last so it never takes a friend's mobile-data slot: posted from
+        // this phone it is already here (a file check), posted from another one it was never fetched.
+        if let s = mine?.stories.first, !s.mediaUrl.isEmpty {
+            items.append(.init(media: s.mediaUrl, poster: s.previewUrl, isVideo: s.isVideo, leading: false,
+                               prefix: s.preloadPrefix))
+        }
         let key = items.map(\.media).joined(separator: "|")
-        guard key != lastArrivalKey else { return }
+        guard key != lastArrivalKey || Date().timeIntervalSince(lastArrivalAt) >= Self.arrivalRepeat else { return }
         lastArrivalKey = key
+        lastArrivalAt = Date()
         // Bytes only: pixels are decoded when a story is near (the viewer's lookahead) — decoding
         // up to sixty pictures nobody has opened was the cost, not the download.
         StoryPrefetcher.prefetchFirsts(items, mediaDepth: items.count, decode: false)

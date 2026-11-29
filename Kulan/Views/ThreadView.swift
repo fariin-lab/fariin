@@ -121,6 +121,9 @@ struct ThreadView: View {
     @State private var showSchedulePost = false
     /// The Scheduled Messages screen over this chat (owner 2026-11-28).
     @State private var showScheduled = false
+    /// A schedule was picked in the time sheet: the Scheduled sheet opens the moment that sheet is
+    /// gone (its `onDismiss`), not after the server has answered (owner 2026-11-29).
+    @State private var openScheduledAfterPicker = false
     /// Hold Send > Send with Effect while sendEffects is locked: the Fariin Plus page (2026-11-19).
     @State private var showPlusPage = false
     /// Ids of new messages with a send effect that landed out of view (owner 2026-11-19).
@@ -863,7 +866,12 @@ struct ThreadView: View {
             }
             // Hold Send > Schedule Message (owner 2026-11-28, every chat type; replaces the channel-only
             // Schedule Post sheet of 2026-10-28, whose code stays in ChannelViews, unused).
-            .sheet(isPresented: $showSchedulePost) {
+            .sheet(isPresented: $showSchedulePost, onDismiss: {
+                // ⛔ THE LIST OPENS NOW (owner 2026-11-29: "the Scheduled messages sheet is taking
+                // time to appear"). It waited for the seal and the server's answer; it opens as the
+                // picker finishes leaving, the new message on it as a sending bubble.
+                if openScheduledAfterPicker { openScheduledAfterPicker = false; showScheduled = true }
+            }) {
                 ScheduleTimeSheet(whenOnlineOffered: pickerOffersWhenOnline) { at, online, silent in
                     scheduleComposerText(at: at, whenOnline: online, silent: silent)
                 }
@@ -9881,8 +9889,32 @@ struct ThreadView: View {
         linkDetectTask?.cancel()
         linkDraft = nil
         linkLoadingUrl = nil
-        let started = Date()   // when the picker began closing (see the sheet open below)
+        // The sending bubbles, shown on the Scheduled sheet until the server has each part, and
+        // the sheet itself, opened as the picker's dismissal ends (`openScheduledAfterPicker`).
+        let me = self.me
+        let pendingIds = parts.map { _ in "sched-local-" + UUID().uuidString }
+        for (i, part) in parts.enumerated() {
+            let partAt = at.map { $0.addingTimeInterval(Double(i) * 0.002) }
+            var bubble = Message(localText: part, authorId: me, clientId: pendingIds[i],
+                                 replyTo: i == 0 ? reply : nil, sendState: .sending)
+            bubble.createdAt = partAt ?? Date()
+            ScheduledMessages.shared.addSending(PendingScheduled(id: pendingIds[i], message: bubble,
+                                                                 at: partAt, whenOnline: whenOnline), cid: chat)
+        }
+        if !whenOnline {
+            // Only the time picker asks for a schedule here, and it has just begun to leave: a sheet
+            // asked for while another is still sliding away is dropped, so the picker's `onDismiss`
+            // opens it. Should that never come, a second later is the backstop.
+            openScheduledAfterPicker = true
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if openScheduledAfterPicker, !showSchedulePost { openScheduledAfterPicker = false; showScheduled = true }
+            }
+        }
         Task { @MainActor in
+            // Every bubble goes once the work is over, scheduled or refused (a refusal puts the
+            // words back in the field, below).
+            defer { for id in pendingIds { ScheduledMessages.shared.removeSending(id, cid: chat) } }
             // How many parts of a long text are already waiting on the server: a failure puts back
             // only the rest, so a retry never schedules a part twice (review 2026-11-28).
             var done = 0
@@ -9898,6 +9930,7 @@ struct ThreadView: View {
                                                                         group: group, mentions: mentions,
                                                                         at: partAt, whenOnline: whenOnline, silent: silent)
                         done = i + 1
+                        ScheduledMessages.shared.removeSending(pendingIds[i], cid: chat)
                     }
                 } else {
                     try await ScheduledMessages.shared.scheduleText(cid: chat, text: text, replyTo: reply, group: group,
@@ -9905,14 +9938,6 @@ struct ThreadView: View {
                                                                     at: at, whenOnline: whenOnline, silent: silent)
                 }
                 if whenOnline { ToastNotice.show("It will be sent when they come online.") }
-                else {
-                    // owner 2026-11-28: the list is a sheet now, and it opens on the same screen the
-                    // picker sheet is leaving. A sheet asked for while another is still sliding away
-                    // is dropped, so a fast server answer waits out the rest of that dismissal.
-                    let left = 0.5 - Date().timeIntervalSince(started)
-                    if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
-                    showScheduled = true
-                }
             } catch {
                 if input.isEmpty {
                     if done == 0 { input = typed; mentionMap = keptMentions }
@@ -13668,7 +13693,8 @@ struct ThreadView: View {
             out.append(ChatComposerBanner(id: "edit:\(e.id)", style: .edit, title: "Edit Message",
                                           // Owner 2026-11-15: editing a photo/video shows its picture,
                                           // the way the reply bar does (same thumbnail source).
-                                          detail: .text(e.text), thumb: replyThumb(e), footnote: nil))
+                                          detail: .text(e.text), thumb: replyThumb(e), footnote: nil,
+                                          detailEmoji: e.textLinks.filter { CustomEmojiText.isMarker($0.url) }))
         }
         // Link-preview draft rides the same slot as the reply preview (reference behaviour).
         if let d = linkDraft, editingMessage == nil {

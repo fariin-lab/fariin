@@ -227,7 +227,7 @@ enum StickerSend {
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             convUpdate["unreadCount.\(other)"] = FieldValue.increment(Int64(1))
         }
-        batch.updateData(convUpdate, forDocument: convRef)
+        batch.updateData(FirestorePayload.update(convUpdate, "sticker"), forDocument: convRef)
         try await ChatService.commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId,
                                                  whole: s.source != .mine)
         trace?.mark("commit")

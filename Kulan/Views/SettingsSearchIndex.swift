@@ -89,7 +89,7 @@ enum SettingsIndex {
             AccountSettingsView(onSignOut: onSignOut)
         }
         // Tabs (the chat folders page), its own Settings row since 2026-11-29.
-        card("Tabs", "folder", system: true, "tabs folders chat folders sort filter unread groups channels") { ChatFoldersPage() }
+        card("Tabs", "ic_tabs", "tabs folders chat folders sort filter unread groups channels") { ChatFoldersPage() }
         card(devices, "ic_linked_devices", "devices sessions linked signed in log out sign out") { DevicesView() }
         card(notifications, "ic_notifications", "notifications push alerts sound vibrate preview") { NotificationsSettingsView() }
         card(appearance, "ic_appearance", "appearance theme dark mode light mode night colors look") {

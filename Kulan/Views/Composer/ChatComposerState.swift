@@ -252,6 +252,9 @@ struct ChatComposerBanner: Equatable {
     /// The quote bar opens its preview card only when the post has a picture to keep with the text
     /// hidden (owner 2026-11-21: a text-only post has nothing to preview or hide, so no tap, no chevron).
     var opensPreview: Bool = true
+    /// Custom emoji in a `.text` detail (the edit bar, owner 2026-11-29: it showed the ⭐ under each):
+    /// drawn as their pictures, like the bubble.
+    var detailEmoji: [TextLink] = []
 }
 
 /// What the bar can ask of the chat. Plain closures, rebuilt by ThreadView on every render and

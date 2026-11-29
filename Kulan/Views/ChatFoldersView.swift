@@ -77,8 +77,8 @@ struct ChatFoldersPage: View {
         List {
             Section {
                 VStack(spacing: 10) {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 44))
+                    Image("ic_tabs").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 48, height: 48)
                         .foregroundStyle(Color.fariinAction)
                         .padding(.top, 6)
                     Text("Sort your chats into tabs and switch between them at the top of your chat list.")
@@ -676,7 +676,7 @@ struct ChatFolderBar: View {
             }
         }
         if f.kind == .all {
-            items.append(TabMenuItem(title: "Tab Settings", image: icon("folder", system: true),
+            items.append(TabMenuItem(title: "Tab Settings", image: icon("ic_tabs"),
                                      action: { actions.manage() }))
         } else {
             items.append(TabMenuItem(title: "Edit Tab", image: icon("pencil", system: true),
