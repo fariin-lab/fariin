@@ -4433,7 +4433,6 @@ struct ArchivedChatsView: View {
     @State private var archiveStripHeight: CGFloat = 0
     /// What is typed in the bar at the bottom of the page. Empty = every archived chat.
     @State private var archiveQuery = ""
-    @FocusState private var archiveSearchFocused: Bool
 
     private var me: String { AuthService.shared.uid ?? "" }
     /// D5 (owner 2026-11-12): a private chat's row with the phone's own preview, time and unread.
@@ -4483,94 +4482,11 @@ struct ArchivedChatsView: View {
         }
     }
 
-    /// The bar's own height plus its air, so the list can be told how much to leave clear of it.
-    private static let archiveSearchSlot: CGFloat = 44 + 16
-
-    /// ⛔ THE SEARCH BAR, AT THE BOTTOM OF THE PAGE (his order, circled at the foot of the screen).
-    ///
-    /// ⚠️ OURS AND NOT `.searchable`. That modifier picks its own placement, and on a page that is
-    /// PUSHED with no tab bar under it, iOS puts the field in the NAVIGATION BAR — the top of the
-    /// screen, not where he pointed.
-    ///
-    /// ⛔ 32 EACH SIDE, HIS NUMBER (2026-08-21). It was 16, the page margin the chat rows use.
-    ///
-    /// ⛔ AND IT IS AN OVERLAY NOW, NOT A `safeAreaInset`, WHICH IS THE WHOLE OF HIS "no effect".
-    /// A safe-area inset RESERVES a strip: the list stops above the bar and nothing ever passes
-    /// behind it. Liquid Glass refracts what is behind it, so a glass capsule with a strip of empty
-    /// page behind it has nothing to work with and renders as a flat grey pill — which is exactly
-    /// what he photographed. As an overlay with a matching bottom content margin, the chats scroll
-    /// UNDER the bar and the glass finally has something to bend.
-    private var archiveSearchBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search", text: $archiveQuery)
-                    .focused($archiveSearchFocused)
-                    .submitLabel(.search)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                // ⛔ THIS ONE CLEARS THE TEXT AND THAT IS ALL IT DOES NOW. It used to double as the
-                // way out of the keyboard, appearing on focus as well as on text, and that is exactly
-                // what he could not find: a small glyph INSIDE the pill, in the position every text
-                // field in iOS puts a clear button, reads as "erase what I typed" no matter what it
-                // is wired to. He looked straight at it and reported the button missing.
-                if !archiveQuery.isEmpty {
-                    Button { archiveQuery = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .font(.system(size: 16))
-            .padding(.horizontal, 14)
-            .frame(height: 44)
-            .liquidGlass(Capsule())
-
-            // ⛔ AND THIS ONE ENDS THE SEARCH — OUTSIDE THE PILL, WHICH IS THE WHOLE POINT.
-            //
-            // His reference shot: the field shortens and a round X stands beside it. Being its own
-            // button, at the field's own 44pt, in its own glass circle, it cannot be mistaken for
-            // part of the field — and there is now exactly one thing on screen that means "close
-            // this" instead of two glyphs a few points apart meaning different things.
-            //
-            // Only while focused. At rest the bar is a search field alone and there is nothing to
-            // end, which is also what keeps the resting layout he already approved unchanged.
-            if archiveSearchFocused {
-                Button {
-                    archiveQuery = ""
-                    archiveSearchFocused = false
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
-                        // NON-interactive glass, the same trap the call screen's buttons hit:
-                        // `.interactive()` glass takes the touch itself and the wrapping Button never
-                        // fires. `contentShape` is what makes the whole circle the target rather than
-                        // just the drawn glyph.
-                        .liquidGlass(Circle(), interactive: false)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .transition(.scale.combined(with: .opacity))
-            }
-        }
-        // ⛔ 32 AT REST, 16 WITH THE KEYBOARD UP (his order, 2026-08-21). A search bar sitting alone
-        // above the home indicator can afford to be inset and look deliberate; the moment it is
-        // being TYPED into it is the only thing on that half of the screen and wants the room, so it
-        // widens to the page margin the chat rows use.
-        //
-        // Focus rather than a keyboard-height observer: this field is the only thing on the page
-        // that can raise a keyboard, so being focused and the keyboard being up are the same fact,
-        // and one of them is already state we hold.
-        //
-        // Animated on the same easing SwiftUI gives the keyboard, so the bar widens WITH it instead
-        // of snapping before it — and the X now rides in on that same curve.
-        .padding(.horizontal, archiveSearchFocused ? 16 : 32)
-        .animation(.easeOut(duration: 0.25), value: archiveSearchFocused)
-        .padding(.bottom, 8)
-    }
-
+    /// ⛔ THE SEARCH IS THE SYSTEM'S OWN BOTTOM BAR (owner 2026-11-29: "use safe area ... system
+    /// positioned UI"). It was our glass pill laid over the list by hand, with chats showing through
+    /// it. Now `.searchable` with the search item in the bottom toolbar, as the member picker and the
+    /// people list already do: iOS places it above the home bar, gives it its own edge blur, and moves
+    /// it up with the keyboard.
     /// A search that found nothing has to say so. Without this the page just empties, which reads as
     /// the archive having been cleared rather than as a query matching no one.
     @ViewBuilder private var archiveNoResults: some View {
@@ -5001,9 +4917,6 @@ struct ArchivedChatsView: View {
                         // reserving its height would leave a band of nothing above the results.
                         .contentMargins(.top, archiveStripShowing ? archiveStripHeight : 0,
                                         for: .scrollContent)
-                        // Room for the search bar the chats now scroll BEHIND — see `archiveSearchBar`.
-                        .contentMargins(.bottom, hasAnyArchived ? Self.archiveSearchSlot : 0,
-                                        for: .scrollContent)
                         .onScrollGeometryChange(for: CGFloat.self,
                                                 of: { $0.contentOffset.y + $0.contentInsets.top },
                                                 action: { _, y in archiveScrollY = y })
@@ -5013,19 +4926,16 @@ struct ArchivedChatsView: View {
                     }
                 }
             }
-            // ⛔ THE BAR SITS UNDER THE LIST AND THE LIST SCROLLS CLEAR OF IT. Not while SELECTING:
-            // that mode already owns the bottom of the screen with unarchive, read and delete, and
-            // two bars stacked there is one too many. Not on an empty archive either — a field that
-            // searches nothing.
-            // ⛔ AN OVERLAY, SO THE CHATS PASS BEHIND THE GLASS. See `archiveSearchBar` — a
-            // `safeAreaInset` reserved a strip and left the bar with nothing behind it to refract,
-            // which is why it rendered as a flat pill. The matching bottom margin on the List is
-            // what still lets the last row scroll clear of it.
-            .overlay(alignment: .bottom) {
-                if !selecting && hasAnyArchived { archiveSearchBar }
-            }
             .navigationTitle("Archived")
             .navigationBarTitleDisplayMode(.inline)
+            // The system's bottom search bar (see the note above `archiveNoResults`). Not while
+            // SELECTING, which owns the bottom of the screen, and not on an empty archive.
+            .searchable(text: $archiveQuery, prompt: "Search")
+            .toolbar {
+                if !selecting && hasAnyArchived {
+                    DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                }
+            }
             // 2026-09-24 feature-audit: the archive needs every chat, not the newest page of them.
             .onAppear { repo.needWholeList("archive", true) }
             .onDisappear { repo.needWholeList("archive", false) }
