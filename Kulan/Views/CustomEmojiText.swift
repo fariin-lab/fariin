@@ -127,7 +127,7 @@ enum CustomEmojiText {
     /// the image's own size is what gets laid out and drawn, so a 1 pt image left the emoji 1 pt
     /// wide and invisible. Cached per whole side. Marked on the character by `pendingAttribute`.
     static func placeholder(side: CGFloat) -> UIImage {
-        let k = max(1, Int(side.rounded()))
+        let k = max(1, Int(side))   // the still cache keys by Int(side) (truncated), so match it
         placeholderLock.lock(); defer { placeholderLock.unlock() }
         if let hit = placeholders[k] { return hit }
         let f = UIGraphicsImageRendererFormat.default()
