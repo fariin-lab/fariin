@@ -89,7 +89,7 @@ enum LowStorage {
             let h = host.sizeThatFits(in: CGSize(width: window.bounds.width, height: .greatestFiniteMagnitude)).height
             sheet.detents = [.custom { _ in h }]
             sheet.prefersGrabberVisible = true
-            sheet.preferredCornerRadius = 38
+            // The system's own corners (owner 2026-11-29: "Use Apple's sheet").
         }
         top.present(host, animated: true)
         return true
