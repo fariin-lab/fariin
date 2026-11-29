@@ -6384,6 +6384,9 @@ struct ThreadView: View {
                 // A video whose clip has not arrived yet draws its poster (see the builder) but has
                 // nothing to play; without this it fell into the PHOTO branch below.
                 guard m.type != "video" || m.isVideo else { return }
+                // A Scratch Card I have not revealed (owner 2026-11-29) opens the scratch session,
+                // never the viewer. My own opens the viewer like any photo.
+                if ScratchCard.hidesPhoto(m, cid: cid, me: me) { openScratch(m); return }
                 let key = MediaOpenRects.key(.chat, m.id)
                 if m.isVideo {
                     openVideo(m, rectKey: key)
@@ -12395,6 +12398,27 @@ struct ThreadView: View {
     /// photos in their place. A 1:1 chat keeps the single photo. View-once, GIFs, unsent and
     /// deleted messages are never in the pager.
     /// Sets the cover's state only; `openPhoto` runs it inside `MediaPresentGate.present`.
+    /// The scratch session for a received Scratch Card (owner 2026-11-29): the photo is read first
+    /// (it is under the cover, so it is already here or downloading), then the card springs out of
+    /// its bubble. A reveal repaints the rows so the bubble shows the photo when the card lands.
+    private func openScratch(_ m: Message) {
+        guard !ScratchSessionView.isOpen else { return }
+        let key = MediaOpenRects.key(.chat, m.id)
+        let cover = ScratchCard.cover(m.scratch) ?? .plain
+        let chat = cid
+        lowerKeysForMedia()
+        Task { @MainActor in
+            guard let image = await ScratchCard.loadPhoto(m, cid: chat) else {
+                showJumpToast("Couldn't load photo")
+                return
+            }
+            ScratchSessionView.present(image: image, cover: cover, seed: m.id, sourceKey: key,
+                                       cid: chat, mid: m.id) {
+                viewedOnceTick += 1
+            }
+        }
+    }
+
     private func showChatPhoto(_ m: Message) {
         if !m.viewOnce, let conv = conversation, conv.isGroup || conv.isChannel {
             let gallery = chatPhotoGallery()

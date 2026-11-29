@@ -1,0 +1,1003 @@
+import UIKit
+import CoreHaptics
+import CoreImage
+import CoreImage.CIFilterBuiltins
+
+// SCRATCH CARD: THE SCRATCH SESSION (owner 2026-11-29, numbers from the approved demo
+// fariin-plans/scratch-card-demo.html).
+//
+// A full-window overlay over a frozen picture of the chat, dimmed 28%. The card springs out of the
+// bubble to the middle (~0.36 s); the finger rubs the cover away (a bitmap mask, strokes 48 pt with a
+// 54 pt soft edge at 25%); a 160 x 160 grid measures how much is gone (brush radius 25 pt, a sample
+// every 4 pt). Letting go at 50% or more, or reaching 81% while still rubbing, reveals: the rest of
+// the cover fades (0.28 s), a ripple and a small burst of the theme's emoji, then the card springs
+// back into the bubble (~0.34 s) and the photo is marked revealed on this phone.
+//
+// Everything that moves per frame (stickers, tilt, the grain's drift, the mask upload) runs on one
+// display link that exists only while this overlay is up.
+
+@MainActor
+final class ScratchSessionView: UIView {
+
+    // MARK: - Entry
+
+    private static weak var current: ScratchSessionView?
+    static var isOpen: Bool { current != nil }
+
+    /// Opens the session for one received Scratch Card photo. `sourceKey` is the bubble's
+    /// `MediaOpenRects` key: the card flies from and back to it, and the bubble steps aside meanwhile.
+    /// `onRevealed` runs when the card starts back after a reveal (the chat repaints the bubble).
+    static func present(image: UIImage, cover: ScratchCover, seed: String, sourceKey: String,
+                        cid: String, mid: String, onRevealed: @escaping () -> Void) {
+        guard current == nil, let window = AppWindow.keyWindow else { return }
+        let source = MediaOpenRects.liveRect(sourceKey)
+        // The bubble steps aside first, so the frozen chat behind the card has the hole it came from.
+        MediaSourceVisibility.shared.hide(sourceKey)
+        let snapshot = window.snapshotView(afterScreenUpdates: true)
+        let v = ScratchSessionView(frame: window.bounds, image: image, cover: cover, seed: seed,
+                                   sourceKey: sourceKey, source: source, cid: cid, mid: mid,
+                                   snapshot: snapshot, onRevealed: onRevealed)
+        window.addSubview(v)
+        current = v
+        v.open()
+    }
+
+    // MARK: - State
+
+    private let image: UIImage
+    private let cover: ScratchCover
+    private let seed: String
+    private let sourceKey: String
+    private let sourceRect: CGRect?
+    private let cid: String
+    private let mid: String
+    private let onRevealed: () -> Void
+    private let reduceMotion = UIAccessibility.isReduceMotionEnabled
+
+    private let backdrop: UIView?
+    private let dim = UIView()
+    private let flyView = UIView()        // open/close flight (affine)
+    private let tiltView = UIView()       // shadow + the few degrees of tilt (3D)
+    private let card = UIView()           // the clipped card
+    private let photoView = UIImageView()
+    private let film = UIView()           // the cover, masked by the strokes
+    private let filmImage = UIImageView() // the photo blurred, under the tint
+    private var tints: [CALayer] = []
+    private var grainLayer: CALayer?
+    private let maskLayer = CALayer()
+    private let stickerHost = CALayer()
+    private let glare = CAGradientLayer()
+    private let fxHost = CALayer()
+    private let pill = ScratchPill()
+    private let hint = UIImageView()
+    private let touchPad = ScratchTouchPad()
+    private let caption = UILabel()
+    private let closeButton = UIButton(type: .system)
+    private let haptics = ScratchHaptics()
+
+    private var cardFrame: CGRect = .zero
+    private var size: CGSize { cardFrame.size }
+
+    private var busy = true
+    private var closing = false
+    private var revealed = false
+    private var drawing = false
+    private var pressed = false
+    private var last: CGPoint = .zero
+    private var lastMid: CGPoint = .zero
+    private var queue: [CGPoint] = []
+    private var finger: CGPoint?
+    private var lastTick: CFTimeInterval = 0
+    private var lastGrain: CFTimeInterval = 0
+    private var hintGen = 0
+
+    // The mask: white = cover kept, cleared = scratched away.
+    private var maskContext: CGContext?
+    private var maskDirty = false
+
+    // The coverage grid.
+    private static let grid = 160
+    private var cells = [UInt8](repeating: 0, count: 160 * 160)
+    private var marked = 0
+    private var coverage: CGFloat { CGFloat(marked) / CGFloat(Self.grid * Self.grid) }
+
+    // Tilt (themed covers only): target and current, -1...1 on each axis.
+    private var tiltTarget: CGPoint = .zero
+    private var tiltNow: CGPoint = .zero
+
+    private struct Body {
+        let layer: CALayer
+        let homeX: CGFloat, homeY: CGFloat
+        var x: CGFloat, y: CGFloat
+        var vx: CGFloat = 0, vy: CGFloat = 0
+        let size: CGFloat        // fraction of the card's width
+        let rotation: CGFloat
+        let phase: CGFloat
+        var gone = false
+    }
+    private var bodies: [Body] = []
+
+    private var link: CADisplayLink?
+
+    // MARK: - Build
+
+    private init(frame: CGRect, image: UIImage, cover: ScratchCover, seed: String, sourceKey: String,
+                 source: CGRect?, cid: String, mid: String, snapshot: UIView?, onRevealed: @escaping () -> Void) {
+        self.image = image
+        self.cover = cover
+        self.seed = seed
+        self.sourceKey = sourceKey
+        self.sourceRect = source
+        self.cid = cid
+        self.mid = mid
+        self.onRevealed = onRevealed
+        self.backdrop = snapshot
+        super.init(frame: frame)
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        accessibilityViewIsModal = true
+        build()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func build() {
+        if let backdrop {
+            backdrop.frame = bounds
+            backdrop.isUserInteractionEnabled = false
+            addSubview(backdrop)
+        } else {
+            backgroundColor = .black
+        }
+        dim.frame = bounds
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        dim.alpha = 0
+        dim.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapOutside)))
+        addSubview(dim)
+
+        cardFrame = Self.cardRect(in: bounds, safe: AppWindow.keyWindow?.safeAreaInsets ?? .zero, image: image)
+        let local = CGRect(origin: .zero, size: cardFrame.size)
+
+        flyView.frame = cardFrame
+        flyView.isUserInteractionEnabled = false
+        addSubview(flyView)
+        tiltView.frame = local
+        tiltView.layer.shadowColor = UIColor.black.cgColor
+        tiltView.layer.shadowOpacity = 0.38
+        tiltView.layer.shadowRadius = 30
+        tiltView.layer.shadowOffset = CGSize(width: 0, height: 24)
+        tiltView.layer.shadowPath = UIBezierPath(roundedRect: local, cornerRadius: 22).cgPath
+        flyView.addSubview(tiltView)
+        card.frame = local
+        card.layer.cornerRadius = 22
+        card.layer.cornerCurve = .continuous
+        card.clipsToBounds = true
+        card.backgroundColor = UIColor(white: 0.12, alpha: 1)
+        tiltView.addSubview(card)
+
+        photoView.frame = local
+        photoView.image = image
+        photoView.contentMode = .scaleAspectFill
+        photoView.clipsToBounds = true
+        card.addSubview(photoView)
+
+        // The cover: the photo blurred and drawn 8% larger (no soft edges at the border), the tint.
+        film.frame = local
+        card.addSubview(film)
+        filmImage.frame = local.insetBy(dx: -local.width * 0.04, dy: -local.height * 0.04)
+        filmImage.contentMode = .scaleToFill
+        filmImage.image = Self.blurred(image, for: local.size) ?? image
+        film.addSubview(filmImage)
+        tints = ScratchArt.tintLayers(for: cover)
+        for t in tints {
+            t.frame = local
+            film.layer.addSublayer(t)
+        }
+        if let g = tints.last {   // the grain is the last tint; a little larger so it can drift
+            g.frame = local.insetBy(dx: -6, dy: -6)
+            grainLayer = g
+        }
+        maskLayer.frame = local
+        maskLayer.contentsGravity = .resize
+        film.layer.mask = maskLayer
+        makeMask()
+
+        stickerHost.frame = local
+        card.layer.addSublayer(stickerHost)
+        buildStickers()
+
+        glare.type = .radial
+        glare.colors = [UIColor.white.withAlphaComponent(0.42).cgColor, UIColor.white.withAlphaComponent(0).cgColor]
+        glare.startPoint = CGPoint(x: 0.5, y: 0.5)
+        glare.endPoint = CGPoint(x: 1, y: 1)
+        let gr = hypot(local.width, local.height) * 0.42
+        glare.bounds = CGRect(x: 0, y: 0, width: gr * 2, height: gr * 2)
+        glare.position = CGPoint(x: local.midX, y: local.midY)
+        glare.opacity = 0
+        card.layer.addSublayer(glare)
+
+        card.addSubview(pill)
+        pill.place(centeredIn: local)
+
+        hint.image = UIImage(systemName: "hand.point.up.left.fill",
+                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 44, weight: .regular))
+        hint.tintColor = .white
+        hint.layer.shadowColor = UIColor.black.cgColor
+        hint.layer.shadowOpacity = 0.35
+        hint.layer.shadowRadius = 6
+        hint.layer.shadowOffset = CGSize(width: 0, height: 2)
+        hint.sizeToFit()
+        hint.center = CGPoint(x: local.midX, y: local.midY)
+        hint.alpha = 0
+        card.addSubview(hint)
+
+        fxHost.frame = local
+        card.layer.addSublayer(fxHost)
+
+        // Touches land on a flat twin of the card, so the tilt never bends where the finger is.
+        touchPad.frame = cardFrame
+        touchPad.isMultipleTouchEnabled = false
+        touchPad.isUserInteractionEnabled = false   // on once the card has landed
+        touchPad.onBegan = { [weak self] p in self?.touchBegan(p) }
+        touchPad.onMoved = { [weak self] pts in self?.touchMoved(pts) }
+        touchPad.onEnded = { [weak self] in self?.touchEnded() }
+        touchPad.isAccessibilityElement = true
+        touchPad.accessibilityLabel = "Scratch card"
+        touchPad.accessibilityHint = "Rub to reveal the photo."
+        touchPad.accessibilityTraits = [.allowsDirectInteraction]
+        touchPad.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: "Reveal photo") { [weak self] _ in
+                guard let self, !self.revealed, !self.busy else { return false }
+                self.reveal(at: CGPoint(x: self.size.width / 2, y: self.size.height / 2))
+                return true
+            },
+            UIAccessibilityCustomAction(name: "Close") { [weak self] _ in
+                self?.close()
+                return true
+            },
+        ]
+        addSubview(touchPad)
+
+        caption.text = "Rub to reveal"
+        caption.textColor = .white
+        caption.font = .systemFont(ofSize: 15, weight: .medium)
+        caption.textAlignment = .center
+        caption.layer.shadowColor = UIColor.black.cgColor
+        caption.layer.shadowOpacity = 0.4
+        caption.layer.shadowRadius = 8
+        caption.layer.shadowOffset = .zero
+        caption.frame = CGRect(x: 16, y: cardFrame.maxY + 16, width: bounds.width - 32, height: 22)
+        caption.alpha = 0
+        caption.isAccessibilityElement = false
+        addSubview(caption)
+
+        let safe = AppWindow.keyWindow?.safeAreaInsets ?? .zero
+        var cfg = UIButton.Configuration.glass()
+        cfg.image = UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))
+        cfg.baseForegroundColor = .white
+        cfg.cornerStyle = .capsule
+        closeButton.configuration = cfg
+        closeButton.frame = CGRect(x: bounds.width - 12 - 44, y: safe.top + 8, width: 44, height: 44)
+        closeButton.accessibilityLabel = "Close"
+        closeButton.addTarget(self, action: #selector(tapClose), for: .touchUpInside)
+        closeButton.alpha = 0
+        addSubview(closeButton)
+    }
+
+    /// The card in the middle: as wide as the screen allows (to 380 pt), the photo's own shape
+    /// (clamped), room left above for the X and below for the words.
+    private static func cardRect(in b: CGRect, safe: UIEdgeInsets, image: UIImage) -> CGRect {
+        let aspect = min(1.6, max(0.6, image.size.height / max(1, image.size.width)))
+        var w = min(b.width - 48, 380)
+        var h = w * aspect
+        let maxH = b.height - safe.top - safe.bottom - 170
+        if h > maxH { h = max(160, maxH); w = h / aspect }
+        let top = max(safe.top + 64, (b.height - h - 46) / 2)
+        return CGRect(x: (b.width - w) / 2, y: top, width: w, height: h).integral
+    }
+
+    /// The photo, small and blurred, for the cover (the demo's heavy blur). CoreImage on a quarter
+    /// size copy: cheap, and nothing of the photo is readable through it.
+    private static func blurred(_ image: UIImage, for size: CGSize) -> UIImage? {
+        let small = CGSize(width: max(8, (size.width / 4).rounded()), height: max(8, (size.height / 4).rounded()))
+        let fmt = UIGraphicsImageRendererFormat.default()
+        fmt.scale = 1
+        let down = UIGraphicsImageRenderer(size: small, format: fmt).image { _ in
+            let s = image.size
+            let k = max(small.width / max(1, s.width), small.height / max(1, s.height))
+            let w = s.width * k, h = s.height * k
+            image.draw(in: CGRect(x: (small.width - w) / 2, y: (small.height - h) / 2, width: w, height: h))
+        }
+        guard let ci = CIImage(image: down) else { return down }
+        let f = CIFilter.gaussianBlur()
+        f.inputImage = ci.clampedToExtent()
+        f.radius = 6
+        guard let out = f.outputImage?.cropped(to: ci.extent),
+              let cg = CIContext(options: nil).createCGImage(out, from: ci.extent) else { return down }
+        return UIImage(cgImage: cg)
+    }
+
+    private func makeMask() {
+        let scale = min(2, max(1, AppWindow.keyWindow?.traitCollection.displayScale ?? 2))
+        let pw = Int((size.width * scale).rounded(.up)), ph = Int((size.height * scale).rounded(.up))
+        guard pw > 0, ph > 0,
+              let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        ctx.setFillColor(UIColor.white.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: pw, height: ph))
+        // Points, top-left origin, as UIKit.
+        ctx.translateBy(x: 0, y: CGFloat(ph))
+        ctx.scaleBy(x: scale, y: -scale)
+        maskContext = ctx
+        maskDirty = true
+        pushMask()
+    }
+
+    private func pushMask() {
+        guard maskDirty, let ctx = maskContext else { return }
+        maskDirty = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        maskLayer.contents = ctx.makeImage()
+        CATransaction.commit()
+    }
+
+    private func buildStickers() {
+        let w = size.width, h = size.height
+        bodies = ScratchArt.spots(for: cover, seed: seed).map { spot in
+            let side = max(12, spot.size * w)
+            let img = ScratchArt.emojiImage(spot.emoji, side: side)
+            let l = CALayer()
+            l.contents = img.cgImage
+            l.contentsScale = img.scale
+            l.contentsGravity = .resizeAspect
+            l.bounds = CGRect(x: 0, y: 0, width: side * 1.24, height: side * 1.24)
+            l.position = CGPoint(x: spot.x * w, y: spot.y * h)
+            l.setAffineTransform(CGAffineTransform(rotationAngle: spot.rotation))
+            l.zPosition = spot.size * 100
+            stickerHost.addSublayer(l)
+            return Body(layer: l, homeX: spot.x * w, homeY: spot.y * h, x: spot.x * w, y: spot.y * h,
+                        size: spot.size, rotation: spot.rotation, phase: spot.phase)
+        }
+    }
+
+    // MARK: - Open / close
+
+    private func flightTransform(to target: CGRect) -> CGAffineTransform {
+        let sx = target.width / max(1, cardFrame.width), sy = target.height / max(1, cardFrame.height)
+        return CGAffineTransform(translationX: target.midX - cardFrame.midX, y: target.midY - cardFrame.midY)
+            .scaledBy(x: sx, y: sy)
+    }
+
+    private func open() {
+        busy = true
+        startLink()
+        haptics.prepare()
+        let landed: () -> Void = { [weak self] in
+            guard let self, !self.closing else { return }
+            self.busy = false
+            self.touchPad.isUserInteractionEnabled = true
+            UIAccessibility.post(notification: .screenChanged, argument: self.touchPad)
+            self.scheduleHint(after: 1)
+        }
+        UIView.animate(withDuration: 0.28) {
+            self.dim.alpha = 1
+            self.caption.alpha = 1
+            self.closeButton.alpha = 1
+        }
+        if reduceMotion || sourceRect == nil {
+            flyView.alpha = 0
+            UIView.animate(withDuration: 0.2, animations: { self.flyView.alpha = 1 }, completion: { _ in landed() })
+            return
+        }
+        flyView.transform = flightTransform(to: sourceRect!)
+        UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.74, initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState], animations: {
+            self.flyView.transform = .identity
+        }, completion: { _ in landed() })
+    }
+
+    @objc private func tapOutside() { close() }
+    @objc private func tapClose() { close() }
+
+    override func accessibilityPerformEscape() -> Bool {
+        close()
+        return true
+    }
+
+    /// Back into the bubble (or a fade when it cannot be found). After a reveal the chat repaints the
+    /// bubble first, so it is the photo the card lands on.
+    private func close() {
+        guard !closing else { return }
+        closing = true
+        busy = true
+        touchPad.isUserInteractionEnabled = false
+        endStroke(check: false)
+        hideHint()
+        if revealed { onRevealed() }
+        UIView.animate(withDuration: 0.28) {
+            self.dim.alpha = 0
+            self.caption.alpha = 0
+            self.closeButton.alpha = 0
+        }
+        tiltTarget = .zero
+        let target = MediaOpenRects.liveRect(sourceKey)
+        let finish: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.haptics.land()
+            if MediaSourceVisibility.shared.hiddenId == self.sourceKey { MediaSourceVisibility.shared.reveal() }
+            self.stopLink()
+            self.haptics.stop()
+            self.removeFromSuperview()
+            if Self.current === self { Self.current = nil }
+        }
+        if reduceMotion || target == nil {
+            UIView.animate(withDuration: 0.15, animations: { self.flyView.alpha = 0 }, completion: { _ in finish() })
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tiltView.layer.transform = CATransform3DIdentity
+        glare.opacity = 0
+        CATransaction.commit()
+        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState], animations: {
+            self.flyView.transform = self.flightTransform(to: target!)
+        }, completion: { _ in finish() })
+    }
+
+    // MARK: - Touches
+
+    private func touchBegan(_ p: CGPoint) {
+        guard !busy, !closing else { return }
+        hideHint()
+        pressed = true
+        setFinger(p)
+        setGlare(on: true)
+        if revealed { return }
+        drawing = true
+        if pill.alpha > 0 {
+            UIView.animate(withDuration: 0.2) {
+                self.pill.alpha = 0
+                self.pill.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+            }
+        }
+        last = p
+        lastMid = p
+        queue = []
+        let dot = CGMutablePath()
+        dot.move(to: p)
+        dot.addLine(to: CGPoint(x: p.x + 0.01, y: p.y))
+        strokeMask(dot)
+        buzz(markAt(p))
+    }
+
+    private func touchMoved(_ points: [CGPoint]) {
+        guard pressed, let p = points.last else { return }
+        setFinger(p)
+        if drawing { queue.append(contentsOf: points) }
+    }
+
+    private func touchEnded() { endStroke(check: true) }
+
+    private func setFinger(_ p: CGPoint) {
+        finger = p
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glare.position = p
+        CATransaction.commit()
+        let nx = max(-1, min(1, p.x / max(1, size.width) * 2 - 1))
+        let ny = max(-1, min(1, p.y / max(1, size.height) * 2 - 1))
+        tiltTarget = CGPoint(x: nx, y: ny)
+    }
+
+    private func setGlare(on: Bool) {
+        let a = CABasicAnimation(keyPath: "opacity")
+        a.fromValue = glare.presentation()?.opacity ?? glare.opacity
+        a.toValue = on ? 1 : 0
+        a.duration = 0.25
+        glare.opacity = on ? 1 : 0
+        glare.add(a, forKey: "fade")
+    }
+
+    /// The queued samples become one smoothed path (midpoint quadratics), stroked into the mask and
+    /// marked on the grid.
+    private func flush() {
+        guard drawing, !queue.isEmpty else { return }
+        let pts = queue
+        queue = []
+        var a = last, am = lastMid, added = 0
+        let path = CGMutablePath()
+        for p in pts {
+            let m = CGPoint(x: (a.x + p.x) / 2, y: (a.y + p.y) / 2)
+            path.move(to: am)
+            path.addQuadCurve(to: m, control: a)
+            added += markSegment(am, m)
+            am = m
+            a = p
+        }
+        strokeMask(path)
+        last = a
+        lastMid = am
+        buzz(added)
+        if coverage >= 0.81 { reveal(at: last) }
+    }
+
+    private func endStroke(check: Bool) {
+        if drawing { flush() }
+        let wasDrawing = drawing
+        if pressed {
+            pressed = false
+            setGlare(on: false)
+        }
+        finger = nil
+        tiltTarget = .zero
+        guard wasDrawing else { return }
+        drawing = false
+        let seg = CGMutablePath()
+        seg.move(to: lastMid)
+        seg.addLine(to: last)
+        strokeMask(seg)
+        _ = markSegment(lastMid, last)
+        guard check, !revealed else { return }
+        if coverage >= 0.5 { reveal(at: last) } else { scheduleHint(after: 1) }
+    }
+
+    private func strokeMask(_ path: CGPath) {
+        guard let ctx = maskContext else { return }
+        ctx.saveGState()
+        ctx.setBlendMode(.destinationOut)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        // The soft edge first: 54 pt at 25%, then the solid 48 pt core.
+        ctx.setStrokeColor(UIColor(white: 0, alpha: 0.25).cgColor)
+        ctx.setLineWidth(54)
+        ctx.addPath(path)
+        ctx.strokePath()
+        ctx.setStrokeColor(UIColor.black.cgColor)
+        ctx.setLineWidth(48)
+        ctx.addPath(path)
+        ctx.strokePath()
+        ctx.restoreGState()
+        maskDirty = true
+    }
+
+    // MARK: - Coverage grid
+
+    private func markAt(_ p: CGPoint) -> Int {
+        let g = Self.grid, gf = CGFloat(g)
+        let w = max(1, size.width), h = max(1, size.height)
+        let cx = p.x / w * gf, cy = p.y / h * gf
+        let rx = 25 / w * gf, ry = 25 / h * gf
+        guard cx + rx >= 0, cy + ry >= 0, cx - rx < gf, cy - ry < gf else { return 0 }
+        let i0 = max(0, Int((cx - rx).rounded(.down))), i1 = min(g - 1, Int((cx + rx).rounded(.up)))
+        let j0 = max(0, Int((cy - ry).rounded(.down))), j1 = min(g - 1, Int((cy + ry).rounded(.up)))
+        guard i0 <= i1, j0 <= j1 else { return 0 }
+        var added = 0
+        for j in j0...j1 {
+            let dy = (CGFloat(j) + 0.5 - cy) / ry
+            let dy2 = dy * dy
+            if dy2 > 1 { continue }
+            for i in i0...i1 {
+                let dx = (CGFloat(i) + 0.5 - cx) / rx
+                if dx * dx + dy2 <= 1 {
+                    let k = j * g + i
+                    if cells[k] == 0 { cells[k] = 1; added += 1 }
+                }
+            }
+        }
+        marked += added
+        return added
+    }
+
+    private func markSegment(_ a: CGPoint, _ b: CGPoint) -> Int {
+        let d = hypot(b.x - a.x, b.y - a.y)
+        let n = max(1, Int((d / 4).rounded(.up)))
+        var added = 0
+        for i in 1...n {
+            let t = CGFloat(i) / CGFloat(n)
+            added += markAt(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+        }
+        return added
+    }
+
+    private func cellMarked(_ p: CGPoint) -> Bool {
+        let g = Self.grid
+        let i = min(g - 1, max(0, Int(p.x / max(1, size.width) * CGFloat(g))))
+        let j = min(g - 1, max(0, Int(p.y / max(1, size.height) * CGFloat(g))))
+        return cells[j * g + i] == 1
+    }
+
+    /// A light tick only when this stroke really took new cover away, at most every 45 ms.
+    private var lastBuzz: CFTimeInterval = 0
+    private func buzz(_ added: Int) {
+        guard added > 0 else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastBuzz >= 0.045 else { return }
+        lastBuzz = now
+        haptics.tick()
+    }
+
+    // MARK: - Frame loop
+
+    private func startLink() {
+        guard link == nil else { return }
+        let l = CADisplayLink(target: ScratchLinkProxy(self), selector: #selector(ScratchLinkProxy.fire))
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    private func stopLink() {
+        link?.invalidate()
+        link = nil
+    }
+
+    fileprivate func step() {
+        let now = CACurrentMediaTime()
+        let frames = lastTick == 0 ? 1 : min(4, max(0.25, CGFloat((now - lastTick) * 60)))
+        lastTick = now
+        flush()
+        pushMask()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        physics(time: now, frames: frames)
+        stepTilt(frames: frames)
+        if !reduceMotion, now - lastGrain > 0.09, let g = grainLayer, !revealed {
+            lastGrain = now
+            let t = CGFloat(now)
+            g.position = CGPoint(x: size.width / 2 + sin(t * 0.9) * 3, y: size.height / 2 + cos(t * 0.7) * 3)
+        }
+        CATransaction.commit()
+    }
+
+    private func physics(time: CFTimeInterval, frames k: CGFloat) {
+        let w = size.width, h = size.height
+        let t = CGFloat(time)
+        for i in bodies.indices where !bodies[i].gone {
+            var b = bodies[i]
+            if cellMarked(CGPoint(x: b.x, y: b.y)) {
+                bodies[i].gone = true
+                fly(b, fromX: finger?.x ?? w / 2, delay: 0)
+                continue
+            }
+            if reduceMotion { continue }
+            let tx = b.homeX + sin(t * 0.6 + b.phase) * 0.018 * w
+            let ty = b.homeY + cos(t * 0.5 + b.phase * 1.3) * 0.015 * h
+            b.vx += (tx - b.x) * 0.012 * k
+            b.vy += (ty - b.y) * 0.012 * k
+            if let f = finger {
+                let dx = b.x - f.x, dy = b.y - f.y
+                let d = hypot(dx, dy), rr = 0.26 * w
+                if d < rr, d > 0.01 {
+                    let p = (1 - d / rr) * 1.1 * (14 / max(1, b.size * 100)) * (w / 100) * k
+                    b.vx += dx / d * p
+                    b.vy += dy / d * p * 0.75
+                }
+            }
+            let damp = pow(0.88, k)
+            b.vx *= damp
+            b.vy *= damp
+            b.x += b.vx * k
+            b.y += b.vy * k
+            bodies[i] = b
+            b.layer.position = CGPoint(x: b.x, y: b.y)
+            let lean = (b.vx / max(1, w) * 100) * 4 * .pi / 180
+            b.layer.setAffineTransform(CGAffineTransform(rotationAngle: b.rotation + lean))
+        }
+    }
+
+    private func stepTilt(frames k: CGFloat) {
+        guard cover.themed, !reduceMotion else { return }
+        let target = revealed || closing ? .zero : tiltTarget
+        let a = min(1, 0.2 * k)
+        tiltNow.x += (target.x - tiltNow.x) * a
+        tiltNow.y += (target.y - tiltNow.y) * a
+        var m = CATransform3DIdentity
+        m.m34 = -1 / 1000
+        m = CATransform3DRotate(m, -tiltNow.y * 5 * .pi / 180, 1, 0, 0)
+        m = CATransform3DRotate(m, tiltNow.x * 5 * .pi / 180, 0, 1, 0)
+        tiltView.layer.transform = m
+    }
+
+    /// A scratched-over sticker flies off: up a little, then falls away turning (a fade with Reduce
+    /// Motion).
+    private func fly(_ b: Body, fromX: CGFloat, delay: CFTimeInterval) {
+        let l = b.layer
+        let begin = CACurrentMediaTime() + delay
+        if reduceMotion {
+            let a = CABasicAnimation(keyPath: "opacity")
+            a.fromValue = 1
+            a.toValue = 0
+            a.duration = 0.2
+            a.beginTime = begin
+            a.fillMode = .both
+            l.opacity = 0
+            l.add(a, forKey: "gone")
+            return
+        }
+        let side: CGFloat = b.x >= fromX ? 1 : -1
+        let dx = side * CGFloat.random(in: 18...62)
+        let dr = side * CGFloat.random(in: 60...180) * .pi / 180
+        let fall = CGFloat.random(in: 110...200)
+        let times: [NSNumber] = [0, 0.25, 1]
+        func kf(_ path: String, _ values: [CGFloat]) -> CAKeyframeAnimation {
+            let a = CAKeyframeAnimation(keyPath: path)
+            a.values = values.map { NSNumber(value: Double($0)) }
+            a.keyTimes = times
+            return a
+        }
+        let rot = b.rotation
+        let g = CAAnimationGroup()
+        g.animations = [
+            kf("transform.translation.x", [0, dx * 0.3, dx]),
+            kf("transform.translation.y", [0, -16, fall]),
+            kf("transform.rotation.z", [rot, rot + dr * 0.25, rot + dr]),
+            kf("transform.scale", [1, 1.18, 0.65]),
+            kf("opacity", [1, 1, 0]),
+        ]
+        g.duration = 0.72
+        g.beginTime = begin
+        g.fillMode = .both
+        g.isRemovedOnCompletion = false
+        g.timingFunction = CAMediaTimingFunction(controlPoints: 0.35, 0, 0.75, 1)
+        l.opacity = 0
+        l.add(g, forKey: "gone")
+    }
+
+    // MARK: - Reveal
+
+    private func reveal(at p: CGPoint) {
+        guard !revealed else { return }
+        revealed = true
+        drawing = false
+        queue = []
+        hideHint()
+        caption.text = ""
+        haptics.reveal()
+        ScratchReveal.mark(cid: cid, mid: mid)
+        UIAccessibility.post(notification: .announcement, argument: "Photo revealed")
+        UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut]) {
+            self.film.alpha = 0
+            self.pill.alpha = 0
+        }
+        let w = max(1, size.width)
+        for i in bodies.indices where !bodies[i].gone {
+            bodies[i].gone = true
+            let b = bodies[i]
+            let d = hypot(b.x - p.x, b.y - p.y) / w * 100
+            fly(b, fromX: p.x, delay: reduceMotion ? 0 : CFTimeInterval(d * 2.5 / 1000))
+        }
+        if !reduceMotion {
+            ripple(at: p)
+            burst(at: p)
+        }
+        after(reduceMotion ? 0.4 : 0.76) { [weak self] in self?.close() }
+    }
+
+    private func ripple(at p: CGPoint) {
+        let side = size.width * 2.6
+        let r = CAShapeLayer()
+        r.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        r.position = p
+        r.path = UIBezierPath(ovalIn: r.bounds).cgPath
+        r.fillColor = UIColor.clear.cgColor
+        r.strokeColor = UIColor.white.withAlphaComponent(0.9).cgColor
+        r.lineWidth = 2
+        r.shadowColor = UIColor.white.cgColor
+        r.shadowOpacity = 0.6
+        r.shadowRadius = 12
+        r.shadowOffset = .zero
+        r.opacity = 0
+        fxHost.addSublayer(r)
+        let s = CABasicAnimation(keyPath: "transform.scale")
+        s.fromValue = 0.02
+        s.toValue = 1
+        let o = CABasicAnimation(keyPath: "opacity")
+        o.fromValue = 0.9
+        o.toValue = 0
+        let g = CAAnimationGroup()
+        g.animations = [s, o]
+        g.duration = 0.56
+        g.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.7, 0.3, 1)
+        r.add(g, forKey: "ripple")
+        after(0.6) { r.removeFromSuperlayer() }
+    }
+
+    private func burst(at p: CGPoint) {
+        let set = cover.emoji.isEmpty ? ["✨"] : cover.emoji
+        let cw = size.width
+        let side = max(14, cw * 0.09)
+        for i in 0..<14 {
+            let img = ScratchArt.emojiImage(set[i % set.count], side: side)
+            let l = CALayer()
+            l.contents = img.cgImage
+            l.contentsScale = img.scale
+            l.contentsGravity = .resizeAspect
+            l.bounds = CGRect(x: 0, y: 0, width: side * 1.24, height: side * 1.24)
+            l.position = p
+            l.opacity = 0
+            fxHost.addSublayer(l)
+            let angle = CGFloat(i) / 14 * 2 * .pi + CGFloat.random(in: 0...0.4)
+            let d = cw * CGFloat.random(in: 0.35...0.65)
+            let tx = CABasicAnimation(keyPath: "transform.translation.x")
+            tx.fromValue = 0; tx.toValue = cos(angle) * d
+            let ty = CABasicAnimation(keyPath: "transform.translation.y")
+            ty.fromValue = 0; ty.toValue = sin(angle) * d
+            let sc = CABasicAnimation(keyPath: "transform.scale")
+            sc.fromValue = 0.3; sc.toValue = 1.1
+            let rz = CABasicAnimation(keyPath: "transform.rotation.z")
+            rz.fromValue = 0; rz.toValue = CGFloat.random(in: -45...45) * .pi / 180
+            let op = CABasicAnimation(keyPath: "opacity")
+            op.fromValue = 1; op.toValue = 0
+            let g = CAAnimationGroup()
+            g.animations = [tx, ty, sc, rz, op]
+            g.duration = 0.65 + Double.random(in: 0...0.15)
+            g.beginTime = CACurrentMediaTime() + Double(i) * 0.012
+            g.fillMode = .both
+            g.isRemovedOnCompletion = false
+            g.timingFunction = CAMediaTimingFunction(controlPoints: 0.15, 0.8, 0.3, 1)
+            l.add(g, forKey: "burst")
+        }
+    }
+
+    // MARK: - Hint
+
+    /// Runs `work` on the main actor after `seconds`.
+    private func after(_ seconds: Double, _ work: @escaping @MainActor () -> Void) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+            work()
+        }
+    }
+
+    private func scheduleHint(after seconds: Double) {
+        hintGen += 1
+        let gen = hintGen
+        after(seconds) { [weak self] in
+            guard let self, self.hintGen == gen, !self.revealed, !self.drawing, !self.closing else { return }
+            self.showHint()
+        }
+    }
+
+    private func showHint() {
+        hint.layer.removeAllAnimations()
+        hint.alpha = 0
+        UIView.animate(withDuration: 0.3) { self.hint.alpha = 1 }
+        let total = 3 * 1.1
+        if !reduceMotion {
+            let w = hint.bounds.width, h = hint.bounds.height
+            let tx = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            tx.values = [-0.3 * w, 0.3 * w, -0.3 * w]
+            let ty = CAKeyframeAnimation(keyPath: "transform.translation.y")
+            ty.values = [0.1 * h, -0.1 * h, 0.1 * h]
+            let rz = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+            rz.values = [-12 * Double.pi / 180, 10 * Double.pi / 180, -12 * Double.pi / 180]
+            let g = CAAnimationGroup()
+            g.animations = [tx, ty, rz]
+            g.duration = 1.1
+            g.repeatCount = 3
+            g.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            hint.layer.add(g, forKey: "rub")
+        }
+        UIView.animate(withDuration: 0.3, delay: total, options: [.allowUserInteraction]) { self.hint.alpha = 0 }
+    }
+
+    private func hideHint() {
+        hintGen += 1
+        hint.layer.removeAllAnimations()
+        hint.alpha = 0
+    }
+}
+
+/// The card's flat twin that takes the touches (coalesced samples, in card points).
+private final class ScratchTouchPad: UIView {
+    var onBegan: ((CGPoint) -> Void)?
+    var onMoved: (([CGPoint]) -> Void)?
+    var onEnded: (() -> Void)?
+    private weak var tracked: UITouch?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard tracked == nil, let t = touches.first else { return }
+        tracked = t
+        onBegan?(t.location(in: self))
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = tracked, touches.contains(t) else { return }
+        let samples = event?.coalescedTouches(for: t) ?? [t]
+        onMoved?(samples.map { $0.location(in: self) })
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = tracked, touches.contains(t) else { return }
+        tracked = nil
+        onEnded?()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = tracked, touches.contains(t) else { return }
+        tracked = nil
+        onEnded?()
+    }
+}
+
+/// Keeps the display link from holding the session.
+@MainActor private final class ScratchLinkProxy: NSObject {
+    weak var view: ScratchSessionView?
+    init(_ view: ScratchSessionView) { self.view = view }
+    @objc func fire() { view?.step() }
+}
+
+/// Light ticks while new cover comes away, a firmer double on reveal, a soft one on landing.
+/// CoreHaptics where the phone has it, the impact generators otherwise.
+@MainActor final class ScratchHaptics {
+    private var engine: CHHapticEngine?
+    private let light = UIImpactFeedbackGenerator(style: .light)
+    private let firm = UIImpactFeedbackGenerator(style: .rigid)
+    private let soft = UIImpactFeedbackGenerator(style: .soft)
+
+    init() {
+        guard CHHapticEngine.capabilitiesForHardware().supportsHaptics, let e = try? CHHapticEngine() else { return }
+        e.isAutoShutdownEnabled = true
+        e.playsHapticsOnly = true
+        e.resetHandler = { [weak e] in try? e?.start() }
+        try? e.start()
+        engine = e
+    }
+
+    func prepare() {
+        light.prepare()
+        firm.prepare()
+    }
+
+    func tick() {
+        if !play([(0, 0.5, 0.7)]) { light.impactOccurred(intensity: 0.6) }
+    }
+
+    func reveal() {
+        if !play([(0, 1, 0.55), (0.07, 0.75, 0.4)]) { firm.impactOccurred() }
+    }
+
+    func land() {
+        if !play([(0, 0.4, 0.15)]) { soft.impactOccurred(intensity: 0.7) }
+    }
+
+    func stop() {
+        engine?.stop(completionHandler: nil)
+        engine = nil
+    }
+
+    /// (time, intensity, sharpness) transients. False when there is no engine or it refused.
+    private func play(_ events: [(TimeInterval, Float, Float)]) -> Bool {
+        guard let engine else { return false }
+        do {
+            let evs = events.map { e in
+                CHHapticEvent(eventType: .hapticTransient, parameters: [
+                    CHHapticEventParameter(parameterID: .hapticIntensity, value: e.1),
+                    CHHapticEventParameter(parameterID: .hapticSharpness, value: e.2),
+                ], relativeTime: e.0)
+            }
+            let player = try engine.makePlayer(with: CHHapticPattern(events: evs, parameters: []))
+            try player.start(atTime: CHHapticTimeImmediate)
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+extension ScratchCard {
+    /// The photo under a received card, for the session: memory, then disk, then the sealed file
+    /// opened as the viewer opens it. Nil when it cannot be had (the caller says so).
+    static func loadPhoto(_ m: Message, cid: String) async -> UIImage? {
+        if let local = m.localImageData, let ui = UIImage(data: local) { return ui }
+        guard let s = m.imageUrl, !s.isEmpty else { return nil }
+        if let hit = DiskImageCache.shared.memoryImage(s) { return hit }
+        if let disk = await DiskImageCache.shared.image(for: s) { return disk }
+        guard let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: m.id)) else { return nil }
+        if let meta = m.enc {
+            guard let clear = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) else { return nil }
+            return UIImage(data: clear)
+        }
+        return UIImage(data: cipher)
+    }
+}
