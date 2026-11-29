@@ -361,19 +361,39 @@ struct ScheduledMessagesView: View {
         }
     }
 
-    /// Picked files read into memory (security-scoped), one scheduled message each.
+    /// Picked files, one scheduled message each. Only the size is looked at here (attributes, not a
+    /// read): the chat's 25 MB cap refuses a bigger file at once, with the chat's words. The file
+    /// itself is read off the main thread in `schedule`, after its bubble shows (it was read whole
+    /// here, on the main thread, before the Files page could even close).
     private static func fileJob(_ urls: [URL]) -> Job? {
         var list: [ScheduledMedia] = []
+        var tooBig = false
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            if let data = try? Data(contentsOf: url) { list.append(.file(data, name: url.lastPathComponent)) }
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+            if let size, size > Limits.fileUploadBytes { tooBig = true; continue }
+            list.append(.file(url, name: url.lastPathComponent, size: size ?? 0))
         }
+        if tooBig { ToastNotice.show(ScheduledMessages.message(for: ScheduledMessages.ScheduleError.fileTooBig)) }
         if list.isEmpty {
-            if !urls.isEmpty { ToastNotice.show("This file can't be read.") }
+            if !urls.isEmpty && !tooBig { ToastNotice.show("This file can't be read.") }
             return nil
         }
         return .media(list)
+    }
+
+    /// The whole file, read off the main thread (security-scoped while it reads), checked against
+    /// the cap again in case it grew since it was picked.
+    private static func readFile(_ url: URL) async throws -> Data {
+        let read = await Task.detached(priority: .userInitiated) { () -> Data? in
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            return try? Data(contentsOf: url)
+        }.value
+        guard let data = read else { throw ScheduledMessages.ScheduleError.unreadable }
+        guard data.count <= Limits.fileUploadBytes else { throw ScheduledMessages.ScheduleError.fileTooBig }
+        return data
     }
 
     // MARK: Attach (the chat's own sheet)
@@ -393,28 +413,21 @@ struct ScheduledMessagesView: View {
         editPhoto = SchedPhotoWrap(image: ui, arrival: arrival)
     }
 
-    /// Photos and videos in their order, photos made into JPEGs off the main thread; the caption
-    /// rides on the first.
+    /// Photos and videos in their order; the caption rides on the first. The attach sheet closes
+    /// and the time picker opens at once: each photo is made into a JPEG off the main thread in
+    /// `schedule`, after its sending bubble shows (all of them were encoded here first, so Send
+    /// did nothing visible for a second or more on an album).
     private func scheduleMixed(_ items: [ScheduledPick], caption: String, hd: Bool) {
-        Task {
-            let images: [UIImage] = items.compactMap { (pick: ScheduledPick) -> UIImage? in
-                if case .image(let ui) = pick { return ui }
-                return nil
+        var out: [ScheduledMedia] = []
+        for it in items {
+            let cap = out.isEmpty ? caption : ""
+            switch it {
+            case .image(let ui): out.append(.image(ui, caption: cap, hd: hd))
+            case .video(let url): out.append(.video(url, caption: cap))
             }
-            var jpegs = await ScheduledPreview.jpegs(images, hd: hd)[...]
-            var out: [ScheduledMedia] = []
-            for it in items {
-                let cap = out.isEmpty ? caption : ""
-                switch it {
-                case .image:
-                    if let d = jpegs.popFirst() { out.append(.photo(d, caption: cap, hd: hd)) }
-                case .video(let url):
-                    out.append(.video(url, caption: cap))
-                }
-            }
-            guard !out.isEmpty else { return }
-            closeAttach(then: .media(out))
         }
+        guard !out.isEmpty else { return }
+        closeAttach(then: .media(out))
     }
 
     private var attachPanel: some View {
@@ -627,6 +640,8 @@ struct ScheduledMessagesView: View {
             resolveOriginal: { _ in nil })
         ctx.stylesOff = look.stylesOff
         ctx.plusStyleFor = look.plusStyleFor
+        // Each bubble shows the time it goes out, not now (the chat clamps a future time).
+        ctx.clampTimeToNow = false
         return ctx
     }
 
@@ -770,7 +785,17 @@ struct ScheduledMessagesView: View {
             }
         }()
         return ChatComposerBanner(id: "edit:\(item.id)", style: .edit, title: "Edit Message",
-                                  detail: .text(words), thumb: nil, footnote: nil)
+                                  detail: .text(words), thumb: Self.editThumb(m), footnote: nil)
+    }
+
+    /// The media's picture in place of the pencil, as the chat's edit banner shows it
+    /// (`ThreadView.replyThumb`, the kinds a scheduled message can be: photo, album, video).
+    private static func editThumb(_ m: Message) -> ChatComposerBanner.Thumb? {
+        if let local = m.localImageData, let ui = UIImage(data: local) { return .image(ui) }
+        if m.isImage, let url = m.imageUrl { return .cached(url: url) }
+        if m.isAlbum, let first = m.album.first { return .cached(url: first.imageUrl) }
+        if m.isVideo, let url = m.thumbUrl { return .cached(url: url) }
+        return nil
     }
 
     /// `ChatComposerView.M.button` and `.gap` (that enum is private to the UIKit file).
@@ -795,7 +820,9 @@ struct ScheduledMessagesView: View {
                 do {
                     try await store.edit(item, text: typed)
                 } catch {
-                    if editing == nil && text.isEmpty {
+                    // A newer edit of this row is saving (the store runs them in order): its words
+                    // stand, this one's do not come back to the bar.
+                    if editOverrides[item.id] == words && editing == nil && text.isEmpty {
                         editing = item
                         text = typed
                     }
@@ -848,54 +875,101 @@ struct ScheduledMessagesView: View {
                 list[0] = first.withCaption(field)
                 text = ""
             }
-            for (i, media) in list.enumerated() {
-                schedule(media, at: at.map { $0.addingTimeInterval(Double(i) * 0.002) },
-                         whenOnline: whenOnline, silent: silent)
-            }
+            scheduleAll(list, at: at, whenOnline: whenOnline, silent: silent)
         }
     }
 
     private static func localId() -> String { "sched-local-" + UUID().uuidString }
 
-    /// One photo, video or file: its bubble now (a small preview made off the main thread), then
-    /// the seal, upload and hand-over, exactly as `ChatService` does for a send.
-    private func schedule(_ media: ScheduledMedia, at: Date?, whenOnline: Bool, silent: Bool) {
-        let id = Self.localId()
-        let me = self.me, cid = self.cid
-        let shown = at ?? Date()
+    /// The picked photos, videos and files, in their order. Each bubble shows as soon as its small
+    /// preview is made (off the main thread, one at a time, in order). Then the photos still held as
+    /// UIImages (album and mixed picks) are made into full JPEGs one after another, never all at
+    /// once: each encode decodes the whole bitmap (about 48 MB for 12 MP), and an album encoded in
+    /// parallel could get the app killed partway, leaving some photos scheduled and others not.
+    /// Each item's seal, upload and hand-over then runs on its own, exactly as `ChatService` does
+    /// for a send; the 2 ms steps keep the scheduled order.
+    private func scheduleAll(_ list: [ScheduledMedia], at: Date?, whenOnline: Bool, silent: Bool) {
+        let me = self.me
+        let ids = list.map { _ in Self.localId() }
+        let times = list.indices.map { i in at.map { $0.addingTimeInterval(Double(i) * 0.002) } }
+        // A box the Task mutates, so the Task never names `list`: a captured `list` would keep every
+        // full UIImage alive until the whole loop ends (review 2026-11-29, ~48 MB per photo).
+        let box = ScheduledMediaBox(list)
+        let count = list.count
         Task {
-            var bubble: Message
-            switch media {
-            case .photo(let data, let caption, _):
-                let pv = await ScheduledPreview.photo(data)
-                bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
+            for i in 0..<count {
+                var bubble = await Self.bubble(for: box.items[i], id: ids[i], me: me)
+                bubble.createdAt = times[i] ?? Date()
+                pending.append(PendingScheduled(id: ids[i], message: bubble, at: times[i], whenOnline: whenOnline))
+            }
+            for i in 0..<count {
+                let id = ids[i]
+                if case .image(let ui, let caption, let hd) = box.items[i] {
+                    let data = await ScheduledPreview.jpeg(ui, hd: hd)
+                    guard let data else {
+                        box.items[i] = .photo(Data(), caption: "", hd: false)   // let the UIImage go
+                        ToastNotice.show(ScheduledMessages.message(for: ScheduledMessages.ScheduleError.photo))
+                        pending.removeAll { $0.id == id }
+                        continue
+                    }
+                    // The full UIImage is let go here, not kept through the upload.
+                    box.items[i] = .photo(data, caption: caption, hd: hd)
+                }
+                let media = box.items[i], itemAt = times[i]
+                box.items[i] = .photo(Data(), caption: "", hd: false)   // the upload Task holds its own copy
+                Task {
+                    do { try await upload(media, at: itemAt, whenOnline: whenOnline, silent: silent) }
+                    catch { ToastNotice.show(ScheduledMessages.message(for: error)) }
+                    pending.removeAll { $0.id == id }
+                }
+            }
+        }
+    }
+
+    /// The sending bubble for one item, from a small preview made off the main thread.
+    private static func bubble(for media: ScheduledMedia, id: String, me: String) async -> Message {
+        switch media {
+        case .photo(let data, let caption, _):
+            let pv = await ScheduledPreview.photo(data)
+            var bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
                                  authorId: me, clientId: id, sendState: .sending)
-                bubble.text = caption
-            case .video(let url, let caption):
-                let pv = await ScheduledPreview.video(url)
-                bubble = Message(localVideoThumb: pv.thumb, duration: pv.duration,
+            bubble.text = caption
+            return bubble
+        case .image(let ui, let caption, _):
+            let pv = await ScheduledPreview.photo(ui)
+            var bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
+                                 authorId: me, clientId: id, sendState: .sending)
+            bubble.text = caption
+            return bubble
+        case .video(let url, let caption):
+            let pv = await ScheduledPreview.video(url)
+            var bubble = Message(localVideoThumb: pv.thumb, duration: pv.duration,
                                  width: Double(pv.size.width), height: Double(pv.size.height),
                                  authorId: me, clientId: id, sendState: .sending)
-                bubble.text = caption
-            case .file(let data, let name):
-                bubble = Message(localFileName: name, fileSize: data.count, authorId: me, clientId: id, sendState: .sending)
+            bubble.text = caption
+            return bubble
+        case .file(_, let name, let size):
+            return Message(localFileName: name, fileSize: size, authorId: me, clientId: id, sendState: .sending)
+        }
+    }
+
+    /// The seal, upload and hand-over of one item.
+    private func upload(_ media: ScheduledMedia, at: Date?, whenOnline: Bool, silent: Bool) async throws {
+        switch media {
+        case .photo(let data, let caption, let hd):
+            try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
+                                          at: at, whenOnline: whenOnline, silent: silent)
+        case .image(let ui, let caption, let hd):
+            guard let data = await ScheduledPreview.jpeg(ui, hd: hd) else {
+                throw ScheduledMessages.ScheduleError.photo
             }
-            bubble.createdAt = shown
-            pending.append(PendingScheduled(id: id, message: bubble, at: at, whenOnline: whenOnline))
-            do {
-                switch media {
-                case .photo(let data, let caption, let hd):
-                    try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
-                                                  at: at, whenOnline: whenOnline, silent: silent)
-                case .video(let url, let caption):
-                    try await store.scheduleVideo(cid: cid, url: url, caption: caption, at: at, whenOnline: whenOnline, silent: silent)
-                case .file(let data, let name):
-                    try await store.scheduleFile(cid: cid, data: data, fileName: name, at: at, whenOnline: whenOnline, silent: silent)
-                }
-            } catch {
-                ToastNotice.show(ScheduledMessages.message(for: error))
-            }
-            pending.removeAll { $0.id == id }
+            try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
+                                          at: at, whenOnline: whenOnline, silent: silent)
+        case .video(let url, let caption):
+            try await store.scheduleVideo(cid: cid, url: url, caption: caption, at: at, whenOnline: whenOnline, silent: silent)
+        case .file(let url, let name, _):
+            let data = try await Self.readFile(url)
+            try await store.scheduleFile(cid: cid, data: data, fileName: name, at: at, whenOnline: whenOnline, silent: silent)
         }
     }
 
@@ -1144,14 +1218,24 @@ struct PendingScheduled: Identifiable {
 }
 
 /// One picked item for the Scheduled sheet; each becomes its own scheduled message.
+/// Holds a schedule's items so the scheduling Task can let each full UIImage go (review 2026-11-29).
+@MainActor final class ScheduledMediaBox {
+    var items: [ScheduledMedia]
+    init(_ items: [ScheduledMedia]) { self.items = items }
+}
+
 enum ScheduledMedia {
     case photo(Data, caption: String, hd: Bool)
+    /// A picked photo not yet made into a JPEG (an album or mixed pick); `schedule` encodes it
+    /// off the main thread after its bubble shows.
+    case image(UIImage, caption: String, hd: Bool)
     case video(URL, caption: String)
-    case file(Data, name: String)
+    /// The picked file's URL (read in `schedule`, off the main thread) and its size on disk.
+    case file(URL, name: String, size: Int)
 
     var caption: String {
         switch self {
-        case .photo(_, let c, _), .video(_, let c): return c
+        case .photo(_, let c, _), .image(_, let c, _), .video(_, let c): return c
         case .file: return ""
         }
     }
@@ -1159,6 +1243,7 @@ enum ScheduledMedia {
     func withCaption(_ c: String) -> ScheduledMedia {
         switch self {
         case .photo(let d, _, let hd): return .photo(d, caption: c, hd: hd)
+        case .image(let ui, _, let hd): return .image(ui, caption: c, hd: hd)
         case .video(let u, _): return .video(u, caption: c)
         case .file: return self
         }
@@ -1167,9 +1252,27 @@ enum ScheduledMedia {
 
 /// Small previews for the sending bubble, made off the main thread (no full decode of the photo).
 enum ScheduledPreview {
-    static func jpegs(_ images: [UIImage], hd: Bool) async -> [Data] {
-        await Task.detached(priority: .userInitiated) { () -> [Data] in
-            images.compactMap { $0.jpegData(compressionQuality: hd ? 0.95 : 0.85) }
+    /// The photo to send, as the album path made it (quality 0.95 for HD, else 0.85).
+    static func jpeg(_ image: UIImage, hd: Bool) async -> Data? {
+        await Task.detached(priority: .userInitiated) { () -> Data? in
+            image.jpegData(compressionQuality: hd ? 0.95 : 0.85)
+        }.value
+    }
+
+    /// The sending bubble's small picture of a picked photo (at most 800 px on its long side).
+    static func photo(_ image: UIImage) async -> (thumb: Data, size: CGSize) {
+        await Task.detached(priority: .userInitiated) { () -> (thumb: Data, size: CGSize) in
+            let px = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+            guard px.width >= 1, px.height >= 1 else { return (Data(), CGSize(width: 1, height: 1)) }
+            let k = min(1, 800 / max(px.width, px.height))
+            let target = CGSize(width: max(1, (px.width * k).rounded()), height: max(1, (px.height * k).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let data = UIGraphicsImageRenderer(size: target, format: format).jpegData(withCompressionQuality: 0.7) { _ in
+                image.draw(in: CGRect(origin: .zero, size: target))
+            }
+            return (data, target)
         }.value
     }
 
@@ -1228,10 +1331,13 @@ struct ScheduledPlusButton: UIViewRepresentable {
             Haptics.prepare(.light)
             if let b { ChatComposerView.AttachSource.use(b) }
         }, for: .touchDown)
-        b.addAction(UIAction { _ in
+        // The source is claimed again here: VoiceOver, Full Keyboard Access and Switch Control
+        // send only this action, with no touch-down, and the sheet then flew from the chat's +.
+        b.addAction(UIAction { [weak b] _ in
             Haptics.impact(.light)
+            if let b { ChatComposerView.AttachSource.use(b) }
             c.action()
-        }, for: .touchUpInside)
+        }, for: .primaryActionTriggered)
         return b
     }
 

@@ -117,6 +117,14 @@ final class ScheduledMessages {
     @ObservationIgnored private var loadedFor: String?
     @ObservationIgnored private var refreshedAt: [String: Date] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// Edits of one waiting message run one after another (DEEPCHECK-1129): the last edit asked
+    /// for is the last one the server gets and the last one written here. `editChains` = the
+    /// latest edit's task per item id (nil once it is done), `editGen` = how many edits were asked,
+    /// `editedAt` = when an edit's words were last written here (a list asked for before that may
+    /// still carry the older words).
+    @ObservationIgnored private var editChains: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var editGen: [String: Int] = [:]
+    @ObservationIgnored private var editedAt: [String: Date] = [:]
 
     private var fn: Functions { Functions.functions(region: "me-central1") }
     private var me: String { AuthService.shared.uid ?? "" }
@@ -140,12 +148,21 @@ final class ScheduledMessages {
         loadDiskIfNeeded()
         guard !cid.isEmpty, !me.isEmpty else { return }
         if !force, let t = refreshedAt[cid], Date().timeIntervalSince(t) < 60 { return }
-        refreshedAt[cid] = Date()
+        let asked = Date()
+        refreshedAt[cid] = asked
         do {
             let r = try await fn.httpsCallable("listScheduledMessages").call(["cid": cid])
             let rows = (r.data as? [String: Any])?["items"] as? [[String: Any]] ?? []
             let me = self.me
-            setItems(cid, rows.compactMap { ScheduledItem(cid: cid, row: $0, me: me) })
+            // A row with an edit still saving, or one whose edit was written after this list was
+            // asked for, keeps the phone's copy: the server's answer may hold the older words.
+            let local = items[cid] ?? []
+            let fresh: [ScheduledItem] = rows.compactMap { ScheduledItem(cid: cid, row: $0, me: me) }.map { row in
+                let newer = editChains[row.id] != nil || (editedAt[row.id] ?? .distantPast) > asked
+                if newer, let mine = local.first(where: { $0.id == row.id }) { return mine }
+                return row
+            }
+            setItems(cid, fresh)
         } catch {
             refreshedAt[cid] = nil   // try again next time the chat opens
             debugLog("[sched] list failed:", error.localizedDescription)
@@ -178,6 +195,9 @@ final class ScheduledMessages {
     @discardableResult
     func scheduleVideo(cid: String, url: URL, caption: String, at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
         guard let p = await VideoTranscoder.prepare(url) else { throw ScheduleError.media }
+        // The chat's cap (ThreadView's video sends): refused here, not after a whole upload that
+        // storage then turns down with a vague permission error.
+        guard p.data.count <= Limits.videoMessageBytes else { throw ScheduleError.videoTooBig(p.data.count / 1_048_576) }
         let cap = ScheduleCapture()
         try await ChatService.sendVideo(cid: cid, video: p.data, thumbnail: p.thumbnail, duration: p.duration,
                                         width: p.width, height: p.height, caption: caption, capture: cap)
@@ -226,6 +246,7 @@ final class ScheduledMessages {
 
     func sendNow(_ ids: [String], cid: String) async throws {
         guard !ids.isEmpty else { return }
+        await editsDone(ids)   // the words the bubble shows are the words sent
         let r = try await fn.httpsCallable("sendScheduledNow").call(["ids": ids])
         let d = r.data as? [String: Any] ?? [:]
         // {sent: [id], failed: [{id, reason, message?}]}: a refusal leaves its row as it was.
@@ -245,6 +266,7 @@ final class ScheduledMessages {
     }
 
     func reschedule(_ item: ScheduledItem, at: Date?, whenOnline: Bool) async throws {
+        await editsDone([item.id])
         var data: [String: Any] = ["id": item.id]
         if whenOnline { data["whenOnline"] = true }
         else if let at { data["at"] = (at.timeIntervalSince1970 * 1000).rounded(); data["whenOnline"] = false }
@@ -263,6 +285,28 @@ final class ScheduledMessages {
     /// (reply, media, mentions) stays as it was; bold spans are dropped, since they belonged to the
     /// old words.
     func edit(_ item: ScheduledItem, text: String) async throws {
+        let id = item.id
+        let prev = editChains[id]
+        let gen = (editGen[id] ?? 0) + 1
+        editGen[id] = gen
+        // Waits for the edit before it (done or refused), so the server gets them in order.
+        let work = Task {
+            await prev?.value
+            try await self.performEdit(item, text: text, isLatest: { self.editGen[id] == gen })
+        }
+        editChains[id] = Task { _ = try? await work.value }
+        defer { if editGen[id] == gen { editChains[id] = nil } }
+        try await work.value
+    }
+
+    /// Waits for every edit still saving for these items.
+    private func editsDone(_ ids: [String]) async {
+        for id in ids { await editChains[id]?.value }
+    }
+
+    private func performEdit(_ given: ScheduledItem, text: String, isLatest: () -> Bool) async throws {
+        // The newest copy here: an edit before this one may have changed it since `given` was taken.
+        let item = items[given.cid]?.first(where: { $0.id == given.id }) ?? given
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty || item.type != "text" else { throw ScheduleError.nothing }
         var msg = item.msg
@@ -285,18 +329,27 @@ final class ScheduledMessages {
         if let i = list.firstIndex(where: { $0.id == item.id }), let fresh = ScheduledItem(cid: item.cid, row: row, me: me) {
             list[i] = fresh
             setItems(item.cid, list)
+            editedAt[item.id] = Date()
         }
-        Task { await refresh(item.cid, force: true) }
+        // Only the last edit asks for the list; a newer one still saving will ask itself.
+        if isLatest() { Task { await refresh(item.cid, force: true) } }
     }
 
     // MARK: Errors
 
     enum ScheduleError: LocalizedError {
-        case nothing, media
+        case nothing, media, photo, unreadable, fileTooBig
+        /// The exported video's size in MB, over `Limits.videoMessageBytes`.
+        case videoTooBig(Int)
         var errorDescription: String? {
             switch self {
             case .nothing: return "There is nothing to schedule."
             case .media: return "This video can't be sent."
+            case .photo: return "This photo can't be sent."
+            case .unreadable: return "This file can't be read."
+            case .fileTooBig: return "File too large (max \(Limits.fileUploadBytes / (1024*1024)) MB)."
+            case .videoTooBig(let mb):
+                return "This video is \(mb) MB, and the most that can be sent is \(Limits.videoMessageBytes / 1_048_576) MB. Try a shorter clip."
             }
         }
     }
@@ -386,6 +439,9 @@ final class ScheduledMessages {
         saveTask?.cancel()
         items = [:]
         refreshedAt = [:]
+        editChains = [:]
+        editGen = [:]
+        editedAt = [:]
         loadedFor = nil
         if let dir = Self.dir { try? FileManager.default.removeItem(at: dir) }
     }
