@@ -101,10 +101,16 @@ final class PlusStore {
     @ObservationIgnored private var savedMinePlus = false
     @ObservationIgnored private var savedMyUntil: Date?
     @ObservationIgnored private var badgeUntil: [String: Double] = [:]
+    /// The account whose Plus state was read from disk (`loadState`), and whether what is showing
+    /// now still came from there (no live answer since).
+    @ObservationIgnored private var stateAccount: String?
+    @ObservationIgnored private var stateFromDisk = false
 
     private init() {
         // Before the first chat-list frame: the stars it should draw.
         loadSaved(for: nil)
+        // Before the first Settings frame: the Subscription row and the Plus feature rows.
+        loadState(for: nil)
     }
 
     // MARK: - Account
@@ -116,10 +122,12 @@ final class PlusStore {
         let same = self.uid == uid
         if !same {
             // The account whose badges were read from disk at launch, nothing asked yet: keep them.
-            let seededOnly = self.uid == nil && savedAccount == uid && lastAskAt == nil
+            let seededOnly = self.uid == nil && lastAskAt == nil
+                && (savedAccount == uid || stateAccount == uid)
             if !seededOnly {
                 clear()
                 loadSaved(for: uid)
+                loadState(for: uid)
             }
         }
         self.uid = uid
@@ -135,6 +143,7 @@ final class PlusStore {
         uid = nil
         clear()
         forgetSaved()
+        forgetState()
         ticker?.cancel(); ticker = nil
     }
 
@@ -147,6 +156,7 @@ final class PlusStore {
 
     /// Plus does not exist on this phone: the state a `visible: false` answer leaves.
     private func hide() {
+        stateFromDisk = false
         expiryTask?.cancel(); expiryTask = nil
         serverPlus = false
         if visible { visible = false }
@@ -319,7 +329,11 @@ final class PlusStore {
                 self.lastFetchAt = Date()
                 self.hide()
                 self.forgetSaved()
+                self.forgetState()
                 PlusAppIcons.enforce()
+            } else if self.stateFromDisk {
+                // No answer yet this launch, and what shows came from the last good answer on disk
+                // (at most `stateLife` old): keep it until a real answer, the way the badges do.
             } else if let at = self.lastFetchAt, Date().timeIntervalSince(at) < PlusStore.staleAfter {
                 // No answer (offline, a server error): keep what we have for now.
             } else {
@@ -337,6 +351,7 @@ final class PlusStore {
             // Not allowed (or no longer): Plus does not exist on this phone.
             hide()
             forgetSaved()
+            forgetState()
             return
         }
         let plus = (reply["isPlus"] as? Bool) ?? false
@@ -385,6 +400,8 @@ final class PlusStore {
         // A live answer: the saved snapshot has done its job (the badges seeded from it stay in
         // `badges` until each row's own answer replaces them).
         if savedBadgeOn { savedBadgeOn = false }
+        stateFromDisk = false
+        saveState(features: feats, pins: pins, pinsFree: pinsFree, pinsPlus: pinsPlus, gifts: gifts)
 
         // Badge answers age: after 30 minutes the next draw asks again (the badges on screen stay
         // until the new answer replaces them). Badge switched off: drop them now.
@@ -480,6 +497,74 @@ final class PlusStore {
                 self.saveSnapshot()
             }
         }
+    }
+
+    // MARK: - Plus state snapshot (disk)
+
+    // ⛔ THE SUBSCRIPTION ROW IS ON THE FIRST FRAME (owner 2026-11-29: Settings drew without the
+    // Fariin Plus row and the Plus feature rows, then they popped in once `plusState` answered).
+    // The last good `visible: true` answer is kept on disk for its account and read back in `init`,
+    // before any screen draws; this launch's answer then corrects it in the background. Removed on
+    // a "not for you" answer and at sign-out, like the badge snapshot. Payments and the store
+    // subscription are NOT taken from here: those wait for the live answer.
+
+    private static let stateKey = "plus.stateSnapshot.v1"
+    /// How old a saved answer may be and still stand in at launch.
+    private static let stateLife: TimeInterval = 7 * 86_400
+
+    private func saveState(features feats: [String: State], pins: Int?, pinsFree: Int?, pinsPlus: Int?,
+                           gifts: [Int]) {
+        guard let account = uid else { return }
+        var d: [String: Any] = [
+            "a": account,
+            "at": Date().timeIntervalSince1970,
+            "p": serverPlus,
+            "f": feats.mapValues(\.rawValue),
+            "g": gifts,
+        ]
+        if let until { d["u"] = until.timeIntervalSince1970 }
+        if let pins { d["pc"] = pins }
+        if let pinsFree { d["pf"] = pinsFree }
+        if let pinsPlus { d["pp"] = pinsPlus }
+        UserDefaults.standard.set(d, forKey: PlusStore.stateKey)
+        stateAccount = account
+    }
+
+    /// Reads the saved answer back into the live fields. `account` nil (launch, before `start`):
+    /// the signed-in Firebase user must be the snapshot's owner.
+    private func loadState(for account: String?) {
+        guard let d = UserDefaults.standard.dictionary(forKey: PlusStore.stateKey),
+              let owner = d["a"] as? String, !owner.isEmpty else { return }
+        if let account {
+            guard account == owner else { return }
+        } else if FirebaseApp.app() != nil {
+            guard Auth.auth().currentUser?.uid == owner else { return }
+        } else {
+            return   // no way to tell whose phone this is yet
+        }
+        guard let at = (d["at"] as? NSNumber)?.doubleValue,
+              Date().timeIntervalSince1970 - at < PlusStore.stateLife else { forgetState(); return }
+        var feats: [String: State] = [:]
+        for (id, value) in (d["f"] as? [String: Any]) ?? [:] {
+            if let s = value as? String, let st = State(rawValue: s) { feats[id] = st }
+        }
+        stateAccount = owner
+        serverPlus = (d["p"] as? Bool) ?? false
+        until = (d["u"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+        refreshPlus()
+        features = feats
+        pinnedChats = (d["pc"] as? NSNumber)?.intValue
+        pinnedChatsFree = (d["pf"] as? NSNumber)?.intValue
+        pinnedChatsPlus = (d["pp"] as? NSNumber)?.intValue
+        giftMonths = ((d["g"] as? [Any]) ?? []).compactMap { ($0 as? NSNumber)?.intValue }
+        visible = true
+        stateFromDisk = true
+    }
+
+    private func forgetState() {
+        UserDefaults.standard.removeObject(forKey: PlusStore.stateKey)
+        stateAccount = nil
+        stateFromDisk = false
     }
 
     // MARK: - Badge snapshot (disk)
