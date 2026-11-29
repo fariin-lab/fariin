@@ -382,6 +382,9 @@ struct AttachRecentsStrip: View {
         .onChange(of: selectedIds.isEmpty) { _, empty in
             withAnimation(Self.selectionMotion) { hasSelection = !empty }
         }
+        // The toggle went away (a second item, or the photo swapped for a video): View Once goes
+        // off with it, so the caption field is usable again and nothing is sent as view-once.
+        .onChange(of: selectedIds) { _, _ in if !canViewOnce { viewOnce = false } }
         .onChange(of: inAlbum) { _, now in exitAlbumIfNeeded(now) }
         .onChange(of: removedIds) { _, gone in
             guard !gone.isEmpty else { return }
@@ -441,7 +444,7 @@ struct AttachRecentsStrip: View {
                 // View Once: the "1" toggle inside the caption field, for a single photo.
                 // When on, the photo self-destructs after the recipient opens it once — and the caption is
                 // cleared + disabled.
-                if selectedIds.count == 1 && allowViewOnce {
+                if canViewOnce {
                     Button {
                         viewOnce.toggle()
                         if viewOnce { caption = ""; captionFocused = false }
@@ -1095,9 +1098,19 @@ struct AttachRecentsStrip: View {
         return byId
     }
 
+    /// The "1" toggle: exactly one item, and it is a PHOTO. The send below has a view-once route
+    /// only for a single image; a video would go out as an ordinary, replayable clip while the
+    /// sender believed it was view-once (view-once video sends live in VideoApprovalView, behind
+    /// the `viewOnceVideo` flag).
+    private var canViewOnce: Bool {
+        guard allowViewOnce, selectedIds.count == 1, let id = selectedIds.first else { return false }
+        let a = selectedAssets[id] ?? PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
+        return a?.mediaType == .image
+    }
+
     private func sendSelected() {
         let ids = selectedIds
-        let onceWanted = viewOnce && ids.count == 1 && allowViewOnce
+        let onceWanted = viewOnce && canViewOnce
         let wantHD = hd
         let byId = resolveSelected(ids)   // global store, NOT the visible album (cross-album selection)
         let cap = caption.trimmingCharacters(in: .whitespacesAndNewlines)
