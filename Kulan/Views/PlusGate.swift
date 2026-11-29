@@ -65,6 +65,11 @@ enum PlusGate {
             let host = UIHostingController(rootView: build(box, close, getPlus))
             hostRef = host
             host.view.tag = tag
+            // ⛔ PRESENTED LIKE THE SHARE STORY SHEET (owner 2026-11-29 on build 1274: "fix safe
+            // areas, DON'T change the background, make it like the share sheet, that one uses safe
+            // areas"). Our solid ground, the system's corners and grabber; the sheets report their
+            // content height PLUS the system's bottom safe area (`ShareStorySheet.sheetHeight` adds
+            // the same strip), so the button sits above the home indicator by the system's inset.
             host.view.backgroundColor = .systemBackground
             host.modalPresentationStyle = .pageSheet
             if let sheet = host.sheetPresentationController {
@@ -72,8 +77,7 @@ enum PlusGate {
                     let h = box.height > 0 ? box.height : estimate
                     return min(h, ctx.maximumDetentValue)
                 }]
-                sheet.preferredCornerRadius = 38
-                sheet.prefersGrabberVisible = false
+                sheet.prefersGrabberVisible = true
             }
             // The measured height lands after the first layout: the detent follows it.
             box.onChange = { [weak host] in
@@ -113,6 +117,9 @@ struct PlusGateSheet: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
+    @State private var contentHeight: CGFloat = 0
+    /// The sheet's own bottom safe area (the home indicator strip), read from the system.
+    @State private var safeBottom: CGFloat = 0
 
     private var text: (title: String, detail: String) {
         PlusView.featureText(feature) ?? ("Fariin Plus", "This is part of Fariin Plus.")
@@ -155,7 +162,10 @@ struct PlusGateSheet: View {
                 .accessibilitySortPriority(2)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+            contentHeight = h
+            onHeight(h + safeBottom)
+        }
         .overlay(alignment: .topLeading) {
             CloseXButton(diameter: 44, action: onClose)
                 .accessibilityLabel("Close")
@@ -163,6 +173,10 @@ struct PlusGateSheet: View {
                 .padding(16)
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { b in
+            safeBottom = b
+            if contentHeight > 0 { onHeight(contentHeight + b) }
+        }
         // owner 2026-11-28: picked pictures, no phone screens; the top of the sheet carries the
         // feature's colour, fading to the sheet's own background by about the middle.
         .background {
@@ -235,6 +249,9 @@ struct PlusLimitSheet: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var landed = false
+    @State private var contentHeight: CGFloat = 0
+    /// The sheet's own bottom safe area (the home indicator strip), read from the system.
+    @State private var safeBottom: CGFloat = 0
 
     private var hasPlus: Bool { PlusStore.shared.isPlus }
     /// Where the free part ends along the bar, 0...1.
@@ -266,13 +283,20 @@ struct PlusLimitSheet: View {
                 .padding(.top, 24)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+            contentHeight = h
+            onHeight(h + safeBottom)
+        }
         .overlay(alignment: .topLeading) {
             CloseXButton(diameter: 44, action: onClose)
                 .accessibilityLabel("Close")
                 .padding(16)
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { b in
+            safeBottom = b
+            if contentHeight > 0 { onHeight(contentHeight + b) }
+        }
         .background(Color(uiColor: .systemBackground).ignoresSafeArea())
         .onAppear {
             if reduceMotion { landed = true; return }

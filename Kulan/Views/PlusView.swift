@@ -654,6 +654,8 @@ private struct PlusFeatureSheet: View {
     /// sheet keeps one height while it pages), and the dots + button under the pages.
     @State private var wordsHeight: CGFloat = 0
     @State private var chromeHeight: CGFloat = 0
+    /// The sheet's own bottom safe area (the home indicator strip), read from the system.
+    @State private var safeBottom: CGFloat = 0
     @Environment(\.dismiss) private var dismiss
 
     init(features: [PlusView.Feature], start: String, store: PlusStore, hasPlus: Bool,
@@ -725,6 +727,9 @@ private struct PlusFeatureSheet: View {
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chromeHeight = $0 }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { b in
+            if abs(b - safeBottom) > 0.5 { safeBottom = b }
+        }
         // owner 2026-11-28: picked pictures, no phone screens; the top of the sheet carries the
         // shown feature's colour, edge to edge, and cross-fades as the pages change.
         .background(alignment: .top) {
@@ -736,12 +741,16 @@ private struct PlusFeatureSheet: View {
         // screen at full height, where the words scroll. Large until the first measure lands.
         .presentationDetents([detent])
         .presentationDragIndicator(.visible)
+        // Presented like the Share Story sheet (owner 2026-11-29: "DON'T change the background,
+        // make it like the share sheet"): our solid ground, the system's corners and grabber.
         .presentationBackground(Color(uiColor: .systemBackground))
     }
 
     private var detent: PresentationDetent {
         guard wordsHeight > 0, chromeHeight > 0 else { return .large }
-        return .height((PlusFeaturePageView.stage + wordsHeight + chromeHeight).rounded(.up) + 1)
+        // Plus the system's bottom safe area, as `ShareStorySheet.sheetHeight` adds its
+        // `bottomSafeInset`: the button sits above the home indicator by the system's own inset.
+        return .height((PlusFeaturePageView.stage + wordsHeight + chromeHeight + safeBottom).rounded(.up) + 1)
     }
 
     private var selling: Bool { !hasPlus && subscribeTitle != nil }

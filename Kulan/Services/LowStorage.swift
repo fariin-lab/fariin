@@ -87,9 +87,13 @@ enum LowStorage {
         host.view.backgroundColor = .clear
         if let sheet = host.sheetPresentationController {
             let h = host.sizeThatFits(in: CGSize(width: window.bounds.width, height: .greatestFiniteMagnitude)).height
-            sheet.detents = [.custom { _ in h }]
+            // Plus the system's bottom safe area, as `ShareStorySheet.sheetHeight` adds its
+            // `bottomSafeInset` (owner 2026-11-29: "fix safe areas ... like the share sheet"): the
+            // OK button sits above the home indicator by the system's own inset.
+            let safeBottom = window.safeAreaInsets.bottom
+            sheet.detents = [.custom { _ in h + safeBottom }]
             sheet.prefersGrabberVisible = true
-            sheet.preferredCornerRadius = 38
+            // The system's own corners, as on the Share Story sheet (owner 2026-11-29).
         }
         top.present(host, animated: true)
         return true

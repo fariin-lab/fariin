@@ -23,6 +23,8 @@ struct ScheduleTimeSheet: View {
     @State private var silent: Bool
     /// The content's own height, measured, so the sheet fits it. A first guess until measured.
     @State private var height: CGFloat = 300
+    /// The sheet's own bottom safe area (the home indicator strip), read from the system.
+    @State private var safeBottom: CGFloat = 0
     private let minDate: Date
     private let maxDate: Date
     private var dark: Bool { scheme == .dark }
@@ -97,17 +99,26 @@ struct ScheduleTimeSheet: View {
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
+        .padding(.top, 20)
+        .padding(.bottom, 8)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
             if h > 0, abs(h - height) > 0.5 { height = h }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        // ⛔ PRESENTED LIKE THE SHARE STORY SHEET (owner 2026-11-29 on build 1274: "fix safe areas,
+        // DON'T change the background, make it like the share sheet, that one uses safe areas").
+        // Our solid ground runs under the home indicator to the screen edge; the content stays
+        // inside the safe area, and the detent is the content PLUS the system's bottom safe area
+        // (as `ShareStorySheet.sheetHeight` adds `bottomSafeInset`), so the button sits above the
+        // indicator by the system's own inset, not a number of ours. The system's corners and
+        // grabber, as on the share sheet.
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { b in
+            if abs(b - safeBottom) > 0.5 { safeBottom = b }
+        }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-        .presentationDetents([.height(height)])
-        .presentationDragIndicator(.hidden)
-        .presentationCornerRadius(32)
+        .presentationDetents([.height(height + safeBottom)])
+        .presentationDragIndicator(.visible)
     }
 
     /// One row of the card: the label, and the system's compact picker on the right.
