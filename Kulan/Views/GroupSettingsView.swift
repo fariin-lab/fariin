@@ -1661,7 +1661,9 @@ struct EditGroupView: View {
                             .buttonStyle(.plain)
                             // A small X on the photo removes it (owner 2026-10-20), after a yes.
                             .overlay(alignment: .topTrailing) {
-                                if hasPhoto {
+                                // Not while this phone's last pick is still uploading: that upload
+                                // writes its link after a remove, and the photo came back.
+                                if hasPhoto, !(shownPhoto ?? "").hasPrefix("fariin-pending://") {
                                     Button { nameFocused = false; confirmRemovePhoto = true } label: {
                                         // ⛔ THE PROFILE PHOTO'S OWN "−" BADGE (owner 2026-10-28: "use
                                         // exactly the badge you used on the profile avatar";
