@@ -132,6 +132,9 @@ enum NotifShared {
         SecItemDelete(query as CFDictionary)
         defaults?.removeObject(forKey: uidKey)
         defaults?.removeObject(forKey: chatsKey)
+        // The chat list's copy of the newest banners' custom emoji (NotifEmoji.lastKey; that file is
+        // not compiled into the widget, so the key is spelled here).
+        defaults?.removeObject(forKey: "notif.lastEmoji.v1")
         defaults?.set(true, forKey: signedOutKey)
     }
 }
