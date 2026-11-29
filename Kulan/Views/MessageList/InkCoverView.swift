@@ -15,7 +15,7 @@ import UIKit
 /// VoiceOver reads the message from the row as usual; this view has no element of its own. Copy,
 /// reply and forward use the message itself, never this view.
 @MainActor
-final class InkCoverView: UIView, UIGestureRecognizerDelegate {
+final class InkCoverView: UIView {
     /// The label's mask: opaque where the words have been rubbed clear. Sized and placed by the row.
     let textMask = CALayer()
     private let dust = CAEmitterLayer()
@@ -57,9 +57,6 @@ final class InkCoverView: UIView, UIGestureRecognizerDelegate {
         dustMask.backgroundColor = UIColor.black.cgColor
         textMask.contentsGravity = .resize
         dustMask.contentsGravity = .resize
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(rubPan(_:)))
-        pan.delegate = self
-        addGestureRecognizer(pan)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -182,16 +179,9 @@ final class InkCoverView: UIView, UIGestureRecognizerDelegate {
         if let t = touches.first { rub(at: t.location(in: self)) }
     }
 
-    @objc private func rubPan(_ g: UIPanGestureRecognizer) {
-        if g.state == .began { lastPoint = nil }
-        rub(at: g.location(in: self))
-    }
-
-    /// A finger that starts on the ink rubs it: the list's scroll and the reply swipe wait for this
-    /// to fail, which it does only when the finger never moves (a tap or a long press).
-    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        other is UIPanGestureRecognizer && other.view !== self
-    }
+    // Rubbing comes from the raw touches only, with no pan recognizer of its own: nothing else
+    // waits on the ink, so a vertical drag still scrolls the list (UIKit then cancels these
+    // touches), and the edge swipe back and the reply swipe work over it.
 
     private func rub(at p: CGPoint) {
         guard !cleared.isEmpty else { return }
