@@ -92,6 +92,9 @@ final class ConfigClient {
         static let mediaHostGuard = BoolKey(name: "mediaHostGuard", def: false)
         /// F-47: seal live location in a still-sealed group (`encg1`). Off until Android reads it.
         static let sealLiveLocation = BoolKey(name: "sealLiveLocation", def: false)
+        /// Send a video as view-once. Off until Android treats a view-once video as view-once (it
+        /// only does photos, and would play the clip freely). Receiving one works either way.
+        static let viewOnceVideo = BoolKey(name: "viewOnceVideo", def: false)
     }
 
     /// The old switches (config/features keys) that apply on the NEXT launch. The rest of the
