@@ -150,11 +150,17 @@ struct ScheduledMessagesView: View {
     /// The sheet's own box, so the header band's copy of the wallpaper lines up with the picture.
     @State private var sheetSize: CGSize = .zero
 
-    init(cid: String, me: String, whenOnlineOffered: Bool, nameFor: @escaping (String) -> String = { _ in "" }) {
+    /// How THIS chat draws its rows (owner 2026-11-29): group / channel, the bubble-style switches
+    /// and the Plus styles, handed in by ThreadView from the same values its own list uses.
+    var look: ScheduledRowLook
+
+    init(cid: String, me: String, whenOnlineOffered: Bool, nameFor: @escaping (String) -> String = { _ in "" },
+         look: ScheduledRowLook = ScheduledRowLook()) {
         self.cid = cid
         self.me = me
         self.whenOnlineOffered = whenOnlineOffered
         self.nameFor = nameFor
+        self.look = look
     }
 
     /// This chat's wallpaper and bubble colour, read the way ThreadView reads them (the `version`
@@ -173,6 +179,9 @@ struct ScheduledMessagesView: View {
     private var sendTint: Color { chatColor?.swatch ?? Theme.defaultBubble(dark) }
 
     @State private var text = ""
+    /// Each row's decoded message, kept while its row is unchanged (decrypting on every body run
+    /// was wasted work).
+    @State private var decoded = ScheduledDecodeCache()
     @State private var editing: ScheduledItem?
     @State private var job: Job?
     @State private var busy = false
@@ -234,13 +243,17 @@ struct ScheduledMessagesView: View {
         let count = store.waiting(cid).count
         ZStack {
             ScrollView {
-                LazyVStack(spacing: 6) {
+                // The chat's own rows carry their own margins, date pill and cluster gaps.
+                LazyVStack(spacing: 0) {
                     ForEach(sections) { s in
-                        datePill(s.title)
-                        ForEach(s.items) { item in row(item) }
+                        ForEach(Array(s.items.enumerated()), id: \.element.id) { i, item in
+                            let prev = i > 0 ? s.items[i - 1].authorId : nil
+                            let next = i + 1 < s.items.count ? s.items[i + 1].authorId : nil
+                            row(item, header: i == 0 ? s.title : nil,
+                                first: prev != item.authorId, last: next != item.authorId)
+                        }
                     }
                 }
-                .padding(.horizontal, 10)
                 .padding(.vertical, 8)
             }
             .defaultScrollAnchor(.bottom)
@@ -299,24 +312,6 @@ struct ScheduledMessagesView: View {
             }
     }
 
-    /// owner 2026-11-28: the chat's own date pill, not a glass capsule: the incoming bubble's
-    /// surface (flat grey, or the frosted one on a wallpaper) with the 12pt semibold words and the
-    /// 12 / 5 padding `MessageRowLayout` gives a `.pill` notice, and the wallpaper rim.
-    private func datePill(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 12).padding(.vertical, 5)
-            .background { ReceivedBubbleSurface(dark: dark, onWallpaper: onWallpaper, blur: nil) }
-            .clipShape(Capsule())
-            .overlay {
-                Capsule().strokeBorder(onWallpaper ? Theme.bubbleRim(dark) : Color.white.opacity(0.06),
-                                       lineWidth: onWallpaper ? Theme.hairline : 0.5)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-    }
-
     /// owner 2026-11-28, our words: what it is, and how to make one.
     private var emptyState: some View {
         VStack(spacing: 4) {
@@ -335,17 +330,42 @@ struct ScheduledMessagesView: View {
 
     // MARK: Rows
 
+    /// THE CHAT'S OWN ROW, NOT A LOOKALIKE (owner 2026-11-29 on 1273): in a chat with a bubble
+    /// style the sheet drew the SwiftUI bubble's colour (a pink-to-purple fill) while the chat drew
+    /// its style, and a channel's scheduled posts came out as chat bubbles. Each row is now built by
+    /// `MessageRowModelBuilder` and drawn by `MessageRowCell`, exactly as the chat list does, with a
+    /// context made from the same values (`look`, the chat colour, the wallpaper): a bubble style, a
+    /// Plus style, a group, and a channel's post card all come out as in the chat itself.
+    private var rowContext: MessageRowContext {
+        let look = self.look
+        var ctx = MessageRowContext(
+            me: me, cid: cid, isGroup: look.isGroup || look.isChannel, isChannel: look.isChannel,
+            channelTitle: look.isChannel ? look.channelTitle : "", channelVerified: look.channelVerified,
+            channelReactionsOn: false, channelCanReact: false,
+            dark: dark, selecting: false, wasSelecting: false, selectedIds: [],
+            highlightId: nil, firstUnreadId: nil, chatColor: chatColor,
+            onWallpaper: onWallpaper, wallpaperBlur: nil,
+            otherLastReadMillis: 0, iBlocked: false,
+            searchTerm: "",
+            nameFor: nameFor, avatarFor: look.avatarFor,
+            resolveOriginal: { _ in nil })
+        ctx.stylesOff = look.stylesOff
+        ctx.plusStyleFor = look.plusStyleFor
+        return ctx
+    }
+
+    /// Everything a row's drawing depends on beyond the message itself.
+    private var lookKey: String {
+        [dark ? "d" : "l", onWallpaper ? "w" : "p", chatColor?.stored ?? "-", look.token,
+         look.isChannel ? "c" : (look.isGroup ? "g" : "1"), look.stylesOff ? "s0" : "s1"].joined(separator: "|")
+    }
+
     @ViewBuilder
-    private func row(_ item: ScheduledItem) -> some View {
-        let m = item.message()
-        // owner 2026-11-28: the bubble as THIS chat draws it: its colour for mine, and the wallpaper
-        // surface for theirs. No blur slice: that is cut against the full-screen window and the
-        // sheet is not it, so a wallpapered sheet takes the frosted fallback (as the chat peek does).
-        MessageBubble(message: m, isMe: m.authorId == me, dark: dark, cid: cid,
-                      onWallpaper: onWallpaper, wallpaperBlur: nil, nameFor: nameFor,
-                      chatColor: chatColor)
-            .allowsHitTesting(false)
-            .frame(maxWidth: .infinity, alignment: m.authorId == me ? .trailing : .leading)
+    private func row(_ item: ScheduledItem, header: String?, first: Bool, last: Bool) -> some View {
+        let m = decoded.message(for: item)
+        ScheduledRowView(message: m, ctx: rowContext, cid: cid, header: header, first: first, last: last,
+                         key: "\(item.id)|\(item.msgJSON.hashValue)|\(item.shownAt.timeIntervalSince1970)|\(header ?? "-")|\(first)|\(last)|\(lookKey)")
+            .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .contextMenu {
                 Button { sendNow(item) } label: { Label("Send Now", systemImage: "paperplane") }
@@ -554,5 +574,101 @@ struct ScheduledMovie: Transferable {
             try FileManager.default.copyItem(at: received.file, to: dest)
             return ScheduledMovie(url: dest)
         }
+    }
+}
+
+/// How a chat draws its rows, for the Scheduled sheet (owner 2026-11-29). ThreadView fills it from
+/// the values its own list context uses; `token` changes whenever the Plus styles do.
+struct ScheduledRowLook {
+    var isGroup = false
+    var isChannel = false
+    var channelTitle = ""
+    var channelVerified = false
+    var stylesOff = false
+    var plusStyleFor: (String) -> BubbleStyle? = { _ in nil }
+    var avatarFor: (String) -> String? = { _ in nil }
+    var token = ""
+}
+
+/// Decoded scheduled messages by id, reused while the row's data is the same. A reference type so
+/// filling it from a view body does not count as a state change.
+final class ScheduledDecodeCache {
+    private var map: [String: (key: String, message: Message)] = [:]
+
+    func message(for item: ScheduledItem) -> Message {
+        let key = "\(item.msgJSON.hashValue)|\(item.shownAt.timeIntervalSince1970)|\(item.authorId)"
+        if let hit = map[item.id], hit.key == key { return hit.message }
+        let m = item.message()
+        map[item.id] = (key, m)
+        return m
+    }
+}
+
+/// One of the chat's real rows (`MessageRowCell`, built by `MessageRowModelBuilder` and laid out by
+/// `MessageRowLayout`, as in the chat list) for a scheduled message. Built again only when `key` or
+/// the width changes. Not interactive: the sheet's own long-press menu sits on top of it.
+struct ScheduledRowView: UIViewRepresentable {
+    let message: Message
+    let ctx: MessageRowContext
+    let cid: String
+    var header: String?
+    var first = true
+    var last = true
+    let key: String
+
+    final class Host: UIView {
+        let cell = MessageRowCell(frame: .zero)
+        var key = ""
+        var width: CGFloat = 0
+        var height: CGFloat = 1
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            addSubview(cell)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            cell.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+        }
+    }
+
+    func makeUIView(context: Context) -> Host { Host(frame: .zero) }
+
+    func updateUIView(_ host: Host, context: Context) {
+        show(in: host, width: host.width > 0 ? host.width : AppWindow.bounds.width)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Host, context: Context) -> CGSize? {
+        let w = proposal.width ?? AppWindow.bounds.width
+        guard w.isFinite, w > 0 else { return nil }
+        show(in: uiView, width: w)
+        return CGSize(width: w, height: uiView.height)
+    }
+
+    private func show(in host: Host, width: CGFloat) {
+        let full = key + "|\(Int(width.rounded()))"
+        guard full != host.key else { return }
+        host.key = full
+        host.width = width
+        // The chat's own gaps (`ThreadView.rowGeometry`): none under a date pill, 14 above a new
+        // cluster, 2 inside one.
+        guard let model = MessageRowModelBuilder.model(for: message, at: 0, ctx: ctx,
+                                                       isFirstInCluster: first, isLastInCluster: last,
+                                                       dateHeader: header,
+                                                       topSpacing: header != nil ? 0 : (first ? 14 : 2)) else {
+            host.height = 1
+            return
+        }
+        let plan = MessageRowLayout.plan(model, width: width)
+        host.height = plan.height
+        host.cell.frame = CGRect(x: 0, y: 0, width: width, height: plan.height)
+        host.cell.configure(model, plan: plan, cid: cid)
+        host.cell.setOnScreen(true)
+        host.setNeedsLayout()
     }
 }
