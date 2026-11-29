@@ -1189,6 +1189,19 @@ final class ChatComposerView: UIView {
         // go between words, so text no longer hides it; the camera, bell and clock still step away.
         gifButton.alpha = s.stickersOff ? 0 : ((backToKeys || Self.keepsStickerButton(s)) ? 1 : fieldIcons)
         gifButton.isUserInteractionEnabled = !s.stickersOff
+        // 2026-11-29: still blank while typing on 1272 with the rule above in place. Keep it on top
+        // of the field row and unhidden, and log what it really is once (COMPOSERGIF#).
+        if Self.keepsStickerButton(s) {
+            gifButton.isHidden = false
+            gifButton.icon.alpha = 1
+            fieldRow.bringSubviewToFront(gifButton)
+            if !Self.gifLogged {
+                Self.gifLogged = true
+                let f = gifButton.frame, t = textView.frame
+                DiagLog.add("COMPOSERGIF# a=\(gifButton.alpha) hid=\(gifButton.isHidden) img=\(gifButton.icon.image != nil) f=\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width)) text=\(Int(t.maxX)) pw=\(Int(fieldRow.bounds.width)) panel=\(stickerPanelUp)")
+                DiagLog.flagForUpload(after: 10)
+            }
+        }
         // Owner 2026-10-23: with stickers off the camera moves into the sticker's slot instead of
         // leaving a hole at the end of the field. Laid out again only when that changes.
         if stickerSlotEmpty != s.stickersOff { stickerSlotEmpty = s.stickersOff; setNeedsLayout() }
@@ -1599,6 +1612,8 @@ final class ChatComposerView: UIView {
     /// GIF and no mic to make room for), else what the GIF and mic leave.
     /// The sticker/emoji button stays in the field while typing (owner 2026-11-28): text, not
     /// recording, and the chat takes more than text.
+    private static var gifLogged = false
+
     private static func keepsStickerButton(_ s: ChatComposerState) -> Bool {
         s.hasText && !s.textOnly && !s.recordingActive && !s.stickersOff
     }
