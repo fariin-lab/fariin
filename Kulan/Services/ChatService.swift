@@ -2440,7 +2440,16 @@ enum ChatService {
             "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
-        if !hidesThumb { convUpdate["lastImageUrl"] = url; convUpdate["lastImageEnc"] = meta.asDict }
+        if !hidesThumb {
+            convUpdate["lastImageUrl"] = url; convUpdate["lastImageEnc"] = meta.asDict
+        } else if scratch != nil {
+            // A Scratch Card's line reads "📷 Photo", so the list draws whatever picture is left on
+            // the doc: an earlier photo stood in for this one (2026-11-29 check). Cleared, as the
+            // delete-rebuild path does. (View-once reads "View-once photo", which draws none.)
+            convUpdate["lastImageUrl"] = FieldValue.delete()
+            convUpdate["lastImageEnc"] = FieldValue.delete()
+            convUpdate["lastImages"] = FieldValue.delete()
+        }
         if let members {
             ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
@@ -3906,6 +3915,18 @@ enum ChatService {
         }
     }
 
+    /// The cover a forwarded Scratch Card keeps, or nil to forward it as a plain photo. ONE rule for
+    /// every forward path (2026-11-29 check): the cover goes along only while this account may send
+    /// Scratch Cards (Plus `scratchCard` on) and never into a channel (nobody scratches a broadcast,
+    /// as the composer's `scratchSendAllowed`). A view-once photo is never a Scratch Card.
+    static func forwardScratch(_ m: Message, to targetCid: String) async -> ScratchCover? {
+        guard !m.viewOnce, let cover = ScratchCard.cover(m.scratch) else { return nil }
+        let allowed = await MainActor.run {
+            ScratchCard.sendState == .on && !Conversation.Right.isChannel(targetCid)
+        }
+        return allowed ? cover : nil
+    }
+
     private static func forwardMessageBody(_ m: Message, from sourceCid: String, to targetCid: String,
                                            clientId: String?) async throws {
         guard let liveText = await liveForwardText(m, in: sourceCid) else { throw ForwardGoneError() }
@@ -3946,9 +3967,10 @@ enum ChatService {
             } else { throw ForwardError.sourceUnavailable }
             // .high: a forward keeps the size the photo was sent at (an HD photo stays HD); it is
             // only re-encoded, never shrunk to Standard.
-            // A Scratch Card stays one when forwarded (2026-11-29): the next person scratches too.
+            // A Scratch Card stays one when forwarded (2026-11-29): the next person scratches too,
+            // unless `forwardScratch` says the cover may not go there.
             try await sendImage(cid: targetCid, data: bytes, clientId: clientId, caption: m.text, forwarded: forwarded,
-                                quality: .high, quote: quoteKept, scratch: ScratchCard.cover(m.scratch))
+                                quality: .high, quote: quoteKept, scratch: await forwardScratch(m, to: targetCid))
         } else if m.isAlbum {
             // The album forwards as ONE album, grouped like the original — the owner rejected
             // the reference app's break-apart-into-singles ("is broke is send one by one"). Each item
@@ -4356,7 +4378,17 @@ enum ChatService {
                 msg["type"] = "image"; msg["imageUrl"] = img.url; msg["enc"] = img.meta.asDict
                 if let w = m.width, let h = m.height { msg["width"] = w; msg["height"] = h }
                 convUpdate["lastMessage"] = "📷 Photo"
-                convUpdate["lastImageUrl"] = img.url; convUpdate["lastImageEnc"] = img.meta.asDict
+                // A Scratch Card stays one on this path too (2026-11-29 check: only the re-upload
+                // path kept the cover), and like `sendImage` it puts no picture on the chat list:
+                // the old one is cleared so it does not stand in for this photo.
+                if let cover = await forwardScratch(m, to: targetCid) {
+                    msg["scratch"] = ScratchCard.wire(cover)
+                    convUpdate["lastImageUrl"] = FieldValue.delete()
+                    convUpdate["lastImageEnc"] = FieldValue.delete()
+                    convUpdate["lastImages"] = FieldValue.delete()
+                } else {
+                    convUpdate["lastImageUrl"] = img.url; convUpdate["lastImageEnc"] = img.meta.asDict
+                }
             } else if m.isVideo {
                 guard let clip = moved(m.videoUrl), let poster = moved(m.thumbUrl) else { throw ForwardError.sourceUnavailable }
                 msg["type"] = "video"; msg["videoUrl"] = clip.url; msg["enc"] = clip.meta.asDict
@@ -5410,7 +5442,7 @@ enum ChatService {
     }
 
     /// 2026-09-24 feature-audit: an edit refused before it is written (the message was deleted).
-    enum EditRefused: Error { case deleted }
+    enum EditRefused: Error { case deleted, scratchCard }
 
     /// 2026-09-24 feature-audit: a message's earlier versions, oldest first, opened on this phone.
     /// Each entry is the text that version said and when it was written. A version sealed for a
@@ -5538,6 +5570,11 @@ enum ChatService {
         let snap = try await msgRef.getDocument()
         let data = snap.data() ?? [:]
         if data["deleted"] as? Bool == true { throw EditRefused.deleted }
+        // A Scratch Card keeps its photo (2026-11-29 check): the reveal is kept per message, so a
+        // swapped photo would open already scratched on a phone that revealed the old one, and the
+        // rules let an edit neither drop nor change `scratch`. The composer never offers it
+        // (`ThreadView.takesMediaEdit`); this holds for any other caller.
+        if data["scratch"] != nil { throw EditRefused.scratchCard }
 
         func sealBytes(_ bytes: Data) async throws -> (Data, EncMeta) {
             if let members {

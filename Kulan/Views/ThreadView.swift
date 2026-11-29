@@ -7382,6 +7382,9 @@ struct ThreadView: View {
         m.sendState == nil && !m.isCall && !m.isSystem && !m.deleted && !m.viewOnce
             && m.text != "🔒" && m.text != "…"   // unopened: a forward would send the placeholder itself
             && !repo.noForwarding   // Disable Sharing (2026-10-03), from this chat's own listener
+            // A Scratch Card I have not scratched (2026-11-29 check): the copy would be MINE, and
+            // my own cards are never held back, so it opened and saved with no scratching.
+            && !ScratchCard.hidesPhoto(m, cid: cid, me: me)
     }
 
     /// Forward itself. A message carrying a quote card forwards with that card since 2026-11-17
@@ -8091,6 +8094,9 @@ struct ThreadView: View {
     /// A message a picked photo or video can replace the media of (or add media to): plain text, a
     /// photo, a video or an album. A file, poll, location or contact card keeps what it is.
     static func takesMediaEdit(_ m: Message) -> Bool {
+        // A Scratch Card keeps its photo: the reveal is per message, so a new photo would open
+        // already scratched where the old one was revealed (2026-11-29 check). Caption edits stay.
+        if m.scratch != nil { return false }
         if m.isImage || m.isVideo || m.isAlbum { return true }
         guard (m.type ?? "text") == "text", m.poll == nil, !m.isFeatureMarker else { return false }
         return !m.text.hasPrefix(Message.contactMarker) && !m.text.hasPrefix(Message.locationMarker)

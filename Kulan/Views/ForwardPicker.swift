@@ -670,6 +670,10 @@ extension Notification.Name {
                 p.forwardSource = p.forwarded ? sources[m.id] : nil
                 p.reactions = [:]     // reactions belong to the ORIGINAL message, not this copy
                 p.replyTo = nil       // and so does whatever it was replying to over there
+                // A Scratch Card's cover only where the real forward keeps it (the same rule as
+                // `ChatService.forwardScratch`: Plus on, not a channel), so the bubble never flips.
+                if p.scratch != nil, isShare || p.viewOnce || ScratchCard.sendState != .on
+                    || Conversation.Right.isChannel(cid) { p.scratch = nil }
                 if p.localImageData == nil { p.localImageData = posters[m.id] }
                 if p.localAlbum.isEmpty, let tiles = albumPosters[m.id] { p.localAlbum = tiles }
                 // In flight until the loop below is done with it, and never retried as a plain
