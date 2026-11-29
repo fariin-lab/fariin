@@ -5530,13 +5530,16 @@ struct ChatRow: View, Equatable {
     /// ⛔ CUSTOM EMOJI IN THE PREVIEW (owner 2026-11-29: the row showed a line of ⭐, their alt emoji).
     /// The words carry no record of which ⭐ is a custom one; the phone's own copy of the newest
     /// message does (`LocalMessageDB.Summary.customEmoji`), when its words are the ones shown here.
-    /// Otherwise (the newest message is not on this phone yet) the alt emoji stays.
+    /// Otherwise (the newest message is not on this phone yet, owner 2026-11-29) the notification
+    /// extension's note of the same words (`NotifEmoji.last`, from the push's sealed fmt). Neither:
+    /// the alt emoji stays, as no one can tell a custom one from a ⭐ the person typed.
     private var lastCustomEmoji: [TextLink] {
         let words = decodedLast
-        guard words.contains(CustomEmojiText.alt),
-              let s = ConversationsRepository.shared.localSummaries[conv.id],
-              !s.customEmoji.isEmpty, s.text == words else { return [] }
-        return s.customEmoji
+        guard words.contains(CustomEmojiText.alt) else { return [] }
+        if let s = ConversationsRepository.shared.localSummaries[conv.id], !s.customEmoji.isEmpty, s.text == words {
+            return s.customEmoji
+        }
+        return NotifEmoji.last(cid: conv.id, text: words).map { CustomEmojiText.link(at: $0.location, key: $0.key) }
     }
 
     /// `senderStyled`, with each custom emoji in the words drawn as its still picture.
@@ -5551,9 +5554,10 @@ struct ChatRow: View, Equatable {
 
     /// The words with each custom emoji (positions in `words`) as a picture the size of an emoji
     /// glyph in `.subheadline`, centred on the capitals as the bubbles place theirs. One whose
-    /// picture is not here keeps its alt emoji.
+    /// picture is not here yet shows its stand-in (`NotifEmoji.standIn`, owner 2026-11-29: the same
+    /// words the banner used, never a ⭐) until its still is drawn.
     /// ⚠️ NEVER DRAWN HERE: only the cache is read (nothing draws them ahead of this row). A miss
-    /// shows the alt emoji now, and its still is drawn off the main thread, then this row repaints
+    /// shows the stand-in now, and its still is drawn off the main thread, then this row repaints
     /// (`emojiTick`). rlottie in this body hitched the chat list's scroll.
     /// ⛔ NO ENDLESS REDRAW (deep check 2026-11-29): every span of the whole message was asked for,
     /// and each finished draw bumped `emojiTick`. When the stills needed on screen were more than
@@ -5580,9 +5584,13 @@ struct ChatRow: View, Equatable {
         for e in shown {
             let r = e.range
             guard r.location >= at, NSMaxRange(r) <= ns.length else { continue }
-            guard let img = CustomEmojiText.cachedStill(e.key, side: side) else { missing.append(e.key); continue }
             if r.location > at { out = out + Text(verbatim: ns.substring(with: NSRange(location: at, length: r.location - at))) }
-            out = out + Text(Image(uiImage: img)).baselineOffset((font.capHeight - side) / 2)
+            if let img = CustomEmojiText.cachedStill(e.key, side: side) {
+                out = out + Text(Image(uiImage: img)).baselineOffset((font.capHeight - side) / 2)
+            } else {
+                missing.append(e.key)
+                out = out + Text(verbatim: NotifEmoji.standIn(e.key))
+            }
             at = NSMaxRange(r)
         }
         if at < ns.length { out = out + Text(verbatim: ns.substring(from: at)) }

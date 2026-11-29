@@ -151,13 +151,28 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         // 2026-10-19 groups v2: a group that is no longer end-to-end encrypted sends its words as
         // they are (`tx`, only with Message Preview on), so there is nothing to open.
-        if text == nil, isGroup, !disappearing, let tx = info["tx"] as? String, !tx.isEmpty { text = tx }
+        var plainText = false
+        if text == nil, isGroup, !disappearing, let tx = info["tx"] as? String, !tx.isEmpty { text = tx; plainText = true }
+        // ⛔ CUSTOM EMOJI (owner 2026-11-29, Shared/NotifEmoji.swift): `cf` is the message's `fmt`,
+        // sealed like `ct` (or as it is, for a group that no longer seals). It says which ⭐ are
+        // custom emoji. A 1:1 only takes a sealed one, as the app does (Models.swift, fmt).
+        var emoji: [NotifEmoji.Span] = []
+        if let t = text, !t.hasPrefix("fariin-"), t.contains("\u{2B50}"), let cf = info["cf"] as? String, !cf.isEmpty {
+            let clearFmt: String?
+            if cf.hasPrefix("enc1:") || cf.hasPrefix("encg1:") { clearFmt = Opener.open(cf, me: me, sender: aid) }
+            else { clearFmt = isGroup && plainText ? cf : nil }
+            if let clearFmt { emoji = NotifEmoji.spans(fmt: clearFmt, text: t) }
+        }
+        // The chat list's copy for a row whose newest message is not on this phone yet. Every
+        // readable message of the chat writes it, so an older one's emoji never sit on newer words.
+        if let t = text, !isStory { NotifEmoji.rememberLast(cid: cid, text: t, spans: emoji) }
         // 1:1: the name this phone shows (a saved contact name wins). Group: the server's sender name,
         // unless I have them saved under another.
         let shownSender = (direct[NotifShared.Chat.name] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? senderName
         // A card message carries a marker, never words to show (owner 2026-11-13: a live location
         // read "fariin-live:47.93|-97.02|…" on the lock screen). The app's own names for them.
         if let t = text, t.hasPrefix("fariin-") { text = Self.cardWord(t) }
+        else if let t = text, !emoji.isEmpty { text = NotifEmoji.replacing(t, spans: emoji) }
         if let text, !text.isEmpty {
             let line = prefix(for: kind) + text
             copy.body = isGroup ? "\(shownSender): \(line)" : line
@@ -209,6 +224,7 @@ final class NotificationService: UNNotificationServiceExtension {
                                          serviceName: nil,
                                          sender: sender,
                                          attachments: nil)
+        let shownEmoji = emoji   // fixed before the donate callback reads it
         let interaction = INInteraction(intent: intent, response: nil)
         interaction.direction = .incoming
         interaction.donate { _ in
@@ -221,7 +237,16 @@ final class NotificationService: UNNotificationServiceExtension {
             let guarded = ["oneTime", "captureProtected"].contains { k in
                 (info[k] as? String) == "1" || (info[k] as? String) == "true" || (info[k] as? Bool) == true
             }
-            guard isStory, !guarded, let raw = info["pv"] as? String, let url = URL(string: raw), mediaHostAllowed(url),
+            // The first custom emoji's picture at the banner's right edge (owner 2026-11-29). The app
+            // left a still of it in the App Group; none yet = the stand-in words only.
+            if !isStory {
+                guard !shownEmoji.isEmpty, let out = done.mutableCopy() as? UNMutableNotificationContent,
+                      let attachment = emojiAttachment(shownEmoji) else { completion(done); return }
+                out.attachments = [attachment]
+                completion(out)
+                return
+            }
+            guard !guarded, let raw = info["pv"] as? String, let url = URL(string: raw), mediaHostAllowed(url),
                   let out = done.mutableCopy() as? UNMutableNotificationContent else { completion(done); return }
             attachPreview(url, to: out) { completion($0) }
         }
@@ -267,6 +292,25 @@ final class NotificationService: UNNotificationServiceExtension {
             content.attachments = [attachment]
             completion(content)
         }.resume()
+    }
+
+    /// The still of the first custom emoji that has one (`NotifEmoji.stillFile`), as an attachment.
+    /// iOS MOVES an attachment's file into its own store, so a copy in this extension's temporary
+    /// folder goes, never the App Group's file. Only a small PNG is accepted.
+    private static func emojiAttachment(_ emoji: [NotifEmoji.Span]) -> UNNotificationAttachment? {
+        let fm = FileManager.default
+        var keys: [String] = []
+        for s in emoji where !keys.contains(s.key) { keys.append(s.key) }
+        for key in keys.prefix(3) {
+            guard let src = NotifEmoji.stillFile(key),
+                  let size = (try? fm.attributesOfItem(atPath: src.path))?[.size] as? NSNumber,
+                  size.intValue > 0, size.intValue <= 1_000_000 else { continue }
+            let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("png")
+            guard (try? fm.copyItem(at: src, to: tmp)) != nil else { continue }
+            if let a = try? UNNotificationAttachment(identifier: "emoji", url: tmp, options: nil) { return a }
+            try? fm.removeItem(at: tmp)
+        }
+        return nil
     }
 
     /// Captions travel in the message's text; the kind keeps its sign in front of them.

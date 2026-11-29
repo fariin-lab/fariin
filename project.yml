@@ -72,6 +72,8 @@ targets:
       - path: Shared/ScreenShareIPC.swift
       # owner 2026-10-18 readable banners: what the app and the notification extension share.
       - path: Shared/NotifShared.swift
+      # owner 2026-11-29: custom emoji in banners (stills, stand-ins), shared with the extension.
+      - path: Shared/NotifEmoji.swift
       - path: Shared/WidgetShared.swift
     info:
       path: Kulan/Info.plist
@@ -345,6 +347,7 @@ targets:
     sources:
       - path: NotificationService
       - path: Shared/NotifShared.swift
+      - path: Shared/NotifEmoji.swift
     info:
       path: NotificationService/Info.plist
       properties:

@@ -60,6 +60,7 @@ final class RemoteFeatures {
                 let emoji = UploadedEmoji.parse(snap.data()?["customEmoji"])
                 UserDefaults.standard.set(UploadedEmoji.stored(emoji), forKey: UploadedEmoji.storeKey)
                 UploadedEmoji.set(emoji)
+                NotifEmojiStills.refresh()   // banner stills: a new upload drawn, a removed one dropped
                 // Built-in custom emoji the admin panel hid (owner 2026-11-06): left out of the picker.
                 let hidden = Set((snap.data()?["customEmojiHidden"] as? [String]) ?? [])
                 UserDefaults.standard.set(Array(hidden), forKey: "remoteFeatures.customEmojiHidden.v1")

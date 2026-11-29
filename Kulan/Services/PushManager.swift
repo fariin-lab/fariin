@@ -41,6 +41,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
         MainActor.assumeIsolated { OrientationLock.installPresentationWatch() }   // owner 2026-11-16
         // The screen scale for stills drawn off the main thread (the chat list's custom emoji).
         TGSSticker.captureScreenScale()
+        // The custom emoji stills the notification banners show (owner 2026-11-29, NotifEmojiStills).
+        NotifEmojiStills.start()
         // Large PERSISTENT URLCache — this is the story viewer's cache tier (StoryUI's image loader +
         // its AVPlayer both read URLCache.shared first). It was left at the tiny iOS default, so warmed
         // story images/videos were evicted between launches and re-downloaded. A 100 MB memory / 1 GB
