@@ -820,6 +820,9 @@ final class ChatComposerView: UIView {
         else if old.reviewing != new.reviewing { clock = .review }
         else if old.hasText != new.hasText { clock = .text }
         else if old.banners.map(\.id) != new.banners.map(\.id) { clock = .text }
+        // The clock arriving or leaving moves the bell and the text's width (owner 2026-11-29): the
+        // same 0.2s as the field icons stepping away for text, never a snap.
+        else if old.hasScheduled != new.hasScheduled { clock = .text }
 
         // A glass view scaled to a dot is still a glass view: unhide before any entrance, hide
         // after any exit, so nothing invisible is left rendering.
@@ -1224,8 +1227,13 @@ final class ChatComposerView: UIView {
         if stickerSlotEmpty != s.stickersOff { stickerSlotEmpty = s.stickersOff; setNeedsLayout() }
         // Gone while the sticker panel is up (owner 2026-10-18), back when it closes.
         cameraButton.alpha = stickerPanelUp ? 0 : fieldIcons
+        // The scheduled-messages clock (owner 2026-11-28, the reference app's accessory): only in an
+        // empty field (`fieldIcons`), only when the chat has messages waiting, never while editing.
+        let clockShown = s.hasScheduled && !s.editing
         // The channel bell (2026-10-28): only for an admin writing in a channel.
-        let bellShown = s.channelSilent != nil
+        // ⛔ NOT BESIDE THE CLOCK (owner 2026-11-29): with scheduled posts waiting the broadcast field
+        // shows clock, camera, sticker; the bell comes back once nothing is waiting.
+        let bellShown = s.channelSilent != nil && !clockShown
         bellButton.alpha = (bellShown && !stickerPanelUp) ? fieldIcons : 0
         bellButton.isUserInteractionEnabled = bellShown
         // Bell ⇄ bell-off cross-dissolves; assigned only when it changes.
@@ -1233,9 +1241,6 @@ final class ChatComposerView: UIView {
                             key: s.channelSilent == true ? "off" : "on")
         bellButton.accessibilityLabel = s.channelSilent == true ? "Posting without sound" : "Posting with sound"
         if bellSlot != bellShown { bellSlot = bellShown; setNeedsLayout() }
-        // The scheduled-messages clock (owner 2026-11-28, the reference app's accessory): only in an
-        // empty field (`fieldIcons`), only when the chat has messages waiting, never while editing.
-        let clockShown = s.hasScheduled && !s.editing
         scheduledButton.alpha = (clockShown && !stickerPanelUp) ? fieldIcons : 0
         scheduledButton.isUserInteractionEnabled = clockShown
         if clockSlot != clockShown { clockSlot = clockShown; setNeedsLayout() }
@@ -2190,7 +2195,8 @@ extension ChatComposerView: UITextViewDelegate {
         // here; the bell, the clock and the keyboard/GIF button now take the same rules as `apply`.
         let icons: CGFloat = (!shown.recordingActive && !shown.hasText && !shown.textOnly) ? 1 : 0
         let clockAlpha: CGFloat = (shown.hasScheduled && !shown.editing && !on) ? icons : 0
-        let bellAlpha: CGFloat = (shown.channelSilent != nil && !on) ? icons : 0
+        // The bell steps aside for the clock (owner 2026-11-29), the same rule as `apply`.
+        let bellAlpha: CGFloat = (shown.channelSilent != nil && !(shown.hasScheduled && !shown.editing) && !on) ? icons : 0
         let gifAlpha: CGFloat = shown.stickersOff ? 0
             : (((on && !shown.recordingActive) || Self.keepsStickerButton(shown)) ? 1 : icons)
         UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {

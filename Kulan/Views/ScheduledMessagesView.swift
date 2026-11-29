@@ -275,7 +275,9 @@ struct ScheduledMessagesView: View {
             Entry(id: $0.id, authorId: $0.authorId, at: $0.at, whenOnline: $0.whenOnline,
                   shownAt: $0.shownAt, item: $0)
         }
-        out += pending.map {
+        // The sheet's own sends, then the ones made from the chat's field (owner 2026-11-29: the
+        // sheet opens before the server has them, so they show as sending bubbles meanwhile).
+        out += (pending + (store.sending[cid] ?? [])).map {
             Entry(id: $0.id, authorId: $0.message.authorId, at: $0.at, whenOnline: $0.whenOnline,
                   shownAt: $0.message.createdAt, pending: $0)
         }
@@ -310,7 +312,7 @@ struct ScheduledMessagesView: View {
     }
 
     var body: some View {
-        let count = store.waiting(cid).count + pending.count
+        let count = store.waiting(cid).count + pending.count + (store.sending[cid]?.count ?? 0)
         ZStack {
             ScrollView {
                 // The chat's own rows carry their own margins, date pill and cluster gaps.
