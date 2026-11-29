@@ -13693,7 +13693,8 @@ struct ThreadView: View {
             out.append(ChatComposerBanner(id: "edit:\(e.id)", style: .edit, title: "Edit Message",
                                           // Owner 2026-11-15: editing a photo/video shows its picture,
                                           // the way the reply bar does (same thumbnail source).
-                                          detail: .text(e.text), thumb: replyThumb(e), footnote: nil))
+                                          detail: .text(e.text), thumb: replyThumb(e), footnote: nil,
+                                          detailEmoji: e.textLinks.filter { CustomEmojiText.isMarker($0.url) }))
         }
         // Link-preview draft rides the same slot as the reply preview (reference behaviour).
         if let d = linkDraft, editingMessage == nil {
