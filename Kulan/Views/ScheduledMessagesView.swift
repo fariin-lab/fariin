@@ -1026,7 +1026,7 @@ struct ScheduledRowView: UIViewRepresentable {
             let params = UIPreviewParameters()
             params.backgroundColor = .clear
             if let r = bubbleRect, let radii = bubbleRadii {
-                let path = BubbleShape.path(r.size, radii)
+                let path = BubbleShape.path(r.size, radii, continuous: true)   // the drawn bubble's corners
                 path.apply(CGAffineTransform(translationX: r.minX, y: r.minY))
                 params.visiblePath = path
                 params.shadowPath = path
