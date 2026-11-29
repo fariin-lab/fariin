@@ -18,7 +18,9 @@ import Observation
 /// the stack limit, so it holds one pointer, never the preview struct). `joined` flips once the join
 /// is through and the group is in my chat list; the page then shows the member's chat.
 @Observable final class PublicGroupGuest {
-    let preview: PublicGroupPreview
+    /// Replaced by the server's answer when the chat opened on a copy kept on this phone (`load`),
+    /// so the open chat's Disable Sharing, Quotes and reactions follow it.
+    var preview: PublicGroupPreview
     var joined = false
     /// Whether the rules let me read its messages from outside. When they do not (an older, still
     /// encrypted group, or history hidden from new members) the chat still opens, as the reference
@@ -360,6 +362,9 @@ struct PublicGroupSheet: View {
                     if readable { Self.prefetchMedia(p.cid) }
                 }
             }
+            // A guest chat kept open (built from the kept copy) takes the fresh answer: a copy saved
+            // before Disable Sharing went on, or by an older build, says sharing is allowed.
+            if let g = guest, !g.joined, g.preview != p { g.preview = p }
             provisionalGuest = false
             preview = p
             if peekAnswer == nil { await askAgainWhileLocked(p.cid) }
