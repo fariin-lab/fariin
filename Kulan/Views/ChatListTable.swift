@@ -1694,8 +1694,14 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             listOffsetOwed = false   // already at its top, and nothing may scroll under the flight
             deferredState = nil
             switchDiff = true
+            // A swipe platter left open. ⚠️ UNANIMATED WHEN THE SWITCH REMOVES ROWS (deep check
+            // 2026-11-29): the transaction below may fade out the swiped row itself, and an animated
+            // close plus a delete of the same cell is the 2026-09-11 ghost row (see `work`). When no
+            // row leaves, the platter may slide shut; an empty diff returns before `work` and still
+            // needs this close.
             if tableView.isEditing, !(host?.parent.selecting ?? false) {
-                tableView.setEditing(false, animated: true)   // a swipe platter left open, as the cross-fade path closes it
+                let removes = ChatListRowChanges.between(old, new).removesRows
+                tableView.setEditing(false, animated: !removes)
             }
         }
         let switching = switchDiff   // a constant, for the transaction's closures
