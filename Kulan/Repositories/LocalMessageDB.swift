@@ -465,23 +465,34 @@ final class LocalMessageDB {
     /// leaves them out. `done` runs on the main thread.
     func search(uid: String, needles: [String], limit: Int, done: @escaping ([Found]) -> Void) {
         queue.async {
+            let rows = self.searchRows(uid: uid, needles: needles, limit: limit) ?? []
+            DispatchQueue.main.async { done(rows) }
+        }
+    }
+
+    /// As `search`, but `done` gets nil when the read could not run at all (no needles, the file
+    /// could not be opened or the app is in the background, the statement failed), so a caller
+    /// can try again later. An empty array means the read ran and found nothing. `done` runs on
+    /// the main thread.
+    func searchIfReadable(uid: String, needles: [String], limit: Int, done: @escaping ([Found]?) -> Void) {
+        queue.async {
             let rows = self.searchRows(uid: uid, needles: needles, limit: limit)
             DispatchQueue.main.async { done(rows) }
         }
     }
 
-    /// On `queue` only.
-    private func searchRows(uid: String, needles: [String], limit: Int) -> [Found] {
+    /// On `queue` only. nil when the read could not run.
+    private func searchRows(uid: String, needles: [String], limit: Int) -> [Found]? {
         var out: [Found] = []
         let pats = Array(needles.filter { !$0.isEmpty }.prefix(4))
-        guard !pats.isEmpty, let db = handle(uid) else { return out }
+        guard !pats.isEmpty, let db = handle(uid) else { return nil }
         let likes = Array(repeating: "m.body LIKE ? ESCAPE '\\'", count: pats.count).joined(separator: " OR ")
         let sql = "SELECT m.cid, m.body, k.keys FROM messages m LEFT JOIN file_keys k ON k.cid = m.cid AND k.id = m.id"
             + " WHERE m.deleted = 0 AND (\(likes)) ORDER BY m.created_at DESC LIMIT ?"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             sqlite3_finalize(stmt)
-            return out
+            return nil
         }
         defer { sqlite3_finalize(stmt) }
         var i: Int32 = 1

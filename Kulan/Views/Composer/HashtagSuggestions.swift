@@ -76,8 +76,9 @@ enum RecentTags {
         guard !seeding.contains(uid), !UserDefaults.standard.bool(forKey: flag) else { return }
         seeding.insert(uid)
         Task { @MainActor in
-            let old: [String] = await withCheckedContinuation { c in
-                LocalMessageDB.shared.search(uid: uid, needles: ["#", "$"], limit: RecentTags.seedRowLimit) { found in
+            let read: [String]? = await withCheckedContinuation { c in
+                LocalMessageDB.shared.searchIfReadable(uid: uid, needles: ["#", "$"], limit: RecentTags.seedRowLimit) { found in
+                    guard let found else { c.resume(returning: nil); return }
                     // The tag pass over up to `seedRowLimit` rows is regex work: kept off the main
                     // thread so the first '#' typed in a composer does not hitch.
                     DispatchQueue.global(qos: .utility).async {
@@ -85,6 +86,10 @@ enum RecentTags {
                     }
                 }
             }
+            // The local file could not be read (app in the background, file failed to open): no
+            // flag, so the next launch tries again. `uid` stays in `seeding` so this run does not
+            // retry on every keystroke.
+            guard let old = read else { return }
             // Held until the end: the `all` read below would otherwise start a second seed.
             defer { RecentTags.seeding.remove(uid) }
             guard RecentTags.key == k else { return }   // signed out or switched account meanwhile
