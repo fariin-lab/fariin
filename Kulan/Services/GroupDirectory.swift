@@ -83,6 +83,15 @@ struct PublicGroupPreview: Equatable {
     var isChannel = false
     /// When the channel was made (ms), for "Created …" on a stranger's channel page; 0 = unknown.
     var createdAt: Double = 0
+    /// A channel's own switches a visitor's menu needs (2026-11-29: visitors long-press and react).
+    /// The visitor may not read the channel document, so they come with the preview. Quotes: nil =
+    /// not sent (an older server), the apps' default then. Reactions: nil mode = not sent ("all").
+    var quotesOff: Bool? = nil
+    var reactMode: String? = nil
+    var reactList: [String] = []
+    /// Disable Sharing: no Forward/Quote/Share, no Copy/Save. False when an older server sends none.
+    var noForwarding = false
+    var noSaving = false
 
     init?(_ data: [String: Any]) {
         guard let cid = data["cid"] as? String, GroupDirectory.safeId(cid) else { return nil }
@@ -105,6 +114,13 @@ struct PublicGroupPreview: Equatable {
         self.isChannel = data["channel"] as? Bool ?? false
         if self.isChannel { KnownChannels.note(cid) }
         self.createdAt = SafeNum.double(data["createdAt"], in: 0...SafeDate.maxMs) ?? 0   // finite, or Timestamp throws
+        self.quotesOff = data["quotesOff"] as? Bool
+        if let rs = data["reactSet"] as? [String: Any] {
+            self.reactMode = (rs["mode"] as? String).flatMap { ["all", "some", "off"].contains($0) ? $0 : nil } ?? "all"
+            self.reactList = (rs["list"] as? [String]) ?? []
+        }
+        self.noForwarding = data["noForwarding"] as? Bool ?? false
+        self.noSaving = data["noSaving"] as? Bool ?? false
     }
 }
 
@@ -142,6 +158,10 @@ extension PublicGroupPreview {
             },
         ]
         if let photoUrl { d["photoUrl"] = photoUrl }
+        if let quotesOff { d["quotesOff"] = quotesOff }
+        if let reactMode { d["reactSet"] = ["mode": reactMode, "list": reactList] as [String: Any] }
+        if noForwarding { d["noForwarding"] = true }
+        if noSaving { d["noSaving"] = true }
         return d
     }
 }
