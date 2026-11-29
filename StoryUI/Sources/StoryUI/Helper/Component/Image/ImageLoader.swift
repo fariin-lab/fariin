@@ -226,6 +226,11 @@ final class ImageLoader: UIView {
     private var spinnerFor: URL?
     /// The download in flight for the story on screen, held so that moving on can cancel it.
     private var loadTask: URLSessionDataTask?
+    /// Whether a cover (blurred poster, thumb or author photo) was up when the download started. For
+    /// the STORYIMG# line only.
+    private var floorWasUp = false
+    /// STORYIMG# lines written this launch (capped, see `diag`).
+    private static var diagLines = 0
 
     /// ⛔ THE AUTHOR ASKED FOR THIS STORY NOT TO BE COPIED. Read `CaptureShield` before touching it —
     /// in particular what iOS does and does not promise, which is most of the file.
@@ -692,6 +697,7 @@ final class ImageLoader: UIView {
         // place. With `blurThumb` in the chain there is always something, because it arrived on the
         // story document itself.
         let floorIsUp = seedPreviewBlur(previewURL, blurThumb: blurThumb)
+        floorWasUp = floorIsUp
         apply(nil)
         if !floorIsUp { showShimmer(true) }
         // The cover is up; if the photo is still not here in 0.3s, say it is coming.
@@ -717,33 +723,60 @@ final class ImageLoader: UIView {
 
     /// Nothing is held for this url, so it has to come down. Split out of `loadImageWithUrl` because
     /// the cache lookup above it is asynchronous now and this is what happens when it misses.
-    private func loadFromNetwork(_ imageURL: URL, imageIsLoaded: @escaping () -> Void) {
+    /// ⛔ NEVER AN ENDLESS SPINNER — owner 2026-11-29: a repost's original photo sat black under a
+    /// spinning wheel for good. A request with no answer used to wait on the system's own idle timer
+    /// with the wheel up. Now: 15 s per try, one automatic retry, a non-2xx answer counts as a
+    /// failure, and after that the error state this view already had (wheel and shimmer down, the
+    /// story marked loaded so the progress bar runs on). Every failed or slow (> 5 s) load writes one
+    /// STORYIMG# line, so the next report says why.
+    private static let requestTimeout: TimeInterval = 15
+    private static let slowMs = 5_000
+
+    private func loadFromNetwork(_ imageURL: URL, attempt: Int = 0, startedAt: Date = Date(),
+                                 imageIsLoaded: @escaping () -> Void) {
         // 3) Network. ⚠️ THE BLURRED POSTER IS ALREADY UP AND THE OLD PICTURE IS ALREADY DOWN — both
         //    happened in `loadImageWithUrl`, before its first await, because a view still wearing the
         //    last story is not something to fix after two hops. Seeding the poster a second time here
         //    would start a second fetch for it; putting `apply(nil)` here again would clear a photo
         //    the disk branch may have just landed.
         let requestedURL = imageURL   // capture: if the view is reused mid-download, drop this stale result
+        var request = URLRequest(url: imageURL)
+        request.timeoutInterval = Self.requestTimeout
+        let blur = floorWasUp
+        // One way out for every failure: retry once while this is still the story on screen, then
+        // the error state and the diag line.
+        let fail: (String) -> Void = { [weak self] status in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if attempt == 0, self.imageURL == requestedURL {
+                    self.loadFromNetwork(requestedURL, attempt: 1, startedAt: startedAt, imageIsLoaded: imageIsLoaded)
+                    return
+                }
+                Self.diag(requestedURL, status: status, startedAt: startedAt, blur: blur)
+                self.showShimmer(false)
+                self.stopLoadingSpinner(ifFor: requestedURL)
+                imageIsLoaded()
+            }
+        }
         // HELD, so moving on can cancel it. See the note at the top of `loadImageWithUrl`.
         loadTask = URLSession.shared.dataTask(
-            with: imageURL,
+            with: request,
             completionHandler: { [weak self] (data, response, error) in
             guard let self else { return }
-            if error != nil {
+            if let error {
                 // A cancel arrives here too, and it is not a failure — the story simply moved on, and
                 // calling `imageIsLoaded` would advance a progress bar that no longer owns the screen.
                 if (error as? URLError)?.code == .cancelled { return }
                 #if DEBUG
                 print(error as Any)   // debug builds only: the error names the media url
                 #endif
-                DispatchQueue.main.async { self.showShimmer(false); self.stopLoadingSpinner(ifFor: requestedURL); imageIsLoaded() }
+                fail((error as? URLError).map { "err\($0.code.rawValue)" } ?? "err")
                 return
             }
 
-            guard let data, let response else {
-                DispatchQueue.main.async { self.showShimmer(false); self.stopLoadingSpinner(ifFor: requestedURL); imageIsLoaded() }
-                return
-            }
+            guard let data, let response else { fail("nodata"); return }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 200
+            guard (200..<300).contains(code) else { fail("\(code)"); return }
 
             URLCache.shared.storeCachedResponse(.init(response: response, data: data), for: .init(url: imageURL))
             StoryDiskCache.store(data, for: imageURL)   // persist to disk → instant next time
@@ -753,10 +786,18 @@ final class ImageLoader: UIView {
             // appearing — the cost was simply moved to the worst possible moment rather than paid.
             Task {
                 guard let ready = await StoryMemoryCache.prepare(data, for: imageURL) else {
-                    await MainActor.run { self.showShimmer(false); self.stopLoadingSpinner(ifFor: requestedURL); imageIsLoaded() }
+                    // Bytes that are not a picture: a retry would fetch the same bytes, so this is
+                    // the error state at once.
+                    await MainActor.run {
+                        Self.diag(requestedURL, status: "\(code)-undecodable", startedAt: startedAt, blur: blur)
+                        self.showShimmer(false); self.stopLoadingSpinner(ifFor: requestedURL); imageIsLoaded()
+                    }
                     return
                 }
                 await MainActor.run {
+                    if Int(Date().timeIntervalSince(startedAt) * 1000) > Self.slowMs {
+                        Self.diag(requestedURL, status: "\(code)-slow", startedAt: startedAt, blur: blur)
+                    }
                     self.showShimmer(false)
                     guard self.imageURL == requestedURL else { imageIsLoaded(); return }   // reused → don't show stale photo
                     self.apply(ready)
@@ -765,6 +806,15 @@ final class ImageLoader: UIView {
             }
         })
         loadTask?.resume()
+    }
+
+    /// "STORYIMG# host=<host> status=<code or err> ms=<time> blur=<0/1>". The host only, never the
+    /// path or its token. At most 20 a launch, so a bad network cannot fill the log. Main thread.
+    private static func diag(_ url: URL, status: String, startedAt: Date, blur: Bool) {
+        guard diagLines < 20, let log = StoryDiagSeam.log else { return }
+        diagLines += 1
+        let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+        log("STORYIMG# host=\(url.host ?? "-") status=\(status) ms=\(ms) blur=\(blur ? 1 : 0)")
     }
 
 }

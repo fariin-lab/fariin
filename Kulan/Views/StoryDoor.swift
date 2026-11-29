@@ -504,11 +504,27 @@ enum StoryDoor {
     static func swapToOwnStory(_ storyId: String) -> Bool {
         guard var next = request, let mine = StoriesRepository.shared.mine,
               mine.stories.contains(where: { $0.id == storyId }) else { return false }
+        // ⛔ THE CLOSE LANDS WHERE THE VIEWER WAS OPENED FROM — owner 2026-11-29: opened from a
+        // chat-list ring, the repost's pill, then a pull-down on my original flew to a card in the
+        // middle of the screen. My card (keyed by my group id) lives on the Stories tab, which is
+        // not the screen he is on; its stale rectangle was the "card in the middle".
+        //
+        // So only the Stories tab's own row (the one unpinned door, `openStoryFromRow` with no key)
+        // keeps the 2026-10-13 rule below. Every other door is pinned to one anchor (the chat ring,
+        // a profile circle, a link card) and keeps it, its cover and its hole through the hop.
+        let fromStoriesRow = !next.pinned
         next.group = mine
         next.siblings = []
         next.startStoryId = storyId
         next.deliveredToMe = false
         next.pinned = true
+        let door = StoryDoorState.shared
+        door.openGroup = mine
+        guard fromStoriesRow else {
+            request = next
+            StoryZoomPresenter.replaceContent(viewer(next, refeed: true))
+            return true
+        }
         // ⛔ THE CLOSE LANDS ON MY OWN CARD — owner 2026-10-13 (third report, build 908): swiping my
         // story down went back to the friend's place in the list; "return to the Stories list and
         // show my own story card, since the story open is my own". This reverses this morning's
@@ -516,8 +532,6 @@ enum StoryDoor {
         // keyed by my group id in both the row and the list (`openStoryFromRow` opens `from: g.id`).
         next.sourceKey = mine.id
         request = next
-        let door = StoryDoorState.shared
-        door.openGroup = mine
         // My card carries no screen prefix (the friends page's `friendspage-` would name a card that
         // is not there), so the namespace is reset to the bare id before the person moves to me.
         door.setKeyNamespace(openedWith: mine.id, groupId: mine.id)

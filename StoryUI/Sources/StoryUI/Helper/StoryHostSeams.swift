@@ -98,6 +98,12 @@ public enum StoryGroupStaffSeam {
 /// Edit Caption / Add Caption) and posts "storyActionEditStory".
 public enum StoryCaptionEditSeam {
     public static var canEditCurrent = false
+    /// ⛔ ASKED FOR THE STORY THE MENU IS DRAWN FOR (owner 2026-11-29: "Edit Story" on my repost did
+    /// nothing). `canEditCurrent` is written by the host AFTER the header has drawn the new story, and
+    /// a static write redraws nothing, so the menu kept the previous story's answer: Edit Story on a
+    /// repost, whose editor the host then refused. Nil (a story the host does not know) falls back to
+    /// `canEditCurrent`.
+    public static var canEdit: ((String) -> Bool?)?
     /// Does that story have a caption now? Kept for the host; the menu no longer reads it.
     public static var hasCaption = false
 }
@@ -106,6 +112,11 @@ public enum StoryCaptionEditSeam {
 /// a group story that may be passed on (owner 2026-10-27). My own always have Save.
 public enum StorySaveSeam {
     public static var canSaveCurrent = false
+}
+
+/// One diagnostic line into the app's own log (the host wires its `DiagLog`). Nil writes nothing.
+public enum StoryDiagSeam {
+    public static var log: ((String) -> Void)?
 }
 
 public enum StoryPosterSource {
