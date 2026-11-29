@@ -5471,6 +5471,49 @@ struct ChatRow: View, Equatable {
         // groupSnippet prefix is StyleOnlyMessageBody style .bold); the colour stays his 10-19 choice.
         return Text(p).bold().foregroundStyle(.primary) + Text(String(text.dropFirst(p.count))).foregroundStyle(tint)
     }
+
+    /// ⛔ CUSTOM EMOJI IN THE PREVIEW (owner 2026-11-29: the row showed a line of ⭐, their alt emoji).
+    /// The words carry no record of which ⭐ is a custom one; the phone's own copy of the newest
+    /// message does (`LocalMessageDB.Summary.customEmoji`), when its words are the ones shown here.
+    /// Otherwise (the newest message is not on this phone yet) the alt emoji stays.
+    private var lastCustomEmoji: [TextLink] {
+        let words = decodedLast
+        guard words.contains(CustomEmojiText.alt),
+              let s = ConversationsRepository.shared.localSummaries[conv.id],
+              !s.customEmoji.isEmpty, s.text == words else { return [] }
+        return s.customEmoji
+    }
+
+    /// `senderStyled`, with each custom emoji in the words drawn as its still picture.
+    private func senderStyled(_ text: String, tint: Color, emoji: [TextLink]) -> Text {
+        guard !emoji.isEmpty else { return senderStyled(text, tint: tint) }
+        let p = lastSenderPrefix
+        let named = !p.isEmpty && text.hasPrefix(p)
+        let body = Self.withCustomEmoji(named ? String(text.dropFirst(p.count)) : text, links: emoji)
+            .foregroundStyle(tint)
+        return named ? Text(p).bold().foregroundStyle(.primary) + body : body
+    }
+
+    /// The words with each custom emoji (positions in `words`) as a picture the size of an emoji
+    /// glyph in `.subheadline`, centred on the capitals as the bubbles place theirs. One whose
+    /// picture is not here keeps its alt emoji.
+    private static func withCustomEmoji(_ words: String, links: [TextLink]) -> Text {
+        let ns = words as NSString
+        let font = UIFont.preferredFont(forTextStyle: .subheadline)
+        let side = CustomEmojiText.side(for: font)
+        var out = Text(verbatim: "")
+        var at = 0
+        for e in CustomEmojiText.spans(links).sorted(by: { $0.range.location < $1.range.location }) {
+            let r = e.range
+            guard r.location >= at, NSMaxRange(r) <= ns.length,
+                  let img = CustomEmojiText.still(e.key, side: side) else { continue }
+            if r.location > at { out = out + Text(verbatim: ns.substring(with: NSRange(location: at, length: r.location - at))) }
+            out = out + Text(Image(uiImage: img)).baselineOffset((font.capHeight - side) / 2)
+            at = NSMaxRange(r)
+        }
+        if at < ns.length { out = out + Text(verbatim: ns.substring(from: at)) }
+        return out
+    }
     /// The emoji shown as the row's trailing badge — the same fresh-reaction test the preview text
     /// uses, so the badge and the words always agree. Only when it was aimed at ME in a 1:1 (a badge
     /// for my own reaction, or for two other people's in a group, is noise).
@@ -5894,7 +5937,7 @@ struct ChatRow: View, Equatable {
             // A newer-version feature this build doesn't recognize → never show the raw marker.
             previewRow("arrow.up.circle.fill", "Message from a newer version")
         } else {
-            senderStyled(lastSenderPrefix + decodedLast, tint: .secondary)
+            senderStyled(lastSenderPrefix + decodedLast, tint: .secondary, emoji: lastCustomEmoji)
                 // ⛔ `.subheadline`, like every other preview branch and like the hidden two-line
                 // label that reserves this row's height. A fixed 15 and a semantic 15 are the same
                 // size at the default text setting and diverge at every other one — which would

@@ -20,7 +20,7 @@ final class CustomEmojiPanelGrid: UIView, UICollectionViewDataSource, UICollecti
     /// The switch's foot gap and height, so the delete key sits on the switch's line.
     var footGap: CGFloat = 8 { didSet { setNeedsLayout() } }
     var switchH: CGFloat = 32 { didSet { setNeedsLayout() } }
-    /// The bars are scrolled away: the pack row goes up and the delete key down with the switch.
+    /// The bars are scrolled away: the delete key goes down with the switch. The pack row stays.
     var barHidden = false { didSet { if barHidden != oldValue { setNeedsLayout() } } }
 
     var scrollView: UIScrollView { grid }
@@ -164,15 +164,20 @@ final class CustomEmojiPanelGrid: UIView, UICollectionViewDataSource, UICollecti
         let w = bounds.width, h = bounds.height
         let stripW = CGFloat(stripButtons.count) * (M.stripCell + M.stripGap) - M.stripGap
         let barW = min(w - 2 * M.side, max(0, stripW))
+        // ⛔ PINNED AT THE TOP, ALWAYS (owner 2026-11-29, build 1273 screenshot: the pack row sat down
+        // in the grid beside "Fariin Emoji", over the first emoji). It used to slide up with the
+        // panel's bars, and its frame was set while that slide (a transform) was still on it, so
+        // when it came back it landed one strip lower, inside the grid. No transform now, and the
+        // frame is always set on an untransformed view.
+        strip.transform = .identity
+        strip.alpha = 1
         strip.frame = CGRect(x: (w - barW) / 2, y: 0, width: barW, height: M.stripH)
         for (i, b) in stripButtons.enumerated() {
             b.frame = CGRect(x: CGFloat(i) * (M.stripCell + M.stripGap), y: (M.stripH - M.stripCell) / 2,
                              width: M.stripCell, height: M.stripCell)
         }
         strip.contentSize = CGSize(width: max(0, stripW), height: M.stripH)
-        strip.transform = barHidden ? CGAffineTransform(translationX: 0, y: -M.stripH - 8) : .identity
-        strip.alpha = barHidden ? 0 : 1
-        let gridTop = barHidden ? 0 : M.stripH + 6
+        let gridTop = M.stripH + 6   // the grid always starts under the pinned pack row
         let oldW = grid.bounds.width
         grid.frame = CGRect(x: 0, y: gridTop, width: w, height: max(0, h - gridTop))
         grid.contentInset.bottom = bottomRoom
