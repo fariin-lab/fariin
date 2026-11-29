@@ -233,6 +233,11 @@ final class CustomEmojiGlyphs {
     /// the main thread can be put into the label once it is in (never left a blank).
     private weak var lastAttr: NSAttributedString?
     private weak var lastLabel: UILabel?
+    /// The stills already asked for these words (`askedWords`), as "side|key": the re-apply after
+    /// `renderStills` asks each one at most once, so a still that cannot be drawn (a broken file)
+    /// does not set off a draw, re-apply, draw loop.
+    private weak var askedWords: NSAttributedString?
+    private var askedStills: Set<String> = []
 
     func setOnScreen(_ on: Bool) {
         onScreen = on
@@ -267,6 +272,10 @@ final class CustomEmojiGlyphs {
         if label.bounds.width <= 0 { items = [] }
         lastAttr = attr
         lastLabel = label
+        if askedWords !== attr {
+            askedWords = attr
+            askedStills = []
+        }
         guard !items.isEmpty else { reset(); return attr }
 
         let rects = Self.rects(attr, at: items.map { $0.index }, in: label.bounds.size)
@@ -284,8 +293,9 @@ final class CustomEmojiGlyphs {
                         let real = NSTextAttachment(image: img)
                         real.bounds = Self.drawnBounds(it.attachment)
                         out.addAttribute(.attachment, value: real, range: NSRange(location: it.index, length: 1))
-                    } else {
+                    } else if askedStills.insert("\(Int(side))|\(it.key)").inserted {
                         // Not cached yet (or evicted): drawn off main, then these words go in again.
+                        // Once per still for these words; a second miss keeps the blank.
                         unplacedMisses[side, default: []].append(it.key)
                     }
                 }
@@ -484,6 +494,166 @@ final class CustomEmojiGlyphs {
     }
 }
 
+/// ⛔ CUSTOM EMOJI MOVE IN THE COMPOSER TOO (2026-11-29): the field held them as stills while the
+/// sent bubble moved them. The field's words are NOT touched: each custom emoji stays the same still
+/// attachment character (copy, paste, undo, autocorrect and sending read exactly what they did).
+/// One `CustomEmojiGlyphView` is laid over each still, placed from the field's OWN layout (TextKit 2,
+/// the engine the field draws with; `layoutManager` is never read, that would switch the field to
+/// TextKit 1). The views live in one container in the field's content space, so a scroll moves them
+/// with the words at no cost.
+///   • placed again only after an edit of the words (`didProcessEditing`) or a width change, in the
+///     field's next layout pass; a scroll only re-checks which views are inside the visible part.
+///   • the still stays under its moving view (it is the loop's fullest frame, the same picture), since
+///     hiding it would mean changing the field's attachments.
+///   • at most `perField` views, and the app-wide `CustomEmojiMotion` cap; Reduce Motion is honoured
+///     by the views themselves; `parked` (recording, GIF search) and out of window stop them all.
+@MainActor
+final class ComposerEmojiOverlay: NSObject {
+    private weak var textView: UITextView?
+    private let container = UIView()
+    private var views: [CustomEmojiGlyphView] = []
+    /// What the views show now, so a layout pass with nothing changed touches no view.
+    private var placed: [(key: String, rect: CGRect)] = []
+    private var dirty = true
+    private var laidWidth: CGFloat = -1
+    static let perField = 24
+
+    /// True while the field cannot be seen (a recording covers it, GIF search took the panel).
+    var parked = false {
+        didSet { if parked != oldValue { updateVisibility() } }
+    }
+
+    init(_ tv: UITextView) {
+        textView = tv
+        super.init()
+        container.isUserInteractionEnabled = false
+        container.isAccessibilityElement = false
+        container.accessibilityElementsHidden = true
+        container.clipsToBounds = false
+        tv.addSubview(container)
+        NotificationCenter.default.addObserver(self, selector: #selector(wordsEdited),
+                                               name: NSTextStorage.didProcessEditingNotification,
+                                               object: tv.textStorage)
+    }
+
+    /// The words changed (typing, paste, undo, an emoji in or out): placed again after the field's
+    /// own layout, never in the middle of the edit.
+    @objc private func wordsEdited() {
+        dirty = true
+        textView?.setNeedsLayout()
+    }
+
+    func windowChanged() {
+        dirty = true
+        textView?.setNeedsLayout()
+        updateVisibility()
+    }
+
+    /// From the field's `layoutSubviews`, after `super`.
+    func layout() {
+        guard let tv = textView else { return }
+        if container.superview !== tv { tv.addSubview(container) }
+        // Above the drawn words (the still must not draw over its moving copy).
+        if tv.subviews.last !== container { tv.bringSubviewToFront(container) }
+        let size = CGSize(width: max(tv.bounds.width, tv.contentSize.width),
+                          height: max(tv.bounds.height, tv.contentSize.height))
+        if container.frame != CGRect(origin: .zero, size: size) {
+            container.frame = CGRect(origin: .zero, size: size)
+        }
+        if tv.bounds.width != laidWidth {
+            laidWidth = tv.bounds.width
+            dirty = true
+        }
+        if dirty, tv.window != nil {
+            dirty = false
+            place(in: tv)
+        }
+        updateVisibility()
+    }
+
+    private func place(in tv: UITextView) {
+        let storage = tv.textStorage
+        var items: [(index: Int, key: String, attachment: NSTextAttachment)] = []
+        if storage.length > 0, (storage.string as NSString).range(of: "\u{FFFC}").location != NSNotFound {
+            storage.enumerateAttribute(CustomEmojiText.keyAttribute,
+                                       in: NSRange(location: 0, length: storage.length)) { v, r, stop in
+                guard let k = v as? String else { return }
+                for i in r.location..<NSMaxRange(r) {
+                    guard items.count < Self.perField else { stop.pointee = true; return }
+                    if let a = storage.attribute(.attachment, at: i, effectiveRange: nil) as? NSTextAttachment {
+                        items.append((i, k, a))
+                    }
+                }
+            }
+        }
+        var next: [(key: String, rect: CGRect)] = []
+        var stills: [UIImage?] = []
+        for it in items {
+            guard let r = Self.rect(at: it.index, it.attachment, in: tv) else { continue }
+            next.append((it.key, r))
+            stills.append(it.attachment.image)
+        }
+        let same = next.count == placed.count
+            && zip(next, placed).allSatisfy { $0.key == $1.key && $0.rect == $1.rect }
+        guard !same else { return }
+        placed = next
+        for (n, p) in next.enumerated() {
+            let v: CustomEmojiGlyphView
+            if n < views.count { v = views[n] } else {
+                v = CustomEmojiGlyphView()
+                views.append(v)
+                container.addSubview(v)
+            }
+            v.frame = p.rect
+            if v.key != p.key || v.isHidden { v.show(p.key, still: stills[n]) }
+        }
+        for v in views.dropFirst(next.count) where !v.isHidden { v.park() }
+    }
+
+    /// Only views inside the visible part of the field (it scrolls past six lines) may move.
+    private func updateVisibility() {
+        guard let tv = textView else { return }
+        let seen = !parked && tv.window != nil && !tv.isHidden && tv.alpha > 0.01
+        let visible = tv.bounds
+        for v in views where !v.isHidden {
+            v.onScreen = seen && v.frame.intersects(visible)
+        }
+    }
+
+    /// The still's rect in the field's content space: TextKit 2's segment of that character, the
+    /// picture's bounds set on its baseline (as `CustomEmojiGlyphs.textKit2`), then the text input's
+    /// own rect of the character as a fallback (centred on its line).
+    private static func rect(at i: Int, _ a: NSTextAttachment, in tv: UITextView) -> CGRect? {
+        let b = CustomEmojiGlyphs.drawnBounds(a)
+        guard b.width > 0, b.height > 0 else { return nil }
+        let inset = tv.textContainerInset
+        if let tlm = tv.textLayoutManager,
+           let content = tlm.textContentManager as? NSTextContentStorage,
+           let from = content.location(content.documentRange.location, offsetBy: i),
+           let to = content.location(from, offsetBy: 1),
+           let range = NSTextRange(location: from, end: to) {
+            tlm.ensureLayout(for: range)
+            var seg: CGRect?
+            var baseline: CGFloat = 0
+            tlm.enumerateTextSegments(in: range, type: .standard, options: []) { _, frame, base, _ in
+                seg = frame
+                baseline = base
+                return false
+            }
+            if let f = seg, f.minX.isFinite, f.minY.isFinite, f.height > 0 {
+                // `baseline` is measured down from the segment's top; the picture's top is `maxY` above it.
+                return CGRect(x: (f.minX + inset.left).rounded(), y: (f.minY + baseline - b.maxY + inset.top).rounded(),
+                              width: b.width, height: b.height)
+            }
+        }
+        guard let p0 = tv.position(from: tv.beginningOfDocument, offset: i),
+              let p1 = tv.position(from: p0, offset: 1),
+              let range = tv.textRange(from: p0, to: p1) else { return nil }
+        let line = tv.firstRect(for: range)
+        guard !line.isNull, !line.isInfinite, line.width > 0, line.minX.isFinite, line.minY.isFinite else { return nil }
+        return CGRect(x: line.minX.rounded(), y: (line.midY - b.height / 2).rounded(), width: b.width, height: b.height)
+    }
+}
 
 /// ⚠️ TEMPORARY (owner 2026-11-28: custom emoji still not moving on build 1271). CEMO# lines say
 /// where a moving emoji stops: not placed, file not loaded, no slot, or no frame drawn. The first
