@@ -98,6 +98,9 @@ struct MessageRowContext {
     /// Files being downloaded to open right now (audit 2026-11-26, `ThreadView.openFile`): their
     /// bubble shows the spinner.
     var openingFileIds: Set<String> = []
+    /// The bubble's time never reads later than now (the chat's rule, see `timeText` in `bubble`).
+    /// The Scheduled sheet turns it off: there the time IS in the future, the time it will go out.
+    var clampTimeToNow: Bool = true
     /// The disappearing timer in force now, and since when (the notice that set it, or nil when that
     /// notice is outside the loaded window). See `provisionalExpiry`.
     var timer: (since: Date?, seconds: Int)? = nil
@@ -565,7 +568,7 @@ enum MessageRowModelBuilder {
             //
             // Theirs applies `clampBeforeNow` on every display path for exactly this — a timestamp in
             // the future is never a fact about a message, it is a fact about the clock.
-            meta: MetaChrome(timeText: timeText(min(msg.createdAt, Date())),
+            meta: MetaChrome(timeText: timeText(ctx.clampTimeToNow ? min(msg.createdAt, Date()) : msg.createdAt),
                              edited: msg.edited && !msg.deleted,
                              // ⛔ MY OWN POST SHOWS 1 THE MOMENT IT LANDS (owner 2026-10-30: "it counts
                              // now but a bit behind other apps"). The server counts the author's view

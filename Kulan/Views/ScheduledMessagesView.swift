@@ -627,6 +627,8 @@ struct ScheduledMessagesView: View {
             resolveOriginal: { _ in nil })
         ctx.stylesOff = look.stylesOff
         ctx.plusStyleFor = look.plusStyleFor
+        // Each bubble shows the time it goes out, not now (the chat clamps a future time).
+        ctx.clampTimeToNow = false
         return ctx
     }
 
