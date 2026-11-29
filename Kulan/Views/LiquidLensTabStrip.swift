@@ -412,7 +412,12 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
 
     @objc private func stepProgressGlide(_ link: CADisplayLink) {
         let response = LiquidLens.selectSpringResponse
-        if progressStart == 0 { progressStart = CACurrentMediaTime() }
+        // One frame in already on the first tick, so that frame shows the pill moving.
+        if progressStart == 0 { progressStart = CACurrentMediaTime() - max(link.duration, 1.0 / 120) }
+        // A tapped pick waits until the pill's first moving frame has been drawn: this tick runs
+        // after that frame was committed, and the pick still goes out a main-queue turn later.
+        glideFrames += 1
+        if glideFrames >= 2 { sendPendingSelect() }
         let t = CACurrentMediaTime() - progressStart
         let omega = 2 * Double.pi / response
         let left = (1 + omega * t) * exp(-omega * t)       // a critically damped spring, no bounce
@@ -428,6 +433,23 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     private func stopProgressLink() {
         progressLink?.invalidate()
         progressLink = nil
+        // A pick never leaves with the glide stopped early (view left the window, a new non-gliding
+        // update): it goes out now.
+        sendPendingSelect()
+    }
+
+    /// The tapped tab's pick, held by `select` until the glide has drawn a frame.
+    private var pendingSelect: Int?
+    private var glideFrames = 0
+
+    private func sendPendingSelect() {
+        guard let i = pendingSelect else { return }
+        pendingSelect = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.pendingPick == CGFloat(i) { self.pendingPick = nil }
+            self.onSelect?(i)
+        }
     }
 
     override func didMoveToWindow() {
@@ -710,12 +732,10 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
         if changed, glidesItself, hasProgress, window != nil, !UIAccessibility.isReduceMotionEnabled {
             progressTarget = CGFloat(i)
             pendingPick = CGFloat(i)
+            // A second tap before the first went out replaces it: only the last tab is picked.
+            pendingSelect = i
+            glideFrames = 0
             startProgressGlide()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                if self.pendingPick == CGFloat(i) { self.pendingPick = nil }
-                self.onSelect?(i)
-            }
             return
         }
         onSelect?(i)
