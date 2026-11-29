@@ -1894,8 +1894,14 @@ final class PendingGroupPhoto: ObservableObject {
 
     func show(_ data: Data, cid: String) {
         guard let ui = UIImage(data: data) else { return }
+        // A newer pick replaces a copy still waiting.
+        if let old = urls[cid] { DiskImageCache.shared.removeCacheCopy(url: old) }
         let key = "fariin-pending://group/\(cid)?v=\(Int(Date().timeIntervalSince1970 * 1000))"
-        DiskImageCache.shared.store(ui, data: data, for: key, owned: true)
+        // A stand-in for seconds, never an owned file: owned files skip the trim, Keep Media and
+        // Clear Cache, so each change left a full-size copy for good. A plain cache copy, and
+        // `clear` takes it (memory and file) as soon as the real link is drawn or the upload fails.
+        // The upload keeps its own owned copy under the real link.
+        DiskImageCache.shared.store(ui, data: data, for: key)
         urls[cid] = key
         waitingFor[cid] = nil
     }
@@ -1912,6 +1918,7 @@ final class PendingGroupPhoto: ObservableObject {
     }
 
     func clear(cid: String) {
+        if let key = urls[cid] { DiskImageCache.shared.removeCacheCopy(url: key) }
         urls[cid] = nil
         waitingFor[cid] = nil
     }
