@@ -196,17 +196,20 @@ private enum VideoDownloads {
     private static var waiting: [URL: [(Result<URL>) -> Void]] = [:]
     private static var tasks: [URL: URLSessionTask] = [:]
 
-    /// TRUE if this caller should start the transfer; FALSE if it merely joined one already running.
-    static func join(_ url: URL, _ completion: @escaping (Result<URL>) -> Void) -> Bool {
+    /// The generation number if this caller should start the transfer; nil if it merely joined one
+    /// already running. Handed back from inside the same lock that assigned it: reading it in a
+    /// second call let a `cancelAll` plus a newer `join` slip in between, and two downloads of one
+    /// url then shared the newer number.
+    static func join(_ url: URL, _ completion: @escaping (Result<URL>) -> Void) -> Int? {
         lock.lock(); defer { lock.unlock() }
         if waiting[url] != nil {
             waiting[url]?.append(completion)
-            return false
+            return nil
         }
         waiting[url] = [completion]
         nextGeneration += 1
         generations[url] = nextGeneration
-        return true
+        return nextGeneration
     }
 
     /// Only while that download is still the current one: a task started after `cancelAll` forgot
@@ -256,12 +259,6 @@ private enum VideoDownloads {
     private static var generations: [URL: Int] = [:]
     private static var nextGeneration = 0
 
-    /// The number of the download this caller has just started (right after `join` said start).
-    static func generation(_ url: URL) -> Int {
-        lock.lock(); defer { lock.unlock() }
-        return generations[url] ?? -1
-    }
-
     /// The task's own completion: answers only if its download is still the current one for this
     /// url. One cancelled by `cancelAll` (whose joiners were already answered there) leaves a newer
     /// download of the same url alone.
@@ -296,8 +293,7 @@ private extension CacheManager {
         // down is added to the waiting list and answered with everybody else. It is deliberately NOT
         // handed the task: the one who started it owns cancelling it, so a speculative warm cannot
         // cancel a download the live player has since joined.
-        guard VideoDownloads.join(url, completion) else { return }
-        let generation = VideoDownloads.generation(url)
+        guard let generation = VideoDownloads.join(url, completion) else { return }
         let backgroundQueue = DispatchQueue.global(qos: .background)
 
         backgroundQueue.async { [weak self] in
