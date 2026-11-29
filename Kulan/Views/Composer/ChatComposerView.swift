@@ -1043,7 +1043,13 @@ final class ChatComposerView: UIView {
     // screen and its search field takes the keys. The field lets go on purpose (`onBeginGifSearch`
     // arms the resign), its end-editing is not a close, and the list keeps the keyboard guide where
     // it is (`holdsKeyboardForGifSearch`) until the panel is back at its own height.
-    private var gifSearchActive = false
+    private var gifSearchActive = false {
+        didSet { if gifSearchActive != oldValue { syncEmojiMotion() } }
+    }
+    /// The field's moving emoji stop while it is covered (`ComposerTextView.emojiMotionParked`).
+    private func syncEmojiMotion() {
+        textView.emojiMotionParked = shown.recordingActive || gifSearchActive
+    }
     /// True while GIF search is growing, open, or shrinking back to the panel, so
     /// `MessageListController` keeps the keyboard guide pinned and never drops the composer.
     private(set) var holdsKeyboardForGifSearch = false
@@ -1161,6 +1167,7 @@ final class ChatComposerView: UIView {
                                                                 y: b === trashButton ? 0.6 : 0.1)
         }
         fieldRow.alpha = s.recordingActive ? 0 : 1
+        syncEmojiMotion()
         // ⛔ NEVER DISABLE THE ANCESTOR OF THE FIRST RESPONDER — owner, 2026-08-25, build 683: "when
         // the keyboard is open and I start recording, the keyboard automatically closes". Nothing
         // asked it to: this line did, by turning off interaction on the view the text view lives in
@@ -2852,6 +2859,21 @@ final class ComposerTextView: UITextView {
         placeholderLabel.font = font
         placeholderLabel.textColor = .placeholderText
         addSubview(placeholderLabel)
+        emojiOverlay = ComposerEmojiOverlay(self)
+    }
+
+    /// The custom emoji in the words move, as in the sent bubble (`ComposerEmojiOverlay`). The
+    /// words keep their still attachments; this only lays moving views over them.
+    private var emojiOverlay: ComposerEmojiOverlay?
+    /// True while the field is covered (a recording, GIF search): its emoji hold still.
+    var emojiMotionParked: Bool {
+        get { emojiOverlay?.parked ?? false }
+        set { emojiOverlay?.parked = newValue }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        emojiOverlay?.windowChanged()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -2949,6 +2971,7 @@ final class ComposerTextView: UITextView {
                                         width: max(0, bounds.width - textContainerInset.left),
                                         height: ceil(font?.lineHeight ?? 20))
         refreshPlaceholder()
+        emojiOverlay?.layout()
     }
 }
 
