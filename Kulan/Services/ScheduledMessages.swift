@@ -125,6 +125,21 @@ final class ScheduledMessages {
     @ObservationIgnored private var editChains: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var editGen: [String: Int] = [:]
     @ObservationIgnored private var editedAt: [String: Date] = [:]
+    /// Messages scheduled from the chat's own field that are still being sealed and handed to the
+    /// server, per chat (owner 2026-11-29: the Scheduled sheet came up only after the server had
+    /// answered). The sheet opens at once and draws these as sending bubbles, the way its own
+    /// sends show (`ScheduledMessagesView.pending`); each goes once the server has it or refused it.
+    private(set) var sending: [String: [PendingScheduled]] = [:]
+
+    func addSending(_ p: PendingScheduled, cid: String) {
+        sending[cid, default: []].append(p)
+    }
+
+    func removeSending(_ id: String, cid: String) {
+        guard var list = sending[cid] else { return }
+        list.removeAll { $0.id == id }
+        if list.isEmpty { sending.removeValue(forKey: cid) } else { sending[cid] = list }
+    }
 
     private var fn: Functions { Functions.functions(region: "me-central1") }
     private var me: String { AuthService.shared.uid ?? "" }
@@ -448,6 +463,7 @@ final class ScheduledMessages {
     func reset() {
         saveTask?.cancel()
         items = [:]
+        sending = [:]
         refreshedAt = [:]
         editChains = [:]
         editGen = [:]
