@@ -5536,7 +5536,8 @@ struct ChatRow: View, Equatable {
     private var lastCustomEmoji: [TextLink] {
         let words = decodedLast
         guard words.contains(CustomEmojiText.alt) else { return [] }
-        if let s = ConversationsRepository.shared.localSummaries[conv.id], !s.customEmoji.isEmpty, s.text == words {
+        // The phone's own copy covers these words: it decides, even with no custom emoji (a ⭐ typed).
+        if let s = ConversationsRepository.shared.localSummaries[conv.id], s.text == words {
             return s.customEmoji
         }
         return NotifEmoji.last(cid: conv.id, text: words).map { CustomEmojiText.link(at: $0.location, key: $0.key) }
