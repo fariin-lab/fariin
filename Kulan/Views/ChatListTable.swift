@@ -441,6 +441,10 @@ struct ChatListTable: UIViewControllerRepresentable {
     /// Archived Chats row hidden on this phone (owner 2026-11-29): swipe left on it hides it, a
     /// pull down past the top of the list brings it back.
     var archiveDoorHidden: Bool = false
+    /// Could the Archived Chats row show on this list at all (All Chats, no tab, no menu filter, no
+    /// search, something archived)? A pull anywhere else would clear the hidden flag with nothing
+    /// to see, and the row would turn up later on All Chats unasked (deep check 2026-11-29).
+    var archiveDoorCanShow: Bool = true
     var onHideArchiveDoor: () -> Void = {}
     var onShowArchiveDoor: () -> Void = {}
     /// Pinned on this phone (owner 2026-11-09): the row then heads the Pinned section.
@@ -1690,8 +1694,14 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             listOffsetOwed = false   // already at its top, and nothing may scroll under the flight
             deferredState = nil
             switchDiff = true
+            // A swipe platter left open. ⚠️ UNANIMATED WHEN THE SWITCH REMOVES ROWS (deep check
+            // 2026-11-29): the transaction below may fade out the swiped row itself, and an animated
+            // close plus a delete of the same cell is the 2026-09-11 ghost row (see `work`). When no
+            // row leaves, the platter may slide shut; an empty diff returns before `work` and still
+            // needs this close.
             if tableView.isEditing, !(host?.parent.selecting ?? false) {
-                tableView.setEditing(false, animated: true)   // a swipe platter left open, as the cross-fade path closes it
+                let removes = ChatListRowChanges.between(old, new).removesRows
+                tableView.setEditing(false, animated: !removes)
             }
         }
         let switching = switchDiff   // a constant, for the transaction's closures
@@ -2648,7 +2658,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         // A pull down well past the top brings a hidden Archived Chats row back (owner 2026-11-29).
-        if let p = host?.parent, p.archiveDoorHidden, !p.selecting, !searchCoversList,
+        if let p = host?.parent, p.archiveDoorHidden, p.archiveDoorCanShow, !p.selecting, !searchCoversList,
            scrollView.contentOffset.y + restingTop() < -Self.archivePullDistance {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             DispatchQueue.main.async { p.onShowArchiveDoor() }

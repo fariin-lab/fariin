@@ -1786,6 +1786,11 @@ struct ChatsView: View {
         (repo.conversations + [OfficialChannelStore.shared.listEntry].compactMap { $0 })
             .filter { $0.isArchived(me) && !$0.isCleared(me) && (Flags.groupsEnabled || !$0.isGroup) }
     }
+    /// Where the Archived Chats row can exist: the same gate as `listDoors`, plus something archived.
+    /// The pull-down and the menu item that bring a hidden row back are offered only here.
+    private var archiveDoorCanShow: Bool {
+        !folderFilterOn && chatFilter == 0 && searchTrimmed.isEmpty && !selecting && !archivedChats.isEmpty
+    }
     private var listDoors: [ChatListDoor] {
         // Shared with Android: on All only, with no folder and no search (and not while selecting).
         guard !folderFilterOn, chatFilter == 0, searchTrimmed.isEmpty, !selecting else { return [] }
@@ -2562,7 +2567,7 @@ struct ChatsView: View {
             // Only while the Archived Chats row is hidden (owner 2026-11-29): the second way back to
             // the archive besides a pull down at the top of the list. Not when nothing is archived:
             // the row would not show anyway.
-            if archiveDoorHidden, !archivedChats.isEmpty {
+            if archiveDoorHidden, archiveDoorCanShow {
                 Button { archiveDoorHidden = false } label: {
                     Label { Text("Show Archived Chats") } icon: { MenuIcon("ic_archive") }
                 }
@@ -3133,6 +3138,7 @@ struct ChatsView: View {
                 }
             },
             archiveDoorHidden: archiveDoorHidden,
+            archiveDoorCanShow: archiveDoorCanShow,
             onHideArchiveDoor: { withAnimation { archiveDoorHidden = true } },
             onShowArchiveDoor: { withAnimation { archiveDoorHidden = false } },
             activityPinned: ActivityStore.shared.pinned,
@@ -4166,11 +4172,12 @@ struct ChatsView: View {
             // `.visible`: when search closes this falls back to `.automatic` (see the note above).
             .toolbar(selecting || !path.isEmpty || searchPresented ? .hidden : .automatic, for: .tabBar)
             // Second tap on Chats (TabReselect): close the open chat first; on a folder tab, go back
-            // to All Chats (owner 2026-11-29); on All Chats, scroll to the top.
+            // to All Chats (owner 2026-11-29), and the same from a menu filter (Unread / Groups /
+            // Channels), which narrows the list just as a tab does; on All Chats, scroll to the top.
             .onReceive(NotificationCenter.default.publisher(for: TabReselect.note)) { note in
                 guard (note.object as? Int) == 2 else { return }
                 if !path.isEmpty { path = NavigationPath() }
-                else if folderFilterOn, !selecting, !searchPresented { chatFilter = 0; chatFolders.select(ChatFolder.allChats.id) }
+                else if folderFilterOn || chatFilter != 0, !selecting, !searchPresented { chatFilter = 0; chatFolders.select(ChatFolder.allChats.id) }
                 else { TabReselect.popOrScrollToTop() }
             }
             // (The archive is PUSHED now — see `archiveRoute` on the navigationDestination above.)
