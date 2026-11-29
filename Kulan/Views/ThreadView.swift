@@ -2179,6 +2179,9 @@ struct ThreadView: View {
             VideoApprovalView(url: wrap.url) { finalURL, caption, hd in
                 Task { await sendVideo(from: finalURL, caption: caption, hd: hd) }
             }
+            .viewOnceSend { finalURL, hd in   // owner 2026-11-29: videos get the photo's view-once
+                Task { await sendVideo(from: finalURL, hd: hd, viewOnce: true) }
+            }
         }
         // `attachShowAlbums` and `attachInAlbum` are reset with the rest: the sheet reopens on the
         // photo grid, never on the album list or inside the album you happened to leave it in.
@@ -8424,16 +8427,22 @@ struct ThreadView: View {
                 Task { await sendVideo(from: finalURL, caption: caption, hd: hd) }
                 showAttachPanel = false
             }
+            let sendOnce: (URL, Bool) -> Void = { finalURL, hd in   // view-once (owner 2026-11-29)
+                Task { await sendVideo(from: finalURL, hd: hd, viewOnce: true) }
+                showAttachPanel = false
+            }
             Group {
                 if let load = wrap.load {
                     // Opened on its poster while the file is still arriving (see openAttachVideo).
                     VideoApprovalView(pending: load, onSend: send, selfDismissOnSend: false,
                                       sourceKey: wrap.sourceKey, poster: wrap.poster,
                                       arrival: wrap.arrival ?? EditorArrival(landed: true))
+                        .viewOnceSend(sendOnce)
                 } else {
                     VideoApprovalView(url: wrap.url, onSend: send, selfDismissOnSend: false,
                                       sourceKey: wrap.sourceKey, poster: wrap.poster,
                                       arrival: wrap.arrival ?? EditorArrival(landed: true))
+                        .viewOnceSend(sendOnce)
                 }
             }
             // Clear, so a drag-close fades the editor down to the SHEET underneath, not to black.
@@ -10368,6 +10377,7 @@ struct ThreadView: View {
                             width: m.width ?? 1, height: m.height ?? 1,
                             authorId: me, clientId: clientId, sendState: .sending)
             p.localMediaURL = path; p.text = m.text
+            p.viewOnce = m.viewOnce   // a view-once clip stays view-once on retry
             p.quoteId = m.quoteId   // a quoted channel post rides the retry too, as for photos
             p.quoteMediaOnly = m.quoteMediaOnly   // and its hidden text (2026-11-21)
             repo.addPending(p)
@@ -10388,7 +10398,7 @@ struct ThreadView: View {
                     try await ChatService.sendVideo(cid: cid, video: data, thumbnail: m.localImageData ?? Data(),
                                                     duration: m.duration ?? 0, width: m.width ?? 1, height: m.height ?? 1,
                                                     caption: m.text, clientId: clientId, group: isGroup ? groupMembers : nil,
-                                                    quote: m.quoteId, replyTo: m.replyTo)
+                                                    quote: m.quoteId, replyTo: m.replyTo, viewOnce: m.viewOnce)
                     try? FileManager.default.removeItem(atPath: path)
                 }
             }
@@ -11945,7 +11955,10 @@ struct ThreadView: View {
 
     // Transcode → optimistic thumbnail bubble → E2EE upload (ChatService.sendVideo keeps
     // the sender's copy on-device; the recipient's player deletes the server object).
-    private func sendVideo(from url: URL, caption: String = "", hd: Bool = false) async {
+    /// `viewOnce` (owner 2026-11-29): sent with the view-once photo's fields; no caption, no quote.
+    private func sendVideo(from url: URL, caption rawCaption: String = "", hd: Bool = false,
+                           viewOnce: Bool = false) async {
+        let caption = viewOnce ? "" : rawCaption
         // Demo: as sendPhoto — no local representation for media, so no-op (audit). Still clean up
         // the picked/recorded clip, which every other exit from this function also does.
         if DemoMode.isDemoConversation(cid) {
@@ -11958,7 +11971,9 @@ struct ThreadView: View {
             return
         }
         await takeAttachDraft(caption: caption)
-        let quote = await takeQuoteForMedia()
+        // A view-once clip never carries a quote; the bar stays for the next send (photo parity).
+        let quote: String?
+        if viewOnce { quote = nil } else { quote = await takeQuoteForMedia() }
         // THE BUBBLE COMES FIRST, BEFORE THE TRANSCODE. It used to come after: this function awaited
         // `VideoTranscoder.prepare` and only then had a thumbnail to draw with, so tapping send on a
         // video did nothing visible for as long as the compression took — the owner timed it at 3.88
@@ -11982,6 +11997,7 @@ struct ThreadView: View {
             pending.quoteId = quote
             pending.quoteMediaOnly = quoteHiddenFlag(quote)
             pending.replyTo = reply
+            pending.viewOnce = viewOnce   // the optimistic bubble draws the pill, as for a photo
             repo.addPending(pending)
         }
 
@@ -12009,7 +12025,8 @@ struct ThreadView: View {
             announcedId = try await ChatService.announceVideo(
                 cid: cid, poster: poster.jpeg, duration: poster.duration,
                 width: poster.width, height: poster.height, caption: caption,
-                clientId: clientId, group: isGroup ? groupMembers : nil, quote: quote, replyTo: reply)
+                clientId: clientId, group: isGroup ? groupMembers : nil, quote: quote, replyTo: reply,
+                viewOnce: viewOnce)
         } catch {
             // The announcement itself failing is a dead send: nothing was written, so there is
             // nothing to clean up, and the transcode below would only be wasted work.

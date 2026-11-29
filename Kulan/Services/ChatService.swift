@@ -2974,7 +2974,8 @@ enum ChatService {
     /// must call `cancelAnnounced`, or the recipient is left with a bubble that never fills.
     static func announceVideo(cid: String, poster: Data, duration: Double, width: Double, height: Double,
                               caption: String = "", clientId: String? = nil, group: [String]? = nil,
-                              forwarded: Bool = false, quote: String? = nil, replyTo: ReplyRef? = nil) async throws -> String {
+                              forwarded: Bool = false, quote: String? = nil, replyTo: ReplyRef? = nil,
+                              viewOnce: Bool = false) async throws -> String {
         let clientTs = Date().timeIntervalSince1970 * 1000   // when SEND was tapped, not when it landed
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
@@ -3013,7 +3014,11 @@ enum ChatService {
             "text": captionCipher, "authorId": uid, "createdAt": FieldValue.serverTimestamp(),
             "clientTs": clientTs, "uploading": true,
         ]
-        if let posterImage = UIImage(data: poster), let hash = BlurHash.encode(posterImage) {
+        // A VIEW-ONCE VIDEO (owner 2026-11-29) carries the photo's fields: `viewOnce: true`, no
+        // caption, no blurred sketch and no inline thumbnail (nothing of it shows before the one
+        // view), and no chat-list picture.
+        if viewOnce { msg["viewOnce"] = true; msg["text"] = "" }
+        if !viewOnce, let posterImage = UIImage(data: poster), let hash = BlurHash.encode(posterImage) {
             let sealed = members != nil
                 ? (try? await Crypto.shared.sealForGroup(hash, members: members!, cid: cid))
                 : (try? await Crypto.shared.encryptForConversation(cid, hash))
@@ -3021,7 +3026,7 @@ enum ChatService {
         }
         // The picture that needs no download at all — see `inlineThumb`. It matters most here: even
         // the poster above has to be fetched before it can be drawn, and this does not.
-        if let tiny = inlineThumb(poster) {
+        if !viewOnce, let tiny = inlineThumb(poster) {
             let sealed = members != nil
                 ? (try? await Crypto.shared.sealForGroup(tiny, members: members!, cid: cid))
                 : (try? await Crypto.shared.encryptForConversation(cid, tiny))
@@ -3039,12 +3044,12 @@ enum ChatService {
         if let quote, QuoteStore.isQid(quote) { msg["quote"] = await quoteWire(quote, cid: cid) }   // a quoted channel post (owner 2026-11-07) + its card's copy (2026-11-19)
         batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
-            "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
-            "lastImageUrl": thumbUrl,
-            "lastImageEnc": thMeta.asDict,
+            "lastMessage": (forwarded ? Conversation.forwardMark : "")
+                + (viewOnce ? "View-once video" : "🎥 Video · " + voiceDurationLabel(duration)),
             "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
+        if !viewOnce { convUpdate["lastImageUrl"] = thumbUrl; convUpdate["lastImageEnc"] = thMeta.asDict }
         if let members {
             ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
@@ -3178,7 +3183,7 @@ enum ChatService {
     static func sendVideo(cid: String, video: Data, thumbnail: Data, duration: Double,
                           width: Double, height: Double, caption: String = "", clientId: String? = nil, group: [String]? = nil, forwarded: Bool = false,
                           quote: String? = nil, replyTo: ReplyRef? = nil,
-                          capture: ScheduleCapture? = nil) async throws {
+                          capture: ScheduleCapture? = nil, viewOnce: Bool = false) async throws {
         // owner 2026-11-28 (Scheduled Messages): with `capture` the WHOLE clip is uploaded first
         // and the finished message (with its videoUrl) goes to `capture`, not the chat.
         // A scheduled send (owner 2026-11-28) shows no "sending a video…": nothing is being sent now.
@@ -3258,7 +3263,9 @@ enum ChatService {
         // asked to be rid of. It is ~28 characters, it is sealed like the caption, and the poster it
         // is made from is already in hand here, so it costs one encode and no extra bytes worth
         // counting.
-        if let poster = UIImage(data: thumbnail), let hash = BlurHash.encode(poster) {
+        // View-once (owner 2026-11-29): the same fields `announceVideo` writes for it.
+        if viewOnce { msg["viewOnce"] = true; msg["text"] = "" }
+        if !viewOnce, let poster = UIImage(data: thumbnail), let hash = BlurHash.encode(poster) {
             let sealed = members != nil
                 ? (try? await Crypto.shared.sealForGroup(hash, members: members!, cid: cid))
                 : (try? await Crypto.shared.encryptForConversation(cid, hash))
@@ -3267,7 +3274,7 @@ enum ChatService {
         // And the inline thumbnail, from that same poster. The poster above is a real file with a
         // URL, so even the "instant" case still costs a download before anything is drawn. This one
         // costs none: it IS the message.
-        if let tiny = inlineThumb(thumbnail) {
+        if !viewOnce, let tiny = inlineThumb(thumbnail) {
             let sealed = members != nil
                 ? (try? await Crypto.shared.sealForGroup(tiny, members: members!, cid: cid))
                 : (try? await Crypto.shared.encryptForConversation(cid, tiny))
@@ -3287,20 +3294,22 @@ enum ChatService {
             whole.removeValue(forKey: "uploading")
             whole["videoUrl"] = videoUrl
             capture.take(ServerUnread.mark(whole, group: !cid.contains("_")),
-                         summary: (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
+                         summary: (forwarded ? Conversation.forwardMark : "")
+                            + (viewOnce ? "View-once video" : "🎥 Video · " + voiceDurationLabel(duration)),
                          files: ["chat/\(cid)/\(msgRef.documentID).mp4.enc", "chat/\(cid)/\(msgRef.documentID).thumb.enc"],
                          members: members, mid: msgRef.documentID,
-                         conv: ["lastImageUrl": thumbUrl, "lastImageEnc": thMeta.asDict])
+                         conv: viewOnce ? nil : (["lastImageUrl": thumbUrl, "lastImageEnc": thMeta.asDict] as [String: Any]))
             return
         }
         batch.setData(ServerUnread.mark(msg, group: !cid.contains("_")), forDocument: msgRef)
         var convUpdate: [String: Any] = [
-            "lastMessage": (forwarded ? Conversation.forwardMark : "") + "🎥 Video · " + voiceDurationLabel(duration),
-            "lastImageUrl": thumbUrl,       // chat list shows the real thumbnail (photo parity)
-            "lastImageEnc": thMeta.asDict,
+            "lastMessage": (forwarded ? Conversation.forwardMark : "")
+                + (viewOnce ? "View-once video" : "🎥 Video · " + voiceDurationLabel(duration)),
             "lastSender": uid,
             "updatedAt": FieldValue.serverTimestamp(),
         ]
+        // The chat list shows the real thumbnail (photo parity); never for a view-once clip.
+        if !viewOnce { convUpdate["lastImageUrl"] = thumbUrl; convUpdate["lastImageEnc"] = thMeta.asDict }
         if let members {
             ServerUnread.bump(&convUpdate, members: members, me: uid)
         } else {
@@ -5194,6 +5203,7 @@ enum ChatService {
         case "video":
             // The same words the video send writes ("🎥 Video · 0:35"), so a rebuilt line (an edit,
             // a delete) keeps the length (owner 2026-11-15: a channel's video row lost it).
+            if viewOnce { return "View-once video" }
             let secs = (d["duration"] as? NSNumber)?.doubleValue ?? 0
             return secs > 0 ? "🎥 Video · " + voiceDurationLabel(secs) : "🎥 Video"
         case "audio": return viewOnce ? "🎤 One-time voice message" : "🎤 Voice message"

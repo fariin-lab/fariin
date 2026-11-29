@@ -39,6 +39,18 @@ struct VideoApprovalView: View {
     @State private var stash: [UUID: ClipTrim] = [:]
     let onSend: (_ finalURL: URL, _ caption: String, _ hd: Bool) -> Void
     let onSendMulti: ((_ finalURLs: [URL], _ caption: String, _ hd: Bool) -> Void)?
+    /// Set: the caption bar offers the view-once toggle (owner 2026-11-29, photos had it, videos
+    /// did not). A view-once clip carries no caption, as a view-once photo. Single clip only.
+    private(set) var onSendViewOnce: ((_ finalURL: URL, _ hd: Bool) -> Void)? = nil
+    @State private var viewOnce = false
+
+    /// Offers view-once on this page; `send` gets the clip when the toggle is on.
+    func viewOnceSend(_ send: @escaping (_ finalURL: URL, _ hd: Bool) -> Void) -> Self {
+        var copy = self
+        copy.onSendViewOnce = send
+        return copy
+    }
+    private var offersViewOnce: Bool { onSendViewOnce != nil && onSendMulti == nil }
     // false when presented OVER the media sheet: the caller closes the sheet (whole stack, one motion);
     // self-dismissing first flashed the sheet for a beat before it closed.
     let selfDismissOnSend: Bool
@@ -659,15 +671,42 @@ struct VideoApprovalView: View {
     }
 
     private var captionBar: some View {
-        HStack(spacing: 10) {
-            TextField("", text: $caption, prompt: Text("Add a caption…").foregroundColor(Color(.systemGray3)),
-                      axis: .vertical)
-                // One line with the keyboard down (owner 2026-11-02); with it up it grows to ~7 lines then scrolls
-                .lineLimit(captionFocused ? 1...7 : 1...1)
-                .foregroundStyle(.primary).focused($captionFocused)
-                    .onChange(of: caption) { _, v in if v.count > Limits.captionMaxChars { caption = String(v.prefix(Limits.captionMaxChars)) } }
-                .padding(.horizontal, 16).padding(.vertical, 9).frame(minHeight: 40)
-                .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
+        HStack(alignment: .bottom, spacing: 10) {
+            // The view-once toggle sits in the caption capsule, as in the photo editor; with it on
+            // the field reads "View Once Media" (a view-once clip has no caption).
+            HStack(alignment: .bottom, spacing: 8) {
+                if offersViewOnce && viewOnce {
+                    Text("View Once Media")
+                        .foregroundStyle(Color(.systemGray3))
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 9)
+                } else {
+                    TextField("", text: $caption, prompt: Text("Add a caption…").foregroundColor(Color(.systemGray3)),
+                              axis: .vertical)
+                        // One line with the keyboard down (owner 2026-11-02); with it up it grows to ~7 lines then scrolls
+                        .lineLimit(captionFocused ? 1...7 : 1...1)
+                        .foregroundStyle(.primary).focused($captionFocused)
+                            .onChange(of: caption) { _, v in if v.count > Limits.captionMaxChars { caption = String(v.prefix(Limits.captionMaxChars)) } }
+                        .padding(.vertical, 9)
+                }
+                if offersViewOnce {
+                    Button {
+                        viewOnce.toggle()
+                        if viewOnce { caption = ""; captionFocused = false }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    } label: {
+                        Image(systemName: viewOnce ? "1.circle.fill" : "1.circle")
+                            .font(.system(size: 20))
+                            .foregroundStyle(viewOnce ? Color(hex: 0x3DA1FD) : .primary)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(viewOnce ? "View once on" : "View once off")
+                }
+            }
+            .padding(.leading, 16).padding(.trailing, offersViewOnce ? 4 : 16).frame(minHeight: 40)
+            .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
             Button { send() } label: {
                 Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                     .frame(width: 40, height: 40).liquidGlass(Circle(), interactive: true, tint: Theme.defaultBubble(false))   // 40px send (user spec)
@@ -764,7 +803,13 @@ struct VideoApprovalView: View {
             }
             return
         }
-        guard trimmed else { onSend(sendURL, cap, hd); if selfDismissOnSend { dismiss() }; return }
+        let once = offersViewOnce && viewOnce ? onSendViewOnce : nil
+        let sendHD = hd
+        let deliver: (URL) -> Void = { u in
+            if let once { once(u, sendHD) } else { onSend(u, cap, sendHD) }
+            if selfDismissOnSend { dismiss() }
+        }
+        guard trimmed else { deliver(sendURL); return }
         exporting = true
         let src = sendURL
         Task {
@@ -772,11 +817,11 @@ struct VideoApprovalView: View {
             await MainActor.run {
                 exporting = false
                 guard let out else {
-                    sendFull = { onSend(src, cap, hd); if selfDismissOnSend { dismiss() } }
+                    sendFull = { deliver(src) }
                     exportFailed = true
                     return
                 }
-                onSend(out, cap, hd); if selfDismissOnSend { dismiss() }
+                deliver(out)
             }
         }
     }
