@@ -12,9 +12,9 @@ public struct StoryView: View {
     
     @StateObject private var viewModel = StoryViewModel()
     @Binding private var isPresented: Bool
-    /// This viewer's own visit, and the newest one to have appeared (see `onDisappear`).
+    /// This viewer's own visit, and every viewer on screen right now (see `onDisappear`).
     @State private var visit = UUID()
-    private static var newestVisit: UUID?
+    private static var liveVisits = Set<UUID>()
     
     // Private properties
     private var stories: [StoryUIModel]
@@ -170,23 +170,23 @@ public struct StoryView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onChange(of: viewModel.currentStoryUser) { new in onUserChanged?(new) }   // mark each viewed bucket
             .onAppear {
-                Self.newestVisit = visit
+                Self.liveVisits.insert(visit)
                 startStory()
             }
             .onDisappear {
-                // ⛔ ONLY THE NEWEST VIEWER TEARS DOWN THE SHARED STATE — owner 2026-11-29: a repost's
+                // ⛔ ONLY THE LAST LIVE VIEWER TEARS DOWN THE SHARED STATE — owner 2026-11-29: a repost's
                 // "Abdi >" pill opened the original as a black page with an endless spinner. That hop
                 // swaps the content of the SAME screen (`StoryDoor.swapToOwnStory`, `replaceContent`),
                 // so the new viewer appears first and the old one disappears after it. The old one's
                 // cleanup below is process wide: it paused the new story, released its players, and
                 // `cancelAll` threw away the download the new clip had just joined, whose answer then
-                // never came (`VideoDownloads.cancelAll`). A viewer that has been replaced leaves all
-                // of that to its successor, which runs it when it closes in turn.
-                guard Self.newestVisit == visit else {
-                    NotificationCenter.default.removeObserver(self)
-                    return
-                }
-                Self.newestVisit = nil
+                // never came (`VideoDownloads.cancelAll`). So each viewer counts itself out, and the
+                // process-wide cleanup runs only when no viewer is left on screen. A set of visits,
+                // not a single "newest" slot: with one slot, a second viewer closing first cleared it
+                // and the first one then skipped the cleanup for good, leaving downloads running.
+                // This viewer's own item views go with its view tree as SwiftUI dismounts it.
+                Self.liveVisits.remove(visit)
+                guard Self.liveVisits.isEmpty else { return }
                 stopVideo()
                 // ⚠️ AND THE TRANSFERS THEMSELVES, which nothing anywhere in the app could stop.
                 // `cancelStaleWindow` only ever ran from inside the viewer, on an item change, so
@@ -228,6 +228,5 @@ public struct StoryView: View {
     private func stopVideo() {
         NotificationCenter.default.post(name: .pauseStory, object: nil)
         StoryVideoHost.viewerClosed()
-        NotificationCenter.default.removeObserver(self)
     }
 }
