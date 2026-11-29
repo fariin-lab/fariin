@@ -95,10 +95,12 @@ enum RecentTags {
 
     // The tag being typed right before the caret: '#' then letters, digits or '_' (or nothing yet),
     // or '$' then at least one ASCII letter; not glued to a word before it ("a#b" is no tag).
+    // Anchored with \z, not $: '$' also matches before a trailing newline, so "#fo\n" still read
+    // as the token and the replace then ate the newline.
     private static let hashRegex = try? NSRegularExpression(
-        pattern: "(?<![\\p{L}\\p{M}\\p{N}_#$])#[\\p{L}\\p{M}\\p{N}_]*$")
+        pattern: "(?<![\\p{L}\\p{M}\\p{N}_#$])#[\\p{L}\\p{M}\\p{N}_]*\\z")
     private static let cashRegex = try? NSRegularExpression(
-        pattern: "(?<![\\p{L}\\p{M}\\p{N}_#$])\\$[A-Za-z]{1,8}$")
+        pattern: "(?<![\\p{L}\\p{M}\\p{N}_#$])\\$[A-Za-z]{1,8}\\z")
 
     /// The token ("#fa", "$f", "#") ending at the end of `head`, or nil.
     static func token(in head: String) -> String? {
