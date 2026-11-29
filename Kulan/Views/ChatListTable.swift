@@ -965,12 +965,11 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             tableView.setContentOffset(tableView.contentOffset, animated: false)
             ListAvatarVideos.shared.noteScrollEnded()
         }
-        // Only while the table still shows `last`: two switches before the rows caught up would
-        // otherwise file the first folder's place under the second one.
-        if !listSwitchOwed, !listOffsetOwed {
-            let below = tableView.contentOffset.y + restingTop()
-            if below > 0.5 { scrollMemory[last] = below } else { scrollMemory.removeValue(forKey: last) }
-        }
+        // ⛔ EVERY FOLDER OPENS AT ITS TOP NOW (owner 2026-11-29: "leave tab 2 scrolled down, go to
+        // tab 1, come back: tab 2 must start fresh from the first chat"). Nothing is written down
+        // for the folder being left, so `settleListSwitch` always finds no place and goes to the top.
+        // (The 2026-11-21 per-folder memory is retired; the clean switch itself stays.)
+        scrollMemory.removeAll()
         listSwitchOwed = true
         listOffsetOwed = false
         guard tableView.window != nil, !tableView.isDragging, !tableView.isDecelerating,

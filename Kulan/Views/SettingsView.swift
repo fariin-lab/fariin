@@ -406,6 +406,7 @@ struct SettingsView: View {
                             initialPhoto: profile.me?.photoUrl)
         case .subscriptions: SubscriptionsView()
         case .account: AccountSettingsView(onSignOut: onSignOut)
+        case .tabs: ChatFoldersPage()
         case .devices: DevicesView()
         case .notifications: NotificationsSettingsView()
         case .appearance: AppearanceSettingsView()
@@ -524,6 +525,11 @@ struct SettingsView: View {
                     // live above now (see AccountSettingsView's own note, user direction 2026-07-22).
                     pageLink(.account) {
                         SettingsRowLabel("Account", "ic_account")
+                    }
+                    // Tabs (the chat folders page) has its own row here, between Account and
+                    // Devices (owner 2026-11-29); it used to sit inside Settings > Chats.
+                    pageLink(.tabs) {
+                        SettingsRowLabel("Tabs", system: "folder")
                     }
                     pageLink(.devices) {
                         SettingsRowLabel("Devices", "ic_linked_devices")
@@ -851,7 +857,7 @@ struct SettingsView: View {
 /// The pages Settings' own rows open, so a wide window can show one in the right-hand column
 /// (`SettingsView.pageLink`).
 enum SettingsWidePage: Hashable {
-    case myProfile, subscriptions, account, devices, notifications, appearance, chats, chatBackup
+    case myProfile, subscriptions, account, tabs, devices, notifications, appearance, chats, chatBackup
     case stories, privacy, storage, announcements, verification, about, plus
     /// Fariin Plus profile visitors: opened from the eye button at the top left, not from a row.
     case visitors

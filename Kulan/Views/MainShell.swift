@@ -2386,7 +2386,7 @@ struct ChatsView: View {
         let hidden = chatFolders.tabsHidden
         // Smooth, not a pop (owner 2026-11-20): the bar slides and fades, the list follows.
         return Button { withAnimation(.smooth(duration: 0.32)) { chatFolders.setTabsHidden(!hidden) } } label: {
-            Label { Text(hidden ? "Show Folder Tabs" : "Hide Folder Tabs") } icon: { MenuIcon(system: "folder") }
+            Label { Text(hidden ? "Show Tabs" : "Hide Tabs") } icon: { MenuIcon(system: "folder") }
         }
     }
 
@@ -4134,10 +4134,13 @@ struct ChatsView: View {
             // The reference apps keep the tabs away until search is closed. `.hidden`, still never
             // `.visible`: when search closes this falls back to `.automatic` (see the note above).
             .toolbar(selecting || !path.isEmpty || searchPresented ? .hidden : .automatic, for: .tabBar)
-            // Second tap on Chats (TabReselect): close the open chat first, then scroll to the top.
+            // Second tap on Chats (TabReselect): close the open chat first; on a folder tab, go back
+            // to All Chats (owner 2026-11-29); on All Chats, scroll to the top.
             .onReceive(NotificationCenter.default.publisher(for: TabReselect.note)) { note in
                 guard (note.object as? Int) == 2 else { return }
-                if !path.isEmpty { path = NavigationPath() } else { TabReselect.popOrScrollToTop() }
+                if !path.isEmpty { path = NavigationPath() }
+                else if folderFilterOn, !selecting, !searchPresented { chatFilter = 0; chatFolders.select(ChatFolder.allChats.id) }
+                else { TabReselect.popOrScrollToTop() }
             }
             // (The archive is PUSHED now — see `archiveRoute` on the navigationDestination above.)
             .sheet(isPresented: $showMyQR) { MyQRView() }

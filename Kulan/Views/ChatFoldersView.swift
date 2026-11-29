@@ -61,7 +61,7 @@ extension ChatFolder.ChatType {
     }
 }
 
-// MARK: - The Chat Folders page
+// MARK: - The Chat Folders page (titled "Tabs" since 2026-11-29)
 
 struct ChatFoldersPage: View {
     private var store = ChatFoldersStore.shared
@@ -92,23 +92,8 @@ struct ChatFoldersPage: View {
                 .listRowInsets(EdgeInsets())
             }
 
-            // Only where Plus can be had (owner 2026-11-28): the suggested folders are free, so the
-            // page no longer opens on a Plus wall; people Plus is not shown to see no Plus at all.
-            if store.customLocked {
-                Section {
-                    Button { PlusStore.presentLocked(feature: "chatFolders") } label: {
-                        HStack(spacing: 12) {
-                            PlusBadgeImage(size: 22)
-                            Text("Fariin Plus").foregroundStyle(Color.primary)
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                } footer: {
-                    Text("Make your own folders with Fariin Plus. Folders you already made stay on your chat list and can be changed again with it.")
-                }
-            }
+            // No "Fariin Plus" card here (owner 2026-11-29): the locked "Create a Folder" row below
+            // carries the Plus star and opens the Plus gate, which is where people learn about it.
 
             Section {
                 if store.featureOn {
@@ -210,7 +195,7 @@ struct ChatFoldersPage: View {
                 }
             }
         }
-        .navigationTitle("Chat Folders")
+        .navigationTitle("Tabs")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if store.folders.count > 1 {
