@@ -1770,13 +1770,27 @@ struct ViewOnceVideoPage: View {
         // Spent now, not only on close: an app killed with the page up still counts it viewed,
         // and the launch sweep (`ViewedOnce.sweepClearCopies`) clears its copy.
         if m.authorId != AuthService.shared.uid { ViewedOnce.mark(m.id) }
-        if capturing { paused = true } else { p.play() }
         // The server burn as the clip opens, as for the photo. Today's server function burns only
         // view-once IMAGES and answers a video with ok: false (harmless); its video branch is a
         // server change (fariin-plans/to-android/2026-11-29-view-once-video.md).
         if m.authorId != AuthService.shared.uid {
             ViewedOnce.burnImage(cid: cid, messageId: m.id)
         }
+        // One thing plays at a time, and with sound: the voice note on the floating bar stops, and
+        // the session goes to .playback (off the main thread, as VideoPlayerScreen does) so the
+        // silent switch or a session left at .ambient does not mute the one viewing this clip gets.
+        // This runs before the recording check: a page opened while recording is on starts paused,
+        // and the tap that plays it after recording stops needs the same session.
+        if capturing { paused = true }
+        VoiceNotePlayer.shared.pause()
+        await Task.detached(priority: .userInitiated) {
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playback { try? session.setCategory(.playback) }
+            try? session.setActive(true)
+        }.value
+        // Still open, still this clip, and nobody paused it or started recording meanwhile.
+        guard !Task.isCancelled, player === p, !paused, !capturing else { return }
+        p.play()
     }
 }
 

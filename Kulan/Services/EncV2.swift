@@ -27,6 +27,8 @@ enum EncV2 {
     static let headerSize: Int64 = 16          // H
     static let log2Chunk: UInt8 = 17
     static let version = 2
+    /// Largest clip a v2 meta may claim (8 GiB); anything bigger is a bad or hostile meta.
+    static let maxPlainSize: Int64 = 8 << 30
     private static let magic: [UInt8] = [0x46, 0x52, 0x56, 0x32]   // "FRV2"
 
     private static let sodium = Sodium()
@@ -42,7 +44,9 @@ enum EncV2 {
         var cipherSize: Int64 { EncV2.headerSize + plainSize + count * EncV2.tagSize }
 
         init?(plainSize p: Int64) {
-            guard p > 0 else { return nil }
+            // A bound before any sum: P comes from a peer's enc map or a stored header, and
+            // `p + C - 1` or `H + P + N*T` past Int64.max would trap.
+            guard p > 0, p <= Int64.max / 4 else { return nil }
             plainSize = p
             count = (p + EncV2.chunkSize - 1) / EncV2.chunkSize
         }
@@ -80,7 +84,7 @@ enum EncV2 {
     /// The layout a v2 `enc` promises, or nil when it is not a v2 meta this build can read.
     static func layout(_ meta: EncMeta) -> Layout? {
         guard meta.encV == version, (meta.cs ?? Int(chunkSize)) == Int(chunkSize),
-              let ps = meta.ps, ps > 0 else { return nil }
+              let ps = meta.ps, ps > 0, Int64(ps) <= EncV2.maxPlainSize else { return nil }
         return Layout(plainSize: Int64(ps))
     }
 

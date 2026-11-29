@@ -65,6 +65,19 @@ final class EncVideoStream: NSObject {
     // MARK: - State (queue only)
 
     private let queue = DispatchQueue(label: "chat.video.encstream", qos: .userInitiated)
+    /// The whole-file open of a complete clip (`promoteIfComplete`) runs HERE, not on `queue`: it
+    /// decrypts and writes the entire clip in one go, and `makeAsset` waits on `queue` from the
+    /// main thread, so a 150 MB promotion there froze the next viewer opening behind it.
+    private let promoteQueue = DispatchQueue(label: "chat.video.encstream.promote", qos: .utility)
+    private static let sodium = Sodium()
+
+    /// A file key copied into its own buffer, so zeroing it really clears the only copy (an array
+    /// shares its storage with whatever it was assigned from until one side is written).
+    private final class KeyCopy {
+        var bytes: Bytes
+        init(_ k: Bytes) { bytes = k.withUnsafeBufferPointer { Bytes($0) } }
+        func zero() { EncVideoStream.sodium.utils.zero(&bytes) }
+    }
     private let dir: URL
     private var entries: [String: Entry] = [:]
     private var fetches: [Int: Fetch] = [:]
@@ -111,6 +124,10 @@ final class EncVideoStream: NSObject {
         var errors = 0
         var failed = false
         var promoted = false
+        /// A whole-file open is running on `promoteQueue`; the entry stays until it lands.
+        var promoting = false
+        /// False while a full download of the same clip runs beside the player (see `asset`).
+        var fillAll = true
         var preloadEnd: Int64?
         var preloadCellular = false
         var holdsPreloadSlot = false
@@ -182,9 +199,12 @@ final class EncVideoStream: NSObject {
     /// An asset that plays the encV 2 clip `enc` through its partial file, and the ciphertext bytes
     /// already held. `key` = the opened file key (`Crypto.openFileKey`); it is copied, so the caller
     /// zeroes its own. Nil: play it the old way. Call `release` with the asset when done.
+    /// `fillAll` false: a full download of the same clip is already running (one he started), so
+    /// fetch only what the player is waiting for and its read-ahead, never the rest of the file
+    /// (that would bring the whole clip down a second time).
     static func asset(itemId: String, url: String, enc: EncMeta, key: Bytes,
-                      via: (cid: String, mid: String)?) -> (asset: AVURLAsset, held: Int64)? {
-        shared.makeAsset(itemId, url, enc, key, via)
+                      via: (cid: String, mid: String)?, fillAll: Bool = true) -> (asset: AVURLAsset, held: Int64)? {
+        shared.makeAsset(itemId, url, enc, key, via, fillAll: fillAll)
     }
 
     /// The player is gone: stop its transfers, keep what arrived. An asset of another stream is ignored.
@@ -204,14 +224,18 @@ final class EncVideoStream: NSObject {
     }
 
     /// Sign-out and Clear Cache: every partial goes. Never call from the stream's own queue.
+    /// Also waits for a promotion in flight (and its landing back on `queue`, which the wipe makes
+    /// drop its clear file), so nothing decrypted is left behind or adopted after this returns.
     static func removeAll() {
         shared.queue.sync { shared.wipe() }
+        shared.promoteQueue.sync {}
+        shared.queue.sync {}
     }
 
     // MARK: - Assets
 
     private func makeAsset(_ id: String, _ url: String, _ enc: EncMeta, _ key: Bytes,
-                           _ via: (cid: String, mid: String)?) -> (asset: AVURLAsset, held: Int64)? {
+                           _ via: (cid: String, mid: String)?, fillAll: Bool) -> (asset: AVURLAsset, held: Int64)? {
         guard key.count == 32 else { return nil }
         // The custom scheme only makes AVFoundation ask us; the host part is never fetched as such.
         guard let masked = URL(string: "\(Self.scheme)://clip/\(Self.fileName(id)).mp4") else { return nil }
@@ -221,8 +245,13 @@ final class EncVideoStream: NSObject {
         loader.key = akey
         let held: Int64? = queue.sync {
             guard let e = entry(id, url, enc, via) else { return nil }
-            e.key = key
+            // A buffer of the entry's own, so `dropKey` zeroes the only copy (the caller zeroes its own).
+            // The old key is zeroed in place: a local copy would share its storage, and zeroing
+            // that copy would only clear a fresh copy-on-write buffer.
+            if e.key != nil { Self.sodium.utils.zero(&e.key!) }
+            e.key = key.withUnsafeBufferPointer { Bytes($0) }
             if let via { e.via = via }
+            e.fillAll = fillAll
             e.watchers += 1
             e.failed = false
             e.errors = 0
@@ -255,10 +284,19 @@ final class EncVideoStream: NSObject {
         settle(e)
     }
 
-    /// The key and the opened chunks leave memory when no player holds the clip.
+    /// The key and the opened chunks leave memory when no player holds the clip, zeroed first.
     private func dropKey(_ e: Entry) {
+        if e.key != nil { Self.sodium.utils.zero(&e.key!) }
         e.key = nil
+        // In place, through the array: `serve` answers with its own copies, so each cached chunk's
+        // buffer is held only here and the reset clears the real bytes.
+        for i in e.opened.indices { Self.wipe(&e.opened[i].pt) }
         e.opened.removeAll()
+    }
+
+    /// Clears a cache-owned plaintext chunk in place before it is dropped.
+    private static func wipe(_ d: inout Data) {
+        d.resetBytes(in: d.startIndex ..< d.endIndex)
     }
 
     // MARK: - Resource loader
@@ -302,7 +340,12 @@ final class EncVideoStream: NSObject {
             let lo = Int(at - base)
             let hi = Int(min(end, base + Int64(pt.count)) - base)
             guard lo < hi else { break }
-            d.respond(with: pt.subdata(in: lo ..< hi))
+            // A copy of its own for AVFoundation, so the cached chunk is never shared with a
+            // buffer the player still holds and can be zeroed later.
+            let part = pt.withUnsafeBytes { raw -> Data in
+                Data(bytes: raw.baseAddress!.advanced(by: lo), count: hi - lo)
+            }
+            d.respond(with: part)
             at += Int64(hi - lo)
             budget -= Int64(hi - lo)
         }
@@ -337,7 +380,10 @@ final class EncVideoStream: NSObject {
               Int64(ct.count) == r.upperBound - r.lowerBound else { return nil }
         if let pt = EncV2.openChunk(ct, i: i, key: key, prefix: e.prefix, layout: e.layout) {
             e.opened.append((i, pt))
-            if e.opened.count > Self.openCacheSize { e.opened.removeFirst() }
+            if e.opened.count > Self.openCacheSize {
+                Self.wipe(&e.opened[0].pt)
+                e.opened.removeFirst()
+            }
             return pt
         }
         let n = (e.bad[i] ?? 0) + 1
@@ -391,9 +437,11 @@ final class EncVideoStream: NSObject {
                 wanted.append((r, i == 0 && r.lowerBound < w + Self.chunkCt + EncV2.headerSize))
             }
         }
-        let ph = min(e.playhead, total)
-        wanted += missingPieces(e, from: ph, upTo: total, max: Self.maxFetches).map { ($0, false) }
-        wanted += missingPieces(e, from: 0, upTo: ph, max: Self.maxFetches).map { ($0, false) }
+        if e.fillAll {
+            let ph = min(e.playhead, total)
+            wanted += missingPieces(e, from: ph, upTo: total, max: Self.maxFetches).map { ($0, false) }
+            wanted += missingPieces(e, from: 0, upTo: ph, max: Self.maxFetches).map { ($0, false) }
+        }
 
         for want in wanted {
             let live = fetches.values.filter { $0.entryId == e.id }
@@ -587,7 +635,7 @@ final class EncVideoStream: NSObject {
     }
 
     private func settle(_ e: Entry) {
-        guard entries[e.id] === e, e.watchers == 0, e.preloadEnd == nil, !e.signing,
+        guard entries[e.id] === e, e.watchers == 0, e.preloadEnd == nil, !e.signing, !e.promoting,
               !fetches.values.contains(where: { $0.entryId == e.id }) else { return }
         flushMeta(e)
         try? e.handle?.close()
@@ -683,23 +731,45 @@ final class EncVideoStream: NSObject {
     /// so only while a player holds the clip (a preload that happens to complete waits for the next
     /// open, or the full download opens it).
     private func promoteIfComplete(_ e: Entry) {
-        guard !e.promoted, let key = e.key, e.map.isComplete(total: e.total) else { return }
+        guard !e.promoted, !e.promoting, let key = e.key, e.map.isComplete(total: e.total) else { return }
         if VideoCache.url(for: e.id) != nil { e.promoted = true; return }
         try? e.handle?.synchronize()
         let tmp = dir.appendingPathComponent(Self.fileName(e.id) + ".open.mp4")
-        guard EncV2.openFile(e.dataURL, to: tmp, key: key, prefix: e.prefix, layout: e.layout) else {
+        // The decrypt runs off `queue` with its own copy of the key (the entry's may be dropped
+        // meanwhile); the result lands back on `queue`.
+        e.promoting = true
+        let k = KeyCopy(key)
+        let src = e.dataURL, prefix = e.prefix, layout = e.layout
+        promoteQueue.async { [weak self] in
+            let ok = EncV2.openFile(src, to: tmp, key: k.bytes, prefix: prefix, layout: layout)
+            k.zero()
+            guard let self else { return }
+            self.queue.async { self.finishPromote(e, tmp: tmp, ok: ok) }
+        }
+    }
+
+    private func finishPromote(_ e: Entry, tmp: URL, ok: Bool) {
+        e.promoting = false
+        // Wiped or forgotten meanwhile: the clear file goes, nothing is adopted.
+        guard entries[e.id] === e else { try? FileManager.default.removeItem(at: tmp); return }
+        guard ok else {
             // A chunk that did not verify sits somewhere in the file: the player meets it chunk by
             // chunk anyway; the full download (which refuses it too) is the fallback.
             Self.diag("promote failed id=\(e.id)")
+            settle(e)
             return
         }
-        guard VideoCache.adopt(tmp, for: e.id) != nil else { try? FileManager.default.removeItem(at: tmp); return }
+        guard VideoCache.adopt(tmp, for: e.id) != nil else {
+            try? FileManager.default.removeItem(at: tmp); settle(e); return
+        }
         e.promoted = true
         e.unsaved = 0
         try? FileManager.default.removeItem(at: e.metaURL)
         Self.diag("complete id=\(e.id) bytes=\(e.layout.plainSize)")
         let url = e.urlString
         Task { @MainActor in MediaDownloads.shared.noteStoredElsewhere(url) }
+        // Settle skipped this entry while the open ran; with no player left it goes now.
+        settle(e)
     }
 
     private func fail(_ e: Entry, _ why: String) {
