@@ -1237,6 +1237,11 @@ struct ScheduledPlusButton: UIViewRepresentable {
 
     func updateUIView(_ b: UIButton, context: Context) { context.coordinator.action = action }
 
+    /// The sheet is closing: the chat's own "+" becomes the attach source again.
+    static func dismantleUIView(_ b: UIButton, coordinator: Coordinator) {
+        ChatComposerView.AttachSource.release(b)
+    }
+
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
         CGSize(width: 40, height: 40)
     }
