@@ -1687,6 +1687,9 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
             listOffsetOwed = false   // already at its top, and nothing may scroll under the flight
             deferredState = nil
             switchDiff = true
+            if tableView.isEditing, !(host?.parent.selecting ?? false) {
+                tableView.setEditing(false, animated: true)   // a swipe platter left open, as the cross-fade path closes it
+            }
         }
         let switching = switchDiff   // a constant, for the transaction's closures
         if listSwitchOwed {
