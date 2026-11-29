@@ -101,7 +101,9 @@ final class AuthService: NSObject {
                 throw AuthFlowError.emailTaken
             }
         }
+        let signInStart = Date()
         let result = try await Auth.auth().signIn(with: credential)
+        SignInTrace.log("firebase sign-in ms=\(SignInTrace.ms(signInStart)) new=\(result.additionalUserInfo?.isNewUser == true)")
         // THE LOG-IN DOOR ONLY: this Google/Apple identity has never signed up. Social sign-in cannot
         // ask first — Firebase has already created an empty shell account as a side effect — so roll
         // the shell back and say so, instead of silently dropping the person into a blank app they
@@ -256,7 +258,12 @@ final class AuthService: NSObject {
             "grant_type=authorization_code",
         ].joined(separator: "&")
         req.httpBody = body.data(using: .utf8)
+        // 20 s, not the system's 60 (owner 2026-11-29, "Signing In…" for minutes): Google answers
+        // this in well under a second on a working line.
+        req.timeoutInterval = 20
+        let exchangeStart = Date()
         let (data, _) = try await URLSession.shared.data(for: req)
+        SignInTrace.log("google code exchange ms=\(SignInTrace.ms(exchangeStart))")
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let idToken = json["id_token"] as? String else {
             throw AuthFlowError.googleFailed

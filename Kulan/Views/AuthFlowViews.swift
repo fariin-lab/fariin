@@ -491,9 +491,11 @@ struct AuthMethodView: View {
                 VStack(spacing: 14) {
                     appleButton
                     Button {
-                        run { try await AuthService.shared.signInWithGoogle(
-                            requireExistingAccount: mode == .login, requireNewAccount: mode == .create,
-                            onPicked: { spinningDoor = .google }) }
+                        run("google door", waitsForSheet: true) { clock in
+                            try await AuthService.shared.signInWithGoogle(
+                                requireExistingAccount: mode == .login, requireNewAccount: mode == .create,
+                                onPicked: { clock.start(); spinningDoor = .google })
+                        }
                     } label: {
                         ZStack {
                             Label(title: { Text("Continue with Google") }, icon: { GoogleGIcon(size: 20) })
@@ -621,9 +623,11 @@ struct AuthMethodView: View {
             case .success(let auth):
                 // Face ID has said yes: only now does the button spin.
                 if NetworkState.shared.isOnline, !busy { spinningDoor = .apple }
-                run { try await AuthService.shared.completeApple(authorization: auth,
-                                                                 requireExistingAccount: mode == .login,
-                                                                 requireNewAccount: mode == .create) }
+                run("apple door") { _ in
+                    try await AuthService.shared.completeApple(authorization: auth,
+                                                               requireExistingAccount: mode == .login,
+                                                               requireNewAccount: mode == .create)
+                }
             case .failure(let e):
                 if !AuthService.isCancellation(e) { error = AuthFlowError.appleFailed.errorDescription }
             }
@@ -752,33 +756,73 @@ struct AuthMethodView: View {
             error = "No internet connection. Check your connection and try again."
             return
         }
+        // An earlier tap's sign-in outlived the screen's wait and may still land (see SignInTrace).
+        guard !SignInTrace.lateStepRunning else {
+            error = Self.stillSigningIn
+            return
+        }
         busy = true; error = nil; resumingUid = info.uid
+        let began = Date()
+        SignInTrace.log("card tap method=\(info.method)")
         Task {
-            let resumed = await DeviceSessionKeys.resume(uid: info.uid)
+            // ⛔ AT MOST `cardWaitSeconds` ON "Signing In…" (owner 2026-11-29: minutes on build 1277).
+            // Past that the screen lets go with a plain message; a late sign-in still opens the app.
+            let answer = await SignInTrace.wait("card resume", limit: Self.cardWaitSeconds,
+                                                clock: SignInTrace.Clock(started: true),
+                                                { () async -> Bool in await DeviceSessionKeys.resume(uid: info.uid) },
+                                                late: { (resumed: Bool) in
+                guard resumed else { return }
+                Task { @MainActor in
+                    await AuthService.shared.bootstrap()
+                    guard AuthService.shared.uid == info.uid else { return }
+                    SignInTrace.markRoute()
+                    onAuthed()
+                }
+            })
+            guard let resumed = answer else {
+                await MainActor.run {
+                    busy = false; resumingUid = nil
+                    error = Self.tooSlow
+                }
+                return
+            }
+            SignInTrace.log("card resume done ms=\(SignInTrace.ms(began)) resumed=\(resumed)")
             if resumed {
                 await AuthService.shared.bootstrap()
-                await MainActor.run { busy = false; resumingUid = nil; onAuthed() }
+                await MainActor.run { busy = false; resumingUid = nil; SignInTrace.markRoute(); onAuthed() }
             } else {
                 await MainActor.run { busy = false; resumingUid = nil; continueWithDoor(info) }
             }
         }
     }
 
+    /// The one-tap card: the server answers in 1 to 3 s and the token sign-in in a few more; the
+    /// callable itself gives up at 15 s.
+    private static let cardWaitSeconds: Double = 20
+    /// A door, counted from the moment Apple's or Google's own page has said yes.
+    private static let doorWaitSeconds: Double = 30
+    private static let tooSlow = "Signing in is taking too long. Check your connection and try again."
+    private static let stillSigningIn = "Still finishing the last sign-in. Try again in a moment."
+
     private func continueWithDoor(_ info: LastAccount.Info) {
         switch AuthService.SignInMethod(rawValue: info.method) {
         case .apple:
             resumingUid = info.uid
-            run {
+            run("apple card", waitsForSheet: true) { clock in
                 let request = ASAuthorizationAppleIDProvider().createRequest()
                 AuthService.shared.prepareAppleRequest(request)
                 let ceremony = await PasskeyCeremony()   // holds the controller for the length of the sheet
                 let auth = try await ceremony.run([request])
+                clock.start()   // Face ID said yes: the screen's wait starts now
                 try await AuthService.shared.completeApple(authorization: auth,
                                                            requireExistingAccount: true, requireNewAccount: false)
             }
         case .google:
             resumingUid = info.uid
-            run { try await AuthService.shared.signInWithGoogle(requireExistingAccount: true, requireNewAccount: false) }
+            run("google card", waitsForSheet: true) { clock in
+                try await AuthService.shared.signInWithGoogle(requireExistingAccount: true, requireNewAccount: false,
+                                                              onPicked: { clock.start() })
+            }
         case .email:
             emailPrefill = info.email ?? ""
         case .none:
@@ -786,11 +830,21 @@ struct AuthMethodView: View {
         }
     }
 
-    private func run(_ op: @escaping () async throws -> Void) {
+    /// `step` names the door in the diag log. `waitsForSheet`: the step opens Apple's or Google's own
+    /// page first, and calls `clock.start()` once the person has answered it; the screen's time
+    /// limit (`doorWaitSeconds`) counts from there, never through the person's own time.
+    private func run(_ step: String, waitsForSheet: Bool = false,
+                     _ op: @escaping (SignInTrace.Clock) async throws -> Void) {
         // One sign-in at a time (audit 2026-09-24). Only the Google button was disabled while busy,
         // so the Apple sheet could be finished on top of a Google sign-in still in flight, and two
         // credentials raced to sign in on the same screen.
         guard !busy else { return }
+        // An earlier sign-in outlived the screen's wait and may still land (see SignInTrace).
+        guard !SignInTrace.lateStepRunning else {
+            error = Self.stillSigningIn
+            spinningDoor = nil; resumingUid = nil
+            return
+        }
         // Refuse OFFLINE up front, before any sheet opens (user reference: "Network connection
         // issue"). Without this, an offline Continue-with-Google opened the web sign-in straight
         // into Safari's own connection-error page — the worst possible way to learn you are offline.
@@ -799,12 +853,42 @@ struct AuthMethodView: View {
             return
         }
         busy = true; error = nil
+        let clock = SignInTrace.Clock(started: !waitsForSheet)
+        SignInTrace.log("\(step) start")
         Task {
+            // ⛔ AT MOST `doorWaitSeconds` AFTER THE SHEET (owner 2026-11-29: "Signing In…" for
+            // minutes). The step keeps running past it; a late sign-in still opens the app, a late
+            // refusal of our own (no account, email taken) still shows its text.
+            let answer = await SignInTrace.wait(step, limit: Self.doorWaitSeconds, clock: clock, { () async -> Result<Void, Error> in
+                do {
+                    try await op(clock)
+                    return Result<Void, Error>.success(())
+                } catch {
+                    return Result<Void, Error>.failure(error)
+                }
+            }, late: { (result: Result<Void, Error>) in
+                switch result {
+                case .success:
+                    SignInTrace.markRoute()
+                    onAuthed()
+                case .failure(let failure):
+                    if let flow = failure as? AuthFlowError { self.error = flow.errorDescription }
+                }
+            })
+            guard let result = answer else {
+                await MainActor.run {
+                    busy = false; resumingUid = nil; spinningDoor = nil
+                    self.error = Self.tooSlow
+                }
+                return
+            }
             do {
-                try await op()
-                await MainActor.run { onAuthed() }
+                try result.get()
+                SignInTrace.log("\(step) done ms=\(clock.elapsed.map { Int($0 * 1000) } ?? -1)")
+                await MainActor.run { SignInTrace.markRoute(); onAuthed() }
             } catch {
                 let ns = error as NSError
+                SignInTrace.log("\(step) failed \(ns.domain) \(ns.code)")
                 // Cancelling a sign-in sheet is a decision, not a failure — show NOTHING for it. The
                 // raw pass-through here is what printed Apple's internal
                 // "WebAuthenticationSession error 1" (= the user tapped Cancel on the Google consent)
