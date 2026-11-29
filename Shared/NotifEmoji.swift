@@ -149,10 +149,25 @@ enum NotifEmoji {
         d.set(all, forKey: lastKey)
     }
 
+    /// The chat list asks while it scrolls: one App Group defaults object, and each words' hash
+    /// kept (a small table, emptied when full) instead of hashed again on every call.
+    private static let lastDefaults = NotifShared.defaults
+    private static let memoLock = NSLock()
+    nonisolated(unsafe) private static var digestMemo: [String: String] = [:]
+    private static func memoDigest(_ text: String) -> String {
+        if let d = memoLock.withLock({ digestMemo[text] }) { return d }
+        let d = digest(text)
+        memoLock.withLock {
+            if digestMemo.count >= 64 { digestMemo.removeAll(keepingCapacity: true) }
+            digestMemo[text] = d
+        }
+        return d
+    }
+
     /// The custom emoji of `text` in chat `cid`, when the newest banner had exactly these words.
     static func last(cid: String, text: String) -> [Span] {
-        guard let rec = (NotifShared.defaults?.dictionary(forKey: lastKey) as? [String: [String: Any]])?[cid],
-              rec["t"] as? String == digest(text), let raw = rec["e"] as? [[Any]] else { return [] }
+        guard let rec = (lastDefaults?.dictionary(forKey: lastKey) as? [String: [String: Any]])?[cid],
+              rec["t"] as? String == memoDigest(text), let raw = rec["e"] as? [[Any]] else { return [] }
         let ns = text as NSString
         return raw.compactMap { e -> Span? in
             guard e.count == 2, let loc = (e[0] as? NSNumber)?.intValue, let key = e[1] as? String, isKey(key),
