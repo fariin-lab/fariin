@@ -41,14 +41,26 @@ final class CustomEmojiGlyphView: UIView {
             && player.source != nil && !UIAccessibility.isReduceMotionEnabled
     }
 
+    private var landedObserver: NSObjectProtocol?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         isAccessibilityElement = false
         layer.addSublayer(player)
         CustomEmojiMotion.register(self)
+        // An uploaded emoji (cu_) whose file was not here when the words were planned (deep check
+        // 2026-11-29: the bubble kept a blank / still star): play it and draw its still when it lands.
+        landedObserver = NotificationCenter.default.addObserver(
+            forName: UploadedEmoji.landed, object: nil, queue: .main) { [weak self] note in
+            guard let self, let id = note.object as? String, self.key == "cu_" + id else { return }
+            self.load()
+            if self.still == nil { self.fetchStill() }
+            self.refresh()
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
+    deinit { if let landedObserver { NotificationCenter.default.removeObserver(landedObserver) } }
 
     /// `still` is the picture the label had there; it shows until (and whenever) it is not moving.
     func show(_ key: String, still: UIImage?) {
@@ -60,8 +72,22 @@ final class CustomEmojiGlyphView: UIView {
         }
         self.still = still?.cgImage
         if !moving || !player.hasFrame { showStill() }
+        if still == nil { fetchStill() }
         load()
         refresh()
+    }
+
+    /// The still, drawn off the main thread (the plan only used cached ones, `CustomEmojiText.inline`
+    /// `cachedOnly`), shown when it is in unless a frame of the loop is already up.
+    private func fetchStill() {
+        let k = key, side = bounds.width.rounded()   // the plan's side is whole points
+        guard !k.isEmpty, side > 0 else { return }
+        CustomEmojiText.renderStills([k], side: side) { [weak self] in
+            guard let self, self.key == k, self.still == nil,
+                  let img = CustomEmojiText.cachedStill(k, side: side) else { return }
+            self.still = img.cgImage
+            if !self.moving || !self.player.hasFrame { self.showStill() }
+        }
     }
 
     /// A recycled row, or one with fewer emoji: out of the way, nothing playing.
@@ -201,7 +227,7 @@ final class CustomEmojiGlyphs {
     private var views: [CustomEmojiGlyphView] = []
     private var onScreen = true
     /// More than this in one message keep their still (a wall of emoji).
-    private static let perBubble = 40
+    private static let perBubble = CustomEmojiText.movingPerBubble
 
     private static let clear: UIImage = {
         let f = UIGraphicsImageRendererFormat.default()
@@ -247,15 +273,27 @@ final class CustomEmojiGlyphs {
         let out = NSMutableAttributedString(attributedString: attr)
         var used = 0
         for (n, it) in items.enumerated() {
-            guard let r = rects[n] else { continue }   // not placed: the label keeps drawing its still
+            let placeholder = it.attachment.image === CustomEmojiText.placeholder
+            let side = max(1, Self.drawnBounds(it.attachment).width)
+            guard let r = rects[n] else {
+                // Not placed: the label keeps drawing its still, the real one if the plan held a blank.
+                if placeholder, let img = CustomEmojiText.cachedStill(it.key, side: side) {
+                    let real = NSTextAttachment(image: img)
+                    real.bounds = Self.drawnBounds(it.attachment)
+                    out.addAttribute(.attachment, value: real, range: NSRange(location: it.index, length: 1))
+                }
+                continue
+            }
             let v: CustomEmojiGlyphView
             if used < views.count { v = views[used] } else { v = CustomEmojiGlyphView(); views.append(v) }
             used += 1
             if v.superview !== label { v.removeFromSuperview(); label.addSubview(v) }
             v.frame = r
             v.onScreen = onScreen
-            v.show(it.key, still: it.attachment.image
-                   ?? CustomEmojiText.still(it.key, side: max(1, Self.drawnBounds(it.attachment).width)))
+            // Never rlottie here on main: a blank or missing picture takes the cached still, else
+            // the view draws it off the main thread (`CustomEmojiGlyphView.fetchStill`).
+            v.show(it.key, still: placeholder || it.attachment.image == nil
+                   ? CustomEmojiText.cachedStill(it.key, side: side) : it.attachment.image)
             let blank = NSTextAttachment(image: Self.clear)
             blank.bounds = Self.drawnBounds(it.attachment)
             out.addAttribute(.attachment, value: blank, range: NSRange(location: it.index, length: 1))

@@ -763,7 +763,8 @@ enum MessageRowLayout {
         case .text(let t):
             let built = BubbleText.build(t, meta: b.meta, isMe: b.isMe, textColor: textColor,
                                          accent: accent, textAvail: maxContent,
-                                         linkColor: b.textHex != nil ? textColor : nil)   // styled: links in its text colour
+                                         linkColor: b.textHex != nil ? textColor : nil,   // styled: links in its text colour
+                                         liveEmoji: true)   // no rlottie here on main (`CustomEmojiText.inline`)
             bodyAttr = built.body
             links = built.links
             metaOwnLine = built.metaOnOwnLine
@@ -778,7 +779,7 @@ enum MessageRowLayout {
             } else {
                 // Custom emoji jumbo (owner 2026-11-28): the same sizes as jumbomoji, as pictures.
                 let m = NSMutableAttributedString(string: glyphs, attributes: [.font: font, .foregroundColor: textColor])
-                CustomEmojiText.inline(m, links: b.customEmoji, font: font)
+                CustomEmojiText.inline(m, links: b.customEmoji, font: font, cachedOnly: true)
                 bodyAttr = m
             }
             bodySize = BubbleText.size(bodyAttr, width: maxContent)

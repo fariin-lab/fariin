@@ -72,8 +72,11 @@ enum BubbleText {
 
     /// Body text with tappable links, @usernames, group mentions and the in-chat search highlight.
     /// `textColor` is the resolved foreground for this bubble (white on mine, black/white on theirs).
+    /// `liveEmoji`: words drawn in the bubble's body label, which lays moving views over its custom
+    /// emoji, so a still not drawn yet is drawn off the main thread (`CustomEmojiText.inline`).
     static func body(_ t: BubbleBody.TextBody, isMe: Bool, textColor: UIColor,
-                     accent: UIColor, linkColor styledLink: UIColor? = nil) -> (NSMutableAttributedString, [LinkRun]) {
+                     accent: UIColor, linkColor styledLink: UIColor? = nil,
+                     liveEmoji: Bool = false) -> (NSMutableAttributedString, [LinkRun]) {
         // CUSTOM EMOJI IN TEXT (owner 2026-11-28, `CustomEmojiText`): the words are styled as usual
         // with the alt emoji in place, then each custom one becomes its picture, and every tap run
         // moves onto the shorter string. Drawn for every reader, whoever sent it.
@@ -81,7 +84,8 @@ enum BubbleText {
             var plain = t
             plain.links = t.links.filter { !CustomEmojiText.isMarker($0.url) }
             let (out, runs) = body(plain, isMe: isMe, textColor: textColor, accent: accent, linkColor: styledLink)
-            let done = CustomEmojiText.inline(out, links: t.links, font: BubbleMetrics.bodyFont)
+            let done = CustomEmojiText.inline(out, links: t.links, font: BubbleMetrics.bodyFont,
+                                              cachedOnly: liveEmoji)
             guard !done.isEmpty else { return (out, runs) }
             return (out, runs.compactMap { run in
                 CustomEmojiText.moved(run.range, spans: done).map { var r = run; r.range = $0; return r }
@@ -428,10 +432,11 @@ enum BubbleText {
     /// last line: that line plus the footer.
     static func build(_ t: BubbleBody.TextBody, meta: MetaChrome, isMe: Bool,
                       textColor: UIColor, accent: UIColor, textAvail: CGFloat,
-                      linkColor: UIColor? = nil) -> Built {
+                      linkColor: UIColor? = nil, liveEmoji: Bool = false) -> Built {
         // The quote preview's placeholder words (2026-11-21) are drawn faint.
         let textColor = t.placeholder ? textColor.withAlphaComponent(0.45) : textColor
-        let (body, links) = self.body(t, isMe: isMe, textColor: textColor, accent: accent, linkColor: linkColor)
+        let (body, links) = self.body(t, isMe: isMe, textColor: textColor, accent: accent, linkColor: linkColor,
+                                      liveEmoji: liveEmoji)
         let footer = footerWidth(meta, isMe: isMe)
         if let trailing = trailingLineWidth(body, width: textAvail), trailing + footer <= textAvail {
             return Built(body: body, links: links, metaOnOwnLine: false,

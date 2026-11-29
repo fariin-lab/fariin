@@ -118,6 +118,26 @@ enum CustomEmojiText {
         }
     }
 
+    /// The clear picture a custom emoji's place holds in a bubble while its still is drawn off the
+    /// main thread (`inline(cachedOnly:)`). Same bounds as the real one, so nothing moves when it
+    /// arrives; the moving view over it (`CustomEmojiGlyphs`) shows the emoji.
+    static let placeholder: UIImage = {
+        let f = UIGraphicsImageRendererFormat.default()
+        f.opaque = false
+        return UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: f).image { _ in }
+    }()
+
+    /// True when `key`'s picture can be drawn now or will be soon: shipped, or an uploaded one still
+    /// listed in the panel (downloading). A removed one keeps its alt emoji instead of a blank.
+    static func canArrive(_ key: String) -> Bool {
+        if UploadedEmoji.isKey(key) { return UploadedEmoji.isListed(String(key.dropFirst(3))) }
+        return CustomReaction.isCustom(key)
+    }
+
+    /// The most custom emoji in one bubble that get a moving view (`CustomEmojiGlyphs`); past it a
+    /// missing still keeps its alt emoji rather than a blank.
+    static let movingPerBubble = 40
+
     /// One attachment character carrying `attrs` (font, colour) plus the key.
     static func attachment(_ key: String, image: UIImage, font: UIFont,
                            attrs: [NSAttributedString.Key: Any]) -> NSAttributedString {
@@ -137,21 +157,45 @@ enum CustomEmojiText {
     /// Puts each custom emoji in `out` as its picture, right to left so earlier ranges stay true.
     /// Returns the spans that were replaced (ascending, in the ORIGINAL positions) so callers can move
     /// their own ranges with `moved`. A span whose picture is not here yet keeps its alt emoji.
+    /// ⛔ `cachedOnly` (the bubble's words, deep check 2026-11-29: rows are planned on the main thread
+    /// in the height and configure passes, and each first-seen emoji ran rlottie there, which hitched
+    /// the chat open and the scroll): only cached stills are used. A miss takes its place as the
+    /// clear `placeholder` (same bounds, so the plan is final), its still is drawn off the main
+    /// thread, and the moving view laid over it (`CustomEmojiGlyphs`) shows it when it is in, an
+    /// uploaded one when its file lands. Only for words that get those views (the bubble's body
+    /// label, at most `movingPerBubble` of them); past that, or for one removed from the panel, the
+    /// alt emoji stays.
     @discardableResult
-    static func inline(_ out: NSMutableAttributedString, links: [TextLink], font: UIFont) -> [NSRange] {
+    static func inline(_ out: NSMutableAttributedString, links: [TextLink], font: UIFont,
+                       cachedOnly: Bool = false) -> [NSRange] {
         let n = out.length
         var done: [NSRange] = []
         var lastStart = Int.max
-        for s in spans(links).sorted(by: { $0.range.location > $1.range.location }) {
+        var missing: [CGFloat: [String]] = [:]
+        let ordered = spans(links).sorted(by: { $0.range.location > $1.range.location })
+        for (i, s) in ordered.enumerated() {
             let r = s.range
             guard r.location >= 0, r.length > 0, NSMaxRange(r) <= n, NSMaxRange(r) <= lastStart else { continue }
             let f = (out.attribute(.font, at: r.location, effectiveRange: nil) as? UIFont) ?? font
-            guard let img = still(s.key, side: side(for: f)) else { continue }
+            let sd = Self.side(for: f)
+            let img: UIImage
+            if !cachedOnly {
+                guard let drawn = still(s.key, side: sd) else { continue }
+                img = drawn
+            } else if let hit = cachedStill(s.key, side: sd) {
+                img = hit
+            } else {
+                // Its place in reading order (`ordered` runs right to left).
+                guard ordered.count - 1 - i < movingPerBubble, canArrive(s.key) else { continue }
+                missing[sd, default: []].append(s.key)
+                img = placeholder
+            }
             let attrs = out.attributes(at: r.location, effectiveRange: nil)
             out.replaceCharacters(in: r, with: attachment(s.key, image: img, font: f, attrs: attrs))
             done.append(r)
             lastStart = r.location
         }
+        for (side, keys) in missing { renderStills(keys, side: side) {} }
         return Array(done.reversed())
     }
 
