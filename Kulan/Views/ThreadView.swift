@@ -5450,9 +5450,13 @@ struct ThreadView: View {
                 showJumpToast(GifFavorites.toggle(m))
             })
         }
-        out.append(CMAction(title: "Select", icon: "checkmark.circle") {
-            setUIMode(.selection); selectedIds = [m.id]   // their order: mode first, then add the item
-        })
+        // A visitor's bottom bar is the join bar, never the selection bar, so Select would
+        // strand them in selection mode with no actions.
+        if guest == nil {
+            out.append(CMAction(title: "Select", icon: "checkmark.circle") {
+                setUIMode(.selection); selectedIds = [m.id]   // their order: mode first, then add the item
+            })
+        }
         // Not in a channel (owner 2026-11-07: "remove in channel, I don't need it").
         if isGroup && mine && m.sendState == nil && conversation?.isChannel != true {
             out.append(CMAction(title: "Info", icon: "info.circle", badge: "chatMenu.info") { infoTarget = MessageRef(id: m.id) })
