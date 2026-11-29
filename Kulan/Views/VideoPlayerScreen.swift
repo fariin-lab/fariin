@@ -286,6 +286,7 @@ struct VideoPlayerScreen: View {
         .onAppear {
             OrientationLock.allowLandscape(true)   // rotate to watch (owner 2026-11-14)
             if heldPoster == nil { heldPoster = message.thumbUrl.flatMap { DiskImageCache.shared.memoryImage($0) } }
+            loadPosterIfMissing()
             pip.viewerAppeared()   // a clip still floating from the last viewer stops: one plays at a time
             pip.reopenTarget = (message, cid)   // the window's full-screen button reopens this clip
             guard !chromeEntered else { return }
@@ -489,6 +490,25 @@ struct VideoPlayerScreen: View {
                 }
                 await MainActor.run { UINotificationFeedbackGenerator().notificationOccurred(.success) }
             } catch { await MainActor.run { saveError = true } }
+        }
+    }
+
+    /// ⛔ NEVER A BLACK SCREEN UNDER THE SPINNER (owner 2026-11-29 screenshot: black + spinner while a
+    /// clip loads). The poster in memory is often gone when the viewer opens (evicted, or opened from
+    /// a notification), and then nothing was drawn. Fall back at once to the message's own preview
+    /// (its inline thumbnail or blurhash), and read the full poster from the disk cache off the main
+    /// thread to replace it.
+    private func loadPosterIfMissing() {
+        guard heldPoster == nil else { return }
+        if let preview = message.previewImage { heldPoster = preview }
+        guard let url = message.thumbUrl, !url.isEmpty else { return }
+        let hadPreview = heldPoster != nil
+        Task {
+            let img: UIImage? = await Task.detached(priority: .userInitiated) {
+                DiskImageCache.shared.bytesSync(url).flatMap { UIImage(data: $0) }
+            }.value
+            guard let img, !lifetime.closed else { return }
+            if heldPoster == nil || hadPreview { heldPoster = img }
         }
     }
 
@@ -1173,6 +1193,18 @@ struct VideoPlayerScreen: View {
         // `ChatVideoStream` (range fetches into one partial file) instead of waiting for the whole
         // download. Sealed clips (1:1, old encrypted groups) never stream: one seal covers the whole
         // file. A stream that fails or shows no frame in 8 s falls back to the full download below.
+        //
+        // A format newer than this build: say so, never try to open it.
+        if message.enc?.isUnknownFormat == true { await MainActor.run { unavailable = true }; return }
+        // ⛔ A SEALED encV 2 CLIP PLAYS WHILE IT ARRIVES TOO (owner 2026-11-29). Each 128 KiB chunk
+        // verifies on its own, so `EncVideoStream` opens the chunks the player asks for as they land.
+        // The key is opened first; no key, or a stream that fails, is the full download below.
+        let noStream: Bool = await MainActor.run { lifetime.noStream }
+        if !noStream, let enc = message.enc, enc.isChunked, EncVideoStream.canStream(enc: enc, url: s),
+           let key = await Crypto.shared.openFileKey(enc, cid: cid) {
+            let streamed: Bool = await MainActor.run { startStream(s, encKey: key) }
+            if streamed { return }
+        }
         let streamed: Bool = await MainActor.run {
             guard !lifetime.noStream, ChatVideoStream.canStream(enc: message.enc, cid: cid, url: s) else { return false }
             return startStream(s)
@@ -1209,7 +1241,7 @@ struct VideoPlayerScreen: View {
     }
 
     /// Start the clip through `ChatVideoStream`. False: download it whole instead.
-    @MainActor private func startStream(_ s: String) -> Bool {
+    @MainActor private func startStream(_ s: String, encKey: [UInt8]? = nil) -> Bool {
         let state = MediaDownloads.shared.state(for: s)
         // A full download a few seconds from its end finishes sooner than a fresh stream would
         // start. Counted in bytes left, not in a share (owner 2026-11-29: a 37 MB clip at 33 MB
@@ -1217,7 +1249,14 @@ struct VideoPlayerScreen: View {
         if case .downloading(let received, let total?) = state, total > 0, total - received <= 3 << 20 {
             return false
         }
-        guard let made = ChatVideoStream.asset(itemId: message.id, url: s) else { return false }
+        let made: (asset: AVURLAsset, held: Int64)?
+        if let encKey, let enc = message.enc {
+            made = EncVideoStream.asset(itemId: message.id, url: s, enc: enc, key: encKey,
+                                        via: (cid: cid, mid: message.id))
+        } else {
+            made = ChatVideoStream.asset(itemId: message.id, url: s)
+        }
+        guard let made else { return false }
         // One transfer for these bytes: the stream takes over from an AUTOMATIC full download still
         // early on. A download he started from the bubble's pill keeps going beside the stream.
         if state.isActive, !MediaDownloads.shared.isUserRequested(s) { MediaDownloads.shared.cancel(s) }
@@ -1243,6 +1282,12 @@ struct VideoPlayerScreen: View {
         return true
     }
 
+    /// Lets go of a streaming asset, whichever stream made it (each ignores the other's assets).
+    private static func releaseStream(_ a: AVAsset) {
+        ChatVideoStream.release(a)
+        EncVideoStream.release(a)
+    }
+
     /// Give up on the stream and load again as a full download. What arrived stays in the partial.
     @MainActor private func streamFallback(_ why: String) {
         let life = lifetime
@@ -1266,7 +1311,7 @@ struct VideoPlayerScreen: View {
         player = nil
         firstFrameShown = false
         layerReady = false
-        ChatVideoStream.release(asset)
+        Self.releaseStream(asset)
         loadAttempt += 1   // `load` runs again, and this time downloads the whole clip
     }
 
@@ -1391,7 +1436,7 @@ struct VideoPlayerScreen: View {
                 ChatVideoStream.diag("closed before first frame id=\(message.id) ms=\(ms)")
             }
             lifetime.stream = nil
-            if floating { VideoPiP.shared.onEnd = { ChatVideoStream.release(a) } } else { ChatVideoStream.release(a) }
+            if floating { VideoPiP.shared.onEnd = { Self.releaseStream(a) } } else { Self.releaseStream(a) }
         }
         if let o = timeObserver { player?.removeTimeObserver(o) }
         if let e = endObserver { NotificationCenter.default.removeObserver(e) }

@@ -299,6 +299,7 @@ struct ManageStoragePage: View {
                     await Task.detached(priority: .userInitiated) {
                         VideoCache.removeAll()
                         ChatVideoStream.removeAll()
+                        EncVideoStream.removeAll()
                         AudioCache.removeAll()
                     }.value
                     refresh()
