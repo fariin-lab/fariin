@@ -447,6 +447,9 @@ final class ChatComposerView: UIView {
         /// transform and `isHidden` for its own states (recording, text-only), and a second writer
         /// of the same property is how the "+" once stayed invisible. Nothing here touches `mask`.
         static func setLifted(_ on: Bool) { button?.mask = on ? UIView() : nil }
+        /// Another bar's "+" (the Scheduled sheet's, owner 2026-11-29) becomes the one the sheet
+        /// grows from and lands on, as this bar's does on its touch-down.
+        static func use(_ v: UIView) { button = v }
     }
 
     private func build() {
@@ -717,7 +720,7 @@ final class ChatComposerView: UIView {
 
     /// A 40pt round Liquid Glass button — the "+", the bin and the send. `prominent` is the tinted
     /// glass the send button wears in the chat's own colour.
-    private static func glassButton(symbol: String, size: CGFloat, weight: UIImage.SymbolWeight,
+    static func glassButton(symbol: String, size: CGFloat, weight: UIImage.SymbolWeight,
                                     color: UIColor, prominent: Bool = false,
                                     bakeColor: Bool = false) -> UIButton {
         var cfg: UIButton.Configuration = prominent ? .prominentGlass() : .glass()

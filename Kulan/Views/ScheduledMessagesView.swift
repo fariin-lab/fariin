@@ -185,6 +185,9 @@ struct ScheduledMessagesView: View {
     /// was wasted work).
     @State private var decoded = ScheduledDecodeCache()
     @State private var editing: ScheduledItem?
+    /// New words shown in a bubble the moment Done is tapped, while the edit is sealed and saved
+    /// (owner 2026-11-29: the bubble took a while to change). Dropped once saved or refused.
+    @State private var editOverrides: [String: String] = [:]
     @State private var job: Job?
     @State private var busy = false
     // The chat's own attach sheet (owner 2026-11-29: the "+" opened a different menu). The same
@@ -635,33 +638,56 @@ struct ScheduledMessagesView: View {
 
     @ViewBuilder
     private func row(_ item: ScheduledItem, header: String?, first: Bool, last: Bool) -> some View {
-        let m = decoded.message(for: item)
+        let m = shownMessage(item)
+        let override = editOverrides[item.id]
         ScheduledRowView(message: m, ctx: rowContext, cid: cid, header: header, first: first, last: last,
-                         key: "\(item.id)|\(item.msgJSON.hashValue)|\(item.shownAt.timeIntervalSince1970)|\(header ?? "-")|\(first)|\(last)|\(lookKey)")
+                         key: "\(item.id)|\(item.msgJSON.hashValue)|\(item.shownAt.timeIntervalSince1970)|\(header ?? "-")|\(first)|\(last)|\(lookKey)|\(override ?? "-")",
+                         menu: { uiMenu(item, m) })
             .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .contextMenu {
-                Button { sendNow(item) } label: { Label("Send Now", systemImage: "paperplane") }
-                Button { job = .reschedule(item) } label: { Label { Text("Reschedule") } icon: { Image("ic_schedule").renderingMode(.template) } }
-                if !m.text.isEmpty {
-                    Button {
-                        UIPasteboard.general.string = m.text
-                        ToastNotice.show("Message copied to clipboard")
-                    } label: { Label("Copy", systemImage: "doc.on.doc") }
-                }
-                if item.authorId == me, ["text", "image", "video", "file"].contains(item.type) {
-                    Button {
-                        editing = item
-                        text = m.text
-                        fieldFocused = true
-                    } label: { Label("Edit", systemImage: "pencil") }
-                }
-                Button(role: .destructive) { askDelete(item) } label: { Label("Delete", systemImage: "trash") }
-                if store.waiting(cid).count > 1 {
-                    Divider()
-                    Button(role: .destructive) { askClearAll() } label: { Label("Clear All", systemImage: "trash") }
-                }
-            }
+    }
+
+    /// The row's message as drawn: with the new words while an edit is still saving.
+    private func shownMessage(_ item: ScheduledItem) -> Message {
+        var m = decoded.message(for: item)
+        if let t = editOverrides[item.id] { m.text = t }
+        return m
+    }
+
+    /// The long-press menu (owner 2026-11-29): a UIKit menu on the row itself, so the lift is the
+    /// bubble alone, as in the chat (see `ScheduledRowView.Host.bubblePreview`), not the whole row
+    /// with its date pill on a grey card, which is what SwiftUI's `.contextMenu` lifted.
+    private func uiMenu(_ item: ScheduledItem, _ m: Message) -> UIMenu {
+        var main: [UIMenuElement] = [
+            UIAction(title: "Send Now", image: UIImage(systemName: "paperplane")) { _ in sendNow(item) },
+            UIAction(title: "Reschedule", image: UIImage(named: "ic_schedule")?.withRenderingMode(.alwaysTemplate)) { _ in
+                job = .reschedule(item)
+            },
+        ]
+        if !m.text.isEmpty {
+            main.append(UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = m.text
+                ToastNotice.show("Message copied to clipboard")
+            })
+        }
+        if item.authorId == me, ["text", "image", "video", "file"].contains(item.type) {
+            main.append(UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { _ in
+                editing = item
+                text = m.text
+                fieldFocused = true
+            })
+        }
+        main.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+            askDelete(item)
+        })
+        var out: [UIMenuElement] = [UIMenu(options: .displayInline, children: main)]
+        if store.waiting(cid).count > 1 {
+            out.append(UIMenu(options: .displayInline, children: [
+                UIAction(title: "Clear All", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                    askClearAll()
+                },
+            ]))
+        }
+        return UIMenu(children: out)
     }
 
     /// A message on its way (owner 2026-11-29: photos and files took long to appear). Drawn at once
@@ -676,21 +702,6 @@ struct ScheduledMessagesView: View {
 
     private var composer: some View {
         VStack(spacing: 6) {
-            if editing != nil {
-                HStack {
-                    Image(systemName: "pencil").foregroundStyle(Theme.defaultBubble(dark))
-                    Text("Edit Message").font(.system(size: 15, weight: .semibold))
-                    Spacer()
-                    Button { editing = nil; text = "" } label: {
-                        Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-                            .frame(width: 30, height: 30)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Cancel editing")
-                }
-                .padding(.horizontal, 14).frame(height: 40)
-                .liquidGlass(Capsule())
-            }
             // ⛔ THE CHAT'S COMPOSER, ON ITS OWN METRICS — owner 2026-11-28 "you are not using my
             // design". The real bar is a UIKit view tied to ThreadView's state (keyboard lift,
             // voice, stickers, mentions), too much to embed here safely, so this bar is drawn to
@@ -699,30 +710,32 @@ struct ScheduledMessagesView: View {
             // lines, and the round send in the chat's own colour with the bold 17pt arrow (a tick
             // while editing). Send still opens the schedule picker (`sendTapped`).
             HStack(alignment: .bottom, spacing: Self.gap) {
-                if editing == nil {
-                    // The chat's attach sheet, not a menu (owner 2026-11-29).
-                    Button {
-                        fieldFocused = false
-                        showAttach = true
-                    } label: {
-                        Image("ic_composer_plus").renderingMode(.template)
-                            .resizable().scaledToFit()
-                            .frame(width: 17, height: 17)
-                            .foregroundStyle(.primary)
-                            .frame(width: Self.button, height: Self.button)
-                            .liquidGlass(Circle(), interactive: true)
-                            .contentShape(Circle())
+                // The chat's attach sheet, not a menu (owner 2026-11-29), from the chat's own "+"
+                // button (`ScheduledPlusButton`). Kept while editing, as the chat keeps its +; a
+                // scheduled message's media is not replaced in v1, so it says so instead of opening.
+                ScheduledPlusButton {
+                    if editing != nil {
+                        ToastNotice.show("Finish editing first")
+                        return
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Attach")
+                    fieldFocused = false
+                    showAttach = true
                 }
-                TextField("Message", text: $text, axis: .vertical)
-                    .font(.system(size: 17))
-                    .lineLimit(1...6)
-                    .focused($fieldFocused)
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .frame(minHeight: Self.button)
-                    .liquidGlass(RoundedRectangle(cornerRadius: Self.button / 2, style: .continuous), interactive: true)
+                .frame(width: Self.button, height: Self.button)
+                // The chat's edit strip INSIDE the pill, above the words (owner 2026-11-29): the
+                // composer's own `ComposerBannerView` with the chat's "Edit Message" banner.
+                VStack(spacing: 0) {
+                    if let e = editing {
+                        ScheduledEditBanner(banner: editBanner(e)) { editing = nil; text = "" }
+                    }
+                    TextField("Message", text: $text, axis: .vertical)
+                        .font(.system(size: 17))
+                        .lineLimit(1...6)
+                        .focused($fieldFocused)
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .frame(minHeight: Self.button)
+                }
+                .liquidGlass(RoundedRectangle(cornerRadius: Self.button / 2, style: .continuous), interactive: true)
                 let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button { sendTapped() } label: {
                     Image(systemName: editing != nil ? "checkmark" : "arrow.up")
@@ -743,6 +756,23 @@ struct ScheduledMessagesView: View {
         .padding(.bottom, 8)
     }
 
+    /// The chat's edit banner for this message (`ThreadView`'s `edit:` banner: title "Edit Message",
+    /// the message's words as the detail).
+    private func editBanner(_ item: ScheduledItem) -> ChatComposerBanner {
+        let m = decoded.message(for: item)
+        let words: String = {
+            if !m.text.isEmpty { return m.text }
+            switch item.type {
+            case "image": return "Photo"
+            case "video": return "Video"
+            case "file": return m.fileName ?? "File"
+            default: return ""
+            }
+        }()
+        return ChatComposerBanner(id: "edit:\(item.id)", style: .edit, title: "Edit Message",
+                                  detail: .text(words), thumb: nil, footnote: nil)
+    }
+
     /// `ChatComposerView.M.button` and `.gap` (that enum is private to the UIKit file).
     private static let button: CGFloat = 40
     private static let gap: CGFloat = 8
@@ -751,15 +781,27 @@ struct ScheduledMessagesView: View {
 
     private func sendTapped() {
         if let item = editing {
-            let words = text
-            busy = true
+            // The new words show at once and the bar is free; the seal and the save run behind.
+            // Refused: the bubble goes back to its old words, the edit comes back to the bar (if
+            // the bar is still empty) and the usual error shows.
+            let typed = text
+            let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !words.isEmpty || item.type != "text" else { return }
+            editOverrides[item.id] = words
+            editing = nil
+            text = ""
+            fieldFocused = false
             Task {
-                defer { busy = false }
                 do {
-                    try await store.edit(item, text: words)
-                    editing = nil
-                    text = ""
-                } catch { ToastNotice.show(ScheduledMessages.message(for: error)) }
+                    try await store.edit(item, text: typed)
+                } catch {
+                    if editing == nil && text.isEmpty {
+                        editing = item
+                        text = typed
+                    }
+                    ToastNotice.show(ScheduledMessages.message(for: error))
+                }
+                editOverrides[item.id] = nil
             }
             return
         }
@@ -927,18 +969,68 @@ struct ScheduledRowView: UIViewRepresentable {
     var first = true
     var last = true
     let key: String
+    /// The long-press menu; nil = no menu (a message still on its way).
+    var menu: (() -> UIMenu?)? = nil
 
-    final class Host: UIView {
+    final class Host: UIView, UIContextMenuInteractionDelegate {
         let cell = MessageRowCell(frame: .zero)
         var key = ""
         var width: CGFloat = 0
         var height: CGFloat = 1
+        /// The bubble's frame and corners in this view, for the lift (from the row's plan).
+        var bubbleRect: CGRect?
+        var bubbleRadii: BubbleRadii?
+        var menuProvider: (() -> UIMenu?)? {
+            didSet {
+                if menuProvider != nil, interaction == nil {
+                    let i = UIContextMenuInteraction(delegate: self)
+                    addInteraction(i)
+                    interaction = i
+                }
+            }
+        }
+        private var interaction: UIContextMenuInteraction?
 
         override init(frame: CGRect) {
             super.init(frame: frame)
-            isUserInteractionEnabled = false
             backgroundColor = .clear
+            // The row draws only; the long press is this view's own menu.
+            cell.isUserInteractionEnabled = false
             addSubview(cell)
+        }
+
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                    configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+            guard let provider = menuProvider else { return nil }
+            // Only a press on the bubble opens it, as in the chat (not the date pill or the margin).
+            if let r = bubbleRect, !r.insetBy(dx: -6, dy: -6).contains(location) { return nil }
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in provider() }
+        }
+
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                    configuration: UIContextMenuConfiguration,
+                                    highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+            bubblePreview()
+        }
+
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                    configuration: UIContextMenuConfiguration,
+                                    dismissalPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+            bubblePreview()
+        }
+
+        /// The bubble alone: the row cut to the bubble's own shape, nothing behind it.
+        private func bubblePreview() -> UITargetedPreview? {
+            guard window != nil else { return nil }
+            let params = UIPreviewParameters()
+            params.backgroundColor = .clear
+            if let r = bubbleRect, let radii = bubbleRadii {
+                let path = BubbleShape.path(r.size, radii)
+                path.apply(CGAffineTransform(translationX: r.minX, y: r.minY))
+                params.visiblePath = path
+                params.shadowPath = path
+            }
+            return UITargetedPreview(view: self, parameters: params)
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -963,6 +1055,7 @@ struct ScheduledRowView: UIViewRepresentable {
     }
 
     func updateUIView(_ host: Host, context: Context) {
+        host.menuProvider = menu
         show(in: host, width: host.width > 0 ? host.width : AppWindow.bounds.width)
     }
 
@@ -989,6 +1082,13 @@ struct ScheduledRowView: UIViewRepresentable {
         }
         let plan = MessageRowLayout.plan(model, width: width)
         host.height = plan.height
+        if case .bubble(let b) = plan.body {
+            host.bubbleRect = b.bubble
+            host.bubbleRadii = b.radii
+        } else {
+            host.bubbleRect = nil
+            host.bubbleRadii = nil
+        }
         host.cell.frame = CGRect(x: 0, y: 0, width: width, height: plan.height)
         host.cell.setOnScreen(false)   // the old row's media stops before the cell shows a new one
         host.cell.configure(model, plan: plan, cid: cid)
@@ -1099,5 +1199,69 @@ enum ScheduledPreview {
         }
         let ui = UIImage(cgImage: cg)
         return (ui.jpegData(compressionQuality: 0.7) ?? Data(), CGSize(width: cg.width, height: cg.height), duration)
+    }
+}
+
+/// ⛔ THE CHAT'S OWN "+" — owner 2026-11-29 on the shipped build: the sheet's + was a look-alike, and
+/// the attach sheet grew out of (and shrank back into) the CHAT's hidden +, leaving a ghost circle
+/// beside this one. This is the composer's button itself (`ChatComposerView.glassButton`, the same
+/// glass, glyph `ic_composer_plus`, 40pt), and its touch-down makes it the attach sheet's source
+/// (`AttachSource.use`), exactly as the composer's + does: the sheet opens from it, lands on it,
+/// and hides it (`setLifted`) while its copy is the one moving.
+struct ScheduledPlusButton: UIViewRepresentable {
+    var action: () -> Void
+
+    final class Coordinator {
+        var action: () -> Void = {}
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIButton {
+        let b = ChatComposerView.glassButton(symbol: "plus", size: 17, weight: .regular, color: .label)
+        b.configuration?.image = UIImage(named: "ic_composer_plus")
+        b.accessibilityLabel = "Attach"
+        let c = context.coordinator
+        c.action = action
+        b.addAction(UIAction { [weak b] _ in
+            Haptics.prepare(.light)
+            if let b { ChatComposerView.AttachSource.use(b) }
+        }, for: .touchDown)
+        b.addAction(UIAction { _ in
+            Haptics.impact(.light)
+            c.action()
+        }, for: .touchUpInside)
+        return b
+    }
+
+    func updateUIView(_ b: UIButton, context: Context) { context.coordinator.action = action }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        CGSize(width: 40, height: 40)
+    }
+}
+
+/// The composer's own banner view (`ComposerBannerView`), for the Scheduled sheet's edit strip, so
+/// it is the chat's drawing and not a copy (owner 2026-11-29).
+struct ScheduledEditBanner: UIViewRepresentable {
+    let banner: ChatComposerBanner
+    var onClose: () -> Void
+
+    func makeUIView(context: Context) -> ComposerBannerView {
+        let v = ComposerBannerView()
+        v.configure(banner, accent: .label)
+        v.onClose = onClose
+        return v
+    }
+
+    func updateUIView(_ v: ComposerBannerView, context: Context) {
+        v.configure(banner, accent: .label)
+        v.onClose = onClose
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerBannerView, context: Context) -> CGSize? {
+        let w = proposal.width ?? AppWindow.bounds.width
+        guard w.isFinite, w > 0 else { return nil }
+        return CGSize(width: w, height: ComposerBannerView.height(for: banner))
     }
 }
