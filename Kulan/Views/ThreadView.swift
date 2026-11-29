@@ -12450,23 +12450,38 @@ struct ThreadView: View {
         let cover = ScratchCard.cover(m.scratch) ?? .plain
         let chat = cid, mid = m.id, uid = me
         let token = UUID()
+        // The token is held until the gated block runs, so leaving the chat (onDisappear clears it)
+        // also cancels an open still waiting on the keyboard or a closing viewer.
+        let release: () -> Void = { if scratchLoad?.id == token { scratchLoad = nil } }
         let task = Task { @MainActor in
-            defer { if scratchLoad?.id == token { scratchLoad = nil } }
             let image = await ScratchCard.loadPhoto(m, cid: chat)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { release(); return }
             guard let image else {
+                release()
                 showJumpToast("Couldn't load photo")
                 return
             }
             // Still there and still hidden: a delete or a reveal meanwhile leaves nothing to scratch.
             guard let live = repo.items.first(where: { $0.id == mid }),
-                  ScratchCard.hidesPhoto(live, cid: chat, me: uid) else { return }
+                  ScratchCard.hidesPhoto(live, cid: chat, me: uid) else { release(); return }
             MediaPresentGate.present {
-                guard !ScratchSessionView.isOpen else { return }
+                // Still this open (not cancelled by leaving the chat), and the photo still hidden.
+                guard scratchLoad?.id == token else { return }
+                scratchLoad = nil
+                guard !ScratchSessionView.isOpen,
+                      let live = repo.items.first(where: { $0.id == mid }),
+                      ScratchCard.hidesPhoto(live, cid: chat, me: uid) else { return }
                 ScratchSessionView.present(image: image, cover: cover, seed: mid, sourceKey: key,
                                            cid: chat, mid: mid) {
                     scratchRevealTick += 1   // only this row (and a reply quoting it) rebuilds
                 }
+            }
+            // Belt: the gate keeps only the newest queued block, so one replaced there never runs.
+            // The token goes after the gate's longest wait (keyboard 0.45 s + a closing viewer 0.6 s);
+            // a block arriving later finds it gone and does nothing.
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                release()
             }
             lowerKeysForMedia()   // the field's focus state follows the resign the gate made
         }
