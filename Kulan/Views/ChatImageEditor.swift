@@ -229,8 +229,13 @@ struct ChatImageEditor: View {
             }
     }
 
-    /// The Scratch Card button shows: a send that can carry one, and the remote flag on.
-    private var offersScratch: Bool { onSendScratch != nil && !editOnly && ScratchCard.sendEnabled }
+    /// The Scratch Card button shows: a send that can carry one, and the Plus feature `scratchCard`
+    /// not off for this account (locked shows it with the Plus star).
+    private var offersScratch: Bool { onSendScratch != nil && !editOnly && ScratchCard.sendState != .off }
+    /// Without Plus (feature "plus"): the button opens the Plus gate instead of the cover picker.
+    private var scratchLocked: Bool { ScratchCard.sendState == .locked }
+    /// A cover rides the send only while the feature is on for this account now.
+    private var scratchUsable: Bool { offersScratch && ScratchCard.sendState == .on }
 
     @ViewBuilder private var editorScreen: some View {
         GeometryReader { geo in editorBody(geo.size) }
@@ -611,9 +616,18 @@ struct ChatImageEditor: View {
                     }
                     if offersScratch {
                         // The chosen theme's sticker on the button; the hand while none or Plain.
-                        tool("hand.draw", active: scratchCover != nil, label: scratchCover?.tileEmoji) {
+                        tool("hand.draw", active: scratchCover != nil && !scratchLocked,
+                             label: scratchLocked ? nil : scratchCover?.tileEmoji) {
                             captionFocused = false
-                            showScratchPicker = true
+                            if scratchLocked {
+                                // The one answer to a locked Plus feature: its gate sheet.
+                                PlusStore.presentLocked(feature: ScratchCard.plusFeature)
+                            } else {
+                                showScratchPicker = true
+                            }
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            if scratchLocked { PlusCornerMark(size: 15).offset(x: 3, y: 3).allowsHitTesting(false) }
                         }
                         .accessibilityLabel("Scratch Card")
                         .accessibilityValue(scratchCover.map { "\($0.title) cover" } ?? "Off")
@@ -729,7 +743,7 @@ struct ChatImageEditor: View {
             let quality: CGFloat = hd ? 0.95 : 0.85
             let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
             let sendHD = hd, sendViewOnce = viewOnce && allowViewOnce
-            let sendScratch = sendViewOnce || !offersScratch ? nil : scratchCover
+            let sendScratch = sendViewOnce || !scratchUsable ? nil : scratchCover
             let scratchSend = onSendScratch
             settling = true
             Task { @MainActor in

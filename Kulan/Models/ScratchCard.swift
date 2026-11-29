@@ -9,8 +9,12 @@ import FirebaseAuth
 // sealed and uploaded exactly as any other photo; the cover is only drawn on the phone, so nothing
 // about the picture leaves the device in a different form.
 //
-// Sending is behind the remote flag `scratchCard` (default off): Android and older iOS builds do not
-// know the field yet and would show the photo open.
+// SENDING one is the Fariin Plus feature `scratchCard` (2026-11-29, plusConfig, set in the panel):
+// off = no button, plus = members only (others see the button with the Plus star, a tap opens the
+// gate), free = everyone who can see Plus. It replaced a remote flag of the same name, as no other
+// Plus feature has one. RECEIVING and scratching one stays free for everyone. Android and older iOS
+// builds do not know the field yet and show the photo open, so the panel keeps it off until Android
+// draws the cover.
 
 /// The covers a sender can pick. The raw value is the wire id (shared with Android).
 enum ScratchCover: String, CaseIterable, Identifiable {
@@ -88,8 +92,12 @@ enum ScratchCard {
         return ScratchCover(rawValue: id) ?? .plain
     }
 
-    /// Sending one is offered only with the remote flag on (default off).
-    static var sendEnabled: Bool { ConfigClient.bool(ConfigClient.K.scratchCard) }
+    /// What this account may do with the Scratch Card button (Plus feature `scratchCard`): `.off`
+    /// hides it, `.locked` shows it with the Plus star and opens the gate, `.on` sends. Plus hidden
+    /// for this account reads `.off` (PlusStore.state).
+    @MainActor static var sendState: PlusStore.State { PlusStore.shared.state(plusFeature) }
+    /// The Plus feature id (plusConfig features, the panel's row, PlusGate and the previews).
+    static let plusFeature = "scratchCard"
 
     /// The bubble draws the cover: a scratch photo of mine (always, I need no scratching), or one I
     /// received and have not revealed on this phone yet.

@@ -108,6 +108,10 @@ struct PlusView: View {
         .init(id: "channelWallpaper", icon: "ic_wallpaper", title: "Channel Wallpaper",
               subtitle: "Give your channel a wallpaper every follower sees.",
               detail: "Pick a wallpaper for a channel you run. Everyone who follows the channel sees it behind the posts."),
+        // 2026-11-29: only SENDING one is Plus; anyone can scratch one they get.
+        .init(id: "scratchCard", icon: "hand.draw", system: true, title: "Scratch Card",
+              subtitle: "Send a photo under a scratch-off cover.",
+              detail: "Pick a cover for a photo before you send it. Your friend rubs it away with a finger to see the photo. Anyone can scratch one, with or without Plus."),
         // Tag Search left this list 2026-11-28 (owner: "Tag search hashtag is Free not premium"):
         // it is free for everyone (`TagPosts.tapsOpen`), so the Plus page must not sell it.
     ]

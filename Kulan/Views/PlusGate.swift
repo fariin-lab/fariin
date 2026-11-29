@@ -17,6 +17,7 @@ enum PlusGate {
     /// functional and read "Learn About Fariin Plus".
     static let visualFeatures: Set<String> = [
         "appIcons", "pictureBubbles", "bubbleStyles", "sendEffects", "badge", "animatedAvatar", "sharedWallpaper",
+        "scratchCard",
     ]
 
     /// One feature's sheet. `source` names the entry point (kept for later counting; nothing is

@@ -99,10 +99,6 @@ final class ConfigClient {
         /// opened unseen), so turn it on only after minBuild is raised. And the server burn
         /// (consumeOnceImage) must have its video branch first, or the clip stays on the server.
         static let viewOnceVideo = BoolKey(name: "viewOnceVideo", def: false)
-        /// Send a photo as a Scratch Card (owner 2026-11-29, `scratch` on the message). Off until
-        /// Android draws the cover: it and iOS builds before this one show the photo open. Receiving
-        /// one works either way on this build.
-        static let scratchCard = BoolKey(name: "scratchCard", def: false)
         // `chunkedVideo` (encV 2 sends, read in Crypto.chunkedVideoSend) follows the same rule:
         // it also requires every iOS build in use to be >= this build (older builds cannot open an
         // encV 2 clip), so turn it on only after minBuild is raised, and after Android decodes encV 2.
