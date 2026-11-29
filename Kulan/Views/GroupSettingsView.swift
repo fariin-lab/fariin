@@ -1848,6 +1848,11 @@ struct EditGroupView: View {
                 let dropPhoto = photo == nil && removePhoto && !(photoUrl ?? "").isEmpty
                 let groupId = cid
                 if photo != nil || dropPhoto {
+                    // ⛔ THE NEW PHOTO SHOWS AT ONCE (owner 2026-11-29: "when I change the channel picture
+                    // it is not real time", on a build that already gives each photo a new link). The
+                    // sheet closes and the upload runs behind it, so the info page kept the old picture
+                    // until the upload and the write landed. It now shows this phone's copy at once.
+                    if let photo { await MainActor.run { PendingGroupPhoto.shared.show(photo, cid: groupId) } }
                     Task {
                         do {
                             if let photo { _ = try await ChatService.uploadGroupAvatar(cid: groupId, data: photo) }
@@ -1855,6 +1860,7 @@ struct EditGroupView: View {
                         } catch {
                             await MainActor.run { ToastNotice.show("The photo could not be changed. Try again.") }
                         }
+                        await MainActor.run { PendingGroupPhoto.shared.clear(cid: groupId) }
                     }
                 }
                 await MainActor.run { saving = false; dismiss() }
@@ -1864,6 +1870,27 @@ struct EditGroupView: View {
             }
         }
     }
+}
+
+/// A group or channel photo saved on this phone and still uploading (owner 2026-11-29). The picture
+/// sits in the image cache's memory under a local key, so every avatar that asks for that key draws
+/// it at once; `url(for:)` hands that key out until the upload has written the real link.
+@MainActor
+final class PendingGroupPhoto: ObservableObject {
+    static let shared = PendingGroupPhoto()
+    @Published private(set) var urls: [String: String] = [:]
+
+    func show(_ data: Data, cid: String) {
+        guard let ui = UIImage(data: data) else { return }
+        let key = "fariin-pending://group/\(cid)?v=\(Int(Date().timeIntervalSince1970 * 1000))"
+        DiskImageCache.shared.store(ui, data: data, for: key, owned: true)
+        urls[cid] = key
+    }
+
+    func clear(cid: String) { urls[cid] = nil }
+
+    /// The photo to draw for `cid`: this phone's pending one, else the group's own link.
+    func url(for cid: String, fallback: String?) -> String? { urls[cid] ?? fallback }
 }
 
 /// The Group Settings page's last-seen group (see `GroupSettingsView.conv`).

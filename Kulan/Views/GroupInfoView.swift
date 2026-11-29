@@ -221,9 +221,11 @@ struct GroupInfoView: View {
     private var pageBackground: Color { Color(uiColor: .systemGroupedBackground) }
     /// The group's photo, only when there is a real one: it decides the big header and the colour.
     private var groupPhoto: String? {
-        let u = conv?.avatarUrl
+        // A photo saved on this phone shows at once, before its upload lands (owner 2026-11-29).
+        let u = pendingPhoto.url(for: cid, fallback: conv?.avatarUrl)
         return ProfilePhotoIndex.hasPicture(u) ? u : nil
     }
+    @ObservedObject private var pendingPhoto = PendingGroupPhoto.shared
     private var hasGroupPhoto: Bool { groupPhoto != nil }
     /// ⛔ A GROUP PAGE TAKES NO COLOUR FROM ITS PHOTO (owner 2026-10-19, after seeing it on device):
     /// always the plain grouped background.
