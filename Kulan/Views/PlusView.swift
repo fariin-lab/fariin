@@ -35,6 +35,15 @@ struct PlusView: View {
     @State private var reloadingPlans = false
     /// Bubble Styles is on for this account: its row opens the Bubble Styles page instead.
     @State private var bubblePage = false
+    /// Offers (owner 2026-11-29): StoreKit's terms for the server's offer, by product id. Empty
+    /// when there is no offer or StoreKit does not back it (not eligible, no such offer).
+    @State private var offerTerms: [String: PlusPurchases.OfferTerms] = [:]
+    /// The person picked a plan themselves: an offer no longer moves the selection.
+    @State private var planPicked = false
+    /// Bumped when the offer's end passes, so the page drops it at that very second.
+    @State private var offerClock = 0
+    /// Offer codes: the App Store's own redeem sheet.
+    @State private var redeeming = false
 
     init(asSheet: Bool = false) {
         self.asSheet = asSheet
@@ -150,6 +159,14 @@ struct PlusView: View {
                     // The list's own top gap before its first section came on top of the bar's
                     // height, leaving a big empty band over the star (owner 2026-11-20): take it away.
                     .listSectionSpacing(0)
+                    if let o = liveOffer, o.kind == "code" || bannerTerms != nil {
+                        Section {
+                            PlusOfferBanner(endsAt: o.endsAt,
+                                            terms: o.kind == "code" ? nil : bannerTerms?.terms,
+                                            plan: o.kind == "code" ? nil : bannerTerms?.plan,
+                                            onRedeem: o.kind == "code" ? { redeeming = true } : nil)
+                        }
+                    }
                     if selling { plansSection }
                     manageSection
                     if !shown.isEmpty {
@@ -229,11 +246,12 @@ struct PlusView: View {
                              subscribeTitle: (selling && selected != nil) ? subscribeTitle : nil,
                              onSubscribe: {
                                  guard let p = selected else { return }
+                                 let terms = selectedTerms
                                  Task {
                                      // Let the sheet finish going down, so the App Store's own
                                      // sheet has the screen to itself.
                                      try? await Task.sleep(nanoseconds: 450_000_000)
-                                     await buy.purchase(p)
+                                     await buy.purchase(p, terms: terms)
                                  }
                              })
         }
@@ -254,6 +272,9 @@ struct PlusView: View {
                 tries += 1
             }
         }
+        // Offers: StoreKit's terms for the server's offer, again whenever the offer or the plans change.
+        .task(id: offerTaskKey) { await loadOfferTerms() }
+        .offerCodeRedemption(isPresented: $redeeming) { _ in store.refresh() }
         .manageSubscriptionsSheet(isPresented: $managing)
         .onChange(of: managing) { _, open in
             if !open { store.refresh() }
@@ -295,7 +316,7 @@ struct PlusView: View {
                 ForEach(buy.products.sorted { months($0) > months($1) }, id: \.id) { p in
                     // Animated so the check's symbol replace actually plays and the button's
                     // price rolls to the other plan.
-                    Button { withAnimation(.snappy(duration: 0.2)) { plan = p.id } } label: { planRow(p) }
+                    Button { planPicked = true; withAnimation(.snappy(duration: 0.2)) { plan = p.id } } label: { planRow(p) }
                         .tint(.primary)
                         .disabled(buy.busy)
                 }
@@ -378,14 +399,24 @@ struct PlusView: View {
                 retryPlans()
                 return
             }
-            Task { await buy.purchase(p) }
+            Task { await buy.purchase(p, terms: selectedTerms) }
         } label: {
             ZStack {
-                Text(subscribeTitle)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .contentTransition(.numericText())
-                    .opacity(buttonWaiting ? 0 : 1)
+                HStack(spacing: 8) {
+                    Text(subscribeTitle)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .contentTransition(.numericText())
+                    // An offer on the button: the plan's normal price, struck through (store price).
+                    if let p = selected, selectedTerms != nil {
+                        Text("\(p.displayPrice)/\(PlusOfferWords.planUnit(p).short)")
+                            .strikethrough()
+                            .opacity(0.7)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                .opacity(buttonWaiting ? 0 : 1)
                 if buttonWaiting { ProgressView().tint(.white) }
             }
             .font(.system(size: 17, weight: .semibold))
@@ -401,7 +432,7 @@ struct PlusView: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 8)
         .accessibilityLabel(buy.busy ? "Subscribing"
-                            : (loadingPlans ? "Loading plans" : subscribeTitle))
+                            : (loadingPlans ? "Loading plans" : subscribeAccessibility))
     }
 
     /// Payments are on and no plan is in hand yet because the App Store has not answered (first
@@ -429,8 +460,66 @@ struct PlusView: View {
 
     private var subscribeTitle: String {
         guard let p = selected else { return "Subscribe" }
+        if let t = selectedTerms { return PlusOfferWords.button(t) }
         let unit = months(p) >= 12 ? "year" : "month"
         return "Subscribe for \(p.displayPrice) / \(unit)"
+    }
+
+    private var subscribeAccessibility: String {
+        guard let p = selected, let t = selectedTerms else { return subscribeTitle }
+        return "\(PlusOfferWords.button(t)), then \(p.displayPrice) per \(PlusOfferWords.planUnit(p).word)"
+    }
+
+    // MARK: - Offers (owner 2026-11-29)
+
+    /// The server's offer while it may show: selling, and before its real end. `offerClock` makes
+    /// the page read this again at the end moment.
+    private var liveOffer: PlusStore.Offer? {
+        _ = offerClock
+        guard selling, let o = store.offer, o.endsAt > Date() else { return nil }
+        return o
+    }
+
+    /// StoreKit's terms for the plan on the button, only while the offer is live.
+    private var selectedTerms: PlusPurchases.OfferTerms? {
+        guard liveOffer != nil, let p = selected else { return nil }
+        return offerTerms[p.id]
+    }
+
+    /// The terms the banner shows: the selected plan's, else the first plan StoreKit backs.
+    private var bannerTerms: (terms: PlusPurchases.OfferTerms, plan: Product)? {
+        guard liveOffer != nil else { return nil }
+        if let p = selected, let t = offerTerms[p.id] { return (t, p) }
+        for p in buy.products { if let t = offerTerms[p.id] { return (t, p) } }
+        return nil
+    }
+
+    private var offerTaskKey: String {
+        guard selling, let o = store.offer else { return "" }
+        return "\(o.id)|\(o.kind)|\(o.endsAt.timeIntervalSince1970)|\(buy.products.map(\.id).joined(separator: ","))"
+    }
+
+    /// Asks StoreKit about the offer for each plan, moves the selection to an offered plan (unless
+    /// the person picked one), then waits for the real end and drops the offer at that moment.
+    private func loadOfferTerms() async {
+        guard selling, let o = store.offer, o.endsAt > Date() else {
+            if !offerTerms.isEmpty { offerTerms = [:] }
+            return
+        }
+        var found: [String: PlusPurchases.OfferTerms] = [:]
+        for p in buy.products {
+            if let t = await buy.terms(for: p, offer: o) { found[p.id] = t }
+        }
+        guard !Task.isCancelled else { return }
+        offerTerms = found
+        if !planPicked, found[plan] == nil, let first = buy.products.first(where: { found[$0.id] != nil }) {
+            withAnimation(.snappy(duration: 0.2)) { plan = first.id }
+        }
+        let wait = o.endsAt.timeIntervalSinceNow
+        if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(min(wait, 30 * 86_400) * 1_000_000_000)) }
+        guard !Task.isCancelled, o.endsAt <= Date() else { return }
+        offerTerms = [:]
+        offerClock += 1
     }
 
     /// Footer words under Manage Subscription, only when there is something to warn about.
