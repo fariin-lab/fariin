@@ -117,6 +117,28 @@ public enum StorySaveSeam {
 /// One diagnostic line into the app's own log (the host wires its `DiagLog`). Nil writes nothing.
 public enum StoryDiagSeam {
     public static var log: ((String) -> Void)?
+    /// Ask the host to send its log soon (a slow or failed story load). Nil does nothing.
+    public static var flag: (() -> Void)?
+}
+
+/// The STORYIMG# lines, photo and video alike: at most 30 a launch, and at most 3 upload requests,
+/// so a bad network cannot fill the log or send it over and over. Any thread.
+enum StoryLoadDiag {
+    private static let lock = NSLock()
+    private static var lines = 0
+    private static var flags = 0
+
+    static func line(_ text: String, flag: Bool) {
+        lock.lock()
+        let write = lines < 30
+        if write { lines += 1 }
+        let send = write && flag && flags < 3
+        if send { flags += 1 }
+        lock.unlock()
+        guard write, let log = StoryDiagSeam.log else { return }
+        log(text)
+        if send { StoryDiagSeam.flag?() }
+    }
 }
 
 public enum StoryPosterSource {

@@ -55,6 +55,40 @@ public enum StoryPrefetcher {
     private static var epoch = 0
     private static let queue = DispatchQueue(label: "fariin.story.prefetch", qos: .utility)
 
+    /// Posted on the main queue when the connection gets better: Wi-Fi after mobile data, or any
+    /// connection after none. The app warms its story tray again on it (2026-11-29).
+    public static let networkImproved = Notification.Name("StoryPrefetcher.networkImproved")
+
+    // MARK: What the arrival download did (for the STORYIMG# line)
+
+    /// ⛔ WHAT HAPPENED TO EACH ARRIVAL DOWNLOAD — owner 2026-11-29: hours in the app without opening
+    /// Stories, then every story opened on a spinner. The STORYIMG# line says, for the story that was
+    /// slow, whether the tray download ever ran for it and how it ended ("ok", "http403", "err-1009"
+    /// for a refused or missing connection, ...), and how long ago the last arrival pass ran. Media
+    /// only, never posters; cleared once it holds 300 urls.
+    private static let noteLock = NSLock()
+    private static var warmNotes: [String: (outcome: String, at: Date)] = [:]
+    private static var lastPassAt: Date?
+
+    static func noteWarm(_ urlString: String, _ outcome: String) {
+        noteLock.lock(); defer { noteLock.unlock() }
+        if warmNotes.count >= 300 { warmNotes.removeAll() }
+        warmNotes[urlString] = (outcome, Date())
+    }
+
+    /// "ok@120s" (outcome, seconds ago), or "none" when no arrival download ever ran for this url.
+    static func warmNote(_ urlString: String) -> String {
+        noteLock.lock(); defer { noteLock.unlock() }
+        guard let n = warmNotes[urlString] else { return "none" }
+        return "\(n.outcome)@\(Int(-n.at.timeIntervalSinceNow))s"
+    }
+
+    /// Seconds since the last arrival pass (`prefetchFirsts`), or "never".
+    static var passAge: String {
+        noteLock.lock(); defer { noteLock.unlock() }
+        return lastPassAt.map { "\(Int(-$0.timeIntervalSinceNow))s" } ?? "never"
+    }
+
     /// WHAT KIND OF CONNECTION THIS IS. `NWPathMonitor` is the only thing that answers it, and it
     /// answers asynchronously — so until the first update lands the conservative answer stands:
     /// assume the expensive one. Being briefly shallow on Wi-Fi costs a moment of loading; being
@@ -69,6 +103,8 @@ public enum StoryPrefetcher {
         private static var expensive = true
         private static var constrained = false
         private static var started = false
+        private static var satisfied = true
+        private static var heard = false
 
         private static func start() {
             gate.lock(); defer { gate.unlock() }
@@ -76,9 +112,20 @@ public enum StoryPrefetcher {
             started = true
             monitor.pathUpdateHandler = { path in
                 gate.lock()
+                let nowSatisfied = path.status == .satisfied
+                // Wi-Fi after mobile data, or any connection after none. The first answer is the
+                // starting state, not a change.
+                let better = heard && nowSatisfied && (!satisfied || (expensive && !path.isExpensive))
+                heard = true
+                satisfied = nowSatisfied
                 expensive = path.isExpensive
                 constrained = path.isConstrained
                 gate.unlock()
+                if better {
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: StoryPrefetcher.networkImproved, object: nil)
+                    }
+                }
             }
             monitor.start(queue: watch)
         }
@@ -148,7 +195,9 @@ public enum StoryPrefetcher {
                               prefixBytes: offset == 0 ? StoryVideoStream.leadPrefix(recorded: story.preloadPrefix)
                                                        : StoryVideoStream.prefix(recorded: story.preloadPrefix),
                               urgent: offset == 0, frame0: offset < frameLookahead)
-                default:     warmImage(story.mediaURL, poster: false)
+                // The next two photos may use mobile data, as the next two clips already do
+                // (2026-11-29): on cellular no photo ahead was ever warmed. Low Data Mode refuses.
+                default:     warmImage(story.mediaURL, poster: false, allowsCellular: offset < cellularVideoLookahead)
                 }
             }
         }
@@ -225,6 +274,8 @@ public enum StoryPrefetcher {
                                          inFlight.remove(key)
                                      }
                                      lock.unlock()
+                                     if case .success = result { noteWarm(urlString, "whole-ok") }
+                                     else { noteWarm(urlString, "whole-fail") }
                                      // ⚠️ ONLY A FILE THAT ARRIVED. Since build 1274 a viewer close
                                      // (`cancelAll`) answers every cancelled whole download with a
                                      // failure; a failure here used to start a frame decode and a
@@ -289,6 +340,8 @@ public enum StoryPrefetcher {
     /// ⛔ 20 SLOTS NOW, 2026-11-26 (plan A): a measured one-second prefix (512KB or less) takes one
     /// slot, an unmeasured or larger one takes two, so twenty small ones or ten 1.5MB ones as before.
     private static let cellularLeadingVideos = 20
+    /// People whose first PHOTO story may come down on mobile data on arrival (2026-11-29).
+    private static let cellularLeadingPhotos = 10
     private static let smallPrefix: Int64 = 512 * 1024
     /// A person's second and third stories, warmed on arrival: the opening only, as before.
     private static let trailingPrefix: Int64 = 512 * 1024
@@ -303,13 +356,25 @@ public enum StoryPrefetcher {
     public static func prefetchFirsts(_ firsts: [Item], mediaDepth: Int = 2, decode: Bool = true) {
         guard !firsts.isEmpty else { return }
         queue.async {
+            noteLock.lock(); lastPassAt = Date(); noteLock.unlock()
             let cellular = Net.isExpensive
             var cellularVideos = 0
             var wholeLeading = 0
+            var cellularPhotos = 0
             for (i, item) in firsts.enumerated() {
                 warmImage(item.poster, poster: true, decode: decode)
                 guard i < mediaDepth else { continue }
-                guard item.isVideo else { warmImage(item.media, poster: false, decode: decode); continue }
+                guard item.isVideo else {
+                    // ⛔ THE PHOTO A TAP OPENS ON MAY USE MOBILE DATA — owner 2026-11-29, hours
+                    // later every story opened on a spinner. Photos were Wi-Fi only here while a
+                    // person's first VIDEO already came down on mobile data, so on cellular no
+                    // photo story was ever ready. A person's first story, ten people at most
+                    // (a few hundred KB each); Low Data Mode still refuses.
+                    let mobile = item.leading && cellularPhotos < Self.cellularLeadingPhotos
+                    if mobile { cellularPhotos += 1 }
+                    warmImage(item.media, poster: false, decode: decode, allowsCellular: mobile)
+                    continue
+                }
                 if Net.isConstrained { continue }
                 // ⛔ THE FIRST PEOPLE'S OPENING CLIP COMES DOWN WHOLE — owner 2026-10-14, third day of
                 // "the next person's video starts late", with the reference app beside it starting
@@ -464,6 +529,8 @@ public enum StoryPrefetcher {
                         inFlight.remove(urlString)
                     }
                     lock.unlock()
+                    noteWarm(urlString, StoryVideoStream.holdsOpening(url, bytes: StoryVideoStream.minPrefix)
+                                        ? "prefix-ok" : "prefix-short")
                     if frame0 { warmFirstFrame(urlString) }
                 })
             return
@@ -494,7 +561,10 @@ public enum StoryPrefetcher {
 
     /// `poster` is the few-KB cover, and it keeps cellular. Everything else is the story itself and
     /// stands down. See the note on `warmVideo` for why the two are not treated the same.
-    private static func warmImage(_ urlString: String?, poster: Bool, decode: Bool = true) {
+    /// `allowsCellular`: a story photo (not a poster) that may still use mobile data, see
+    /// `prefetchFirsts`.
+    private static func warmImage(_ urlString: String?, poster: Bool, decode: Bool = true,
+                                  allowsCellular: Bool = false) {
         guard let urlString, !urlString.isEmpty, let url = URL(string: urlString) else { return }
         // ⚠️ BYTES ON DISK WERE TREATED AS "DONE" AND THEY ARE NOT DONE — this early return is what
         // made the flash survive every previous fix, and it is worst in the exact case he reported.
@@ -517,12 +587,27 @@ public enum StoryPrefetcher {
         // down on a metered or Low Data Mode connection. The story still plays; it just loads when
         // you reach it, which is where we were before.
         request.allowsConstrainedNetworkAccess = false
-        request.allowsExpensiveNetworkAccess = poster
+        request.allowsExpensiveNetworkAccess = poster || allowsCellular
         request.networkServiceType = .background
 
-        URLSession.shared.dataTask(with: request) { data, response, _ in
+        URLSession.shared.dataTask(with: request) { data, response, error in
             defer { release(urlString) }
-            guard let data, !data.isEmpty else { return }
+            // ⛔ ONLY A 2xx BODY IS A PICTURE (2026-11-29). Any answer used to be written to the disk
+            // cache, so an error page (403, 404, 5xx) sat there as "this story's photo": `isWarm`
+            // said done for good, nothing ever fetched it again, and the open found bytes that
+            // would not decode and went to the network after all.
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard let data, !data.isEmpty, (200..<300).contains(code) else {
+                if !poster {
+                    let why: String
+                    if let e = error as? URLError { why = "err\(e.code.rawValue)" }
+                    else if error != nil { why = "err" }
+                    else { why = "http\(code)" }
+                    noteWarm(urlString, why)
+                }
+                return
+            }
+            if !poster { noteWarm(urlString, "ok") }
             // `.atomic`, so a download cut off half way leaves no file rather than a truncated one
             // that a player would choke on.
             StoryDiskCache.store(data, for: url)

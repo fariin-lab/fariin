@@ -328,6 +328,8 @@ final class StoryItemVideoView: UIView {
             if newMode == .pause { notedMoving = false }
         }
         mode = newMode
+        // The STORYIMG# clock for this clip: from the first time the viewer asks it to play.
+        if newMode == .play, !didShowFirstFrame, playAskedAt == nil { playAskedAt = Date() }
         // ⛔ A WHOLE FILE THAT ARRIVED AFTER THIS PLAYER WAS BUILT WINS (owner 2026-10-13). A prepared
         // neighbour may have built on the stream while `StoryPrefetcher.warmWhole` was still fetching;
         // landing on it then would still pay the stream's start. Measured: local file 8-300ms, stream
@@ -805,11 +807,31 @@ final class StoryItemVideoView: UIView {
         refreshBackdrop()
         didShowFirstFrame = true
         trace("first frame shown")
+        noteSlowFirstFrame()
         CATransaction.begin()
         CATransaction.setDisableActions(true)   // an appearance must not fade in
         pl.isHidden = false
         CATransaction.commit()
         updateSpinner()
+    }
+
+    /// When the viewer first asked this clip to play, while no frame was up yet. Cleared once read.
+    private var playAskedAt: Date?
+
+    /// "STORYIMG# video host=<host> src=<file|stream> ms=<play asked to first frame>
+    /// pre=<what the arrival download did> pass=<since the last arrival pass> signed=no", only for
+    /// a first frame that took 700 ms or more (a ready clip starts in well under that). Over 2 s it
+    /// also asks for the log to be sent. Owner 2026-11-29: stories opened on a spinner hours later.
+    private func noteSlowFirstFrame() {
+        guard let asked = playAskedAt, let storyURL else { return }
+        playAskedAt = nil
+        let ms = Int(Date().timeIntervalSince(asked) * 1000)
+        guard ms >= 700 else { return }
+        let key = storyURL.absoluteString
+        let src = localFile?.isFileURL == true ? "file" : "stream"
+        StoryLoadDiag.line("STORYIMG# video host=\(storyURL.host ?? "-") src=\(src) ms=\(ms)"
+                           + " pre=\(StoryPrefetcher.warmNote(key)) pass=\(StoryPrefetcher.passAge) signed=no",
+                           flag: ms >= 2_000)
     }
 
     private func notePresentationSize(_ s: CGSize) {
