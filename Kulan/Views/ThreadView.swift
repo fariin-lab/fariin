@@ -112,6 +112,8 @@ struct ThreadView: View {
     @State private var inputRevision = 0
     /// The "@token" at the caret (groups), the only fact about the text the body draws from.
     @State private var mentionToken: String?
+    /// The #tag or $tag being typed at the caret ("#f", or a bare "#"), for the tag suggestions.
+    @State private var tagToken: String?
     /// The members' @usernames under their names in the mention picker (`loadMentionHandles`).
     @State private var mentionHandles: [String: String] = [:]
     @State private var mentionHandlesAsked = false
@@ -9352,6 +9354,24 @@ struct ThreadView: View {
             if let r = head.range(of: "@[^\\s@]*$", options: .regularExpression) { t = String(head[r].dropFirst()) }
         }
         if t != mentionToken { mentionToken = t }
+        // Tag suggestions (owner 2026-11-29), in every chat: the tag right before the caret.
+        let tt = RecentTags.token(in: mentionSplit.head)
+        if tt != tagToken { tagToken = tt }
+    }
+
+    /// Tags I used before that start with the one being typed, the newest first.
+    private var tagCandidates: [String] {
+        guard let t = tagToken else { return [] }
+        return RecentTags.matches(t)
+    }
+
+    /// The partial tag at the caret becomes the whole tag and a space; the caret lands after it.
+    private func insertTag(_ tag: String) {
+        let split = mentionSplit
+        guard let head = RecentTags.replacingToken(in: split.head, tail: split.tail, with: tag) else { return }
+        input = head + split.tail
+        composerCaret = head.utf16.count
+        UISelectionFeedbackGenerator().selectionChanged()
     }
 
     /// The text changed (typed in the bar, or set here). Recorded at once; what reacts to it runs
@@ -13688,6 +13708,8 @@ struct ThreadView: View {
         // search, a follower or guest bar), so it must here too.
         let barUp = canShowComposer && !preview && guest == nil && !channelFollowerBarShown
         let rows = barUp ? mentionCandidates : []
+        // Tag suggestions (owner 2026-11-29) take the same place when no @name is being typed.
+        let tags = barUp && rows.isEmpty ? tagCandidates : []
         return ZStack(alignment: .bottom) {
             if !rows.isEmpty {
                 LiftReader(box: composerLift) { lift, animated in
@@ -13697,9 +13719,18 @@ struct ThreadView: View {
                         .animation(animated ? keyboard.systemAnimation : nil, value: lift)
                 }
                 .transition(.opacity.combined(with: .offset(y: 10)))
+            } else if !tags.isEmpty {
+                LiftReader(box: composerLift) { lift, animated in
+                    HashtagSuggestionCard(tags: tags) { insertTag($0) }
+                        .padding(.horizontal, composerSide)
+                        .padding(.bottom, lift + 8)
+                        .animation(animated ? keyboard.systemAnimation : nil, value: lift)
+                }
+                .transition(.opacity.combined(with: .offset(y: 10)))
             }
         }
         .animation(.easeOut(duration: 0.18), value: rows.isEmpty)
+        .animation(.easeOut(duration: 0.18), value: tags.isEmpty)
     }
 
     /// One row 52pt; four show, more scroll. Rounded system glass, like the app's other menus.
