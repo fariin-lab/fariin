@@ -2411,7 +2411,7 @@ struct ChatsView: View {
         let hidden = chatFolders.tabsHidden
         // Smooth, not a pop (owner 2026-11-20): the bar slides and fades, the list follows.
         return Button { withAnimation(.smooth(duration: 0.32)) { chatFolders.setTabsHidden(!hidden) } } label: {
-            Label { Text(hidden ? "Show Tabs" : "Hide Tabs") } icon: { MenuIcon(system: "folder") }
+            Label { Text(hidden ? "Show Tabs" : "Hide Tabs") } icon: { MenuIcon("ic_tabs") }
         }
     }
 
@@ -2816,7 +2816,7 @@ struct ChatsView: View {
         guard chatFolders.featureOn else { return [] }
         var out: [UIMenuElement] = []
         var picks: [UIMenuElement] = chatFolders.customFolders.map { f in
-            UIAction(title: f.name, image: ChatListIcon.symbol("folder"),
+            UIAction(title: f.name, image: ChatListIcon.asset("ic_tabs"),
                      state: f.covers(conv, me: me) ? .on : .off) { _ in
                 chatFolders.add(chat: conv, to: f.id, me: me)
             }

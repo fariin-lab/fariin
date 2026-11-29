@@ -529,7 +529,7 @@ struct SettingsView: View {
                     // Tabs (the chat folders page) has its own row here, between Account and
                     // Devices (owner 2026-11-29); it used to sit inside Settings > Chats.
                     pageLink(.tabs) {
-                        SettingsRowLabel("Tabs", system: "folder")
+                        SettingsRowLabel("Tabs", "ic_tabs")
                     }
                     pageLink(.devices) {
                         SettingsRowLabel("Devices", "ic_linked_devices")

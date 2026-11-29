@@ -110,7 +110,7 @@ struct PlusView: View {
         .init(id: "gifts", icon: "gift", system: true, title: "Gift Plus",
               subtitle: "Give Fariin Plus to a friend.",
               detail: "Give Fariin Plus to a friend from their profile."),
-        .init(id: "chatFolders", icon: "folder", system: true, title: "Tabs",
+        .init(id: "chatFolders", icon: "ic_tabs", title: "Tabs",
               subtitle: "Sort chats into tabs at the top of your list.",
               detail: "Sort your chats into tabs and switch between them at the top of your chat list."),
         // Owner 2026-11-28: "channels, to use wallpaper, make it premium".

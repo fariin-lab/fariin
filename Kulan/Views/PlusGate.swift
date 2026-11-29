@@ -94,7 +94,7 @@ enum PlusGate {
 enum PlusLimitKind {
     case pins, folders
 
-    var glyph: String { self == .pins ? "pin.fill" : "folder.fill" }
+    var glyph: String { self == .pins ? "pin.fill" : "ic_tabs" }
 
     func body(free: Int, plus: Int) -> String {
         switch self {
@@ -336,7 +336,7 @@ struct PlusLimitSheet: View {
                 // The badge with the count, riding above the bar at where the count is.
                 VStack(spacing: 0) {
                     HStack(spacing: 3) {
-                        Image(systemName: kind.glyph).font(.system(size: 13, weight: .semibold))
+                        Image(glyph: kind.glyph).resizable().scaledToFit().frame(width: 14, height: 14).font(.system(size: 13, weight: .semibold))
                         Text("\(count)").font(.system(size: 15, weight: .bold, design: .rounded))
                     }
                     .foregroundStyle(.white)
