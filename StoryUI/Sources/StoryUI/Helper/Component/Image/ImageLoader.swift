@@ -224,6 +224,19 @@ final class ImageLoader: UIView {
     private let loadingSpinner = UIActivityIndicatorView(style: .medium)
     /// The story the wheel was armed for; a late timer for an earlier story does nothing.
     private var spinnerFor: URL?
+    /// ⛔ NEVER A BARE BLACK PAGE ON A FAILED LOAD. Shown over the cover once every try has failed,
+    /// so the page says "this did not load" instead of going black. An icon, not words: StoryUI
+    /// carries no translations. Not a button either: the story's tap zones sit over the whole card,
+    /// so a touch would never reach it; the retry is automatic (see `showFailedState`). Outside the
+    /// shield: it is not the picture.
+    private let failedBadge: UIImageView = {
+        let v = UIImageView(image: UIImage(systemName: "exclamationmark.arrow.circlepath",
+                                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .semibold)))
+        v.tintColor = UIColor.white.withAlphaComponent(0.85)
+        v.isUserInteractionEnabled = false
+        v.isHidden = true
+        return v
+    }()
     /// The download in flight for the story on screen, held so that moving on can cancel it.
     private var loadTask: URLSessionDataTask?
     /// Whether a cover (blurred poster, thumb or author photo) was up when the download started. For
@@ -284,6 +297,7 @@ final class ImageLoader: UIView {
         shimmer.frame = bounds
         previewBlur?.frame = bounds
         loadingSpinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        failedBadge.center = loadingSpinner.center
         applyCornerMask()
         // The fit/fill decision is re-taken here because it is measured against the CARD, and the
         // card's size is only known once there has been a layout pass. It cannot bring the old
@@ -349,7 +363,7 @@ final class ImageLoader: UIView {
 
     private func apply(_ image: UIImage?) {
         imageView.image = image
-        if image != nil { stopLoadingSpinner() }
+        if image != nil { stopLoadingSpinner(); failedBadge.isHidden = true }
         // The canvas is coloured from the photo the moment the photo arrives, and never again for
         // it. There is no per-frame work behind a story any more, and nothing to freeze or thaw
         // while the viewers sheet scales the card: two colours in a layer scale like the pixels they
@@ -546,6 +560,7 @@ final class ImageLoader: UIView {
         imageURL = URL(string: validatedUrl)
         self.authorPhoto = authorPhoto
         stopLoadingSpinner()   // a wheel armed for the previous story is not this one's
+        failedBadge.isHidden = true   // nor is its failure (this also stops its pending quiet retry)
 
         // Reused for a different story (carousel jump mid-sheet): story A's loading cover must never
         // be the first thing you see of story B.
@@ -760,17 +775,29 @@ final class ImageLoader: UIView {
         let blur = floorWasUp
         // One way out for every failure: retry once while this is still the story on screen, then
         // the error state and the diag line.
-        let fail: (String) -> Void = { [weak self] status in
+        // `retry` is false for an answer the same url will give again (a 4xx such as an expired
+        // media link's 403), so that one goes to the error state at once.
+        let fail: (String, Bool) -> Void = { [weak self] status, retry in
             DispatchQueue.main.async {
                 guard let self else { return }
-                if attempt == 0, self.imageURL == requestedURL {
+                if attempt == 0, retry, self.imageURL == requestedURL {
                     self.loadFromNetwork(requestedURL, attempt: 1, startedAt: startedAt, imageIsLoaded: imageIsLoaded)
                     return
                 }
                 Self.diag(requestedURL, status: status, startedAt: startedAt, blur: blur)
-                self.showShimmer(false)
-                self.stopLoadingSpinner(ifFor: requestedURL)
                 imageIsLoaded()
+                // Moved on: the cover, wheel and badge on screen now belong to another story.
+                guard self.imageURL == requestedURL else { return }
+                self.showFailedState()
+                // ONE QUIET RETRY a few seconds later, while this story is still the failed one on
+                // screen (the badge is cleared by a new load, so it doubles as the "still failed"
+                // flag). Two tries back to back often land inside the same dead patch of network.
+                guard retry, attempt < 2 else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                    guard let self, self.imageURL == requestedURL, !self.failedBadge.isHidden,
+                          self.imageView.image == nil else { return }
+                    self.loadFromNetwork(requestedURL, attempt: 2, startedAt: Date(), imageIsLoaded: imageIsLoaded)
+                }
             }
         }
         // HELD, so moving on can cancel it. See the note at the top of `loadImageWithUrl`.
@@ -785,13 +812,17 @@ final class ImageLoader: UIView {
                 #if DEBUG
                 print(error as Any)   // debug builds only: the error names the media url
                 #endif
-                fail((error as? URLError).map { "err\($0.code.rawValue)" } ?? "err")
+                fail((error as? URLError).map { "err\($0.code.rawValue)" } ?? "err", true)
                 return
             }
 
-            guard let data, let response else { fail("nodata"); return }
+            guard let data, let response else { fail("nodata", true); return }
             let code = (response as? HTTPURLResponse)?.statusCode ?? 200
-            guard (200..<300).contains(code) else { fail("\(code)"); return }
+            guard (200..<300).contains(code) else {
+                // 408 and 429 are "try later"; any other 4xx is the same answer next time.
+                fail("\(code)", code == 408 || code == 429 || !(400..<500).contains(code))
+                return
+            }
 
             URLCache.shared.storeCachedResponse(.init(response: response, data: data), for: .init(url: imageURL))
             StoryDiskCache.store(data, for: imageURL)   // persist to disk → instant next time
@@ -805,7 +836,8 @@ final class ImageLoader: UIView {
                     // the error state at once.
                     await MainActor.run {
                         Self.diag(requestedURL, status: "\(code)-undecodable", startedAt: startedAt, blur: blur)
-                        self.showShimmer(false); self.stopLoadingSpinner(ifFor: requestedURL); imageIsLoaded()
+                        imageIsLoaded()
+                        if self.imageURL == requestedURL { self.showFailedState() }
                     }
                     return
                 }
@@ -821,6 +853,22 @@ final class ImageLoader: UIView {
             }
         })
         loadTask?.resume()
+    }
+
+    /// THE ERROR STATE KEEPS THE COVER. It used to be `showShimmer(false)`, which also takes the
+    /// blurred cover down, and `imageView.image` was already nil, so a failed photo ended on a bare
+    /// black page (and with one story, the viewer then closed on black). Now only the shimmer and
+    /// the wheel go; the blurred cover stays, with the author's face as the floor if no cover was
+    /// up, and the failure icon over it.
+    private func showFailedState() {
+        shimmer.isHidden = true
+        stopLoadingSpinner()
+        if previewBlur?.isHidden ?? true, let a = authorPhoto, !a.isEmpty,
+           let img = StoryPosterSource.provider?(a) ?? StoryUIImages.cachedNow?(a) {
+            showPreviewBlur(img)
+        }
+        bringSubviewToFront(failedBadge)
+        failedBadge.isHidden = false
     }
 
     /// "STORYIMG# host=<host> status=<code or err> ms=<time> blur=<0/1>". The host only, never the
@@ -863,6 +911,7 @@ private extension ImageLoader {
        loadingSpinner.hidesWhenStopped = true
        loadingSpinner.isUserInteractionEnabled = false
        addSubview(loadingSpinner)
+       addSubview(failedBadge)
 
        // `storyFreezeBlur` / `storyUnfreezeBlur` were observed here. Both are gone: they existed to
        // rasterize a live material before the viewers sheet scaled it, and there is no live material
