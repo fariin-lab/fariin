@@ -875,66 +875,95 @@ struct ScheduledMessagesView: View {
                 list[0] = first.withCaption(field)
                 text = ""
             }
-            for (i, media) in list.enumerated() {
-                schedule(media, at: at.map { $0.addingTimeInterval(Double(i) * 0.002) },
-                         whenOnline: whenOnline, silent: silent)
-            }
+            scheduleAll(list, at: at, whenOnline: whenOnline, silent: silent)
         }
     }
 
     private static func localId() -> String { "sched-local-" + UUID().uuidString }
 
-    /// One photo, video or file: its bubble now (a small preview made off the main thread), then
-    /// the seal, upload and hand-over, exactly as `ChatService` does for a send.
-    private func schedule(_ media: ScheduledMedia, at: Date?, whenOnline: Bool, silent: Bool) {
-        let id = Self.localId()
-        let me = self.me, cid = self.cid
-        let shown = at ?? Date()
+    /// The picked photos, videos and files, in their order. Each bubble shows as soon as its small
+    /// preview is made (off the main thread, one at a time, in order). Then the photos still held as
+    /// UIImages (album and mixed picks) are made into full JPEGs one after another, never all at
+    /// once: each encode decodes the whole bitmap (about 48 MB for 12 MP), and an album encoded in
+    /// parallel could get the app killed partway, leaving some photos scheduled and others not.
+    /// Each item's seal, upload and hand-over then runs on its own, exactly as `ChatService` does
+    /// for a send; the 2 ms steps keep the scheduled order.
+    private func scheduleAll(_ list: [ScheduledMedia], at: Date?, whenOnline: Bool, silent: Bool) {
+        let me = self.me
+        let ids = list.map { _ in Self.localId() }
+        let times = list.indices.map { i in at.map { $0.addingTimeInterval(Double(i) * 0.002) } }
         Task {
-            var bubble: Message
-            switch media {
-            case .photo(let data, let caption, _):
-                let pv = await ScheduledPreview.photo(data)
-                bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
+            var items = list
+            for i in items.indices {
+                var bubble = await Self.bubble(for: items[i], id: ids[i], me: me)
+                bubble.createdAt = times[i] ?? Date()
+                pending.append(PendingScheduled(id: ids[i], message: bubble, at: times[i], whenOnline: whenOnline))
+            }
+            for i in items.indices {
+                let id = ids[i]
+                if case .image(let ui, let caption, let hd) = items[i] {
+                    guard let data = await ScheduledPreview.jpeg(ui, hd: hd) else {
+                        ToastNotice.show(ScheduledMessages.message(for: ScheduledMessages.ScheduleError.photo))
+                        pending.removeAll { $0.id == id }
+                        continue
+                    }
+                    // The full UIImage is let go here, not kept through the upload.
+                    items[i] = .photo(data, caption: caption, hd: hd)
+                }
+                let media = items[i], itemAt = times[i]
+                Task {
+                    do { try await upload(media, at: itemAt, whenOnline: whenOnline, silent: silent) }
+                    catch { ToastNotice.show(ScheduledMessages.message(for: error)) }
+                    pending.removeAll { $0.id == id }
+                }
+            }
+        }
+    }
+
+    /// The sending bubble for one item, from a small preview made off the main thread.
+    private static func bubble(for media: ScheduledMedia, id: String, me: String) async -> Message {
+        switch media {
+        case .photo(let data, let caption, _):
+            let pv = await ScheduledPreview.photo(data)
+            var bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
                                  authorId: me, clientId: id, sendState: .sending)
-                bubble.text = caption
-            case .image(let ui, let caption, _):
-                let pv = await ScheduledPreview.photo(ui)
-                bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
+            bubble.text = caption
+            return bubble
+        case .image(let ui, let caption, _):
+            let pv = await ScheduledPreview.photo(ui)
+            var bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
                                  authorId: me, clientId: id, sendState: .sending)
-                bubble.text = caption
-            case .video(let url, let caption):
-                let pv = await ScheduledPreview.video(url)
-                bubble = Message(localVideoThumb: pv.thumb, duration: pv.duration,
+            bubble.text = caption
+            return bubble
+        case .video(let url, let caption):
+            let pv = await ScheduledPreview.video(url)
+            var bubble = Message(localVideoThumb: pv.thumb, duration: pv.duration,
                                  width: Double(pv.size.width), height: Double(pv.size.height),
                                  authorId: me, clientId: id, sendState: .sending)
-                bubble.text = caption
-            case .file(_, let name, let size):
-                bubble = Message(localFileName: name, fileSize: size, authorId: me, clientId: id, sendState: .sending)
+            bubble.text = caption
+            return bubble
+        case .file(_, let name, let size):
+            return Message(localFileName: name, fileSize: size, authorId: me, clientId: id, sendState: .sending)
+        }
+    }
+
+    /// The seal, upload and hand-over of one item.
+    private func upload(_ media: ScheduledMedia, at: Date?, whenOnline: Bool, silent: Bool) async throws {
+        switch media {
+        case .photo(let data, let caption, let hd):
+            try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
+                                          at: at, whenOnline: whenOnline, silent: silent)
+        case .image(let ui, let caption, let hd):
+            guard let data = await ScheduledPreview.jpeg(ui, hd: hd) else {
+                throw ScheduledMessages.ScheduleError.photo
             }
-            bubble.createdAt = shown
-            pending.append(PendingScheduled(id: id, message: bubble, at: at, whenOnline: whenOnline))
-            do {
-                switch media {
-                case .photo(let data, let caption, let hd):
-                    try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
-                                                  at: at, whenOnline: whenOnline, silent: silent)
-                case .image(let ui, let caption, let hd):
-                    guard let data = await ScheduledPreview.jpeg(ui, hd: hd) else {
-                        throw ScheduledMessages.ScheduleError.photo
-                    }
-                    try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
-                                                  at: at, whenOnline: whenOnline, silent: silent)
-                case .video(let url, let caption):
-                    try await store.scheduleVideo(cid: cid, url: url, caption: caption, at: at, whenOnline: whenOnline, silent: silent)
-                case .file(let url, let name, _):
-                    let data = try await Self.readFile(url)
-                    try await store.scheduleFile(cid: cid, data: data, fileName: name, at: at, whenOnline: whenOnline, silent: silent)
-                }
-            } catch {
-                ToastNotice.show(ScheduledMessages.message(for: error))
-            }
-            pending.removeAll { $0.id == id }
+            try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
+                                          at: at, whenOnline: whenOnline, silent: silent)
+        case .video(let url, let caption):
+            try await store.scheduleVideo(cid: cid, url: url, caption: caption, at: at, whenOnline: whenOnline, silent: silent)
+        case .file(let url, let name, _):
+            let data = try await Self.readFile(url)
+            try await store.scheduleFile(cid: cid, data: data, fileName: name, at: at, whenOnline: whenOnline, silent: silent)
         }
     }
 
