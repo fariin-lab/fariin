@@ -785,7 +785,17 @@ struct ScheduledMessagesView: View {
             }
         }()
         return ChatComposerBanner(id: "edit:\(item.id)", style: .edit, title: "Edit Message",
-                                  detail: .text(words), thumb: nil, footnote: nil)
+                                  detail: .text(words), thumb: Self.editThumb(m), footnote: nil)
+    }
+
+    /// The media's picture in place of the pencil, as the chat's edit banner shows it
+    /// (`ThreadView.replyThumb`, the kinds a scheduled message can be: photo, album, video).
+    private static func editThumb(_ m: Message) -> ChatComposerBanner.Thumb? {
+        if let local = m.localImageData, let ui = UIImage(data: local) { return .image(ui) }
+        if m.isImage, let url = m.imageUrl { return .cached(url: url) }
+        if m.isAlbum, let first = m.album.first { return .cached(url: first.imageUrl) }
+        if m.isVideo, let url = m.thumbUrl { return .cached(url: url) }
+        return nil
     }
 
     /// `ChatComposerView.M.button` and `.gap` (that enum is private to the UIKit file).
