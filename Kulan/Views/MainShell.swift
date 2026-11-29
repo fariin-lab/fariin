@@ -5540,7 +5540,15 @@ struct ChatRow: View, Equatable {
         if let s = ConversationsRepository.shared.localSummaries[conv.id], s.text == words {
             return s.customEmoji
         }
-        return NotifEmoji.last(cid: conv.id, text: words).map { CustomEmojiText.link(at: $0.location, key: $0.key) }
+        let noted = NotifEmoji.last(cid: conv.id, text: words).map { CustomEmojiText.link(at: $0.location, key: $0.key) }
+        if !noted.isEmpty { return noted }
+        // Neither (owner 2026-11-29, a channel row of ⭐: a post this phone never stored and got no
+        // push for): the chat's newest message, read once and kept in memory (`ListCustomEmoji`).
+        // The row repaints when the read is done (`emojiTick`, read here so the bump redraws it).
+        guard !DemoMode.isDemoConversation(conv.id), !conv.fariinLocked, !conv.leaksBlocked(me) else { return [] }
+        _ = emojiTick
+        let tick = _emojiTick
+        return ListCustomEmoji.shared.links(cid: conv.id, words: words) { tick.wrappedValue &+= 1 } ?? []
     }
 
     /// `senderStyled`, with each custom emoji in the words drawn as its still picture.
