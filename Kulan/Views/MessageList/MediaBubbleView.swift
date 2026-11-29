@@ -101,6 +101,8 @@ final class MediaBubbleView: UIView {
     private var ring: UploadRingView?
     /// A quote sent with its text hidden: the channel on the media (2026-11-21). Made on first use.
     private var quoteChip: QuoteChipView?
+    /// A Scratch Card photo's cover (owner 2026-11-29), right above the picture. Made on first use.
+    private var scratchCover: ScratchBubbleCover?
     private var flightKey = ""
     private var visibilityToken: AnyCancellable?
 
@@ -198,6 +200,7 @@ final class MediaBubbleView: UIView {
         ring?.alpha = a
         download.alpha = a
         quoteChip?.alpha = a
+        scratchCover?.alpha = a
     }
 
     /// The channel chip's frame in this view, when one is shown (a hidden-text quote's media).
@@ -261,6 +264,22 @@ final class MediaBubbleView: UIView {
                                                                       base64: m.inlineThumbBase64)
                                       ?? m.blurhash.flatMap { BlurHash.decode($0) })
             }
+        }
+        // ⛔ A SCRATCH CARD'S COVER IS SET IN THE SAME PASS AS ITS PICTURE (owner 2026-11-29), so a
+        // reused row can never draw the photo open for a frame before the cover comes back.
+        if m.kind == .photo, let id = m.scratchCover, let cover = ScratchCard.cover(id) {
+            let v = scratchCover ?? {
+                let v = ScratchBubbleCover(frame: .zero)
+                insertSubview(v, aboveSubview: picture)
+                scratchCover = v
+                return v
+            }()
+            v.isHidden = false
+            v.frame = plan.media
+            v.configure(cover: cover, seed: m.messageId)
+        } else if let v = scratchCover, !v.isHidden {
+            v.isHidden = true
+            v.reset()
         }
 
         if let badge = plan.playBadge {
@@ -349,6 +368,7 @@ final class MediaBubbleView: UIView {
 
     func prepareForReuse() {
         picture.reset()
+        scratchCover?.reset()
         gif?.reset()
         sticker?.reset()
         ring?.stop()

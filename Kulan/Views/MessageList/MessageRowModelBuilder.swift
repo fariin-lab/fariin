@@ -537,7 +537,7 @@ enum MessageRowModelBuilder {
                 snippet: blocked ? "Not available"
                     : (gone ? "This message was deleted"
                         : (oldSeal ? "Original message not available" : replyLabel(reply: reply, original: original))),
-                thumb: blocked || gone || oldSeal ? .none : replyThumb(original),
+                thumb: blocked || gone || oldSeal ? .none : replyThumb(original, ctx: ctx),
                 isStatus: false)
         }
 
@@ -669,7 +669,7 @@ enum MessageRowModelBuilder {
             let s = Int(d)
             return String(format: "%d:%02d", s / 60, s % 60)
         }()
-        return BubbleBody.MediaBody(
+        var body = BubbleBody.MediaBody(
             kind: kind,
             url: m.imageUrl,
             enc: m.enc,
@@ -695,6 +695,13 @@ enum MessageRowModelBuilder {
             videoUrl: kind == .video ? m.videoUrl : nil,
             messageId: m.id,
             authorId: m.authorId)
+        // A Scratch Card photo (owner 2026-11-29) wears its cover: mine always, a received one until
+        // it is revealed on this phone.
+        if kind == .photo, ScratchCard.showsCover(m, cid: ctx.cid, me: ctx.me) {
+            body.scratchCover = m.scratch
+            body.scratchLocked = m.authorId != ctx.me
+        }
+        return body
     }
 
     /// 2026-10-17 chat stickers. The art is drawn by `RowStickerView`: a built-in one from this
@@ -1275,7 +1282,7 @@ enum MessageRowModelBuilder {
         return chips
     }
 
-    private static func replyThumb(_ o: Message?) -> QuoteChrome.Thumb {
+    private static func replyThumb(_ o: Message?, ctx: MessageRowContext) -> QuoteChrome.Thumb {
         // Never for a deleted original: its thumbnail is gone from Storage, so this would draw an
         // empty box next to the words saying it was deleted.
         guard let o, !o.deleted else { return .none }
@@ -1289,6 +1296,9 @@ enum MessageRowModelBuilder {
         // threads, and still there after the single view had been spent. The one guarantee the
         // feature makes is the one it could not keep.
         guard !o.viewOnce else { return .none }
+        // Nor a Scratch Card photo I have not revealed yet (2026-11-29): the quote's thumbnail would
+        // show what the cover hides.
+        if ScratchCard.hidesPhoto(o, cid: ctx.cid, me: ctx.me) { return .none }
         if o.isImage, let url = o.imageUrl { return .media(url: url, enc: o.enc, play: false) }
         if o.isAlbum, let first = o.album.first { return .media(url: first.imageUrl, enc: first.enc, play: false) }
         if o.isGif, let url = o.imageUrl { return .gif(url: url) }

@@ -367,6 +367,12 @@ enum BubbleBody: Equatable {
         /// chip at its bottom left names the channel. A tap on the media opens the viewer on it, a tap
         /// on the chip opens the post (owner 2026-11-21, `MessageRowCell`).
         var quoteChip: QuoteChip? = nil
+        /// A Scratch Card photo whose cover is drawn (owner 2026-11-29): the cover's id. Set on my own
+        /// (always) and on a received one not revealed on this phone yet; nil = the photo as usual.
+        var scratchCover: String? = nil
+        /// The cover is still to be scratched away by me (received, not revealed): the tap opens the
+        /// scratch session, and VoiceOver says so.
+        var scratchLocked: Bool = false
     }
 
     /// The channel's photo, name and tick on a quoted post's media (2026-11-21, `quote.mediaOnly`).

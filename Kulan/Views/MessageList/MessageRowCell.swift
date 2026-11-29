@@ -579,7 +579,10 @@ final class MessageRowCell: UICollectionViewCell {
             // "Photo" alone is all there is to say when there are none.
             let noun: String
             switch mb.kind {
-            case .photo: noun = "Photo"
+            case .photo:
+                // A Scratch Card (2026-11-29): said as one, and whether it is still covered for me.
+                noun = mb.scratchCover == nil ? "Photo"
+                    : (mb.scratchLocked ? "Scratch card photo, hidden. Double tap to scratch" : "Scratch card photo")
             case .video: noun = "Video" + (mb.durationText.map { ", \($0)" } ?? "")
             case .gif:   noun = "GIF"
             case .sticker: noun = StickerSend.label(emoji: mb.sticker?.emoji)

@@ -13323,6 +13323,8 @@ struct ThreadView: View {
     /// shows the bytes already in hand rather than nothing — the cached branch can only find a url
     /// that has finished.
     private func replyThumb(_ r: Message) -> ChatComposerBanner.Thumb? {
+        // A Scratch Card photo I have not revealed (2026-11-29) shows no picture in the reply bar.
+        if ScratchCard.hidesPhoto(r, cid: cid, me: me) { return nil }
         // 2026-10-17 (owner): a sticker shows itself in the reply card, not just "🙂 Sticker". The
         // app's own art is on this phone; one I made or saved is too. Its first frame is enough.
         if r.isSticker, let s = r.sticker, let url = StickerStore.shared.fileURL(for: s) {
