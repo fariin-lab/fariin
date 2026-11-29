@@ -2859,7 +2859,9 @@ final class ComposerTextView: UITextView {
         placeholderLabel.font = font
         placeholderLabel.textColor = .placeholderText
         addSubview(placeholderLabel)
-        emojiOverlay = ComposerEmojiOverlay(self)
+        // Off for now: the moving overlay drew over the still attachment, which showed through
+        // (a doubled emoji). The field shows plain stills until the overlay hides them properly.
+        // emojiOverlay = ComposerEmojiOverlay(self)
     }
 
     /// The custom emoji in the words move, as in the sent bubble (`ComposerEmojiOverlay`). The
