@@ -1102,6 +1102,11 @@ struct SeenByTarget: Identifiable { let id: String }
 // NOTE: report-story / delete-my-story from inside the viewer are not exposed by StoryUI (do those
 // from the story row's long-press instead). `StoryUI.Story` is qualified to avoid colliding with
 // our own `Story` type.
+/// Which `StoryViewer` installed `StoryCaptionEditSeam.canEdit` (see `installEditSeam`).
+private enum StoryEditSeamOwner {
+    static var token: UUID?
+}
+
 struct StoryViewer: View {
     // Presentations WITHOUT the zoom transition (story opened from a chat reply-quote) have no
     // native interactive dismiss — the library's own swipe-down pan closes them instead. False
@@ -1319,6 +1324,9 @@ struct StoryViewer: View {
     /// Stories edited in this sitting, by id: the viewer is fed `groups` once, so the new media,
     /// revision and caption show from here (`models`, `currentStory`) until it closes.
     @State private var storyOverride: [String: Story] = [:]
+    /// Which viewer installed `StoryCaptionEditSeam.canEdit`, so this one's close clears only its
+    /// own (a viewer opening as another closes must keep its seam).
+    @State private var editSeamToken = UUID()
     /// A caption edited over this viewer, by story id, until this sitting ends. The viewer is fed
     /// `groups` once and never re-fed for a field change (see `audienceOverride`), so the new words
     /// show at once from here; the listener carries them to the repository underneath.
@@ -2247,12 +2255,28 @@ struct StoryViewer: View {
     /// repost and did nothing. `canEditCurrent` is written after the header has already drawn the
     /// new story, so the menu kept the previous story's yes; the listener then refused the repost
     /// (own stories only, 2026-11-20). See `StoryCaptionEditSeam.canEdit`.
+    ///
+    /// ⚠️ ONLY WHAT THE CHECK NEEDS IS CAPTURED, NOT `self`. A copy of the whole viewer (every
+    /// story in the sitting plus all its @State boxes) used to live in this process-wide static
+    /// until the next viewer opened, through sign-out included. The overrides are a snapshot,
+    /// which is enough: the seam is reinstalled on every story change, and an edit does not change
+    /// what the check reads. Cleared again in `onDisappear` (`clearEditSeam`).
     private func installEditSeam() {
-        let viewer = self
+        let groups = self.groups
+        let overrides = storyOverride
         StoryCaptionEditSeam.canEdit = { id -> Bool? in
-            guard let s = viewer.groups.lazy.flatMap(\.stories).first(where: { $0.id == id }) else { return nil }
-            return viewer.canEditCaption(viewer.storyOverride[s.id] ?? s)
+            guard let s = groups.lazy.flatMap(\.stories).first(where: { $0.id == id }) else { return nil }
+            // `me` read live, so a seam somehow outliving a sign-out answers for nobody.
+            return Self.canEditCaption(overrides[s.id] ?? s, me: AuthService.shared.uid ?? "")
         }
+        StoryEditSeamOwner.token = editSeamToken
+    }
+
+    /// The viewer is gone: drop its seam, unless a newer viewer has already installed its own.
+    private func clearEditSeam() {
+        guard StoryEditSeamOwner.token == editSeamToken else { return }
+        StoryCaptionEditSeam.canEdit = nil
+        StoryEditSeamOwner.token = nil
     }
 
     /// Mine, really up, and not a story whose picture is somebody else's: Fariin's official stories
@@ -2260,6 +2284,10 @@ struct StoryViewer: View {
     /// person's story (owner 2026-11-20: own stories only), a welcome card is the app's, and an
     /// expired story is about to go.
     private func canEditCaption(_ s: Story) -> Bool {
+        Self.canEditCaption(s, me: me)
+    }
+
+    private static func canEditCaption(_ s: Story, me: String) -> Bool {
         !me.isEmpty && s.authorUid == me
             && OfficialStoryViews.rawId(s.id) == nil
             && !StoriesService.isPending(s.id)
@@ -2930,6 +2958,7 @@ struct StoryViewer: View {
         .onDisappear {
             sheetAnimator.cancel()
             StoryCardMorph.shared.reset()   // never hand a transformed card to the next viewer
+            clearEditSeam()   // the menu seam must not keep this viewer's stories alive
             // ⛔ THE ONE RESUME THAT IS DELIBERATELY NOT GATED, and it must stay that way. Every
             // other one in this file goes through `resumeStoryIfAllowed` so an upload in flight is
             // never overridden — but this is the TEARDOWN, and the flag it would consult belongs to

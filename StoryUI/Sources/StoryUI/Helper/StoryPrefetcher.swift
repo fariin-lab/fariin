@@ -48,6 +48,11 @@ public enum StoryPrefetcher {
     /// stopped rather than paid for. `lookahead` marks the ones the viewer's window owns — the row's
     /// first-card warms are not the window's to cancel.
     private static var running: [String: (task: URLSessionTask, lookahead: Bool)] = [:]
+    /// Bumped by `cancelAll`. A whole download started before it carries the old number, so its
+    /// late completion (answered by `VideoDownloads.cancelAll` on main, after this table was
+    /// already cleared) cannot remove the `running` row or release the claim of a NEWER download
+    /// of the same clip started in that gap.
+    private static var epoch = 0
     private static let queue = DispatchQueue(label: "fariin.story.prefetch", qos: .utility)
 
     /// WHAT KIND OF CONNECTION THIS IS. `NWPathMonitor` is the only thing that answers it, and it
@@ -164,6 +169,7 @@ public enum StoryPrefetcher {
         let tasks = stopTransfers ? running.values.map { $0.task } : []
         running.removeAll()
         inFlight.removeAll()
+        epoch += 1
         lock.unlock()
         for t in tasks { t.cancel() }
         CacheManager.cancelAllDownloads()
@@ -198,12 +204,27 @@ public enum StoryPrefetcher {
             return
         }
         let key = wholeKey(urlString)
-        guard claim(key) else { return }
+        // Claim and epoch in ONE lock, so a `cancelAll` cannot land between them.
+        lock.lock()
+        guard !inFlight.contains(key) else { lock.unlock(); return }
+        inFlight.insert(key)
+        let started = epoch
+        lock.unlock()
         CacheManager().loadVideo(from: url, speculative: true, allowsCellular: true,
-                                 onTask: { task in lock.lock(); running[key] = (task, window); lock.unlock() },
+                                 onTask: { task in
+                                     lock.lock()
+                                     if epoch == started { running[key] = (task, window) }
+                                     lock.unlock()
+                                 },
                                  completion: { result in
-                                     lock.lock(); running.removeValue(forKey: key); lock.unlock()
-                                     release(key)
+                                     // Only this download's own rows: after a `cancelAll` they may
+                                     // belong to a newer download of the same clip.
+                                     lock.lock()
+                                     if epoch == started {
+                                         running.removeValue(forKey: key)
+                                         inFlight.remove(key)
+                                     }
+                                     lock.unlock()
                                      // ⚠️ ONLY A FILE THAT ARRIVED. Since build 1274 a viewer close
                                      // (`cancelAll`) answers every cancelled whole download with a
                                      // failure; a failure here used to start a frame decode and a
