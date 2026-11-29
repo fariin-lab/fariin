@@ -1182,8 +1182,12 @@ struct VideoPlayerScreen: View {
     /// Start the clip through `ChatVideoStream`. False: download it whole instead.
     @MainActor private func startStream(_ s: String) -> Bool {
         let state = MediaDownloads.shared.state(for: s)
-        // A full download well on its way ends sooner than a fresh stream would start.
-        if let f = state.fraction, f >= 0.6 { return false }
+        // A full download a few seconds from its end finishes sooner than a fresh stream would
+        // start. Counted in bytes left, not in a share (owner 2026-11-29: a 37 MB clip at 33 MB
+        // waited on the download; at 60% of a big clip tens of MB were still to come).
+        if case .downloading(let received, let total?) = state, total > 0, total - received <= 3 << 20 {
+            return false
+        }
         guard let made = ChatVideoStream.asset(itemId: message.id, url: s) else { return false }
         // One transfer for these bytes: the stream takes over from a full download still early on.
         if state.isActive { MediaDownloads.shared.cancel(s) }

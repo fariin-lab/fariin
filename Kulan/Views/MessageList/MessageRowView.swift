@@ -2945,7 +2945,12 @@ final class MessageRowView: UIView {
 
     /// A tap on media that is not on the phone yet belongs to its download (start / cancel / retry),
     /// not to the viewer. False when the file is here and the tap should open it as before.
-    func handleMediaDownloadTap() -> Bool { mediaView?.handleDownloadTap() ?? false }
+    /// `point`: the tap in this view's coordinates, when known (a video's corner pill is the
+    /// download's; the rest of the video opens the player).
+    func handleMediaDownloadTap(at point: CGPoint? = nil) -> Bool {
+        guard let mediaView else { return false }
+        return mediaView.handleDownloadTap(at: point.map { mediaView.convert($0, from: self) })
+    }
 
     /// 2026-10-17 chat stickers: see `MessageRowCell.setOnScreen`.
     func setMediaOnScreen(_ on: Bool) {
@@ -2958,7 +2963,10 @@ final class MessageRowView: UIView {
     private var mediaOnScreen = true
     var stickerBytes: Data? { mediaView?.isHidden == false ? mediaView?.stickerBytes : nil }
     /// The same for one album tile.
-    func handleAlbumDownloadTap(tile i: Int) -> Bool { albumView?.handleDownloadTap(tile: i) ?? false }
+    func handleAlbumDownloadTap(tile i: Int, at point: CGPoint? = nil) -> Bool {
+        guard let albumView else { return false }
+        return albumView.handleDownloadTap(tile: i, at: point.map { albumView.convert($0, from: self) })
+    }
 
     /// Is this point on the picture? A tap there opens the viewer; a tap on the CAPTION does not,
     /// which is why this asks about the media rect and not about the whole bubble.
