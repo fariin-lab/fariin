@@ -426,7 +426,9 @@ public enum StoryPrefetcher {
                                   window: Bool = false, prefixBytes: Int64? = nil, urgent: Bool = false,
                                   frame0: Bool = false) {
         guard let urlString, !urlString.isEmpty, let url = URL(string: urlString) else { return }
-        guard claim(urlString) else {
+        // Claim and epoch in ONE lock, as `startWhole` does: a prefix that outlives a `cancelAll`
+        // (a viewer close does not stop it) must not touch a newer warm's rows for the same clip.
+        guard let started = claimWithEpoch(urlString) else {
             // Already being fetched — usually by the chat list's arrival download, at background
             // priority behind everybody else's. The very next story's gets moved to the front.
             if urgent { StoryVideoStream.expedite(url) }
@@ -449,15 +451,19 @@ public enum StoryPrefetcher {
                 allowsCellular: allowsCellular,
                 urgent: urgent,
                 onTask: { task in
-                    lock.lock(); running[urlString] = (task, window); lock.unlock()
+                    lock.lock(); if epoch == started { running[urlString] = (task, window) }; lock.unlock()
                 },
                 // ⚠️ AND IT IS TAKEN OUT AGAIN. The full-download path below removes its entry in its
                 // completion; the prefix path had no completion, so every warmed neighbour left a
                 // row in `running` for the life of the process — and a later window-cancel would
                 // call `cancel()` on a task that finished minutes ago.
                 onFinish: {
-                    lock.lock(); running.removeValue(forKey: urlString); lock.unlock()
-                    release(urlString)
+                    lock.lock()
+                    if epoch == started {
+                        running.removeValue(forKey: urlString)
+                        inFlight.remove(urlString)
+                    }
+                    lock.unlock()
                     if frame0 { warmFirstFrame(urlString) }
                 })
             return
@@ -555,6 +561,14 @@ public enum StoryPrefetcher {
         if inFlight.contains(key) { return false }
         inFlight.insert(key)
         return true
+    }
+
+    /// `claim`, plus the epoch it was made in, read under the same lock.
+    private static func claimWithEpoch(_ key: String) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        if inFlight.contains(key) { return nil }
+        inFlight.insert(key)
+        return epoch
     }
 
     private static func release(_ key: String) {
