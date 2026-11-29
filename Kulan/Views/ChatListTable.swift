@@ -441,6 +441,10 @@ struct ChatListTable: UIViewControllerRepresentable {
     /// Archived Chats row hidden on this phone (owner 2026-11-29): swipe left on it hides it, a
     /// pull down past the top of the list brings it back.
     var archiveDoorHidden: Bool = false
+    /// Could the Archived Chats row show on this list at all (All Chats, no tab, no menu filter, no
+    /// search, something archived)? A pull anywhere else would clear the hidden flag with nothing
+    /// to see, and the row would turn up later on All Chats unasked (deep check 2026-11-29).
+    var archiveDoorCanShow: Bool = true
     var onHideArchiveDoor: () -> Void = {}
     var onShowArchiveDoor: () -> Void = {}
     /// Pinned on this phone (owner 2026-11-09): the row then heads the Pinned section.
@@ -2648,7 +2652,7 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         // A pull down well past the top brings a hidden Archived Chats row back (owner 2026-11-29).
-        if let p = host?.parent, p.archiveDoorHidden, !p.selecting, !searchCoversList,
+        if let p = host?.parent, p.archiveDoorHidden, p.archiveDoorCanShow, !p.selecting, !searchCoversList,
            scrollView.contentOffset.y + restingTop() < -Self.archivePullDistance {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             DispatchQueue.main.async { p.onShowArchiveDoor() }
