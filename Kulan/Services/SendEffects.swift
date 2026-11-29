@@ -67,6 +67,10 @@ enum SendEffect: String, CaseIterable {
     /// preview plays these, as it always has.
     static let screenFour: [SendEffect] = [.hearts, .confetti, .balloons, .fireworks]
 
+    /// What the Send with Effect menu offers (owner 2026-11-29: Echo, Invisible Ink and Loud taken
+    /// out). Their cases stay so a message sent with one by an older build still plays.
+    static let menu: [SendEffect] = [.hearts, .confetti, .balloons, .fireworks, .slam]
+
     /// The menu row's picture; a symbol this system does not have falls back to sparkles.
     var menuImage: UIImage? {
         UIImage(systemName: symbol) ?? UIImage(systemName: "sparkles")

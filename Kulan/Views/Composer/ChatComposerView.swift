@@ -1269,7 +1269,7 @@ final class ChatComposerView: UIView {
                 switch fx {
                 case .on:
                     rows.append(UIMenu(title: "Send with Effect", image: UIImage(named: "ic_send_effect") ?? UIImage(systemName: "sparkles"),
-                                       children: SendEffect.allCases.map { effect in
+                                       children: SendEffect.menu.map { effect in
                         UIAction(title: effect.title, image: effect.menuImage) { [weak self] _ in
                             self?.noteTextSend()
                             self?.actions.sendWithEffect(effect)
@@ -1285,7 +1285,7 @@ final class ChatComposerView: UIView {
                 }
                 sendButton.menu = UIMenu(children: rows)
             case .effects:
-                sendButton.menu = UIMenu(title: "Send with Effect", children: SendEffect.allCases.map { effect in
+                sendButton.menu = UIMenu(title: "Send with Effect", children: SendEffect.menu.map { effect in
                     UIAction(title: effect.title, image: effect.menuImage) { [weak self] _ in
                         // The same fly-out as a tap; the effect id rides this one call, nothing is
                         // stored first, so no timing between the menu closing and the send matters.
