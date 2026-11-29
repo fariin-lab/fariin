@@ -948,6 +948,9 @@ extension LocalMessageDB {
         var imageUrl: String? = nil
         var imageEnc: EncMeta? = nil
         var images: [Conversation.ListThumb] = []
+        /// The custom emoji in `text` (owner 2026-11-29: the chat list showed a row of ⭐, their alt
+        /// emoji), positions in `text`. Only when `text` is the message's own words.
+        var customEmoji: [TextLink] = []
 
         /// The line can stand in for the server's: real words, never a sealed or half-open one.
         var usable: Bool {
@@ -1149,6 +1152,15 @@ extension LocalMessageDB {
             if !deleted, ["image", "video", "album"].contains(type), let raw = Self.column(stmt, 5), raw != "{}",
                let data = raw.data(using: .utf8), let m = try? Self.decoder.decode(Message.self, from: data) {
                 Self.fillThumbnail(&s, from: m)
+            }
+            // Custom emoji in the words (owner 2026-11-29): which ⭐ is which emoji, for the list to
+            // draw their pictures. Its stills are drawn here, off the main thread, for the list.
+            if !deleted, text.contains(CustomEmojiText.alt), let raw = Self.column(stmt, 5), raw != "{}",
+               let data = raw.data(using: .utf8), let m = try? Self.decoder.decode(Message.self, from: data),
+               m.text == text {
+                s.customEmoji = m.textLinks.filter { CustomEmojiText.isMarker($0.url) }
+                let side = CustomEmojiText.side(for: UIFont.preferredFont(forTextStyle: .subheadline))
+                for e in CustomEmojiText.spans(s.customEmoji) { _ = CustomEmojiText.still(e.key, side: side) }
             }
             out[cid] = s
         }
