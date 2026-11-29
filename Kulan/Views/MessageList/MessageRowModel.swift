@@ -549,6 +549,9 @@ struct BubbleRow: Equatable {
     /// A `.jumbomoji` body made of custom emoji (owner 2026-11-28, `CustomEmojiText.jumbo`): where
     /// each sits in the words and which one it is. Empty for every other bubble.
     var customEmoji: [TextLink] = []
+    /// Sent with Invisible Ink (owner 2026-11-29, fx "ink"): the words are under dust until rubbed
+    /// (`InkCoverView`). Text bubbles only.
+    var ink: Bool = false
 }
 
 /// The quotes bar's content: the count and up to three quoting channels' photos ("" = none).

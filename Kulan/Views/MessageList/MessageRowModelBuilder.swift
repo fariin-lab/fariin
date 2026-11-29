@@ -622,7 +622,11 @@ enum MessageRowModelBuilder {
             wide: ctx.isChannel && !msg.deleted,
             shareable: ctx.isChannel && !msg.deleted && !ctx.noForwarding,
             quoteBar: postBar(msg, ctx: ctx),
-            customEmoji: jumboEmoji)
+            customEmoji: jumboEmoji,
+            ink: {
+                guard msg.fx == SendEffect.ink.rawValue, !msg.deleted, case .text = body else { return false }
+                return true
+            }())
     }
 
     /// ⛔ "REPLIES · QUOTES" UNDER A CHANNEL POST (owner 2026-11-06). Shown once the post is out, when

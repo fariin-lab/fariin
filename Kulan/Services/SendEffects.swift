@@ -17,6 +17,9 @@ enum SendEffect: String, CaseIterable {
     /// An older build reads an id it does not know as no effect at all (`Message` drops it), so it
     /// shows a plain bubble.
     case slam, loud
+    /// Invisible Ink: the words stay under dust until rubbed, every time (`InkCoverView`). It is
+    /// drawn by the row from the message's `fx`, nothing plays at the send or the arrival.
+    case ink
 
     var title: String {
         switch self {
@@ -26,6 +29,7 @@ enum SendEffect: String, CaseIterable {
         case .fireworks: return "Fireworks"
         case .slam: return "Slam"
         case .loud: return "Loud"
+        case .ink: return "Invisible Ink"
         }
     }
 
@@ -37,6 +41,7 @@ enum SendEffect: String, CaseIterable {
         case .fireworks: return "fireworks"
         case .slam: return "arrow.down.to.line"
         case .loud: return "speaker.wave.3.fill"
+        case .ink: return "eye.slash.fill"
         }
     }
 
@@ -143,6 +148,7 @@ enum SendEffects {
     /// Plays `effect` for message `mid` of chat `cid`: a bubble effect on that message's bubble in
     /// the list (`BubbleEffects`), any other over the whole screen.
     static func play(_ effect: SendEffect, mid: String, cid: String) {
+        if effect == .ink { return }   // the row draws it (`InkCoverView`)
         if effect.onBubble {
             BubbleEffects.play(effect, mid: mid, cid: cid)
         } else {
@@ -162,7 +168,7 @@ enum SendEffects {
     /// keys and menu. Now it gets a window of its own one level above the highest window on screen,
     /// never key (the field keeps its keyboard), that refuses every touch (the chat stays usable).
     static func play(_ effect: SendEffect) {
-        guard !UIAccessibility.isReduceMotionEnabled, !effect.onBubble else { return }
+        guard !UIAccessibility.isReduceMotionEnabled, !effect.onBubble, effect != .ink else { return }
         EffectPlayer.start(effect)
     }
 
@@ -171,7 +177,7 @@ enum SendEffects {
     /// Reduce Motion: nothing is shown, as for a real message.
     @discardableResult
     static func play(_ effect: SendEffect, in view: UIView) -> () -> Void {
-        guard !UIAccessibility.isReduceMotionEnabled, !effect.onBubble else { return {} }
+        guard !UIAccessibility.isReduceMotionEnabled, !effect.onBubble, effect != .ink else { return {} }
         let player = EffectPlayer.start(effect, in: view)
         return { [weak player] in player?.stop() }
     }
@@ -470,7 +476,7 @@ private final class EffectPlayer: NSObject {
         case .confetti: makeConfetti(size, scale)
         case .balloons: makeBalloons(size, scale)
         case .fireworks: makeFireworks(size, scale)
-        case .slam, .loud: break   // played on the bubble (`BubbleEffects`), never in this window
+        case .slam, .loud, .ink: break   // played on the bubble (`BubbleEffects`), never in this window
         }
         total = (parts.map { $0.delay + $0.life }.max() ?? 0) + 0.05
         CATransaction.begin()
