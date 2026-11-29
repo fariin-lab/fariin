@@ -1607,6 +1607,17 @@ struct EditGroupView: View {
     /// Opened from "Add group description...": the keyboard comes up in Description (owner 2026-10-22).
     var focusDescription = false
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var pendingPhoto = PendingGroupPhoto.shared
+
+    /// `photoUrl` can be this phone's stand-in for an upload still running (opened from the info
+    /// page or an in-chat card). That copy is dropped once the real link lands, the upload fails or
+    /// 20 s pass, so a sheet still open then would ask for a key that no longer exists and fall to
+    /// initials. Read live instead: the stand-in while it is held, then the group's own link.
+    private var shownPhoto: String? {
+        guard let p = photoUrl, p.hasPrefix("fariin-pending://"), pendingPhoto.urls[cid] != p else { return photoUrl }
+        let real = ConversationsRepository.shared.conversations.first { $0.id == cid }?.avatarUrl
+        return pendingPhoto.url(for: cid, fallback: real)
+    }
 
     @State private var name = ""
     @State private var desc = ""
@@ -1793,7 +1804,7 @@ struct EditGroupView: View {
             } else if removePhoto {
                 AvatarView(name: title, photoUrl: nil, size: 120)
             } else {
-                AvatarView(name: title, photoUrl: photoUrl, size: 120)   // Edit Profile's size (owner 2026-10-18)
+                AvatarView(name: title, photoUrl: shownPhoto, size: 120)   // Edit Profile's size (owner 2026-10-18)
             }
         }
         // A channel edits its squircle, as its page shows it (owner 2026-10-29: "channel edit photo
@@ -1818,7 +1829,7 @@ struct EditGroupView: View {
         }
     }
 
-    private var hasPhoto: Bool { newPhoto != nil || (!removePhoto && !(photoUrl ?? "").isEmpty) }
+    private var hasPhoto: Bool { newPhoto != nil || (!removePhoto && !(shownPhoto ?? "").isEmpty) }
 
     /// Name first, then the photo; either refused is said, and the sheet stays.
     /// What the last Save already wrote, so a retry after a failed later step does not rename the
