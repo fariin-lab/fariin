@@ -82,7 +82,11 @@ struct ScheduledItem: Identifiable, Equatable {
         let made = (d["createdAt"] as? NSNumber)?.doubleValue
         createdAt = made.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date()
         self.msg = msg
-        let json = (try? JSONSerialization.data(withJSONObject: msg, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) }
+        // Checked first: on a value JSON cannot hold (a FieldValue, NaN) `data(withJSONObject:)`
+        // raises an Objective-C exception, which `try?` does not catch (2026-11-29).
+        let json = JSONSerialization.isValidJSONObject(msg)
+            ? (try? JSONSerialization.data(withJSONObject: msg, options: [.sortedKeys])).flatMap { String(data: $0, encoding: .utf8) }
+            : nil
         msgJSON = json ?? id
     }
 
@@ -245,7 +249,7 @@ final class ScheduledMessages {
         if !cap.files.isEmpty { data["files"] = cap.files }
         if let mid = cap.mid, !mid.isEmpty { data["mid"] = mid }
         if let conv = cap.conv, !conv.isEmpty { data["conv"] = conv }
-        let r = try await fn.httpsCallable("scheduleMessage").call(data)
+        let r = try await fn.httpsCallable("scheduleMessage").call(FirestorePayload.callable(data, "scheduleMessage"))
         let id = (r.data as? [String: Any])?["id"] as? String ?? ""
         // Shown at once (the screen opens next), then the server's own list replaces it.
         if !id.isEmpty {
@@ -347,7 +351,7 @@ final class ScheduledMessages {
         }
         msg.removeValue(forKey: "fmt")
         data["msg"] = msg
-        _ = try await fn.httpsCallable("updateScheduledMessage").call(data)
+        _ = try await fn.httpsCallable("updateScheduledMessage").call(FirestorePayload.callable(data, "updateScheduledMessage"))
         var list = items[item.cid] ?? []
         var row = item.row
         row["msg"] = msg
@@ -453,7 +457,8 @@ final class ScheduledMessages {
         let snapshot = items.mapValues { $0.map(\.row) }
         saveTask?.cancel()
         saveTask = Task.detached(priority: .utility) {
-            guard let data = try? JSONSerialization.data(withJSONObject: snapshot) else { return }
+            guard JSONSerialization.isValidJSONObject(snapshot),   // raises otherwise, past `try?`
+                  let data = try? JSONSerialization.data(withJSONObject: snapshot) else { return }
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }

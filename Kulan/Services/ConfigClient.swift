@@ -431,6 +431,7 @@ enum ServerUnread {
 
     static func bump(_ update: inout [String: Any], members: [String], me: String) {
         guard !on else { return }
-        for m in members where m != me { update["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
+        // Uid-shaped ids only: any other entry makes a field path Firestore raises on (2026-11-29).
+        for m in members where m != me && SafeId.isUid(m) { update["unreadCount.\(m)"] = FieldValue.increment(Int64(1)) }
     }
 }
