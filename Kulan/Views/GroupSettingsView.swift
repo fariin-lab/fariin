@@ -1855,12 +1855,21 @@ struct EditGroupView: View {
                     if let photo { await MainActor.run { PendingGroupPhoto.shared.show(photo, cid: groupId) } }
                     Task {
                         do {
-                            if let photo { _ = try await ChatService.uploadGroupAvatar(cid: groupId, data: photo) }
-                            else { try await ChatService.removeGroupAvatar(cid: groupId) }
+                            if let photo {
+                                let u = try await ChatService.uploadGroupAvatar(cid: groupId, data: photo)
+                                // Held until the group's listener brings this link: cleared now,
+                                // the old photo came back for a beat before the new one.
+                                await MainActor.run { PendingGroupPhoto.shared.landed(cid: groupId, url: u) }
+                            } else {
+                                try await ChatService.removeGroupAvatar(cid: groupId)
+                                await MainActor.run { PendingGroupPhoto.shared.clear(cid: groupId) }
+                            }
                         } catch {
-                            await MainActor.run { ToastNotice.show("The photo could not be changed. Try again.") }
+                            await MainActor.run {
+                                ToastNotice.show("The photo could not be changed. Try again.")
+                                PendingGroupPhoto.shared.clear(cid: groupId)
+                            }
                         }
-                        await MainActor.run { PendingGroupPhoto.shared.clear(cid: groupId) }
                     }
                 }
                 await MainActor.run { saving = false; dismiss() }
@@ -1879,18 +1888,48 @@ struct EditGroupView: View {
 final class PendingGroupPhoto: ObservableObject {
     static let shared = PendingGroupPhoto()
     @Published private(set) var urls: [String: String] = [:]
+    /// The link the finished upload wrote, per group: the pending copy stays until the group's
+    /// own `avatarUrl` reads it (the upload ends before the listener delivers the write).
+    private var waitingFor: [String: String] = [:]
 
     func show(_ data: Data, cid: String) {
         guard let ui = UIImage(data: data) else { return }
         let key = "fariin-pending://group/\(cid)?v=\(Int(Date().timeIntervalSince1970 * 1000))"
         DiskImageCache.shared.store(ui, data: data, for: key, owned: true)
         urls[cid] = key
+        waitingFor[cid] = nil
     }
 
-    func clear(cid: String) { urls[cid] = nil }
+    /// The upload wrote `url`. The pending copy goes when the group shows that link, or after 20 s
+    /// whatever happens (a listener that never delivers must not hold this copy forever).
+    func landed(cid: String, url: String) {
+        guard let key = urls[cid] else { return }
+        waitingFor[cid] = url
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.urls[cid] == key else { return }
+            self.clear(cid: cid)
+        }
+    }
 
-    /// The photo to draw for `cid`: this phone's pending one, else the group's own link.
-    func url(for cid: String, fallback: String?) -> String? { urls[cid] ?? fallback }
+    func clear(cid: String) {
+        urls[cid] = nil
+        waitingFor[cid] = nil
+    }
+
+    /// The photo to draw for `cid`: this phone's pending one, else the group's own link. Once the
+    /// group's link is the one the upload wrote, that link is drawn and the pending copy is
+    /// dropped on the next turn (not while a view is reading this).
+    func url(for cid: String, fallback: String?) -> String? {
+        guard let pending = urls[cid] else { return fallback }
+        if let want = waitingFor[cid], fallback == want {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.urls[cid] == pending else { return }
+                self.clear(cid: cid)
+            }
+            return fallback
+        }
+        return pending
+    }
 }
 
 /// The Group Settings page's last-seen group (see `GroupSettingsView.conv`).
