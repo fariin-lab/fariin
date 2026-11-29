@@ -2,12 +2,15 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
-// MARK: - Schedule Message sheet (owner 2026-11-28, the reference app's picker in our glass)
+// MARK: - Schedule Message sheet (owner 2026-11-29: Fariin's own short sheet)
 //
-// Round glass X on the left, "Schedule Message", round glass mute toggle on the right; a month
-// calendar; a Time row; one blue button that says when it goes ("Send today at 10:15 AM"), and
-// "Send When Online" under it in a 1:1 whose last seen I can see. Default = the next 5-minute mark;
-// earliest one minute from now, latest a year.
+// ⛔ SHORT, AND OURS — owner 2026-11-29 on build 1273: the month-grid sheet was too tall, half of it
+// empty, and looked like the reference app's. Now: our round glass X (`CloseXButton`, 44) on the
+// left and the title; ONE grouped card with a Date row and a Time row (the system's compact
+// pickers, which open their own calendar / wheel popover when tapped); the button that says when it
+// goes ("Send today at 10:15 AM"). The sheet is exactly as tall as that (`presentationDetents` of the
+// measured height), never a half-empty page. Default = the next 5-minute mark; earliest one minute
+// from now, latest a year. The old "Send When Online" option stays off (owner 2026-11-28).
 struct ScheduleTimeSheet: View {
     var whenOnlineOffered: Bool
     var onPick: (_ at: Date?, _ whenOnline: Bool, _ silent: Bool) -> Void
@@ -16,6 +19,8 @@ struct ScheduleTimeSheet: View {
     @Environment(\.colorScheme) private var scheme
     @State private var date: Date
     @State private var silent: Bool
+    /// The content's own height, measured, so the sheet fits it. A first guess until measured.
+    @State private var height: CGFloat = 300
     private let minDate: Date
     private let maxDate: Date
     private var dark: Bool { scheme == .dark }
@@ -34,7 +39,7 @@ struct ScheduleTimeSheet: View {
         self.onPick = onPick
     }
 
-    /// The next 5-minute mark (14:32 -> 14:35), the reference app's default.
+    /// The next 5-minute mark (14:32 -> 14:35).
     static func next5(_ now: Date) -> Date {
         let cal = Calendar.current
         var c = cal.dateComponents([.year, .month, .day, .hour, .minute], from: now)
@@ -54,39 +59,23 @@ struct ScheduleTimeSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 18) {
             ZStack {
                 Text("Schedule Message").font(.system(size: 17, weight: .semibold))
                 HStack {
-                    circle("xmark", label: "Close") { dismiss() }
+                    CloseXButton(diameter: 44) { dismiss() }
+                        .accessibilityLabel("Close")
                     Spacer()
-                    // No sound switch here (owner 2026-11-28: only Schedule Message, no Send Without
-                    // Sound). An empty circle-sized space keeps the title centred.
-                    Color.clear.frame(width: 44, height: 44)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
 
-            DatePicker("", selection: $date, in: minDate...maxDate, displayedComponents: .date)
-                .datePickerStyle(.graphical)
-                .labelsHidden()
-                .tint(Theme.defaultBubble(dark))
-                .padding(.horizontal, 11)
-                .padding(.top, 4)
-
-            Divider().padding(.horizontal, 39)
-            HStack {
-                Text("Time").font(.system(size: 17))
-                Spacer()
-                DatePicker("", selection: $date, in: minDate...maxDate, displayedComponents: .hourAndMinute)
-                    .labelsHidden()
+            VStack(spacing: 0) {
+                pickerRow("Date", components: .date)
+                Divider().padding(.leading, 16)
+                pickerRow("Time", components: .hourAndMinute)
             }
-            .frame(height: 56)
-            .padding(.horizontal, 39)
-            Divider().padding(.horizontal, 39)
-
-            Spacer(minLength: 16)
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemGroupedBackground)))
 
             Button {
                 // The sheet may have stood open a while: never earlier than a minute from now.
@@ -104,43 +93,33 @@ struct ScheduleTimeSheet: View {
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 30)
-
-            // Owner 2026-11-28: no Send When Online (only Schedule Message). Kept off, not deleted.
-            if false && whenOnlineOffered {
-                Button {
-                    dismiss()
-                    onPick(nil, true, silent)
-                } label: {
-                    Text("Send When Online")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Theme.defaultBubble(dark))
-                        .frame(maxWidth: .infinity).frame(height: 52)
-                        .background(Capsule().fill(Theme.defaultBubble(dark).opacity(0.1)))
-                        .liquidGlass(Capsule(), interactive: true)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 30)
-                .padding(.top, 8)
-            }
         }
-        .padding(.bottom, 12)
-        .presentationDetents([.large])
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+            if h > 0, abs(h - height) > 0.5 { height = h }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .presentationDetents([.height(height)])
         .presentationDragIndicator(.hidden)
+        .presentationCornerRadius(32)
     }
 
-    private func circle(_ symbol: String, label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
-                .liquidGlass(Circle(), interactive: true)
-                .contentShape(Circle())
+    /// One row of the card: the label, and the system's compact picker on the right.
+    private func pickerRow(_ title: String, components: DatePickerComponents) -> some View {
+        HStack {
+            Text(title).font(.system(size: 17))
+            Spacer(minLength: 12)
+            DatePicker("", selection: $date, in: minDate...maxDate, displayedComponents: components)
+                .labelsHidden()
+                .datePickerStyle(.compact)
+                .tint(Theme.defaultBubble(dark))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .padding(.horizontal, 16)
+        .frame(height: 52)
     }
 }
 
