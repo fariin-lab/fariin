@@ -197,6 +197,9 @@ final class ScratchSessionView: UIView {
         // The cover: the photo's blurred still, the same bitmap the bubble draws (`ScratchStill`,
         // made off main by `loadPhoto`), drawn 8% larger (no soft edges at the border), the tint.
         film.frame = local
+        // Opaque under the still: with no still (the blur failed) the cover is this dark card and the
+        // tint, never the photo under it.
+        film.backgroundColor = UIColor(white: 0.18, alpha: 1)
         card.addSubview(film)
         filmImage.frame = local.insetBy(dx: -local.width * 0.04, dy: -local.height * 0.04)
         filmImage.contentMode = .scaleAspectFill
@@ -323,10 +326,11 @@ final class ScratchSessionView: UIView {
     }
 
     /// The photo's blurred still for the cover: the one `loadPhoto` made off the main thread, or
-    /// made here when the session was opened some other way.
-    private static func still(for image: UIImage, key: String) -> UIImage {
+    /// made here when the session was opened some other way. Nil when no blurred still can be made:
+    /// the cover is then the film's dark fill and the tint, never the sharp photo.
+    private static func still(for image: UIImage, key: String) -> UIImage? {
         if let hit = ScratchStill.cached(key), hit.sharp { return hit.image }
-        guard let made = ScratchStill.make(from: .image(image)) else { return image }
+        guard let made = ScratchStill.make(from: .image(image)) else { return nil }
         ScratchStill.store(made, sharp: true, for: key)
         return made
     }
