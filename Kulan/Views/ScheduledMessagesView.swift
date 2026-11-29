@@ -361,19 +361,39 @@ struct ScheduledMessagesView: View {
         }
     }
 
-    /// Picked files read into memory (security-scoped), one scheduled message each.
+    /// Picked files, one scheduled message each. Only the size is looked at here (attributes, not a
+    /// read): the chat's 25 MB cap refuses a bigger file at once, with the chat's words. The file
+    /// itself is read off the main thread in `schedule`, after its bubble shows (it was read whole
+    /// here, on the main thread, before the Files page could even close).
     private static func fileJob(_ urls: [URL]) -> Job? {
         var list: [ScheduledMedia] = []
+        var tooBig = false
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            if let data = try? Data(contentsOf: url) { list.append(.file(data, name: url.lastPathComponent)) }
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+            if let size, size > Limits.fileUploadBytes { tooBig = true; continue }
+            list.append(.file(url, name: url.lastPathComponent, size: size ?? 0))
         }
+        if tooBig { ToastNotice.show(ScheduledMessages.message(for: ScheduledMessages.ScheduleError.fileTooBig)) }
         if list.isEmpty {
-            if !urls.isEmpty { ToastNotice.show("This file can't be read.") }
+            if !urls.isEmpty && !tooBig { ToastNotice.show("This file can't be read.") }
             return nil
         }
         return .media(list)
+    }
+
+    /// The whole file, read off the main thread (security-scoped while it reads), checked against
+    /// the cap again in case it grew since it was picked.
+    private static func readFile(_ url: URL) async throws -> Data {
+        let read = await Task.detached(priority: .userInitiated) { () -> Data? in
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            return try? Data(contentsOf: url)
+        }.value
+        guard let data = read else { throw ScheduledMessages.ScheduleError.unreadable }
+        guard data.count <= Limits.fileUploadBytes else { throw ScheduledMessages.ScheduleError.fileTooBig }
+        return data
     }
 
     // MARK: Attach (the chat's own sheet)
@@ -879,8 +899,8 @@ struct ScheduledMessagesView: View {
                                  width: Double(pv.size.width), height: Double(pv.size.height),
                                  authorId: me, clientId: id, sendState: .sending)
                 bubble.text = caption
-            case .file(let data, let name):
-                bubble = Message(localFileName: name, fileSize: data.count, authorId: me, clientId: id, sendState: .sending)
+            case .file(_, let name, let size):
+                bubble = Message(localFileName: name, fileSize: size, authorId: me, clientId: id, sendState: .sending)
             }
             bubble.createdAt = shown
             pending.append(PendingScheduled(id: id, message: bubble, at: at, whenOnline: whenOnline))
@@ -891,7 +911,8 @@ struct ScheduledMessagesView: View {
                                                   at: at, whenOnline: whenOnline, silent: silent)
                 case .video(let url, let caption):
                     try await store.scheduleVideo(cid: cid, url: url, caption: caption, at: at, whenOnline: whenOnline, silent: silent)
-                case .file(let data, let name):
+                case .file(let url, let name, _):
+                    let data = try await Self.readFile(url)
                     try await store.scheduleFile(cid: cid, data: data, fileName: name, at: at, whenOnline: whenOnline, silent: silent)
                 }
             } catch {
@@ -1149,7 +1170,8 @@ struct PendingScheduled: Identifiable {
 enum ScheduledMedia {
     case photo(Data, caption: String, hd: Bool)
     case video(URL, caption: String)
-    case file(Data, name: String)
+    /// The picked file's URL (read in `schedule`, off the main thread) and its size on disk.
+    case file(URL, name: String, size: Int)
 
     var caption: String {
         switch self {

@@ -178,6 +178,9 @@ final class ScheduledMessages {
     @discardableResult
     func scheduleVideo(cid: String, url: URL, caption: String, at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
         guard let p = await VideoTranscoder.prepare(url) else { throw ScheduleError.media }
+        // The chat's cap (ThreadView's video sends): refused here, not after a whole upload that
+        // storage then turns down with a vague permission error.
+        guard p.data.count <= Limits.videoMessageBytes else { throw ScheduleError.videoTooBig(p.data.count / 1_048_576) }
         let cap = ScheduleCapture()
         try await ChatService.sendVideo(cid: cid, video: p.data, thumbnail: p.thumbnail, duration: p.duration,
                                         width: p.width, height: p.height, caption: caption, capture: cap)
@@ -292,11 +295,17 @@ final class ScheduledMessages {
     // MARK: Errors
 
     enum ScheduleError: LocalizedError {
-        case nothing, media
+        case nothing, media, unreadable, fileTooBig
+        /// The exported video's size in MB, over `Limits.videoMessageBytes`.
+        case videoTooBig(Int)
         var errorDescription: String? {
             switch self {
             case .nothing: return "There is nothing to schedule."
             case .media: return "This video can't be sent."
+            case .unreadable: return "This file can't be read."
+            case .fileTooBig: return "File too large (max \(Limits.fileUploadBytes / (1024*1024)) MB)."
+            case .videoTooBig(let mb):
+                return "This video is \(mb) MB, and the most that can be sent is \(Limits.videoMessageBytes / 1_048_576) MB. Try a shorter clip."
             }
         }
     }
