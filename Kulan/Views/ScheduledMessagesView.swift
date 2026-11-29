@@ -892,25 +892,31 @@ struct ScheduledMessagesView: View {
         let me = self.me
         let ids = list.map { _ in Self.localId() }
         let times = list.indices.map { i in at.map { $0.addingTimeInterval(Double(i) * 0.002) } }
+        // A box the Task mutates, so the Task never names `list`: a captured `list` would keep every
+        // full UIImage alive until the whole loop ends (review 2026-11-29, ~48 MB per photo).
+        let box = ScheduledMediaBox(list)
+        let count = list.count
         Task {
-            var items = list
-            for i in items.indices {
-                var bubble = await Self.bubble(for: items[i], id: ids[i], me: me)
+            for i in 0..<count {
+                var bubble = await Self.bubble(for: box.items[i], id: ids[i], me: me)
                 bubble.createdAt = times[i] ?? Date()
                 pending.append(PendingScheduled(id: ids[i], message: bubble, at: times[i], whenOnline: whenOnline))
             }
-            for i in items.indices {
+            for i in 0..<count {
                 let id = ids[i]
-                if case .image(let ui, let caption, let hd) = items[i] {
-                    guard let data = await ScheduledPreview.jpeg(ui, hd: hd) else {
+                if case .image(let ui, let caption, let hd) = box.items[i] {
+                    let data = await ScheduledPreview.jpeg(ui, hd: hd)
+                    guard let data else {
+                        box.items[i] = .photo(Data(), caption: "", hd: false)   // let the UIImage go
                         ToastNotice.show(ScheduledMessages.message(for: ScheduledMessages.ScheduleError.photo))
                         pending.removeAll { $0.id == id }
                         continue
                     }
                     // The full UIImage is let go here, not kept through the upload.
-                    items[i] = .photo(data, caption: caption, hd: hd)
+                    box.items[i] = .photo(data, caption: caption, hd: hd)
                 }
-                let media = items[i], itemAt = times[i]
+                let media = box.items[i], itemAt = times[i]
+                box.items[i] = .photo(Data(), caption: "", hd: false)   // the upload Task holds its own copy
                 Task {
                     do { try await upload(media, at: itemAt, whenOnline: whenOnline, silent: silent) }
                     catch { ToastNotice.show(ScheduledMessages.message(for: error)) }
@@ -1212,6 +1218,12 @@ struct PendingScheduled: Identifiable {
 }
 
 /// One picked item for the Scheduled sheet; each becomes its own scheduled message.
+/// Holds a schedule's items so the scheduling Task can let each full UIImage go (review 2026-11-29).
+@MainActor final class ScheduledMediaBox {
+    var items: [ScheduledMedia]
+    init(_ items: [ScheduledMedia]) { self.items = items }
+}
+
 enum ScheduledMedia {
     case photo(Data, caption: String, hd: Bool)
     /// A picked photo not yet made into a JPEG (an album or mixed pick); `schedule` encodes it
