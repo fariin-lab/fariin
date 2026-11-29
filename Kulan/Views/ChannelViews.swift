@@ -1438,8 +1438,12 @@ struct ChannelAdminCard: View {
 
     @State private var showEdit = false
     @State private var shareText: String?
+    @ObservedObject private var pendingPhoto = PendingGroupPhoto.shared
 
     private var canEdit: Bool { conv.adminCan(me, .changeInfo) }
+    /// A photo saved on this phone shows at once, before its upload lands (owner 2026-11-29), as
+    /// on the info page: this card is where a new channel's owner sets the first one.
+    private var photo: String? { pendingPhoto.url(for: conv.id, fallback: conv.avatarUrl) }
     private var startedLine: String {
         conv.createdBy == me ? "You created this channel" : "You're an admin of this channel"
     }
@@ -1452,9 +1456,9 @@ struct ChannelAdminCard: View {
         VStack(spacing: 14) {
             VStack(spacing: 10) {
                 Button { if canEdit { showEdit = true } } label: {
-                    AvatarView(name: conv.title, photoUrl: conv.avatarUrl, size: 92).avatarSquircle(true)
+                    AvatarView(name: conv.title, photoUrl: photo, size: 92).avatarSquircle(true)
                         .overlay(alignment: .bottomTrailing) {
-                            if canEdit && (conv.avatarUrl ?? "").isEmpty {
+                            if canEdit && (photo ?? "").isEmpty {
                                 Image("ic_group_camera").renderingMode(.template).resizable().scaledToFit()
                                     .frame(width: 16, height: 16).foregroundStyle(.primary)
                                     .frame(width: 32, height: 32)
@@ -1492,7 +1496,7 @@ struct ChannelAdminCard: View {
         .liquidGlass(RoundedRectangle(cornerRadius: 36, style: .continuous))
         .padding(.horizontal, 20)
         .sheet(isPresented: $showEdit) {
-            EditGroupView(cid: conv.id, title: conv.title, photoUrl: conv.avatarUrl,
+            EditGroupView(cid: conv.id, title: conv.title, photoUrl: photo,
                           description: conv.groupDescription)
         }
         .sheet(item: Binding(get: { shareText.map { ShareText(id: $0) } }, set: { shareText = $0?.id })) { t in

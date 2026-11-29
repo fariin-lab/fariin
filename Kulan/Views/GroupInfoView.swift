@@ -409,7 +409,8 @@ struct GroupInfoView: View {
             .sheet(item: $memberAction) { m in memberSheet(m) }
             .sheet(isPresented: $showAdd) { AddMembersSheet(cid: cid, existing: Set(conv?.users ?? [])) }
             .sheet(isPresented: $showEdit) {
-                EditGroupView(cid: cid, title: title, photoUrl: conv?.avatarUrl,
+                // Reopened while the new photo uploads: that photo, not the old one (owner 2026-11-29).
+                EditGroupView(cid: cid, title: title, photoUrl: pendingPhoto.url(for: cid, fallback: conv?.avatarUrl),
                               description: conv?.groupDescription ?? "", focusDescription: editAtDescription)
             }
             .onChange(of: showEdit) { _, on in if !on { editAtDescription = false } }
