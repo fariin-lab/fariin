@@ -640,7 +640,7 @@ struct ScheduledMessagesView: View {
             .contentShape(Rectangle())
             .contextMenu {
                 Button { sendNow(item) } label: { Label("Send Now", systemImage: "paperplane") }
-                Button { job = .reschedule(item) } label: { Label("Reschedule", systemImage: "calendar.badge.clock") }
+                Button { job = .reschedule(item) } label: { Label { Text("Reschedule") } icon: { Image("ic_schedule").renderingMode(.template) } }
                 if !m.text.isEmpty {
                     Button {
                         UIPasteboard.general.string = m.text
