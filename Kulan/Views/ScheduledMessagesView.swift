@@ -637,31 +637,46 @@ struct ScheduledMessagesView: View {
     private func row(_ item: ScheduledItem, header: String?, first: Bool, last: Bool) -> some View {
         let m = decoded.message(for: item)
         ScheduledRowView(message: m, ctx: rowContext, cid: cid, header: header, first: first, last: last,
-                         key: "\(item.id)|\(item.msgJSON.hashValue)|\(item.shownAt.timeIntervalSince1970)|\(header ?? "-")|\(first)|\(last)|\(lookKey)")
+                         key: "\(item.id)|\(item.msgJSON.hashValue)|\(item.shownAt.timeIntervalSince1970)|\(header ?? "-")|\(first)|\(last)|\(lookKey)",
+                         menu: { uiMenu(item, m) })
             .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .contextMenu {
-                Button { sendNow(item) } label: { Label("Send Now", systemImage: "paperplane") }
-                Button { job = .reschedule(item) } label: { Label { Text("Reschedule") } icon: { Image("ic_schedule").renderingMode(.template) } }
-                if !m.text.isEmpty {
-                    Button {
-                        UIPasteboard.general.string = m.text
-                        ToastNotice.show("Message copied to clipboard")
-                    } label: { Label("Copy", systemImage: "doc.on.doc") }
-                }
-                if item.authorId == me, ["text", "image", "video", "file"].contains(item.type) {
-                    Button {
-                        editing = item
-                        text = m.text
-                        fieldFocused = true
-                    } label: { Label("Edit", systemImage: "pencil") }
-                }
-                Button(role: .destructive) { askDelete(item) } label: { Label("Delete", systemImage: "trash") }
-                if store.waiting(cid).count > 1 {
-                    Divider()
-                    Button(role: .destructive) { askClearAll() } label: { Label("Clear All", systemImage: "trash") }
-                }
-            }
+    }
+
+    /// The long-press menu (owner 2026-11-29): a UIKit menu on the row itself, so the lift is the
+    /// bubble alone, as in the chat (see `ScheduledRowView.Host.bubblePreview`), not the whole row
+    /// with its date pill on a grey card, which is what SwiftUI's `.contextMenu` lifted.
+    private func uiMenu(_ item: ScheduledItem, _ m: Message) -> UIMenu {
+        var main: [UIMenuElement] = [
+            UIAction(title: "Send Now", image: UIImage(systemName: "paperplane")) { _ in sendNow(item) },
+            UIAction(title: "Reschedule", image: UIImage(named: "ic_schedule")?.withRenderingMode(.alwaysTemplate)) { _ in
+                job = .reschedule(item)
+            },
+        ]
+        if !m.text.isEmpty {
+            main.append(UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = m.text
+                ToastNotice.show("Message copied to clipboard")
+            })
+        }
+        if item.authorId == me, ["text", "image", "video", "file"].contains(item.type) {
+            main.append(UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { _ in
+                editing = item
+                text = m.text
+                fieldFocused = true
+            })
+        }
+        main.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+            askDelete(item)
+        })
+        var out: [UIMenuElement] = [UIMenu(options: .displayInline, children: main)]
+        if store.waiting(cid).count > 1 {
+            out.append(UIMenu(options: .displayInline, children: [
+                UIAction(title: "Clear All", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                    askClearAll()
+                },
+            ]))
+        }
+        return UIMenu(children: out)
     }
 
     /// A message on its way (owner 2026-11-29: photos and files took long to appear). Drawn at once
@@ -919,18 +934,68 @@ struct ScheduledRowView: UIViewRepresentable {
     var first = true
     var last = true
     let key: String
+    /// The long-press menu; nil = no menu (a message still on its way).
+    var menu: (() -> UIMenu?)? = nil
 
-    final class Host: UIView {
+    final class Host: UIView, UIContextMenuInteractionDelegate {
         let cell = MessageRowCell(frame: .zero)
         var key = ""
         var width: CGFloat = 0
         var height: CGFloat = 1
+        /// The bubble's frame and corners in this view, for the lift (from the row's plan).
+        var bubbleRect: CGRect?
+        var bubbleRadii: BubbleRadii?
+        var menuProvider: (() -> UIMenu?)? {
+            didSet {
+                if menuProvider != nil, interaction == nil {
+                    let i = UIContextMenuInteraction(delegate: self)
+                    addInteraction(i)
+                    interaction = i
+                }
+            }
+        }
+        private var interaction: UIContextMenuInteraction?
 
         override init(frame: CGRect) {
             super.init(frame: frame)
-            isUserInteractionEnabled = false
             backgroundColor = .clear
+            // The row draws only; the long press is this view's own menu.
+            cell.isUserInteractionEnabled = false
             addSubview(cell)
+        }
+
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                    configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+            guard let provider = menuProvider else { return nil }
+            // Only a press on the bubble opens it, as in the chat (not the date pill or the margin).
+            if let r = bubbleRect, !r.insetBy(dx: -6, dy: -6).contains(location) { return nil }
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in provider() }
+        }
+
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                    configuration: UIContextMenuConfiguration,
+                                    highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+            bubblePreview()
+        }
+
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                    configuration: UIContextMenuConfiguration,
+                                    dismissalPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+            bubblePreview()
+        }
+
+        /// The bubble alone: the row cut to the bubble's own shape, nothing behind it.
+        private func bubblePreview() -> UITargetedPreview? {
+            guard window != nil else { return nil }
+            let params = UIPreviewParameters()
+            params.backgroundColor = .clear
+            if let r = bubbleRect, let radii = bubbleRadii {
+                let path = BubbleShape.path(r.size, radii)
+                path.apply(CGAffineTransform(translationX: r.minX, y: r.minY))
+                params.visiblePath = path
+                params.shadowPath = path
+            }
+            return UITargetedPreview(view: self, parameters: params)
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -955,6 +1020,7 @@ struct ScheduledRowView: UIViewRepresentable {
     }
 
     func updateUIView(_ host: Host, context: Context) {
+        host.menuProvider = menu
         show(in: host, width: host.width > 0 ? host.width : AppWindow.bounds.width)
     }
 
@@ -981,6 +1047,13 @@ struct ScheduledRowView: UIViewRepresentable {
         }
         let plan = MessageRowLayout.plan(model, width: width)
         host.height = plan.height
+        if case .bubble(let b) = plan.body {
+            host.bubbleRect = b.bubble
+            host.bubbleRadii = b.radii
+        } else {
+            host.bubbleRect = nil
+            host.bubbleRadii = nil
+        }
         host.cell.frame = CGRect(x: 0, y: 0, width: width, height: plan.height)
         host.cell.setOnScreen(false)   // the old row's media stops before the cell shows a new one
         host.cell.configure(model, plan: plan, cid: cid)
