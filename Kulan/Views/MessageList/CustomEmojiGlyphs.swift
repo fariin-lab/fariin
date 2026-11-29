@@ -264,10 +264,56 @@ final class CustomEmojiGlyphs {
         return out
     }
 
-    /// Where each attachment character at `indices` is drawn in a label of `size` with these words:
-    /// TextKit laid out the way the bubble measures them (no line padding, word wrapping), centred
-    /// vertically as a UILabel centres text shorter than its frame.
+    /// Where each attachment character at `indices` is drawn in a label of `size` with these words.
+    /// Three ways, each one taking only what the one before could not place (build 1273 logged
+    /// `placed=0` for every emoji from the first way alone, with no word of which test refused it):
+    ///   1. TextKit 1, laid out the way the bubble measures them (no line padding, word wrapping);
+    ///   2. TextKit 2, the engine the label itself draws with on this system;
+    ///   3. for words on ONE line only, the width of the words before it, centred in the label.
+    /// The answer is kept per words and size (`placedCache`), so a row configured again while the
+    /// list scrolls does not lay the words out again.
     private static func rects(_ s: NSAttributedString, at indices: [Int], in size: CGSize) -> [CGRect?] {
+        if let hit = placedCache.first(where: { $0.words === s && $0.size == size && $0.indices == indices }) {
+            return hit.rects
+        }
+        var why: [String] = []
+        var out = textKit1(s, at: indices, in: size, why: &why)
+        let one = out.compactMap { $0 }.count
+        if out.contains(where: { $0 == nil }) {
+            let two = textKit2(s, at: indices, in: size, why: &why)
+            out = zip(out, two).map { $0 ?? $1 }
+        }
+        let upToTwo = out.compactMap { $0 }.count
+        if out.contains(where: { $0 == nil }) {
+            let three = oneLine(s, at: indices, in: size, why: &why)
+            out = zip(out, three).map { $0 ?? $1 }
+        }
+        CEMODiag.log("rects n=\(indices.count) tk1=\(one) tk2=\(upToTwo - one) line=\(out.compactMap { $0 }.count - upToTwo) why=\(why.prefix(3).joined(separator: ";"))")
+        placedCache.append((s, size, indices, out))
+        if placedCache.count > 64 { placedCache.removeFirst(placedCache.count - 64) }
+        return out
+    }
+
+    /// The last answers of `rects`. Holding the words keeps their identity unique while they are
+    /// here; the row plans (`RowPlanStore`) hand the same words object to every configure.
+    private static var placedCache: [(words: NSAttributedString, size: CGSize, indices: [Int], rects: [CGRect?])] = []
+
+    /// A rect for an attachment whose top-left is `origin` in the label, if it is inside it.
+    private static func fit(_ origin: CGPoint, _ b: CGRect, _ size: CGSize, _ tag: String, _ why: inout [String]) -> CGRect? {
+        let r = CGRect(x: origin.x, y: origin.y, width: b.width, height: b.height)
+        guard r.width > 0, r.height > 0, origin.x.isFinite, origin.y.isFinite else {
+            why.append("\(tag):size \(Int(b.width))x\(Int(b.height))")
+            return nil
+        }
+        guard r.minY < size.height, r.maxY > 0, r.minX < size.width + 1 else {
+            why.append("\(tag):out \(Int(r.minX)),\(Int(r.minY)) in \(Int(size.width))x\(Int(size.height))")
+            return nil
+        }
+        return r
+    }
+
+    private static func textKit1(_ s: NSAttributedString, at indices: [Int], in size: CGSize,
+                                 why: inout [String]) -> [CGRect?] {
         let storage = NSTextStorage(attributedString: s)
         let lm = NSLayoutManager()
         storage.addLayoutManager(lm)
@@ -278,19 +324,95 @@ final class CustomEmojiGlyphs {
         lm.ensureLayout(for: tc)
         let usedHeight = lm.usedRect(for: tc).height
         let dy = max(0, ((size.height - usedHeight) / 2).rounded(.down))
-        return indices.map { i in
+        var out: [CGRect?] = []
+        for i in indices {
             guard i < storage.length,
-                  let a = storage.attribute(.attachment, at: i, effectiveRange: nil) as? NSTextAttachment else { return nil }
+                  let a = storage.attribute(.attachment, at: i, effectiveRange: nil) as? NSTextAttachment else {
+                why.append("tk1:noatt \(i)/\(storage.length)")
+                out.append(nil)
+                continue
+            }
             let g = lm.glyphIndexForCharacter(at: i)
-            guard g < lm.numberOfGlyphs else { return nil }
+            guard g < lm.numberOfGlyphs else {
+                why.append("tk1:glyph \(g)/\(lm.numberOfGlyphs)")
+                out.append(nil)
+                continue
+            }
             let frag = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
             let loc = lm.location(forGlyphAt: g)   // the glyph's origin on its baseline, in the fragment
             let b = a.bounds
             // An attachment sits with its bounds' origin on the baseline, y up: its top is `maxY` above.
-            let r = CGRect(x: frag.minX + loc.x, y: frag.minY + loc.y - b.maxY + dy, width: b.width, height: b.height)
-            guard r.width > 0, r.height > 0, r.minY < size.height else { return nil }
-            return r
+            out.append(fit(CGPoint(x: frag.minX + loc.x, y: frag.minY + loc.y - b.maxY + dy), b, size, "tk1", &why))
         }
+        return out
+    }
+
+    private static func textKit2(_ s: NSAttributedString, at indices: [Int], in size: CGSize,
+                                 why: inout [String]) -> [CGRect?] {
+        let content = NSTextContentStorage()
+        let tlm = NSTextLayoutManager()
+        content.addTextLayoutManager(tlm)
+        let tc = NSTextContainer(size: CGSize(width: max(1, size.width), height: 0))   // 0 = no limit
+        tc.lineFragmentPadding = 0
+        tc.lineBreakMode = .byWordWrapping
+        tlm.textContainer = tc
+        content.attributedString = s
+        tlm.ensureLayout(for: tlm.documentRange)
+        let usedHeight = tlm.usageBoundsForTextContainer.height
+        let dy = max(0, ((size.height - usedHeight) / 2).rounded(.down))
+        let start = content.documentRange.location
+        var out: [CGRect?] = []
+        for i in indices {
+            guard i < s.length, let a = s.attribute(.attachment, at: i, effectiveRange: nil) as? NSTextAttachment,
+                  let from = content.location(start, offsetBy: i), let to = content.location(from, offsetBy: 1),
+                  let range = NSTextRange(location: from, end: to) else {
+                why.append("tk2:range \(i)")
+                out.append(nil)
+                continue
+            }
+            var segFrame: CGRect?
+            var segBaseline: CGFloat = 0
+            tlm.enumerateTextSegments(in: range, type: .standard, options: []) { _, frame, baseline, _ in
+                segFrame = frame
+                segBaseline = baseline
+                return false
+            }
+            guard let f = segFrame else {
+                why.append("tk2:noseg \(i)")
+                out.append(nil)
+                continue
+            }
+            let b = a.bounds
+            // `baseline` is measured down from the segment's top.
+            out.append(fit(CGPoint(x: f.minX, y: f.minY + segBaseline - b.maxY + dy), b, size, "tk2", &why))
+        }
+        return out
+    }
+
+    /// Words that fit on one line: each emoji sits after the width of the words before it, centred
+    /// on the label's height (an attachment centred on the capitals is within a point of that).
+    private static func oneLine(_ s: NSAttributedString, at indices: [Int], in size: CGSize,
+                                why: inout [String]) -> [CGRect?] {
+        let opts: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        let huge = CGSize(width: 100_000, height: 100_000)
+        let whole = s.boundingRect(with: huge, options: opts, context: nil)
+        guard !s.string.contains("\n"), whole.width <= size.width + 1 else {
+            why.append("line:wraps \(Int(whole.width))>\(Int(size.width))")
+            return indices.map { _ in nil }
+        }
+        var out: [CGRect?] = []
+        for i in indices {
+            guard i < s.length, let a = s.attribute(.attachment, at: i, effectiveRange: nil) as? NSTextAttachment else {
+                why.append("line:noatt")
+                out.append(nil)
+                continue
+            }
+            let before: CGFloat = i == 0 ? 0
+                : s.attributedSubstring(from: NSRange(location: 0, length: i)).boundingRect(with: huge, options: opts, context: nil).width
+            let b = a.bounds
+            out.append(fit(CGPoint(x: before.rounded(), y: ((size.height - b.height) / 2).rounded()), b, size, "line", &why))
+        }
+        return out
     }
 }
 
