@@ -545,9 +545,16 @@ struct RootView: View {
         // watchdog leaves the logo after `bootWatchdogSeconds` whatever the stuck read is doing.
         routeSeq &+= 1
         let seq = routeSeq
+        // SIGNIN# (owner 2026-11-29): the route() right after a sign-in logs each step with the ms
+        // since the sign-in screen handed over; an ordinary launch logs nothing here.
+        let signInMark = SignInTrace.takeRouteMark()
+        func signInStep(_ name: String) {
+            if let signInMark { SignInTrace.log("route \(name) ms=\(SignInTrace.ms(signInMark))") }
+        }
         phase = .loading
         startBootWatchdog(seq)
         await AuthService.shared.bootstrap()   // adopts an existing session, creates nothing
+        signInStep("bootstrap signedIn=\(AuthService.shared.isSignedIn)")
         // Signed out (fresh install, or after sign-out) → the account doors. Existing
         // anonymous testers still have their session, so they never see this screen.
         guard AuthService.shared.isSignedIn else {
@@ -571,6 +578,7 @@ struct RootView: View {
         // password stops here. Local token read with a short timeout (boot path); `nil` means the
         // token did not arrive in time, and the cached path below asks again in the background.
         let twoStepAnswer = await TwoStepGate.needsPassword()
+        signInStep("twoStep answer=\(twoStepAnswer.map { String($0) } ?? "none")")
         guard seq == routeSeq else { return }   // a newer route() owns the screen now
         if twoStepAnswer == true {
             phase = .twoStep
@@ -583,6 +591,7 @@ struct RootView: View {
         // 2026-09-24 audit: a cached profile with a handle but NO NAME takes the slow path below, whose
         // `ready` check sends it back to onboarding (see there).
         let hasCachedProfile = await ProfileStore.shared.loadCachedMine()
+        signInStep("cachedProfile found=\(hasCachedProfile)")
         guard seq == routeSeq else { return }
         if hasCachedProfile,
            ProfileStore.shared.me?.name.trimmingCharacters(in: .whitespaces).isEmpty == false {
@@ -623,6 +632,7 @@ struct RootView: View {
             let explain = await Push.needsExplainer()
             guard seq == routeSeq else { return }
             phase = explain ? .notifications : .main
+            signInStep("open cached explain=\(explain)")
             Task {   // background refresh + key self-heal, off the boot path
                 // 2026-09-24 decision D1: the two-step answer the boot path timed out on. Before the
                 // deletion check, because a locked token cannot read the profile that check reads.
@@ -650,6 +660,7 @@ struct RootView: View {
         // self-heals accounts that failed to publish on a first launch (otherwise
         // others can never message them: "hasn't set up encryption yet").
         try? await Crypto.shared.ensureReady()
+        signInStep("keys ready")
         // 2026-11-07 (log out, then log in to another account): on a swapped Firestore client the
         // sign-in reaches the fresh app's Auth a moment later (FirestoreHub.mirrorAuth). Read before
         // that and the profile read is refused, `me` stays nil, and an existing account was sent to
@@ -657,9 +668,11 @@ struct RootView: View {
         let signedUid = AuthService.shared.uid
         var authMirrored = true
         if let signedUid { authMirrored = await FirestoreHub.waitForMirroredAuth(signedUid) }
+        signInStep("authMirror ok=\(authMirrored)")
         guard seq == routeSeq else { return }
         if !authMirrored { DiagLog.add("BOOT: fresh client's sign-in not there after 3s, profile read may be refused") }
         await ProfileStore.shared.loadMine()
+        signInStep("profile read found=\(ProfileStore.shared.me != nil) failed=\(ProfileStore.shared.myReadFailed())")
         // The watchdog may have opened the app while this read hung; a later route() (log out, or
         // another sign-in) owns the screen then and this answer is stale.
         guard seq == routeSeq else { return }
@@ -718,10 +731,12 @@ struct RootView: View {
         }
         if !ready && !unknown {
             phase = .onboarding
+            signInStep("open onboarding")
         } else {
             let explain = await Push.needsExplainer()
             guard seq == routeSeq else { return }
             phase = explain ? .notifications : .main
+            signInStep("open fresh ready=\(ready) unknown=\(unknown) explain=\(explain)")
             if unknown, let signedUid { refetchAfterMirror(seq, uid: signedUid) }
         }
     }

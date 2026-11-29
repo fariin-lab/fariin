@@ -76,16 +76,31 @@ enum DeviceSessionKeys {
     /// the server refused it (expired, password changed, signed out remotely), and the key is
     /// then forgotten so the card goes straight to the usual sign-in next time.
     static func resume(uid: String) async -> Bool {
-        guard let secret = key(for: uid), !deviceId.isEmpty else { return false }
+        guard let secret = key(for: uid), !deviceId.isEmpty else {
+            SignInTrace.log("resume no key on this phone")
+            return false
+        }
+        let began = Date()
+        var stage = "callable"
         do {
-            let res = try await functions.httpsCallable("resumeDeviceSession")
-                .call(["uid": uid, "deviceId": deviceId, "secret": secret])
-            guard let d = res.data as? [String: Any], let token = d["token"] as? String else { return false }
+            // 15 s, not the SDK's 70 (owner 2026-11-29): the server answers in about 1 to 3 s.
+            let callable = functions.httpsCallable("resumeDeviceSession")
+            callable.timeoutInterval = 15
+            let res = try await callable.call(["uid": uid, "deviceId": deviceId, "secret": secret])
+            SignInTrace.log("resume callable ms=\(SignInTrace.ms(began))")
+            guard let d = res.data as? [String: Any], let token = d["token"] as? String else {
+                SignInTrace.log("resume callable answered without a token")
+                return false
+            }
             if let next = d["secret"] as? String { store(next, for: uid) }
+            stage = "token sign-in"
+            let t = Date()
             _ = try await Auth.auth().signIn(withCustomToken: token)
+            SignInTrace.log("resume token sign-in ms=\(SignInTrace.ms(t))")
             return Auth.auth().currentUser?.uid == uid
         } catch {
             let ns = error as NSError
+            SignInTrace.log("resume \(stage) failed ms=\(SignInTrace.ms(began)) \(ns.domain) \(ns.code)")
             // Only a real refusal forgets the key; offline keeps it for the next try.
             if ns.domain == FunctionsErrorDomain,
                ns.code == FunctionsErrorCode.failedPrecondition.rawValue {
