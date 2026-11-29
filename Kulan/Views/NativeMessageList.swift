@@ -6959,8 +6959,12 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     }
 
     private func runWaitingBubbleEffect(on cell: MessageRowCell, id: String) {
-        guard sendFlight?.id != id, let m = cell.model, case .bubble(let b) = m.content,
-              let effect = BubbleEffects.take(id, cid: cid) else { return }
+        guard let m = cell.model, case .bubble(let b) = m.content,
+              let effect = BubbleEffects.waitingEffect(id, cid: cid) else { return }
+        // Slam and Loud never run under the send flight (they skip it); Echo copies the bubble's
+        // picture at once, flight or not.
+        if effect.onBubble, sendFlight?.id == id { return }
+        _ = BubbleEffects.take(id, cid: cid)
         BubbleEffects.run(effect, box: cell.previewBubble, isMe: b.isMe, list: collectionView, raise: cell)
     }
 

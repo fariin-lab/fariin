@@ -29,7 +29,7 @@ enum BubbleEffects {
 
     /// Message `mid` of chat `cid` plays `effect` on its bubble when its row is on screen.
     static func play(_ effect: SendEffect, mid: String, cid: String) {
-        guard effect.onBubble, !mid.isEmpty else { return }
+        guard effect.needsRow, !mid.isEmpty else { return }
         prune()
         waiting[mid] = Waiting(effect: effect, cid: cid, at: CACurrentMediaTime())
         NotificationCenter.default.post(name: .bubbleEffectQueued, object: cid)
@@ -68,14 +68,24 @@ enum BubbleEffects {
         box.layer.removeAnimation(forKey: "bubbleFx")
         guard box.bounds.width > 1, box.bounds.height > 1 else { return }
         if UIAccessibility.isReduceMotionEnabled {
-            fadeIn(box)
+            if effect.onBubble { fadeIn(box) }
             return
         }
         switch effect {
+        case .echo: echo(box)
         case .slam: slam(box, isMe: isMe, list: list, raise: raise)
         case .loud: loud(box, isMe: isMe, raise: raise)
         default: break
         }
+    }
+
+    /// Echo: a picture of the bubble as it is now, handed to the screen effect (`SendEffects.playEcho`).
+    private static func echo(_ box: UIView) {
+        let bounds = box.bounds
+        let picture = UIGraphicsImageRenderer(bounds: bounds).image { ctx in
+            box.layer.render(in: ctx.cgContext)
+        }
+        SendEffects.playEcho(picture, from: box.convert(bounds, to: nil))
     }
 
     /// Reduce Motion: nothing moves, the bubble fades in.
