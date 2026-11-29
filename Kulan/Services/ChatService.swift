@@ -3085,12 +3085,8 @@ enum ChatService {
         // the recipient will delete on pickup, with no copy on this phone, loses it for good.
         guard VideoCache.store(video, for: messageId) else { throw VideoCache.NoRoomError() }
         let tStored = Date()
-        let cipher: Data, meta: EncMeta
-        if let members {
-            (cipher, meta) = try await Crypto.shared.sealBytesForGroup(video, members: members, cid: cid)
-        } else {
-            (cipher, meta) = try await Crypto.shared.encryptBytes(cid, video)
-        }
+        // encV 2 (chunked, plays while downloading) behind the `chunkedVideo` switch; else v1 as before.
+        let (cipher, meta) = try await Crypto.shared.encryptVideo(cid, video, members: members)
         let tSealed = Date()
         // Cancelled while it compressed: the clip never goes up (the message comes down).
         try await takeDownIfCancelled(cid: cid, messageId: messageId, clientId: clientId)
@@ -3210,10 +3206,10 @@ enum ChatService {
         // the uploads, so it no longer stands in front of them.
         var ensureConv: Task<Void, Error>?
         if let members {
-            (vidCipher, vidMeta) = try await Crypto.shared.sealBytesForGroup(video, members: members, cid: cid)
+            (vidCipher, vidMeta) = try await Crypto.shared.encryptVideo(cid, video, members: members)   // encV 2 when on
             (thCipher, thMeta) = try await Crypto.shared.sealBytesForGroup(thumbnail, members: members, cid: cid)
         } else {
-            (vidCipher, vidMeta) = try await Crypto.shared.encryptBytes(cid, video)
+            (vidCipher, vidMeta) = try await Crypto.shared.encryptVideo(cid, video, members: nil)   // encV 2 when on
             (thCipher, thMeta) = try await Crypto.shared.encryptBytes(cid, thumbnail)
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
             ensureConv = Task {

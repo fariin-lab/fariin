@@ -386,6 +386,7 @@ enum SessionWipe {
         AudioCache.removeAll()                  // decrypted voice notes on disk
         VideoCache.removeAll()                  // decrypted videos on disk
         ChatVideoStream.removeAll()             // partly streamed plain videos
+        EncVideoStream.removeAll()              // partly streamed sealed (encV 2) videos, ciphertext only
         // `wipeEverything` rather than `clear`: the owned tier is spared by every cache-management
         // path, and an account leaving the device is not cache management.
         DiskImageCache.shared.wipeEverything()

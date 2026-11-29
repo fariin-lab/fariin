@@ -477,7 +477,7 @@ final class MediaDownloadOverlay {
         reset()
         badgeShown = false
         if hiding, let badge { cancelHide(badge) }
-        if let p = preloadingId, p != t?.itemId { ChatVideoStream.cancelPreload(itemId: p); preloadingId = nil }
+        if let p = preloadingId, p != t?.itemId { Self.cancelStreamPreload(p); preloadingId = nil }
         guard let t, let host, !isLocal(t) else { badge?.isHidden = true; return }
         target = t
         let v = badge ?? {
@@ -511,7 +511,14 @@ final class MediaDownloadOverlay {
 
     /// A plain video in a group or channel: a tap opens the player, which streams it.
     private func streams(_ t: Target) -> Bool {
-        t.isVideo && ChatVideoStream.canStream(enc: t.enc, cid: t.cid, url: t.url)
+        t.isVideo && (ChatVideoStream.canStream(enc: t.enc, cid: t.cid, url: t.url)
+                      || EncVideoStream.canStream(enc: t.enc, url: t.url))   // sealed encV 2 (2026-11-29)
+    }
+
+    /// Both streams' preloads go; each ignores an id it does not hold.
+    private static func cancelStreamPreload(_ id: String) {
+        ChatVideoStream.cancelPreload(itemId: id)
+        EncVideoStream.cancelPreload(itemId: id)
     }
 
     /// ⛔ THE OPENING OF A VIDEO ON SCREEN IS FETCHED BEFORE THE TAP (owner approved 2026-11-11),
@@ -526,7 +533,7 @@ final class MediaDownloadOverlay {
     func endPreload() {
         guard let p = preloadingId else { return }
         preloadingId = nil
-        ChatVideoStream.cancelPreload(itemId: p)
+        Self.cancelStreamPreload(p)
     }
 
     private func startPreload(_ t: Target) {
@@ -538,7 +545,11 @@ final class MediaDownloadOverlay {
         let cellularOK = AutoDownloadPrefs.policy(.videos) == "always"
         guard AutoDownloadPrefs.currentNetwork == .wifi || cellularOK else { return }
         preloadingId = t.itemId
-        ChatVideoStream.preload(itemId: t.itemId, url: t.url, allowCellular: cellularOK)
+        if let enc = t.enc, EncVideoStream.canStream(enc: enc, url: t.url) {
+            EncVideoStream.preload(itemId: t.itemId, url: t.url, enc: enc, allowCellular: cellularOK)
+        } else {
+            ChatVideoStream.preload(itemId: t.itemId, url: t.url, allowCellular: cellularOK)
+        }
     }
 
     func reset() {

@@ -2631,6 +2631,11 @@ extension EncMeta {
         self.init(v: (map["v"] as? Int) ?? 1, n: n, k: k, kn: kn,
                   w: map["w"] as? [String: String],   // group per-member wraps (was dropped!)
                   a: map["a"] as? String)              // group author
+        // encV 2 chunked video (CHUNKED-VIDEO-ENCRYPTION-SPEC.md section 7). Firestore hands
+        // numbers back as NSNumber; read them through it so an Int64 or Double still lands.
+        encV = (map["encV"] as? NSNumber)?.intValue
+        cs = (map["cs"] as? NSNumber)?.intValue
+        ps = (map["ps"] as? NSNumber)?.intValue
     }
 }
 
