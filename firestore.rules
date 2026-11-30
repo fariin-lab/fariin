@@ -2729,14 +2729,14 @@ service cloud.firestore {
                       'fileName', 'fileSize', 'waveform', 'duration', 'blurhash', 'thumb',
                       'linkPreview', 'poll', 'locationCard', 'contactCard', 'replyTo', 'reactions',
                       'videoEnc', 'thumbEnc', 'viewOnce', 'mentions', 'forwarded', 'fwdChannel', 'fwd',
-                      'edits', 'quote', 'bs', 'bsd', 'fileNameEnc'])   // the edit history is content too; M11 sealed name
+                      'edits', 'quote', 'bs', 'bsd', 'fileNameEnc', 'scratch'])   // the edit history is content too; M11 sealed name
                 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
                      ['deleted', 'text', 'type', 'enc', 'imageUrl', 'videoUrl', 'thumbUrl',
                       'audioUrl', 'fileUrl', 'album', 'fileName', 'fileSize', 'waveform',
                       'duration', 'blurhash', 'thumb', 'linkPreview', 'poll', 'locationCard',
                       'contactCard', 'replyTo', 'reactions', 'videoEnc', 'thumbEnc',
                       'viewOnce', 'mentions', 'forwarded', 'fwdChannel', 'edits', 'editedAt',
-                      'deletedBy', 'quote', 'bs', 'bsd', 'fmt', 'fwd', 'origin', 'fx', 'fileNameEnc']))   // 2026-09-24 feature-audit: the admin's signature
+                      'deletedBy', 'quote', 'bs', 'bsd', 'fmt', 'fwd', 'origin', 'fx', 'fileNameEnc', 'scratch']))   // 2026-09-24 feature-audit: the admin's signature
             // LIVE CALL ROW (2026-08-12): a call record is created at ring time ("Ringing") and the
             // SAME doc is finalised later (ongoing / answered / missed, duration, voice→video
             // upgrade). Either participant may update ONLY these call fields — the callee must be

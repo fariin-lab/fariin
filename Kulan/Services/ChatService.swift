@@ -4955,6 +4955,9 @@ enum ChatService {
                     // A 1:1 document's sealed real name (audit M11) goes with the file. Only when
                     // present, so rules from before `fileNameEnc` was on the tombstone list still pass.
                     if snap.data()?["fileNameEnc"] != nil { strip["fileNameEnc"] = FieldValue.delete() }
+                    // A Scratch Card's cover marker goes with the photo (2026-11-30, A22). Only when
+                    // present, so plain deletes still pass rules from before `scratch` was listed.
+                    if snap.data()?["scratch"] != nil { strip["scratch"] = FieldValue.delete() }
                     // 2026-09-24 feature-audit: a group admin (the "Delete messages" right) deleting
                     // someone else's message signs it, so the author's bubble does not claim "You
                     // deleted this message". Never written on my own message, so an own delete stays
