@@ -7,7 +7,7 @@ import FirebaseAuth
 // SCRATCH CARD: THE SCRATCH SESSION (owner 2026-11-29, numbers from the approved demo
 // fariin-plans/scratch-card-demo.html).
 //
-// A full-window overlay over a frozen picture of the chat, dimmed 28%. The card flies out of the
+// A full-window overlay over a frozen picture of the chat, dimmed (`dimLevel`). The card flies out of the
 // bubble to the middle on the photo viewer's own flight (`MediaOpen.fly`, 2026-11-30); the finger rubs the cover away (a bitmap mask, strokes 48 pt with a
 // 54 pt soft edge at 25%); a 160 x 160 grid measures how much is gone (brush radius 25 pt, a sample
 // every 4 pt). Letting go at 50% or more, or reaching 81% while still rubbing, reveals: the rest of
@@ -307,7 +307,7 @@ final class ScratchSessionView: UIView {
         }
         dim.frame = bounds
         dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        dim.backgroundColor = UIColor.black.withAlphaComponent(dimAlpha)
+        dim.backgroundColor = UIColor.black.withAlphaComponent(Self.dimLevel)
         dim.alpha = 0
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapOutside))
         tap.delegate = self
@@ -593,7 +593,7 @@ final class ScratchSessionView: UIView {
                           sourceCornerRadius: MediaOpenRects.cornerRadius(sourceKey),
                           clip: MediaOpenRects.clipRect,
                           to: cardFrame, destinationCornerRadius: 22,
-                          backdropAlpha: dimAlpha) { [self] in
+                          backdropAlpha: Self.dimLevel) { [self] in
                 // Held strongly: nothing else holds the session until it is in the window (`current`
                 // is weak), and the flight always lands exactly once (its own safety timer).
                 // Landed: the session goes up under the copy (removed a turn later), already dimmed.
@@ -651,8 +651,12 @@ final class ScratchSessionView: UIView {
         }
     }
 
-    /// The chat's dim behind the card (the `dim` view's black).
-    private let dimAlpha: CGFloat = 0.28
+    /// The chat's dim behind the card (the `dim` view's black), for every open, every cover, light or
+    /// dark. ⛔ ONE LEVEL, ONE LAYER (owner 2026-11-30: "sometimes light, sometimes dark (hard), always
+    /// use the dark one"). It was 28%, and the tap's copy put its own 28% dim over the session's for
+    /// the hand-over, so an open showed either 28% or the two stacked (about 48%). The dark one is now
+    /// the only one, and the copy drops its dim the moment the session's is under it.
+    static let dimLevel: CGFloat = 0.48
 
     /// The card as it looks right now, for the flying copy. On screen it is drawn as shown (the
     /// scratched mask included); before it is in the window, from its layers (the cover is whole then).
@@ -760,6 +764,11 @@ final class ScratchSessionView: UIView {
         // while a copy is up. The copy now carries the cover alone; the bubble's own pill and time
         // come back at full size the moment it lands. Flies with Reduce Motion too, as the photo
         // viewer does.
+        // ⛔ AND THEY FADE IN, THEY DO NOT POP (owner 2026-11-30, "open button and timestamp badge is
+        // appearing like pop"). The bubble came back in one frame under a copy that was dropped in
+        // the next, so its pill and time appeared at once. The copy (the bubble's look, no pill, no
+        // time) now fades off the bubble after the landing (`landingFade`): the cover under it is the
+        // same, only the pill and the time fade in.
         let pillUp = !pill.isHidden && pill.alpha > 0
         pill.isHidden = true
         let drawn = target == nil ? nil : Self.picture(of: card, onScreen: true, afterUpdates: pillUp)
@@ -790,7 +799,7 @@ final class ScratchSessionView: UIView {
         flyView.alpha = 0
         let flight = MediaOpen.fly(image: copy, from: convert(cardFrame, to: nil), sourceCornerRadius: 22,
                                    to: home, destinationCornerRadius: MediaOpenRects.cornerRadius(sourceKey),
-                                   backdropAlpha: 0) {
+                                   backdropAlpha: 0, landingFade: 0.2) {
             finish()
         }
         if let homeLook {
@@ -2090,7 +2099,7 @@ private final class ScratchLoadOnce: @unchecked Sendable {
     /// An in-app group-call ring sends the copy home (audit B5).
     private var ringWatch: AnyCancellable?
     private static let cardRadius: CGFloat = 22
-    private static let dimAlpha: CGFloat = 0.28   // the session's own dim
+    private static var dimAlpha: CGFloat { ScratchSessionView.dimLevel }   // the session's own dim
 
     private init(sourceKey: String, source: CGRect, cardFrame: CGRect, bubbleRadius: CGFloat) {
         self.sourceKey = sourceKey
@@ -2145,9 +2154,9 @@ private final class ScratchLoadOnce: @unchecked Sendable {
         frameView.accessibilityTraits = [.updatesFrequently]
         host.onEscape = { [weak self] in self?.tapDim() }
         copy.frame = frameView.bounds
-        // The pill as the card wears it: "Scratch" on the scratch covers; none on the Gift, whose card
-        // is opened by pulling the ribbon (its hint hand and words come with the card).
-        copy.configure(cover: cover, seed: seed, showsPill: !cover.isGift)
+        // The pill as the bubble wears it ("Scratch", or the Gift's "Open"). The Gift's card has none
+        // (it is opened by pulling the ribbon), so on the Gift it fades out on the way.
+        copy.configure(cover: cover, seed: seed, showsPill: true)
         // The bubble's own still (made when the bubble was drawn), never the photo.
         copy.setStill(key: seed, sharp: { nil }, rough: { nil })
         stillKey = seed
@@ -2165,6 +2174,12 @@ private final class ScratchLoadOnce: @unchecked Sendable {
 
         let s = source.width / max(1, cardFrame.width)
         frameView.transform = transform(onto: source)
+        // ⛔ THE PILL DOES NOT JUMP AT THE TAP (owner 2026-11-30, the pill and time "like pop"). The
+        // copy is the card scaled down onto the bubble, and its pill shrank with it: at the tap the
+        // bubble's pill became a smaller one in one frame. Drawn at 1 / s, it is the bubble's pill
+        // exactly, and grows into the card's along the flight.
+        copy.pillScale = 1 / max(0.01, s)
+        let gift = cover.isGift
         window.addSubview(host)
         // The same turn as the copy: the bubble is never hidden with nothing over its place.
         MediaSourceVisibility.shared.hide(sourceKey)
@@ -2182,6 +2197,8 @@ private final class ScratchLoadOnce: @unchecked Sendable {
         a.addAnimations { [frameView, dim, copy] in
             frameView.transform = .identity
             copy.setSessionLook(true)
+            copy.pillScale = 1
+            if gift { copy.setPillAlpha(0) }
             dim.alpha = 1
         }
         a.addCompletion { [weak self] _ in self?.didLand() }
@@ -2225,6 +2242,9 @@ private final class ScratchLoadOnce: @unchecked Sendable {
             let put: () -> Void = { [weak self] in
                 guard let self else { return }
                 ready()
+                // The session's dim is under the copy now at the same level: this one goes in the
+                // same frame, so the chat is never dimmed twice (the "sometimes dark" open).
+                self.dim.alpha = 0
                 let host = self.host
                 Task { @MainActor in
                     host.removeFromSuperview()
@@ -2310,11 +2330,11 @@ private final class ScratchLoadOnce: @unchecked Sendable {
         let host = self.host
         let done: () -> Void = { [weak self] in
             if MediaSourceVisibility.shared.hiddenId == key { MediaSourceVisibility.shared.reveal() }
-            // A turn later: the bubble is drawn again before its copy leaves.
-            Task { @MainActor in
-                host.removeFromSuperview()
-                if let self, ScratchOpenFlight.pending === self { ScratchOpenFlight.pending = nil }
-            }
+            if let self, ScratchOpenFlight.pending === self { ScratchOpenFlight.pending = nil }
+            // The bubble is back under the copy; the copy fades off it (0.2 s) rather than going in
+            // one frame, so the bubble's time (not on the copy) fades in instead of popping.
+            UIView.animate(withDuration: host.alpha > 0 ? 0.2 : 0, animations: { host.alpha = 0 },
+                           completion: { _ in host.removeFromSuperview() })
         }
         guard let window = host.window, let target = ScratchSessionView.bubbleRect(key, in: window) else {
             // No bubble to land on: it comes back where it is, and the copy fades over it.
@@ -2338,6 +2358,8 @@ private final class ScratchLoadOnce: @unchecked Sendable {
         a.addAnimations { [frameView, dim, copy] in
             frameView.transform = to
             copy.setSessionLook(false)   // home in the bubble's own look
+            copy.pillScale = 1 / max(0.01, s)   // and the bubble's own pill, at its own size
+            copy.setPillAlpha(1)
             dim.alpha = 0
         }
         a.addCompletion { _ in done() }

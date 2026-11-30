@@ -504,6 +504,16 @@ final class ScratchBubbleCover: UIView {
         applyPill()
     }
 
+    /// The tap's flying copy only (`ScratchOpenFlight`): the pill drawn at this scale of its own size,
+    /// so on a copy scaled down onto the bubble it is the bubble's pill exactly (no size jump at the
+    /// tap or at the landing home). Set inside an animation block, it animates. 1 everywhere else.
+    var pillScale: CGFloat = 1 {
+        didSet { pill.transform = CGAffineTransform(scaleX: pillScale, y: pillScale) }
+    }
+
+    /// The tap's flying copy only: the Gift's card has no pill, so its copy's fades out on the way.
+    func setPillAlpha(_ a: CGFloat) { pill.alpha = a }
+
     /// The Gift cover wears the "Open" pill (owner 2026-11-30: it must read as something to open).
     private func applyPill() {
         pill.setGift(giftShown)
@@ -534,12 +544,15 @@ final class ScratchBubbleCover: UIView {
         CATransaction.commit()
         // ⛔ THE PILL IS PLACED FROM THE BOUNDS ON EVERY LAYOUT, AT ITS OWN SIZE (never scaled): the
         // Gift's sits low, under the bow and its tails; the others in the middle.
+        // `place` sets the frame, which needs the identity transform; the copy's scale goes back after.
+        pill.transform = .identity
         if giftShown {
             let h = bounds.height
             pill.place(centeredIn: CGRect(x: 0, y: h * 0.58, width: w, height: h * 0.4))
         } else {
             pill.place(centeredIn: bounds)
         }
+        if pillScale != 1 { pill.transform = CGAffineTransform(scaleX: pillScale, y: pillScale) }
         restartDrift()
     }
 
