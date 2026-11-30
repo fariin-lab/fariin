@@ -79,6 +79,9 @@ struct NativeMessageList: UIViewControllerRepresentable {
     var historyHeaderKey: String? = nil
     /// The chat is known to hold no rows (a channel with no posts): the card is all there is to show.
     var headerIsWholeChat = false
+    /// The chat is a channel. Only a channel gives up a held first land at the newest row (1:1 and
+    /// groups keep their unread / notification target landing, however slow the page-in).
+    var isChannel = false
     // The UIKit rows route their taps back up through these. A link, a quote, a reaction badge, the
     // retry line and a group sender are rectangles in the row's plan, so the CELL hit-tests them and
     // reports which one was hit — no gesture recogniser per element, and a row with none of them
@@ -275,6 +278,7 @@ struct NativeMessageList: UIViewControllerRepresentable {
         vc.setCaptureProtected(noScreenshots)
         vc.setHeaderBlurHidden(hidesHeaderBlur)
         vc.headerIsWholeChat = headerIsWholeChat
+        vc.isChannel = isChannel
         vc.setHistoryHeader(historyHeader, key: historyHeaderKey)
         // The dark pin, before anything reads a colour. `.unspecified` is the way back to the
         // phone's own appearance, NOT `.light` — a chat whose wallpaper is removed has to start
@@ -557,6 +561,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     private var historyHeaderKey: String?
     private var historyHeaderWidth: CGFloat = 0
     var headerIsWholeChat = false
+    var isChannel = false
 
     func setHistoryHeader(_ content: AnyView?, key: String?) {
         guard key != historyHeaderKey else { return }
@@ -4696,8 +4701,15 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.emptyRevealTick(waited: waited + 0.1) }
                     return
                 }
-                // ⛔ NEVER REVEAL UNLANDED (owner video 2026-11-30: a channel's posts showed at the
-                // window's top, older rows, then jumped to the newest 0.3 s later). Giving up on
+                // 1:1 and groups: unchanged (reveal unlanded; the held unread / notification target
+                // still lands when its page arrives).
+                guard isChannel else {
+                    DiagLog.add("REVEALWAIT# cid=\(cid.suffix(5)) gave up at 2 s, revealing unlanded")
+                    reveal()
+                    return
+                }
+                // ⛔ CHANNELS NEVER REVEAL UNLANDED (owner video 2026-11-30: a channel's posts showed at
+                // the window's top, older rows, then jumped to the newest 0.3 s later). Giving up on
                 // the held land means landing at the newest row now, once, and revealing that.
                 DiagLog.add("REVEALWAIT# cid=\(cid.suffix(5)) gave up at 2 s, landing at the newest")
                 firstLandForcedNewest = true
