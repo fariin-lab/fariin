@@ -3904,12 +3904,11 @@ struct ChatsView: View {
                 // appear after it opened"). A channel opens from its own store, not the cache above
                 // (ThreadRepository init): memory seeds the first frame, but a store still on disk is
                 // read only after the tap, so the push slid in an empty chat. The top channels' stores
-                // are read into memory here, off the main thread, as the chats' caches are.
+                // are read into memory here, off the main thread, as the chats' caches are. Any
+                // other channel's store is read when its row appears (ChatListTable `willDisplay`).
                 if let uid = AuthService.shared.uid {
-                    for c in repo.conversations.prefix(12) where !c.id.contains("_")
-                        && ChannelHistoryStore.shared.memory(uid: uid, cid: c.id) == nil
-                        && ChannelHistoryStore.shared.hasFile(uid: uid, cid: c.id) {
-                        ChannelHistoryStore.shared.open(uid: uid, cid: c.id) { _ in }
+                    for c in repo.conversations.prefix(12) where !c.id.contains("_") {
+                        ChannelHistoryStore.shared.prewarm(uid: uid, cid: c.id)
                     }
                 }
             }

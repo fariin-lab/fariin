@@ -694,6 +694,9 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     private var awaitingInitialRepin = false
 
     private var didFirstLand = false          // the first open has been positioned
+    /// The 2 s reveal wait gave up on a land that never came: the land goes to the newest row, past
+    /// any hold and any saved or unread target (see `emptyRevealTick`).
+    private var firstLandForcedNewest = false
     private var didReveal = false             // hidden until the first frame is final
     private var scheduledEmptyReveal = false  // one-shot fallback for a genuinely-empty / slow-decrypt chat
     private var sendAnimating = false         // an animated send/receive glide is in flight
@@ -4213,9 +4216,15 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     // is one landing and it is exact.
     private func performFirstLandIfReady() {
         // `!holdFirstLand`: the saved row is still being paged in; `setHoldFirstLand(false)` asks again.
-        guard !didFirstLand, !holdFirstLand,
+        guard !didFirstLand, !holdFirstLand || firstLandForcedNewest,
               collectionView.bounds.width > 0, collectionView.bounds.height > 0,
               !currentIds.isEmpty else { return }
+        if firstLandForcedNewest {
+            // The newest row, as a plain newest landing: no target, so nothing re-pins to one later.
+            initialScrollId = nil
+            initialScrollOffset = nil
+            initialScrollTopInset = nil
+        }
         // The landing offset depends on contentSize and both insets, so the insets must be current and
         // the layout settled BEFORE we land; the composer height and safe area can arrive after the
         // first apply.
@@ -4687,7 +4696,18 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.emptyRevealTick(waited: waited + 0.1) }
                     return
                 }
-                DiagLog.add("REVEALWAIT# cid=\(cid.suffix(5)) gave up at 2 s, revealing unlanded")
+                // ⛔ NEVER REVEAL UNLANDED (owner video 2026-11-30: a channel's posts showed at the
+                // window's top, older rows, then jumped to the newest 0.3 s later). Giving up on
+                // the held land means landing at the newest row now, once, and revealing that.
+                DiagLog.add("REVEALWAIT# cid=\(cid.suffix(5)) gave up at 2 s, landing at the newest")
+                firstLandForcedNewest = true
+                performFirstLandIfReady()
+                // An inset pass in flight defers the land one turn (it reveals on its own path);
+                // look again shortly rather than reveal unlanded.
+                if !didFirstLand, isUpdatingInsets {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.emptyRevealTick(waited: waited + 0.1) }
+                    return
+                }
             }
         }
         guard !didReveal else { return }   // the land above reveals on its own path

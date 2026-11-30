@@ -333,6 +333,8 @@ struct SettingsView: View {
                                 PublicGroupSheet(target: t, pushed: true, openInStack: { chat in
                                     newsDoor = .chat(chat)
                                 }).id(t.id)
+                                    // Its visitor chat's quote cards push on this stack too (2026-11-30).
+                                    .environment(\.chatPushesInOwnStack, true)
                             }
                         }
                         .toolbar(.hidden, for: .tabBar)
