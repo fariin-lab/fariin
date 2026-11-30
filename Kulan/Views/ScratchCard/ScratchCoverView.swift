@@ -385,8 +385,10 @@ final class ScratchBubbleCover: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         clipsToBounds = true
-        // Until the still lands: a dark card, never the photo.
-        backgroundColor = UIColor(white: 0.18, alpha: 1)
+        // Until the still lands: a grey card, never the photo. Light in light mode, so a Plain card
+        // does not first paint a dark slab under the light frost and then pop (follows the trait).
+        backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.18, alpha: 1)
+                                                                  : UIColor(white: 0.72, alpha: 1) }
         still.contentMode = .scaleAspectFill
         still.clipsToBounds = true
         addSubview(still)
@@ -580,6 +582,9 @@ final class ScratchBubbleCover: UIView {
     /// first, outside the block.
     func prepareSessionLook() {
         guard giftShown, sessionGift == nil else { return }
+        // The copy's bubble gift never wiggles or twinkles (before it is in the window, so it never
+        // starts): the session card it hands over to is still.
+        gift?.idleEnabled = false
         let g = GiftWrapView(style: .session)
         g.frame = bounds
         g.alpha = 0
@@ -700,6 +705,11 @@ final class ScratchDust: UIView {
         for i in specks.indices {
             let col = specks[i], row = speckRows[i], tile = speckTiles[i]
             col.opacity = 0.7
+            // The opacity (and its twinkle) goes down to each tile copy, not through an offscreen
+            // group pass per layer per frame: the copies sit edge to edge and never overlap, so the
+            // look is the same.
+            col.allowsGroupOpacity = false
+            row.allowsGroupOpacity = false
             col.anchorPoint = .zero
             col.instanceTransform = CATransform3DMakeTranslation(0, t, 0)
             row.anchorPoint = .zero
@@ -856,6 +866,11 @@ final class ScratchDust: UIView {
         motionFor = (l, calm, bounds.size)
         // Half a twinkle: from 0.35 up to 1 (sine-like), then back.
         let half = Double.pi / l.twinkle * (calm ? 2.5 : 1)
+        // Every loop is phased on the one clock (its period's share of now), not on when it was
+        // added: two covers of the same size (the tap's flying copy and the session card under it)
+        // show the same field, so the hand-over does not reshuffle the specks, and a restart goes on
+        // where the loop is instead of snapping back to its start.
+        let now = CACurrentMediaTime()
         let n = Double(specks.count)
         for (i, s) in specks.enumerated() {
             let (a, b) = Self.lattice[i]
@@ -867,6 +882,7 @@ final class ScratchDust: UIView {
             drift.toValue = NSValue(cgPoint: CGPoint(x: p.x + d.width, y: p.y + d.height))
             drift.duration = Double(hypot(d.width, d.height) / speed)
             drift.repeatCount = .infinity
+            drift.timeOffset = now.truncatingRemainder(dividingBy: drift.duration)
             Self.steady(drift)
             s.add(drift, forKey: "drift")
             let tw = CABasicAnimation(keyPath: "opacity")
@@ -876,7 +892,7 @@ final class ScratchDust: UIView {
             tw.autoreverses = true
             tw.repeatCount = .infinity
             tw.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            tw.timeOffset = half * 2 * Double(i) / n
+            tw.timeOffset = (now + half * 2 * Double(i) / n).truncatingRemainder(dividingBy: half * 2)
             Self.steady(tw)
             s.add(tw, forKey: "twinkle")
         }
@@ -892,6 +908,7 @@ final class ScratchDust: UIView {
             a.calculationMode = .paced
             a.duration = Self.orbitPeriods[i]
             a.repeatCount = .infinity
+            a.timeOffset = now.truncatingRemainder(dividingBy: a.duration)
             Self.steady(a)
             b.add(a, forKey: "orbit")
         }

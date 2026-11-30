@@ -83,8 +83,16 @@ enum GiftArt {
     private static let cache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
         c.countLimit = 48
+        // A byte budget too: each paper is a full-size bitmap at screen scale (a bubble about 3 MB, a
+        // session card about 6 MB), so 48 by count alone could keep 100+ MB of sizes no bubble shows.
+        c.totalCostLimit = 32 * 1024 * 1024
         return c
     }()
+
+    /// An image's bytes in memory (4 per pixel), the cache's cost for it.
+    private static func cost(_ i: UIImage) -> Int {
+        Int(i.size.width * i.scale) * Int(i.size.height * i.scale) * 4
+    }
 
     /// The paper alone for a cover of `size` (the ribbons and the bow are their own layers: they
     /// fly off). Kept by size: the bubbles of one chat share a few.
@@ -97,7 +105,7 @@ enum GiftArt {
         let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
             drawPaper(ctx.cgContext, size: size)
         }
-        cache.setObject(img, forKey: key)
+        cache.setObject(img, forKey: key, cost: cost(img))
         return img
     }
 
@@ -112,7 +120,7 @@ enum GiftArt {
         let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
             drawRibbon(ctx.cgContext, in: CGRect(origin: .zero, size: size), vertical: vertical)
         }
-        cache.setObject(img, forKey: key)
+        cache.setObject(img, forKey: key, cost: cost(img))
         return img
     }
 
@@ -463,16 +471,24 @@ final class GiftWrapView: UIView {
     /// The crossing, in this view's points.
     var crossing: CGPoint { GiftArt.cross(bounds.size) }
 
+    /// The shortest a tail is drawn: out from under the knot (half its height) plus a stub that
+    /// shows. On a short wide gift 15% of the height is less than the knot, and the tails hid.
+    private var minTail: CGFloat { GiftArt.ribbonWidth(bounds.width) * (0.78 + 0.9) }
+
     /// The pulled tail's length: on the card it grows with the pull (the demo's 18% to 50% of the height).
     private var tailLength: CGFloat {
         let h = bounds.height
-        return style == .session ? h * 0.18 + pull * h * 0.32 : h * 0.15
+        return style == .session ? max(h * 0.18, minTail) + pull * h * 0.32 : max(h * 0.15, minTail)
     }
 
     /// The other tail, which stays.
-    private var restTailLength: CGFloat { bounds.height * (style == .session ? 0.16 : 0.15) }
+    private var restTailLength: CGFloat { max(bounds.height * (style == .session ? 0.16 : 0.15), minTail) }
 
-    private var loopSize: CGFloat { bounds.width * (style == .session ? 0.13 : 0.15) * (1 - pull * 0.5) }
+    /// The bow's loop, from the width, but never more than 24% of the height: on a short wide gift
+    /// (a panorama) the width alone made a bow that filled the card and ran under the Open pill.
+    private var loopSize: CGFloat {
+        min(bounds.width * (style == .session ? 0.13 : 0.15), bounds.height * 0.24) * (1 - pull * 0.5)
+    }
 
     /// The pulled tail's tip, in this view's points (where the hint hand sits).
     var tailTip: CGPoint {
@@ -531,7 +547,8 @@ final class GiftWrapView: UIView {
             let r = max(3, loop * (i % 2 == 0 ? 0.32 : 0.24))
             sp.bounds = CGRect(x: -r, y: -r, width: r * 2, height: r * 2)
             sp.path = GiftArt.sparklePath(r)   // the bounds are centred on (0, 0)
-            sp.position = CGPoint(x: c.x + p.x, y: c.y + p.y)
+            // Kept inside the card (a short gift put the top ones on its edge).
+            sp.position = CGPoint(x: max(r, min(w - r, c.x + p.x)), y: max(r, min(h - r, c.y + p.y)))
             sp.isHidden = style != .bubble
         }
         CATransaction.commit()
@@ -582,6 +599,7 @@ final class GiftWrapView: UIView {
     /// changes, then it rests: an endless animation would keep a still chat redrawing. Only in a
     /// window. None with Reduce Motion. (The name is the old bob's, kept for the callers.)
     func restartBob() {
+        guard idleEnabled else { stopBob(); return }
         guard style == .bubble, !unwrapped else { return }
         guard !UIAccessibility.isReduceMotionEnabled, bounds.width > 1, window != nil else {
             stopBob()
@@ -634,6 +652,13 @@ final class GiftWrapView: UIView {
             g.timeOffset = Double(i) * 0.5   // one after the other round the bow
             s.add(g, forKey: "twinkle")
         }
+    }
+
+    /// Off: no idle life at all, whatever calls `restartBob` later (layout, the window, the row
+    /// coming on screen). The tap's flying copy (`ScratchBubbleCover.prepareSessionLook`): a wiggle
+    /// there flew with it and was cut off at the hand-over to the still session card.
+    var idleEnabled = true {
+        didSet { if !idleEnabled { stopBob() } }
     }
 
     func stopBob() {
