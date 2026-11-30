@@ -37,7 +37,10 @@ struct ChatImageEditor: View {
     var allowViewOnce: Bool = true
     /// Scratch Card (owner 2026-11-29): set through `scratchSend`. Nil = no Scratch Card button (the
     /// Scheduled sheet, the viewer's edit-and-send, a channel post, editing a message's media).
-    var onSendScratch: ((_ image: Data, _ caption: String, _ hd: Bool, _ cover: ScratchCover) -> Void)? = nil
+    /// `seed`: this editor's cover seed, sent as the message's clientId, so the card goes out with
+    /// the stickers the preview showed (the bubble and the receiver seed by `clientId ?? id`).
+    var onSendScratch: ((_ image: Data, _ caption: String, _ hd: Bool, _ cover: ScratchCover,
+                         _ seed: String) -> Void)? = nil
     private var arrived: Bool { arrival.landed }
     @Environment(\.dismiss) private var dismiss
 
@@ -144,9 +147,11 @@ struct ChatImageEditor: View {
     /// the receiver first sees. "View Image" (tap) or a long press (while held) shows it bare.
     @State private var peekToggled = false
     @State private var peekHeld = false
-    /// The stickers' layout seed for this editor's preview (the receiver's card is seeded by the
-    /// message id, which does not exist yet).
+    /// The stickers' layout seed for this editor's preview. It goes out as the message's clientId
+    /// (`onSendScratch`), which seeds the sent card on both phones, so the preview is the card.
     @State private var scratchSeed = UUID().uuidString
+    /// The live cover preview, for the close: a drag-down (or the X) flies home what is on screen.
+    @State private var coverRef = EditorCoverRef()
     private var coverShown: Bool { scratchCover != nil && !peekToggled && !peekHeld }
     @State private var penHue = 0.01      // palette slider (0 = white end); default RED (user spec
                                           // 2026-07-14) — 0.01 = the red start of the rainbow band
@@ -301,6 +306,16 @@ struct ChatImageEditor: View {
                             return (r, img)   // lift off exactly where the zoomed photo is drawn
                         }
                         guard let r = Self.restRect(img.size, chromeH: bottomChromeH) else { return nil }
+                        // A cover is up (2026-11-30 audit): the bare photo flew home and the cover
+                        // vanished at lift-off. The cover as drawn now flies instead; it is read here,
+                        // before `onHideContent` hides the canvas.
+                        if coverShown, let v = coverRef.view, v.window != nil,
+                           v.bounds.width > 0, v.bounds.height > 0 {
+                            let snap = UIGraphicsImageRenderer(bounds: v.bounds).image { _ in
+                                _ = v.drawHierarchy(in: v.bounds, afterScreenUpdates: false)
+                            }
+                            return (r, snap)
+                        }
                         return (r, img)
                     },
                     onHideContent: { dismissing = $0 },
@@ -498,7 +513,7 @@ struct ChatImageEditor: View {
                 })
                 .onTapGesture { captionFocused = false }
             if let cover = scratchCover, fitted.width > 0 {
-                EditorScratchCover(cover: cover, seed: scratchSeed, image: edited)
+                EditorScratchCover(cover: cover, seed: scratchSeed, image: edited, ref: coverRef)
                     .frame(width: fitted.width, height: fitted.height)
                     .clipShape(RoundedRectangle(cornerRadius: isTallMedia ? 22 : 0, style: .continuous))
                     .opacity(coverShown ? 1 : 0)
@@ -836,8 +851,20 @@ struct ChatImageEditor: View {
             scratchGoneAlert = true
             return
         }
+        // The cover is decided HERE, at the tap the guard above passed (2026-11-30 audit): read again
+        // after the settle, a Plus flip meanwhile turned it to nil and the photo went out open.
+        let chosenCover: ScratchCover? = (viewOnce && allowViewOnce) ? nil : scratchCover
+        let seed = scratchSeed
         sent = true
         whenSettled {
+            // Scratch Card went off or locked while the edit settled: the same as the guard above,
+            // never a fall-through to an open photo.
+            if chosenCover != nil, !scratchUsable {
+                sent = false
+                scratchCover = nil
+                scratchGoneAlert = true
+                return
+            }
             // Audit 2026-11-26 (A56): the JPEG is made off the main thread. A camera original
             // (12 MP or more, decoded lazily) used to be decoded and encoded inside this tap, and
             // the editor froze with Send held. The spinner the settle already uses shows meanwhile,
@@ -846,7 +873,7 @@ struct ChatImageEditor: View {
             let quality: CGFloat = hd ? 0.95 : 0.85
             let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
             let sendHD = hd, sendViewOnce = viewOnce && allowViewOnce
-            let sendScratch = sendViewOnce || !scratchUsable ? nil : scratchCover
+            let sendScratch = sendViewOnce ? nil : chosenCover
             let scratchSend = onSendScratch
             settling = true
             Task { @MainActor in
@@ -855,7 +882,7 @@ struct ChatImageEditor: View {
                 }.value
                 settling = false
                 if let cover = sendScratch, let scratchSend {
-                    scratchSend(data, text, sendHD, cover)
+                    scratchSend(data, text, sendHD, cover, seed)
                 } else {
                     onSend(data, text, sendHD, sendViewOnce)
                 }
@@ -972,7 +999,8 @@ extension ChatImageEditor {
     /// Offers Scratch Card (owner 2026-11-29) and sends a photo picked with a cover through `send`.
     /// `when: false` keeps the button away (a channel post, editing a message's media).
     func scratchSend(when allowed: Bool,
-                     _ send: @escaping (_ image: Data, _ caption: String, _ hd: Bool, _ cover: ScratchCover) -> Void) -> Self {
+                     _ send: @escaping (_ image: Data, _ caption: String, _ hd: Bool, _ cover: ScratchCover,
+                                        _ seed: String) -> Void) -> Self {
         var copy = self
         copy.onSendScratch = allowed ? send : nil
         return copy
@@ -986,11 +1014,39 @@ private struct EditorScratchCover: UIViewRepresentable {
     let cover: ScratchCover
     let seed: String
     let image: UIImage
-    func makeUIView(context: Context) -> ScratchBubbleCover { ScratchBubbleCover(frame: .zero) }
+    let ref: EditorCoverRef
+    /// Holds the last picture seen, so its address cannot be reused by a new edit while it is
+    /// compared, and a token per picture for the still key (2026-11-30 audit: keyed by the address,
+    /// a crop that landed where the freed picture had been showed the old picture's still).
+    final class Coordinator {
+        var photo: UIImage?
+        var token = UUID()
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> ScratchBubbleCover {
+        let v = ScratchBubbleCover(frame: .zero)
+        ref.view = v
+        return v
+    }
     func updateUIView(_ v: ScratchBubbleCover, context: Context) {
+        ref.view = v
         v.configure(cover: cover, seed: seed, showsPill: true)
         let photo = image
-        v.setStill(key: "editor:\(seed):\(ObjectIdentifier(photo).hashValue)",
-                   sharp: { .image(photo) }, rough: { nil })
+        let c = context.coordinator
+        if c.photo !== photo {
+            c.photo = photo
+            c.token = UUID()
+        }
+        if cover.isGift {
+            // The Gift's paper is opaque: no still is made under it.
+            v.setStill(key: "editor:\(seed):\(c.token)", sharp: { nil }, rough: { nil })
+        } else {
+            v.setStill(key: "editor:\(seed):\(c.token)", sharp: { .image(photo) }, rough: { nil })
+        }
     }
+}
+
+/// The editor's live cover view, read by the close to fly home what is on screen.
+final class EditorCoverRef {
+    weak var view: UIView?
 }

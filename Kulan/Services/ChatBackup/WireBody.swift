@@ -119,7 +119,9 @@ enum WireBody {
         flag("viewOnce", m.viewOnce)
         // Scratch Card (2026-11-29): the Firestore map `{v, cover}`, as the contract says (it was
         // written as a bare id, which a reader of the shared body would not take as a cover).
-        if let c = ScratchCard.cover(m.scratch), !m.viewOnce { w["scratch"] = ScratchCard.wire(c) }
+        // The stored id as it is (2026-11-30 audit): a cover this build does not know is not
+        // written out as Plain.
+        if let s = m.scratch, !m.viewOnce { w["scratch"] = ScratchCard.wire(id: s) }
         flag("consumed", m.consumed)
         flag("held", m.held)
         if let s = m.disappearSeconds { w["disappearSeconds"] = s }

@@ -289,19 +289,33 @@ final class MediaBubbleView: UIView {
             MediaOpenRects.captureView(m.flightKey, v)
             // The pill only on a card I still have to scratch, and not while my own send's ring
             // sits in the middle (2026-11-29 check).
-            v.configure(cover: cover, seed: m.messageId, showsPill: m.scratchLocked && plan.uploadRing == nil)
-            // The cover's blurred still (never a live blur, never the photo under a thin material):
-            // from the photo itself when the phone has it, else from the tiny picture the message
-            // carries. Made off the main thread once per message.
-            let url = m.url, local = m.localData
-            v.setStill(key: m.messageId, sharp: {
-                if let local { return .data(local) }
-                if let url, !url.isEmpty, let img = DiskImageCache.shared.memoryImage(url) { return .image(img) }
-                return nil
-            }, rough: {
-                InlineThumbCache.image(id: m.thumbCacheId, base64: m.inlineThumbBase64)
-                    ?? m.blurhash.flatMap { BlurHash.decode($0) }
-            })
+            // ⛔ ONE SEED FOR THE COVER ART: the clientId the card was sent with, else the message id
+            // (2026-11-30 audit). The id changes from the clientId to the server's id when my own send
+            // lands, which reshuffled every sticker and dropped the still for a frame; the clientId is
+            // on the wire, so the receiver draws the same card, and the send editor seeds its preview
+            // with it too. Stills are keyed the same way (`Message.rowId`).
+            let art = m.clientId ?? m.messageId
+            v.configure(cover: cover, seed: art, showsPill: m.scratchLocked && plan.uploadRing == nil)
+            // The photo viewer's close looks a covered bubble up by the MESSAGE id.
+            ScratchBubbleCover.coveredIds.insert(m.messageId)
+            if cover.isGift {
+                // The Gift's paper is opaque: no still is made under it (2026-11-30 audit). Asked
+                // with nothing, so a reused row still drops the last message's still.
+                v.setStill(key: art, sharp: { nil }, rough: { nil })
+            } else {
+                // The cover's blurred still (never a live blur, never the photo under a thin
+                // material): from the photo itself when the phone has it, else from the tiny
+                // picture the message carries. Made off the main thread once per message.
+                let url = m.url, local = m.localData
+                v.setStill(key: art, sharp: {
+                    if let local { return .data(local) }
+                    if let url, !url.isEmpty, let img = DiskImageCache.shared.memoryImage(url) { return .image(img) }
+                    return nil
+                }, rough: {
+                    InlineThumbCache.image(id: m.thumbCacheId, base64: m.inlineThumbBase64)
+                        ?? m.blurhash.flatMap { BlurHash.decode($0) }
+                })
+            }
         } else if let v = scratchCover {
             MediaOpenRects.releaseView(m.flightKey, ifItIs: v)
             // ⛔ REVEALED IN PLACE, THE PICTURE ANSWERS FOR THE BUBBLE (owner 2026-11-30, build 1283:

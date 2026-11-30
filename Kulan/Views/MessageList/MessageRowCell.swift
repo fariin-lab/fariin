@@ -581,8 +581,12 @@ final class MessageRowCell: UICollectionViewCell {
             switch mb.kind {
             case .photo:
                 // A Scratch Card (2026-11-29): said as one, and whether it is still covered for me.
+                // A Gift is opened by its ribbon, and its pill says "Open": said as a wrapped gift.
+                let gift = ScratchCard.cover(mb.scratchCover)?.isGift == true
                 noun = mb.scratchCover == nil ? "Photo"
-                    : (mb.scratchLocked ? "Scratch card photo, hidden. Double tap to scratch" : "Scratch card photo")
+                    : (mb.scratchLocked
+                        ? (gift ? "Gift photo, wrapped. Double tap to open" : "Scratch card photo, hidden. Double tap to scratch")
+                        : (gift ? "Gift photo" : "Scratch card photo"))
             case .video: noun = "Video" + (mb.durationText.map { ", \($0)" } ?? "")
             case .gif:   noun = "GIF"
             case .sticker: noun = StickerSend.label(emoji: mb.sticker?.emoji)
