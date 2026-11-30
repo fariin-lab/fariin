@@ -267,6 +267,8 @@ final class ScratchSessionView: UIView {
         if cover == .plain {
             let dust = ScratchDust(frame: local)
             film.addSubview(dust)
+            // Greys the still for light (Dust) or dark (Night Smoke), and again if that changes.
+            dust.tone(filmImage, raw: filmImage.image)
             dust.setRunning(true)
         }
         // The Gift cover (2026-11-30): the wrapped present fills the film. No mask: nothing is rubbed

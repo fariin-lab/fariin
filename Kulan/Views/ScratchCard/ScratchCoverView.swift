@@ -112,12 +112,12 @@ import ImageIO
 
     // MARK: The tint over the blurred photo
 
-    /// Fills `host` with the theme's layers, back to front: the dark veil (themed) or light veil
-    /// (Plain), the diagonal gradient at 80%, a soft white shine top-left, the grain.
-    /// Returns the layers so the caller can lay them out.
+    /// Fills `host` with the theme's layers, back to front: the dark veil, the diagonal gradient at
+    /// 80%, a soft white shine top-left, the grain. Returns the layers so the caller can lay them out.
     static func tintLayers(for cover: ScratchCover) -> [CALayer] {
-        // The Gift cover is opaque wrapping paper (`GiftWrapView`): nothing to tint.
-        if cover.isGift { return [] }
+        // The Gift cover is opaque wrapping paper (`GiftWrapView`): nothing to tint. The Plain cover's
+        // veil, greying and specks are all `ScratchDust` (they follow light/dark): no tint, no grain.
+        if cover.isGift || cover == .plain { return [] }
         var out: [CALayer] = []
         let veil = CALayer()
         veil.backgroundColor = cover.themed ? UIColor.black.withAlphaComponent(0.28).cgColor
@@ -231,6 +231,23 @@ enum ScratchStill {
         guard let out = f.outputImage?.cropped(to: ci.extent),
               let cg = context.createCGImage(out, from: ci.extent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+
+    /// The still made `desaturate` (0 to 1) of the way to grey, its brightness kept: a grey wash in
+    /// the saturation blend mode. A few hundred pixels, cheap enough for the main thread.
+    static func toned(_ still: UIImage, desaturate: CGFloat) -> UIImage {
+        let size = still.size
+        guard size.width > 0, size.height > 0, desaturate > 0 else { return still }
+        let fmt = UIGraphicsImageRendererFormat.default()
+        fmt.scale = still.scale
+        fmt.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            let rect = CGRect(origin: .zero, size: size)
+            still.draw(in: rect)
+            ctx.cgContext.setBlendMode(.saturation)
+            ctx.cgContext.setFillColor(UIColor(white: 0.5, alpha: min(1, desaturate)).cgColor)
+            ctx.cgContext.fill(rect)
+        }
     }
 
     /// Callers waiting for a still on its way, and whether that one is sharp. Main thread only.
@@ -352,6 +369,10 @@ final class ScratchBubbleCover: UIView {
     /// The Plain cover's moving specks (made on first use), and whether the row is on screen.
     private var dust: ScratchDust?
     private var onScreen = true
+    /// The blurred still as made (the Plain cover shows it greyed by its dust), and whether the card
+    /// wears the Plain cover now.
+    private var rawStill: UIImage?
+    private var plainShown = false
     /// The Gift cover's wrapping (made on first use). Over the still, under the pill.
     private var gift: GiftWrapView?
     private var giftShown = false
@@ -402,7 +423,8 @@ final class ScratchBubbleCover: UIView {
         }
         applyPill()
         // The Plain cover's dust (owner 2026-11-30), above the tint and under the pill.
-        if cover == .plain {
+        plainShown = cover == .plain
+        if plainShown {
             let d = dust ?? {
                 let d = ScratchDust(frame: bounds)
                 insertSubview(d, belowSubview: pill)
@@ -410,10 +432,15 @@ final class ScratchBubbleCover: UIView {
                 return d
             }()
             d.isHidden = false
+            d.tone(still, raw: rawStill)
             d.setRunning(onScreen && !isHidden)
-        } else if let d = dust {
-            d.setRunning(false)
-            d.isHidden = true
+        } else {
+            if let d = dust {
+                d.tone(nil, raw: nil)
+                d.setRunning(false)
+                d.isHidden = true
+            }
+            still.image = rawStill
         }
         if shown?.cover == cover, shown?.seed == seed { restartDrift(); return }
         shown = (cover, seed)
@@ -437,19 +464,29 @@ final class ScratchBubbleCover: UIView {
     func setStill(key: String, sharp: () -> ScratchStill.Source?, rough: () -> UIImage?) {
         if stillKey != key {
             stillKey = key
-            still.image = nil
+            showStill(nil)
         }
         let hit = ScratchStill.cached(key)
-        if let hit { still.image = hit.image }
+        if let hit { showStill(hit.image) }
         if hit?.sharp == true { return }
         let land: (UIImage) -> Void = { [weak self] img in
             guard let self, self.stillKey == key else { return }
-            self.still.image = img
+            self.showStill(img)
         }
         if let s = sharp() {
             ScratchStill.request(key, sharp: true, source: s, done: land)
         } else if hit == nil, let r = rough() {
             ScratchStill.request(key, sharp: false, source: .image(r), done: land)
+        }
+    }
+
+    /// Every still goes on through here: the Plain cover's dust greys it for light or dark.
+    private func showStill(_ img: UIImage?) {
+        rawStill = img
+        if plainShown, let d = dust {
+            d.tone(still, raw: img)
+        } else {
+            still.image = img
         }
     }
 
@@ -543,135 +580,271 @@ final class ScratchBubbleCover: UIView {
     }
 }
 
-/// ⛔ THE PLAIN COVER IS A SPOILER'S DUST, NOT A STILL SMEAR (owner 2026-11-30, as the reference app's
-/// hidden photos look): over the blurred photo, hundreds of tiny light specks (1 to 2 pt) drifting
-/// slowly every way and twinkling, each fading as it grows in and out. A `CAEmitterLayer`, so the
-/// render server moves them and the main thread does nothing per frame. It runs only on screen, and
-/// in Low Power Mode or with Reduce Motion it is a still scatter of the same specks instead.
-/// Themed covers (Like, Love, Poop ...) keep their stickers and have no dust.
+/// ⛔ THE PLAIN COVER IS A SPOILER'S DUST, NOT A STILL SMEAR (owner 2026-11-30, two looks he picked
+/// from the web demo): over the blurred photo, a veil and a field of tiny specks drifting slowly every
+/// way and twinkling. It follows the phone's appearance, live:
+/// - LIGHT = "Dust": the still 35% greyer (`tone`), a light grey frost veil, white specks
+///   0.6 to 1.4 pt, about one per 55 pt², drifting ~6 pt/s, twinkling 0.35 to 1 at ~2.2 rad/s.
+/// - DARK = "Night Smoke": the still 50% greyer, a dark veil, three soft dark smoke blobs circling
+///   slowly (40 to 50 s a turn), cool white specks 0.6 to 1.3 pt, about one per 80 pt², ~5 pt/s,
+///   ~1.8 rad/s.
+/// The specks are not particles: they are 8 layers, each a repeating tile of specks drawn once, each
+/// sliding its own way (a whole number of tiles per loop, so the wrap never shows) and twinkling at its
+/// own phase. A 260 pt card shows ~1,200 specks for 8 moving layers, all moved by the render server;
+/// the main thread does nothing per frame. It moves only on screen (`setRunning`). Reduce Motion: the
+/// specks drift and twinkle much slower and the smoke stays put. Low Power Mode: everything still.
+/// Themed covers (Like, Love, Poop ...) keep their stickers and have no dust; the Gift has its paper.
 final class ScratchDust: UIView {
-    private let emitter = CAEmitterLayer()
-    private let still = CALayer()
-    private var running = false
-    private var powerToken: NSObjectProtocol?
+    enum Look: Hashable {
+        case dust, smoke
 
-    /// One speck: a soft white dot, 4 px, drawn once.
-    private static let speck: CGImage? = {
-        let f = UIGraphicsImageRendererFormat.default()
-        f.scale = 1
-        f.opaque = false
-        return UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4), format: f).image { ctx in
-            let c = ctx.cgContext
-            let colors = [UIColor.white.cgColor, UIColor.white.withAlphaComponent(0).cgColor] as CFArray
-            guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.35, 1]) else { return }
-            c.drawRadialGradient(g, startCenter: CGPoint(x: 2, y: 2), startRadius: 0,
-                                 endCenter: CGPoint(x: 2, y: 2), endRadius: 2, options: [])
-        }.cgImage
-    }()
-
-    /// The still scatter (Low Power, Reduce Motion): a 96 pt tile of specks, repeated.
-    private static let stillTile: UIImage = {
-        var rng = ScratchArt.SeededRandom(seed: "scratch-dust")
-        let side: CGFloat = 96
-        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { ctx in
-            for _ in 0..<70 {
-                let r = 0.5 + CGFloat(rng.next()) * 0.5
-                let p = CGPoint(x: CGFloat(rng.next()) * side, y: CGFloat(rng.next()) * side)
-                ctx.cgContext.setFillColor(UIColor.white.withAlphaComponent(0.45 + CGFloat(rng.next()) * 0.5).cgColor)
-                ctx.cgContext.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
-            }
+        var desaturate: CGFloat { self == .dust ? 0.35 : 0.5 }
+        var veil: UIColor {
+            self == .dust ? UIColor(red: 200 / 255, green: 202 / 255, blue: 206 / 255, alpha: 0.42)
+                          : UIColor(red: 10 / 255, green: 12 / 255, blue: 16 / 255, alpha: 0.55)
         }
-    }()
+        var speck: UIColor { self == .dust ? .white : UIColor(red: 235 / 255, green: 240 / 255, blue: 1, alpha: 1) }
+        var radius: (lo: CGFloat, hi: CGFloat) { self == .dust ? (0.6, 1.4) : (0.6, 1.3) }
+        /// Square points of cover per speck.
+        var area: CGFloat { self == .dust ? 55 : 80 }
+        /// Drift, points a second.
+        var drift: CGFloat { self == .dust ? 6 : 5 }
+        /// Twinkle, radians a second.
+        var twinkle: Double { self == .dust ? 2.2 : 1.8 }
+    }
+
+    /// The speck tile's side in points.
+    private static let tile: CGFloat = 96
+    /// Each layer's loop, in whole tiles (x, y): 8 ways round the compass, so the field moves every way.
+    private static let lattice: [(Int, Int)] = [(1, 0), (2, 1), (-1, 2), (-1, 1), (-1, 0), (-2, -1), (1, -2), (1, -1)]
+    /// Each layer's pace against the look's drift.
+    private static let pace: [CGFloat] = [1.0, 0.8, 1.15, 0.9, 1.05, 0.75, 1.2, 0.95]
+    /// Smoke blobs: one turn, seconds.
+    private static let orbitPeriods: [Double] = [40, 45, 50]
+
+    private let veil = CALayer()
+    private let smoke: [CAGradientLayer] = (0..<3).map { _ in CAGradientLayer() }
+    private let specks: [CALayer] = (0..<8).map { _ in CALayer() }   // one per `lattice` way
+    private var running = false
+    private var lookShown: Look?
+    private var laidFor: CGSize = .zero
+    /// What the moving layers were last started for (look, slow, size): unchanged = left alone.
+    private var motionFor: (look: Look, calm: Bool, size: CGSize)?
+    private var observers: [NSObjectProtocol] = []
+
+    /// The photo still this cover tones (made greyer for the look), and the toned copy.
+    private weak var tonedView: UIImageView?
+    private var rawStill: UIImage?
+    private var toned: (raw: UIImage, look: Look, image: UIImage)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         isAccessibilityElement = false
         clipsToBounds = true
-        still.backgroundColor = UIColor(patternImage: Self.stillTile).cgColor
-        still.isHidden = true
-        layer.addSublayer(still)
-        emitter.emitterShape = .rectangle
-        emitter.emitterMode = .surface
-        emitter.renderMode = .additive
-        emitter.birthRate = 0
-        layer.addSublayer(emitter)
-        powerToken = NotificationCenter.default.addObserver(
-            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.apply() }
+        layer.addSublayer(veil)
+        for s in smoke {
+            s.type = .radial
+            s.colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.black.withAlphaComponent(0).cgColor]
+            s.startPoint = CGPoint(x: 0.5, y: 0.5)
+            s.endPoint = CGPoint(x: 1, y: 1)
+            s.isHidden = true
+            layer.addSublayer(s)
+        }
+        for s in specks {
+            s.opacity = 0.7
+            layer.addSublayer(s)
+        }
+        let center = NotificationCenter.default
+        for name in [Notification.Name.NSProcessInfoPowerStateDidChange, UIAccessibility.reduceMotionStatusDidChangeNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.apply() }
+            })
         }
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (dust: ScratchDust, _: UITraitCollection) in
-            dust.configureCell()
+            dust.applyLook()
         }
     }
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
-        if let powerToken { NotificationCenter.default.removeObserver(powerToken) }
+        for o in observers { NotificationCenter.default.removeObserver(o) }
     }
 
-    /// Whether it should move at all (on screen and wanted). Off = no specks are born; those in the
-    /// air finish their short lives.
+    private var look: Look { traitCollection.userInterfaceStyle == .dark ? .smoke : .dust }
+
+    /// Whether it should move at all (on screen and wanted). Off = the specks stand still.
     func setRunning(_ on: Bool) {
         guard running != on else { return }
         running = on
         apply()
     }
 
+    /// The host's blurred still: `view` shows `raw` made greyer for the look, and is redone when the
+    /// appearance changes. `nil` view = this cover no longer tones anything.
+    func tone(_ view: UIImageView?, raw: UIImage?) {
+        tonedView = view
+        rawStill = raw
+        applyTone()
+    }
+
+    private func applyTone() {
+        guard let v = tonedView else { return }
+        guard let raw = rawStill else { v.image = nil; return }
+        let l = look
+        if let t = toned, t.raw === raw, t.look == l {
+            if v.image !== t.image { v.image = t.image }
+            return
+        }
+        let img = ScratchStill.toned(raw, desaturate: l.desaturate)
+        toned = (raw, l, img)
+        v.image = img
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        applyLook()
         apply()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let s = bounds.size
+        guard s != laidFor else { return }
+        laidFor = s
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        still.frame = bounds
-        emitter.frame = bounds
-        emitter.emitterPosition = CGPoint(x: bounds.midX, y: bounds.midY)
-        emitter.emitterSize = bounds.size
+        veil.frame = bounds
+        let pad = 2 * Self.tile   // the farthest a speck layer slides from home, any way
+        for sp in specks {
+            sp.removeAllAnimations()
+            sp.frame = bounds.insetBy(dx: -pad, dy: -pad)
+        }
+        let r = max(s.width, s.height) * 0.55
+        for (i, b) in smoke.enumerated() {
+            b.removeAllAnimations()
+            b.bounds = CGRect(x: 0, y: 0, width: r * 2, height: r * 2)
+            b.position = orbit(i).home
+        }
         CATransaction.commit()
-        configureCell()
+        motionFor = nil
+        applyLook()
+        apply()
     }
 
-    private var stillOnly: Bool {
-        ProcessInfo.processInfo.isLowPowerModeEnabled || UIAccessibility.isReduceMotionEnabled
+    /// The colours, veil and speck tiles for the phone's appearance.
+    private func applyLook() {
+        let l = look
+        applyTone()
+        guard lookShown != l else { return }
+        lookShown = l
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        veil.backgroundColor = l.veil.cgColor
+        for b in smoke { b.isHidden = l != .smoke }
+        let tiles = Self.tiles(for: l)
+        for (i, s) in specks.enumerated() { s.backgroundColor = UIColor(patternImage: tiles[i]).cgColor }
+        CATransaction.commit()
+        apply()
     }
+
+    /// A smoke blob's circle: its centre, radius, and where it rests.
+    private func orbit(_ i: Int) -> (center: CGPoint, radius: CGFloat, start: CGFloat, home: CGPoint) {
+        let c = CGPoint(x: bounds.midX, y: bounds.midY)
+        let r = min(bounds.width, bounds.height) * 0.22
+        let a = CGFloat(i) * 2 * .pi / 3 + 0.4
+        return (c, r, a, CGPoint(x: c.x + r * cos(a), y: c.y + r * sin(a)))
+    }
+
+    /// Starts or stops the movement for what is true now.
     private func apply() {
-        let live = running && window != nil && !stillOnly
-        still.isHidden = !stillOnly
-        emitter.birthRate = live ? 1 : 0
+        let live = running && window != nil && bounds.width > 1 && bounds.height > 1
+            && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        let calm = UIAccessibility.isReduceMotionEnabled
+        let l = look
+        if live, let m = motionFor, m.look == l, m.calm == calm, m.size == bounds.size,
+           specks.first?.animation(forKey: "drift") != nil {
+            return
+        }
+        for s in specks {
+            s.removeAnimation(forKey: "drift")
+            s.removeAnimation(forKey: "twinkle")
+        }
+        for b in smoke { b.removeAnimation(forKey: "orbit") }
+        motionFor = nil
+        guard live else { return }
+        motionFor = (l, calm, bounds.size)
+        // Half a twinkle: from 0.35 up to 1 (sine-like), then back.
+        let half = Double.pi / l.twinkle * (calm ? 2.5 : 1)
+        let n = Double(specks.count)
+        for (i, s) in specks.enumerated() {
+            let (a, b) = Self.lattice[i]
+            let d = CGSize(width: CGFloat(a) * Self.tile, height: CGFloat(b) * Self.tile)
+            let speed = l.drift * Self.pace[i] * (calm ? 0.2 : 1)
+            let p = s.position
+            let drift = CABasicAnimation(keyPath: "position")
+            drift.fromValue = NSValue(cgPoint: p)
+            drift.toValue = NSValue(cgPoint: CGPoint(x: p.x + d.width, y: p.y + d.height))
+            drift.duration = Double(hypot(d.width, d.height) / speed)
+            drift.repeatCount = .infinity
+            s.add(drift, forKey: "drift")
+            let tw = CABasicAnimation(keyPath: "opacity")
+            tw.fromValue = 0.35
+            tw.toValue = 1.0
+            tw.duration = half
+            tw.autoreverses = true
+            tw.repeatCount = .infinity
+            tw.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            tw.timeOffset = half * 2 * Double(i) / n
+            s.add(tw, forKey: "twinkle")
+        }
+        guard l == .smoke, !calm else { return }
+        for (i, b) in smoke.enumerated() {
+            let o = orbit(i)
+            let cw = i % 2 == 0
+            let sweep: CGFloat = cw ? 2 * .pi : -2 * .pi
+            let path = UIBezierPath(arcCenter: o.center, radius: o.radius, startAngle: o.start,
+                                    endAngle: o.start + sweep, clockwise: cw)
+            let a = CAKeyframeAnimation(keyPath: "position")
+            a.path = path.cgPath
+            a.calculationMode = .paced
+            a.duration = Self.orbitPeriods[i]
+            a.repeatCount = .infinity
+            b.add(a, forKey: "orbit")
+        }
     }
 
-    private var cellFor: CGSize = .zero
-    private var cellLight: Bool?
+    // MARK: Speck tiles
 
-    /// About one speck per 150 square points in the air at once (a little denser in light mode),
-    /// so a bubble has a few hundred and the big card about twice that.
-    private func configureCell() {
-        let s = bounds.size
-        let light = traitCollection.userInterfaceStyle != .dark
-        guard s.width > 1, s.height > 1, s != cellFor || light != cellLight, let speck = Self.speck else { return }
-        cellFor = s
-        cellLight = light
-        let lifetime: Float = 2.2
-        let alive = Float(s.width * s.height) / (light ? 120 : 150)
-        let cell = CAEmitterCell()
-        cell.contents = speck
-        cell.birthRate = alive / lifetime
-        cell.lifetime = lifetime
-        cell.lifetimeRange = 1.2
-        cell.velocity = 4
-        cell.velocityRange = 4
-        cell.emissionRange = .pi * 2
-        cell.scale = 0.35
-        cell.scaleRange = 0.15
-        cell.scaleSpeed = 0.08
-        cell.alphaRange = 0.4
-        cell.alphaSpeed = -1 / lifetime
-        cell.color = UIColor.white.withAlphaComponent(0.95).cgColor
-        cell.spin = 0
-        emitter.emitterCells = [cell]
+    private static var tileCache: [Look: [UIImage]] = [:]
+
+    /// One tile per moving layer: the look's specks scattered over a 96 pt square, drawn wrapped at the
+    /// edges so the tile repeats with no seam. Together the 8 tiles make the look's density.
+    private static func tiles(for look: Look) -> [UIImage] {
+        if let hit = tileCache[look] { return hit }
+        var rng = ScratchArt.SeededRandom(seed: look == .dust ? "scratch-dust-light" : "scratch-dust-dark")
+        let t = tile
+        let perTile = max(1, Int((t * t / look.area / CGFloat(lattice.count)).rounded()))
+        let (lo, hi) = look.radius
+        let color = look.speck.cgColor
+        var made: [UIImage] = []
+        for _ in lattice {
+            made.append(UIGraphicsImageRenderer(size: CGSize(width: t, height: t)).image { ctx in
+                let c = ctx.cgContext
+                c.setFillColor(color)
+                for _ in 0..<perTile {
+                    let r = lo + CGFloat(rng.next()) * (hi - lo)
+                    let x = CGFloat(rng.next()) * t
+                    let y = CGFloat(rng.next()) * t
+                    for dx in [-t, 0, t] {
+                        for dy in [-t, 0, t] {
+                            c.fillEllipse(in: CGRect(x: x + dx - r, y: y + dy - r, width: r * 2, height: r * 2))
+                        }
+                    }
+                }
+            })
+        }
+        tileCache[look] = made
+        return made
     }
 }
