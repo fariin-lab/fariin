@@ -287,18 +287,16 @@ private struct LinkChipGlass: ViewModifier {
         // buttons"). The small interactive glass capsule draws its own drop shadow on 27 too, and
         // glass has no switch for it, so with a profile colour every iOS gets the flat pill with the
         // circles' rim below. No colour: plain glass as before.
-        if let tint {
-            // ⛔ NO SHADOW ON A COLOURED PROFILE — owner, 2026-09-27 and again 2026-11-29: "the link
-            // badge has a shadow, remove it, make it like the buttons". A small glass capsule draws
-            // its own drop shadow (iOS 26 tinted, and iOS 27 interactive too), and glass has no
-            // switch for it. So with a profile colour the pill is that same colour, flat, with the
-            // circles' thin light rim: what the circles look like, without the shadow.
-            content
-                .background(Capsule().fill(tint))
-                .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
-        } else {
-            // No profile colour: plain glass, as the circles are there.
+        // ⛔ LIQUID GLASS, THE CIRCLES' OWN RECIPE — owner 2026-11-30, pill ringed on a photo profile:
+        // "link card losing Liquid glass effect". The flat tint fill that replaced the glass to drop
+        // its shadow read as a solid sticker, not glass. Now the pill is drawn exactly like the
+        // Voice/Video/Mute circles (PosterGlassSchemeFix): iOS 27 glass reads the backdrop itself;
+        // iOS 26 glass cannot, so it gets the page colour as its tint. Same recipe = same look,
+        // including whatever edge the circles have.
+        if #available(iOS 27.0, *) {
             content.liquidGlass(Capsule(), interactive: true)
+        } else {
+            content.liquidGlass(Capsule(), interactive: true, tint: tint)
         }
     }
 }
