@@ -87,24 +87,39 @@ enum ScratchCard {
 
     /// The map written on the message.
     static func wire(_ cover: ScratchCover) -> [String: Any] { ["v": version, "cover": cover.rawValue] }
+    /// The same map for a stored cover id, kept as it came (a cover a later build added included).
+    static func wire(id: String) -> [String: Any] { ["v": version, "cover": keptId(id)] }
 
     /// The cover id read from a message's `scratch` value, nil when there is none. A cover this build
     /// does not know (a later theme) still covers the photo, drawn as Plain: hiding is the promise.
     /// So is any other shape a writer might send: a bare cover id ("fire") is that cover, and any
     /// other value that is there (`true`, a number, a map with no cover) covers as Plain. Only no
     /// value, null or an explicit `false` leaves the photo open.
+    ///
+    /// ⛔ AN UNKNOWN COVER ID IS KEPT AS IT CAME (2026-11-30 audit), and drawn as Plain only by
+    /// `cover(_:)`. Stored as "plain", it went back out as Plain in a backup and stayed Plain after
+    /// an update that knows the cover. Only a well-formed id is kept (`keptId`).
     static func parse(_ raw: Any?) -> String? {
         guard let raw, !(raw is NSNull) else { return nil }
         if let d = raw as? [String: Any] {
-            let c = d["cover"] as? String ?? ""
-            return (ScratchCover(rawValue: c) ?? .plain).rawValue
+            return keptId(d["cover"] as? String ?? "")
         }
         if let c = raw as? String {
-            return (ScratchCover(rawValue: c) ?? .plain).rawValue
+            return keptId(c)
         }
         if let b = raw as? Bool, b == false { return nil }
         return ScratchCover.plain.rawValue
     }
+
+    /// A cover id as stored: a known one, or any short id of lowercase letters, digits and `_` (a
+    /// cover a later build added). Anything else is Plain.
+    static func keptId(_ raw: String) -> String {
+        let c = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ScratchCover(rawValue: c) != nil { return c }
+        let ok = !c.isEmpty && c.count <= 32 && c.unicodeScalars.allSatisfy { idChars.contains($0) }
+        return ok ? c : ScratchCover.plain.rawValue
+    }
+    private static let idChars = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789_")
 
     /// The cover for a stored id (unknown → Plain).
     static func cover(_ id: String?) -> ScratchCover? {
@@ -207,8 +222,15 @@ enum ScratchReveal {
 
     /// Sign-out: forget only the in-memory copy. The stored per-account list stays, so the same
     /// account signing in again keeps its reveals; the next read loads whichever account is in.
+    ///
+    /// ⛔ The old phone-wide list goes at every sign-out (2026-11-30 audit). It is folded into the
+    /// first account that reads reveals; one still here now was never read by the account leaving,
+    /// and left in place it would be folded into the NEXT account on this phone, which would then
+    /// see the leaving account's cards open. The wipe runs after Auth's sign-out, so there is no
+    /// uid to fold it into here: it is dropped.
     static func clear() {
         lock.withLock {
+            UserDefaults.standard.removeObject(forKey: legacyKey)
             mirror = nil
             mirrorUid = nil
         }

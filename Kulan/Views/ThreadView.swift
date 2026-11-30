@@ -2071,8 +2071,9 @@ struct ThreadView: View {
                 // Caption travels INSIDE the image message (one bubble).
                 Task { await sendPhoto(data, viewOnce: viewOnce, caption: caption, quality: PhotoQuality(hd: hd)) }
             })
-            .scratchSend(when: scratchSendAllowed) { data, caption, hd, cover in
-                Task { await sendPhoto(data, caption: caption, quality: PhotoQuality(hd: hd), scratch: cover) }
+            .scratchSend(when: scratchSendAllowed) { data, caption, hd, cover, seed in
+                Task { await sendPhoto(data, caption: caption, quality: PhotoQuality(hd: hd), scratch: cover,
+                                       clientId: seed) }
             }
         }
         .fullScreenCover(item: $mediaToApprove) { wrap in
@@ -3350,7 +3351,8 @@ struct ThreadView: View {
         var detail = ChatComposerBanner.Detail.text("")
         var thumb: ChatComposerBanner.Thumb? = nil
         if let m = first {
-            thumb = replyThumb(m)
+            // The reveal is stored under the chat it came FROM, not the one it is going to.
+            thumb = replyThumb(m, scratchCid: f.sourceCid)
             switch replyDetail(m) {
             case .text(let t): detail = .text(who + t)
             case .labelled(let symbol, let t): detail = .labelled(symbol: symbol, text: who + t)
@@ -8638,8 +8640,9 @@ struct ThreadView: View {
                             selfDismissOnSend: false,
                             sourceKey: wrap.sourceKey,
                             arrival: wrap.arrival ?? EditorArrival(landed: true))
-            .scratchSend(when: scratchSendAllowed) { data, caption, hd, cover in
-                Task { await sendPhoto(data, caption: caption, quality: PhotoQuality(hd: hd), scratch: cover) }
+            .scratchSend(when: scratchSendAllowed) { data, caption, hd, cover, seed in
+                Task { await sendPhoto(data, caption: caption, quality: PhotoQuality(hd: hd), scratch: cover,
+                                       clientId: seed) }
                 showAttachPanel = false
             }
             // Clear, so a drag-close fades the editor down to the SHEET underneath, not to black.
@@ -11300,7 +11303,8 @@ struct ThreadView: View {
     private var scratchSendAllowed: Bool { conversation?.isChannel != true && editingMessage == nil }
 
     private func sendPhoto(_ data: Data, viewOnce: Bool = false, caption: String = "",
-                           quality: PhotoQuality = .default, scratch: ScratchCover? = nil) async {
+                           quality: PhotoQuality = .default, scratch: ScratchCover? = nil,
+                           clientId sentId: String? = nil) async {
         // Demo: no local representation for media (repo.addDemoMessage, used by send()/sendMarker(),
         // is text-only), so short-circuit rather than run a real upload against a person who does
         // not exist — it would only hang or fail (audit).
@@ -11322,7 +11326,9 @@ struct ThreadView: View {
             ChatService.sendJPEG(data, quality: quality)
         }.value
         let size = UIImage(data: preview)?.size ?? CGSize(width: 1, height: 1)
-        let clientId = UUID().uuidString
+        // A Scratch Card goes with the editor's cover seed as its clientId: the card's stickers are
+        // seeded by it, so what was previewed is what is sent.
+        let clientId = sentId ?? UUID().uuidString
         // A photo sent while replying carries the reply (like text/voice) and clears the bar.
         let reply = replyingTo.map {
             ReplyRef(id: $0.id, authorId: $0.authorId,
@@ -12653,12 +12659,15 @@ struct ThreadView: View {
         let key = MediaOpenRects.key(.chat, m.id)
         let cover = ScratchCard.cover(m.scratch) ?? .plain
         let chat = cid, mid = m.id, uid = me
+        // The cover art's seed and still key are the bubble's (`clientId ?? id`), so the card that
+        // flies out is the card that was tapped; the reveal and the flight stay on the message id.
+        let art = m.rowId
         let token = UUID()
         // ⛔ THE COPY LEAVES THE BUBBLE ON THE TAP (owner 2026-11-30, build 1282: the bubble went blank
         // and the card appeared a second later with no flight). The copy of the cover grows to the
         // card now, while the photo is read; the session takes over from it when it is ready, and any
         // way out below flies it home (`cancel` does nothing once the session has it).
-        let flight = ScratchOpenFlight.begin(cover: cover, seed: mid, sourceKey: key)
+        let flight = ScratchOpenFlight.begin(cover: cover, seed: art, sourceKey: key)
         // The keyboard goes down with the tap, not after the photo has loaded, or it sits over the
         // flying copy for the whole read.
         if flight != nil { lowerKeysForMedia() }
@@ -12684,7 +12693,7 @@ struct ThreadView: View {
                 // `present` itself refuses (and flies the copy home) when a session is already up.
                 guard let live = repo.items.first(where: { $0.id == mid }),
                       ScratchCard.hidesPhoto(live, cid: chat, me: uid) else { flight?.cancel(); return }
-                ScratchSessionView.present(image: image, cover: cover, seed: mid, sourceKey: key,
+                ScratchSessionView.present(image: image, cover: cover, seed: art, sourceKey: key,
                                            cid: chat, mid: mid, flight: flight) {
                     scratchRevealTick += 1   // only this row (and a reply quoting it) rebuilds
                 }
@@ -12823,7 +12832,9 @@ struct ThreadView: View {
             let mine = m.authorId == me
             let live = byId[m.id]
             let photo = conversation?.photos[m.authorId] ?? (mine ? myPhoto : (isGroup ? nil : photoUrl))
-            let media = live.flatMap { ($0.type == "image" || $0.type == "video") && !$0.viewOnce ? $0.previewImage : nil }
+            // A Scratch Card I have not revealed shows no thumb here either: its inline thumb is the photo.
+            let media = live.flatMap { ($0.type == "image" || $0.type == "video") && !$0.viewOnce
+                && !ScratchCard.hidesPhoto($0, cid: cid, me: me) ? $0.previewImage : nil }
             // ⛔ A CHANNEL'S POSTS ARE THE CHANNEL'S (owner 2026-10-30): the list showed the admin who
             // posted, name and face. The channel's name and photo, in its shape, and no read ticks.
             if let c = conversation, c.isChannel {
@@ -13632,9 +13643,10 @@ struct ThreadView: View {
     /// ⚠️ `localAlbum` / `localImageData` are checked too, so replying to something still uploading
     /// shows the bytes already in hand rather than nothing — the cached branch can only find a url
     /// that has finished.
-    private func replyThumb(_ r: Message) -> ChatComposerBanner.Thumb? {
+    private func replyThumb(_ r: Message, scratchCid: String? = nil) -> ChatComposerBanner.Thumb? {
         // A Scratch Card photo I have not revealed (2026-11-29) shows no picture in the reply bar.
-        if ScratchCard.hidesPhoto(r, cid: cid, me: me) { return nil }
+        // `scratchCid`: a staged forward's source chat, where its reveal was stored.
+        if ScratchCard.hidesPhoto(r, cid: scratchCid ?? cid, me: me) { return nil }
         // 2026-10-17 (owner): a sticker shows itself in the reply card, not just "🙂 Sticker". The
         // app's own art is on this phone; one I made or saved is too. Its first frame is enough.
         if r.isSticker, let s = r.sticker, let url = StickerStore.shared.fileURL(for: s) {
@@ -16712,7 +16724,8 @@ struct MessageBubble: View, Equatable {
                     .overlay {
                         if message.scratch != nil, !message.deleted,
                            isMe || !ScratchReveal.isRevealed(cid: cid, mid: message.id) {
-                            ScratchCoverTile(cover: ScratchCard.cover(message.scratch) ?? .plain, seed: message.id)
+                            ScratchCoverTile(cover: ScratchCard.cover(message.scratch) ?? .plain, seed: message.rowId,
+                                             stillKey: message.rowId, rough: message.previewImage)
                                 .allowsHitTesting(false)   // the tap still reaches the bubble's own handler
                         }
                     }
@@ -18142,11 +18155,26 @@ private struct CallRowWidthCap: ViewModifier {
 }
 
 /// The Scratch Card cover over a photo in the SwiftUI surfaces (the pinned list, an archived chat's
-/// peek, Storage tiles): the same view the chat bubble draws, seeded by the message id so its
-/// stickers sit where the bubble's do. Takes no touches.
+/// peek, Storage tiles): the same view the chat bubble draws, seeded as the bubble is
+/// (`Message.rowId`, the clientId else the id) so its stickers sit where the bubble's do. Takes no
+/// touches.
+///
+/// `stillKey` (2026-11-30 audit): the bubble's still key (also `rowId`), so the tile shows the same
+/// blurred photo under its cover, the bubble's cached still when there is one, else one made from
+/// `rough` (the message's inline thumb or blurhash). Without it the tile was a flat grey card.
 struct ScratchCoverTile: UIViewRepresentable {
     let cover: ScratchCover
     let seed: String
+    var stillKey: String? = nil
+    var rough: UIImage? = nil
     func makeUIView(context: Context) -> ScratchBubbleCover { ScratchBubbleCover(frame: .zero) }
-    func updateUIView(_ v: ScratchBubbleCover, context: Context) { v.configure(cover: cover, seed: seed, showsPill: false) }   // small tiles: cover only, no pill
+    func updateUIView(_ v: ScratchBubbleCover, context: Context) {
+        v.configure(cover: cover, seed: seed, showsPill: false)   // small tiles: cover only, no pill
+        guard let k = stillKey else { return }
+        // The Gift's paper is opaque: nothing is made under it.
+        let r = cover.isGift ? nil : rough
+        v.setStill(key: k, sharp: { nil }, rough: { r })
+    }
+    /// The dust, the stickers' drift and the gift's wiggle stop when the tile leaves the screen.
+    static func dismantleUIView(_ v: ScratchBubbleCover, coordinator: ()) { v.reset() }
 }
