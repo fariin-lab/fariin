@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import FirebaseAuth
 import FirebaseFirestore
 
@@ -16,6 +17,13 @@ import FirebaseFirestore
 /// emoji in memory per chat and words. Only when its words are the row's words; otherwise the answer
 /// is "none" for those words, as no one can tell a custom ⭐ from a typed one.
 /// One read in flight per chat; a failed read is not tried again for 30 s. Nothing is drawn here.
+///
+/// ⛔ FIRST FRAME AFTER A COLD START (owner 2026-11-30: the row showed ⭐ for about a second, then
+/// the custom emoji). The phone's summaries (`ConversationsRepository.localSummaries`) are read
+/// from the database after the list's first frame, and this class's answers were memory only, so
+/// right after a launch no source knew which ⭐ were custom. Every answer the row settles on, from
+/// any source (`remember`), is also kept on disk per account and chat, for the newest words only
+/// (`Memo`: a hash of the words, never the words), and read back once, at the first row.
 @MainActor
 final class ListCustomEmoji {
     static let shared = ListCustomEmoji()
@@ -31,6 +39,65 @@ final class ListCustomEmoji {
 
     private init() {}
 
+    // MARK: The last answer per chat, kept across launches
+
+    private struct Memo: Codable, Equatable {
+        /// SHA-256 of cid + words (the words themselves never go to this file).
+        var h: String
+        var links: [TextLink]
+    }
+    /// uid|cid -> the custom emoji of that chat's newest words the row last showed.
+    private lazy var memos: [String: Memo] = Self.readMemos()
+    private var memoSaveQueued = false
+    private static let memoCap = 400
+    private static let memoQueue = DispatchQueue(label: "ListCustomEmoji.memo", qos: .utility)
+
+    private nonisolated static var memoFile: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("list-custom-emoji-v1.json")
+    }
+
+    /// One small file, read once at the first row that needs it (so the first frame has it).
+    private static func readMemos() -> [String: Memo] {
+        guard let f = memoFile, let data = try? Data(contentsOf: f),
+              let all = try? JSONDecoder().decode([String: Memo].self, from: data) else { return [:] }
+        return all
+    }
+
+    private static func hash(_ cid: String, _ words: String) -> String {
+        SHA256.hash(data: Data((cid + "|" + words).utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The custom emoji the row last showed for exactly these words, kept from an earlier launch.
+    private func remembered(uid: String, cid: String, words: String) -> [TextLink]? {
+        guard let m = memos[uid + "|" + cid], m.h == Self.hash(cid, words) else { return nil }
+        return m.links
+    }
+
+    /// Keeps the row's answer for these words (from the phone's copy, the extension's note or the
+    /// read here) for the next launch. Cheap when nothing changed; the file is written off main.
+    func remember(cid: String, words: String, links: [TextLink]) {
+        guard !cid.isEmpty, words.contains(CustomEmojiText.alt),
+              let uid = Auth.auth().currentUser?.uid else { return }
+        let k = uid + "|" + cid
+        let m = Memo(h: Self.hash(cid, words), links: links.filter { CustomEmojiText.isMarker($0.url) })
+        guard memos[k] != m else { return }
+        if memos[k] == nil, memos.count >= Self.memoCap { memos.removeAll() }
+        memos[k] = m
+        guard !memoSaveQueued else { return }
+        memoSaveQueued = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.memoSaveQueued = false
+            let snapshot = self.memos
+            Self.memoQueue.async {
+                guard let f = Self.memoFile, let data = try? JSONEncoder().encode(snapshot) else { return }
+                try? FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: f, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
+        }
+    }
+
     private static func key(_ uid: String, _ cid: String, _ words: String) -> String {
         uid + "|" + cid + "|" + words
     }
@@ -43,6 +110,8 @@ final class ListCustomEmoji {
               let uid = Auth.auth().currentUser?.uid else { return nil }
         let k = Self.key(uid, cid, words)
         if let hit = cache[k] { return hit }
+        // Kept from an earlier launch: the first frame after a cold start already knows.
+        if let kept = remembered(uid: uid, cid: cid, words: words) { return kept }
         if let t = failedAt[k], ProcessInfo.processInfo.systemUptime - t < Self.retryAfter { return nil }
         if waiting[cid] != nil { waiting[cid]?.append(repaint); return nil }
         waiting[cid] = [repaint]
@@ -77,6 +146,7 @@ final class ListCustomEmoji {
                     if cache.count >= Self.cacheCap { cache.removeAll() }
                     cache[k] = found
                     failedAt[k] = nil
+                    remember(cid: cid, words: words, links: found)
                 } else {
                     failedAt[k] = ProcessInfo.processInfo.systemUptime
                 }

@@ -92,20 +92,29 @@ enum CustomEmojiText {
     /// the box (`artZoom`, `fitted`).
     static func still(_ key: String, side: CGFloat) -> UIImage? {
         guard let url = CustomReaction.url(key) else { return nil }
-        return fittedStill(url: url, side: side)
+        return fittedStill(key: key, url: url, side: side)
     }
 
     /// `still` from the cache only, never drawn on the calling thread. Nil on a miss.
+    /// The memory cache, else the copy kept on disk by an earlier draw (`CustomEmojiStillStore`,
+    /// owner 2026-11-30: after a cold start the real picture is there on the first frame).
     static func cachedStill(_ key: String, side: CGFloat) -> UIImage? {
         guard let url = CustomReaction.url(key) else { return nil }
-        return fittedCache.object(forKey: fittedTag(url, side) as NSString)
+        let tag = fittedTag(url, side) as NSString
+        if let hit = fittedCache.object(forKey: tag) { return hit }
+        guard let disk = CustomEmojiStillStore.load(key, side: side, kind: .fit) else { return nil }
+        fittedCache.setObject(disk, forKey: tag)
+        return disk
     }
 
     /// The whole canvas at `side` (a moving view's own still: the loop's frames are drawn the same
     /// way, so nothing jumps when it starts). Cache only, like `cachedStill`.
     static func cachedCanvasStill(_ key: String, side: CGFloat) -> UIImage? {
         guard let url = CustomReaction.url(key) else { return nil }
-        return TGSSticker.cachedStill(url: url, side: side, fullest: true)
+        if let hit = TGSSticker.cachedStill(url: url, side: side, fullest: true) { return hit }
+        guard let disk = CustomEmojiStillStore.load(key, side: side, kind: .canvas) else { return nil }
+        TGSSticker.remember(disk, url: url, side: side, fullest: true)
+        return disk
     }
 
     private static let fittedCache: NSCache<NSString, UIImage> = {
@@ -115,12 +124,29 @@ enum CustomEmojiText {
     }()
     private static func fittedTag(_ url: URL, _ side: CGFloat) -> String { "\(url.path)#\(Int(side))#fit" }
 
-    private static func fittedStill(url: URL, side: CGFloat) -> UIImage? {
+    private static func fittedStill(key: String, url: URL, side: CGFloat) -> UIImage? {
         let tag = fittedTag(url, side) as NSString
         if let hit = fittedCache.object(forKey: tag) { return hit }
+        if let disk = CustomEmojiStillStore.load(key, side: side, kind: .fit) {
+            fittedCache.setObject(disk, forKey: tag)
+            return disk
+        }
         guard let canvas = TGSSticker.still(url: url, side: drawnSide(side), fullest: true),
               let img = fitted(canvas, side: side) else { return nil }
         fittedCache.setObject(img, forKey: tag)
+        CustomEmojiStillStore.save(img, key: key, side: side, kind: .fit)
+        return img
+    }
+
+    /// The whole canvas at `side`, drawn (any thread but main) and kept on disk for the next launch.
+    private static func canvasStill(key: String, url: URL, side: CGFloat) -> UIImage? {
+        if let hit = TGSSticker.cachedStill(url: url, side: side, fullest: true) { return hit }
+        if let disk = CustomEmojiStillStore.load(key, side: side, kind: .canvas) {
+            TGSSticker.remember(disk, url: url, side: side, fullest: true)
+            return disk
+        }
+        guard let img = TGSSticker.still(url: url, side: side, fullest: true) else { return nil }
+        CustomEmojiStillStore.save(img, key: key, side: side, kind: .canvas)
         return img
     }
 
@@ -189,25 +215,25 @@ enum CustomEmojiText {
     /// the words' still for a box of `side` (`cachedStill`).
     static func renderStills(_ keys: [String], side: CGFloat, canvas: Bool = false, _ done: @escaping () -> Void) {
         if Thread.isMainThread { TGSSticker.captureScreenScale() }
-        var tags: [String: URL] = [:]
+        var tags: [String: (key: String, url: URL)] = [:]
         for k in keys {
             guard let url = CustomReaction.url(k) else { continue }
-            tags["\(url.path)#\(Int(side))\(canvas ? "#canvas" : "#fit")"] = url
+            tags["\(url.path)#\(Int(side))\(canvas ? "#canvas" : "#fit")"] = (k, url)
         }
         guard !tags.isEmpty else { return }
         let tally = Tally(tags.count, done)
-        var fresh: [(tag: String, url: URL)] = []
+        var fresh: [(tag: String, key: String, url: URL)] = []
         pendingLock.lock()
-        for (tag, url) in tags {
-            if waiters[tag] == nil { fresh.append((tag, url)) }
+        for (tag, it) in tags {
+            if waiters[tag] == nil { fresh.append((tag, it.key, it.url)) }
             waiters[tag, default: []].append { tally.one($0) }
         }
         pendingLock.unlock()
         guard !fresh.isEmpty else { return }
         renderQueue.async {
             for f in fresh {
-                let drew = canvas ? TGSSticker.still(url: f.url, side: side, fullest: true) != nil
-                    : fittedStill(url: f.url, side: side) != nil
+                let drew = canvas ? canvasStill(key: f.key, url: f.url, side: side) != nil
+                    : fittedStill(key: f.key, url: f.url, side: side) != nil
                 pendingLock.lock(); let ws = waiters.removeValue(forKey: f.tag) ?? []; pendingLock.unlock()
                 DispatchQueue.main.async { ws.forEach { $0(drew) } }
             }
