@@ -4341,6 +4341,32 @@ final class StoriesRepository {
                           stories: stories, lastViewedAt: nil, isMine: false)
     }
 
+    /// ONE ROW OF A SERVER STORY LIST (owner 2026-11-30, Public stories page). The row uses the
+    /// mirror's field names with times as millis (`createdAtMs`, `expiresAtMs`), the shape
+    /// `publicStoriesList`, `publicStoriesAll` and `tagStories` send (server `publicStoryFields`:
+    /// id, authorUid, createdAtMs|null, expiresAtMs, mediaUrl, thumbUrl, type, caption, duration,
+    /// allowsReplies, blurThumb, captureProtected, stickers?, repostOf?, plus groupId on a group's
+    /// story). Millis arrive as plain JSON numbers (NSNumber); a null reads as absent.
+    /// Nil for one that cannot be shown or has expired.
+    /// Every row here is an "Everyone" story, so it is labelled so (Share, Copy Link, Repost).
+    func storyFromServerRow(_ row: [String: Any]) -> Story? {
+        guard let id = row["id"] as? String, !id.isEmpty, !id.contains("/") else { return nil }
+        var data = row
+        data.removeValue(forKey: "id")
+        data.removeValue(forKey: "createdAtMs")
+        data.removeValue(forKey: "expiresAtMs")
+        if let raw = (row["createdAtMs"] as? NSNumber)?.doubleValue, let ms = SafeDate.ms(raw) {
+            data["createdAt"] = Timestamp(date: Date(timeIntervalSince1970: ms / 1000))
+        }
+        if let raw = (row["expiresAtMs"] as? NSNumber)?.doubleValue, let ms = SafeDate.ms(raw) {
+            data["expiresAt"] = Timestamp(date: Date(timeIntervalSince1970: ms / 1000))
+        }
+        let me = Auth.auth().currentUser?.uid ?? ""
+        guard var s = parse(id: id, data: data, me: me), s.expiresAt > ServerClock.now else { return nil }
+        s.audienceLabel = StoryAudienceTag.everyone.label
+        return s
+    }
+
     private func parse(_ docs: [QueryDocumentSnapshot]?) -> [Story] {
         // WHOSE PHONE THIS IS, read once. `uid` is StoriesService's own private property and this is
         // StoriesRepository, which is what the compiler caught; asking Auth inside the loop would

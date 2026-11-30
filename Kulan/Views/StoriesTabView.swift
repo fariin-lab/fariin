@@ -196,6 +196,11 @@ struct StoriesTabView: View {
                 // capsule in his mockup because iOS groups adjacent trailing items that way.
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { moreMenu }
+                    // Owner 2026-11-30: Public stories, for the owner account only. Nobody else
+                    // gets the button, so nobody else can reach the page.
+                    if ChatService.iAmOwnerAccount {
+                        ToolbarItem(placement: .topBarTrailing) { publicStoriesButton }
+                    }
                     // Owner 2026-10-11: bell and add-story taken off the header ("I don't need
                     // it"); the camera on My Story's row posts now. Both views are kept below.
                     if !AppFeatures.storyList {
@@ -1253,6 +1258,9 @@ struct StoriesTabView: View {
         /// long press my story and click Posted Stories it just opens the story; make it open my
         /// owner page posted stories, I already have that page."
         case postedStories(String)             // my display name for the title
+        /// Every "Everyone" story from people, groups and channels (owner 2026-11-30). Owner
+        /// account only: the compass in the header, which nobody else sees.
+        case publicStories
     }
 
     @ViewBuilder func glowDestination(_ r: GlowRoute) -> some View {
@@ -1318,6 +1326,9 @@ struct StoriesTabView: View {
             .toolbar(.hidden, for: .tabBar)
         case .notifications:
             GlowNotificationsView()
+        case .publicStories:
+            PublicStoriesView(onCamera: { composeStory() })
+                .toolbar(.hidden, for: .tabBar)
         case .storyPrivacy:
             // ⛔ STRAIGHT TO THE REAL SETTINGS PAGE — his instruction, 2026-09-02: "in the 3 dot
             // button show story privacy, when the user clicks it go direct to the stories page in
@@ -1411,6 +1422,18 @@ struct StoriesTabView: View {
             Image("ic_new_story").renderingMode(.template).resizable().scaledToFit()
                 .frame(width: 26, height: 26)
         }
+    }
+
+    /// The compass that opens Public stories (owner 2026-11-30). A plain toolbar item, so it wears
+    /// the same system glass as the ••• on the left. No `ic_` compass exists; the outline SF symbol,
+    /// sized like the bell.
+    @ViewBuilder private var publicStoriesButton: some View {
+        NavigationLink(value: GlowRoute.publicStories) {
+            Image(systemName: "safari")
+                .font(.system(size: 19, weight: .regular))
+                .frame(width: 22, height: 22)
+        }
+        .accessibilityLabel("Public stories")
     }
 
     @ViewBuilder private var notificationsButton: some View {
