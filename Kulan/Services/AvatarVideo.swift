@@ -487,6 +487,8 @@ final class ListAvatarVideos {
 
     private let views = NSHashTable<ListAvatarVideoView>.weakObjects()
     private var motion: Motion = .still
+    /// The list holding these views is flung fast now (read by the chat list's channel prewarm).
+    var isMovingFast: Bool { motion == .fast }
     private var lastOffset: CGFloat = 0
     private var lastTime: CFTimeInterval = 0
     private var lastRefresh: CFTimeInterval = 0

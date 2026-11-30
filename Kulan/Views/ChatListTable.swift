@@ -2795,8 +2795,11 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         // A channel's posts are on the first frame of its open (owner video 2026-11-30): its store
         // is read into memory, off the main thread, as soon as its row shows. Deduped there.
-        if let c = conversation(at: indexPath), c.isChannel, let uid = AuthService.shared.uid {
-            ChannelHistoryStore.shared.prewarm(uid: uid, cid: c.id)
+        // Throttled: not during a fast fling, and at most 3 reads queued, so a tap's own read never
+        // waits behind a stack of them.
+        if let c = conversation(at: indexPath), c.isChannel, let uid = AuthService.shared.uid,
+           !(tableView.isDecelerating && ListAvatarVideos.shared.isMovingFast) {
+            ChannelHistoryStore.shared.prewarm(uid: uid, cid: c.id, maxInFlight: 3)
         }
         let last: (section: Int, row: Int)
         if !state.unpinned.isEmpty {

@@ -832,7 +832,10 @@ final class ThreadRepository {
                 chSeedBox = box
             } else if let cached = ThreadMessageCache.shared.memoryMessages(for: cid), !cached.isEmpty {
                 chWarm = cached
-            } else if store.hasFile(uid: chUid, cid: cid) {
+            } else if !store.isReading(uid: chUid, cid: cid), store.hasFile(uid: chUid, cid: cid) {
+                // A read of this file already queued (a list prewarm) is NOT waited for here:
+                // `openSync` would block the main thread behind every queued read. That read lands
+                // through `startChannelSync`'s `open`, which joins it.
                 let box = store.openSync(uid: chUid, cid: cid)
                 if box.history.isSynced || !box.history.posts.isEmpty { chSeedBox = box }
             }

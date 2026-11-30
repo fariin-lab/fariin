@@ -324,7 +324,12 @@ struct ChannelHistory<Post: ChannelHistoryPost>: Codable {
 
 /// One channel's store, main thread only, saved to its own file off the main thread.
 final class ChannelHistoryBox<Post: ChannelHistoryPost> {
-    var history: ChannelHistory<Post>
+    /// Any change marks the store unsaved (SE-0268: no old-value copy, the change stays in place).
+    var history: ChannelHistory<Post> { didSet { isDirty = true } }
+    /// Changed since it was read or last written. An eviction writes only such a store: an
+    /// unchanged one would only rewrite the same file (and a store that came back empty from a
+    /// failed read must never replace a good file).
+    private(set) var isDirty = false
     let url: URL
     private let io: DispatchQueue
     private let diskKeep: Int
@@ -346,7 +351,10 @@ final class ChannelHistoryBox<Post: ChannelHistoryPost> {
     func release(_ owner: AnyObject) {
         holders.remove(owner)
         guard !isHeld else { return }
+        // A trim to what the disk keeps anyway: not a change worth a write on its own.
+        let wasDirty = isDirty
         history.bound(keepVisible: diskKeep, diskVisible)
+        isDirty = wasDirty
     }
 
     init(history: ChannelHistory<Post>, url: URL, io: DispatchQueue,
@@ -372,6 +380,7 @@ final class ChannelHistoryBox<Post: ChannelHistoryPost> {
     /// The newest `diskKeep` visible posts and their ranges, written on the disk queue.
     func saveNow() {
         guard !retired else { return }
+        isDirty = false
         let copy = history
         let url = url, keep = diskKeep, visible = diskVisible
         io.async {
@@ -492,6 +501,16 @@ final class ChannelHistoryRegistry<Post: ChannelHistoryPost> {
         if let b = boxes[k] { touch(k); done(b); return }
         if waiting[k] != nil { waiting[k]?.append(done); return }
         waiting[k] = [done]
+        startRead(k, uid: uid, cid: cid)
+    }
+
+    /// A read of this channel's file is queued or running (`open` / `prewarm`); it lands on its own.
+    func isReading(uid: String, cid: String) -> Bool { waiting[Self.key(uid, cid)] != nil }
+
+    /// The file read behind `open` and `prewarm`. `waiting[k]` is set by the caller. With nobody
+    /// waiting (a prewarm alone), a read that failed or found nothing inserts NOTHING: an empty
+    /// store in memory must never be the one a later save writes over a good file.
+    private func startRead(_ k: String, uid: String, cid: String) {
         let url = fileURL(uid: uid, cid: cid)
         let gen = generation
         io.async(qos: .userInitiated) { [weak self] in
@@ -501,6 +520,7 @@ final class ChannelHistoryRegistry<Post: ChannelHistoryPost> {
                 let calls = self.waiting.removeValue(forKey: k) ?? []
                 // A sign-out in between: the old account's posts never come back into memory.
                 guard self.generation == gen else { return }
+                if h == nil, calls.isEmpty, self.boxes[k] == nil { return }
                 let box = self.boxes[k] ?? self.insert(k, h ?? ChannelHistory<Post>(), url)
                 calls.forEach { $0(box) }
             }
@@ -511,11 +531,15 @@ final class ChannelHistoryRegistry<Post: ChannelHistoryPost> {
     /// 2026-11-30: a channel below the top 12 opened with no posts). Cheap and deduped: nothing when
     /// it is already in memory or being read, and only a stat when there is no file. The file read
     /// runs on the disk queue like `open`, so a tap that comes first gets the same box.
-    func prewarm(uid: String, cid: String) {
+    /// `maxInFlight`: skipped while that many reads are already queued (a fast list scroll must
+    /// not stack reads that a tap's `openSync` would then wait behind).
+    func prewarm(uid: String, cid: String, maxInFlight: Int = .max) {
         guard !cid.contains("_") else { return }
         let k = Self.key(uid, cid)
-        guard boxes[k] == nil, waiting[k] == nil, hasFile(uid: uid, cid: cid) else { return }
-        open(uid: uid, cid: cid) { _ in }
+        guard boxes[k] == nil, waiting[k] == nil, waiting.count < maxInFlight,
+              hasFile(uid: uid, cid: cid) else { return }
+        waiting[k] = []
+        startRead(k, uid: uid, cid: cid)
     }
 
     /// The channel's store is gone (Clear Messages while it was closed): memory and file.
@@ -549,7 +573,8 @@ final class ChannelHistoryRegistry<Post: ChannelHistoryPost> {
             // store over the same file. Past the cap for a while is the lesser harm.
             let free = touched.filter { $0.key != k && boxes[$0.key]?.isHeld == false }
             if let old = free.min(by: { $0.value < $1.value })?.key {
-                boxes[old]?.saveNow()
+                // Only a store with unsaved changes is written: its file already holds the rest.
+                if boxes[old]?.isDirty == true { boxes[old]?.saveNow() }
                 boxes[old] = nil
                 touched[old] = nil
             }
