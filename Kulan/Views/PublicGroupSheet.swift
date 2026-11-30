@@ -130,6 +130,11 @@ struct PublicGroupSheet: View {
         var countKnown = false
         if let n = t.followers, n > 0 {
             d["memberCount"] = n; d["followerCount"] = n; countKnown = true
+        } else if let kept = GroupDirectory.cachedPreview(name: nil, cid: cid) {
+            // The server's last preview of it, kept on this phone (here when it was a member's copy,
+            // which `init` does not draw from): its counts are the server's own.
+            d["memberCount"] = kept.memberCount; d["followerCount"] = kept.followerCount
+            countKnown = true
         } else if isChannel, let e = ExploreCache.cachedChannels()?.first(where: { $0.cid == cid }) {
             // Explore's last answer (its `followerCount` holds the admins too).
             d["memberCount"] = e.followerCount; d["followerCount"] = max(0, e.followerCount - e.admins)
