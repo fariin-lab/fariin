@@ -411,13 +411,14 @@ final class ScratchBubbleCover: UIView {
     func configure(cover: ScratchCover, seed: String, showsPill: Bool) {
         Self.coveredIds.insert(seed)
         pillWanted = showsPill
-        // The Gift cover (owner 2026-11-30): the wrapped present, with its idle wiggle and sparkles,
+        // The Gift cover (owner 2026-11-30): the wrapped present, with its idle (glint, then jiggle),
         // and the "Open" pill under the bow. Opaque over the still.
         giftShown = cover.isGift
         if giftShown {
             let g = gift ?? {
                 let g = GiftWrapView(style: .bubble)
                 g.frame = bounds
+                g.onScreen = onScreen
                 insertSubview(g, belowSubview: pill)
                 gift = g
                 return g
@@ -546,7 +547,7 @@ final class ScratchBubbleCover: UIView {
     /// still: an animation that never ends keeps the screen redrawing in a chat nobody touches. Each
     /// sticker goes out and back to its own place twice (about 20 s), so it ends where it rests.
     private func restartDrift() {
-        if giftShown, let g = gift, !g.isHidden { g.restartBob() }
+        if giftShown, onScreen, let g = gift, !g.isHidden { g.restartBob() }
         guard !ScratchArt.reduceMotion, bounds.width > 0 else {
             stickers.forEach { $0.layer.removeAnimation(forKey: "drift") }
             return
@@ -574,15 +575,15 @@ final class ScratchBubbleCover: UIView {
 
     /// ⛔ THE COPY BECOMES THE CARD ON THE WAY (owner 2026-11-30, build 1283: opening "zooms out" at
     /// the end). The tap's copy is this bubble cover at the card's size, and the session card it hands
-    /// over to is drawn its own way: the Gift's bow 13% of the width (the bubble's is 15%) with longer
-    /// tails and no sparkles, the blurred still 8% larger. At the hand-over the bow and the picture
+    /// over to is drawn its own way: the blurred still 8% larger (the Gift itself now draws the same
+    /// at rest in both, `GiftWrapView`, and the copy's idle is off). At the hand-over the bow and the picture
     /// shrank in one frame, which read as the card overshooting and coming back. Called inside the
     /// flight's animation block, the copy turns into the card's look along the flight (and back, for
     /// a copy that flies home), so the hand-over changes nothing on screen. `prepareSessionLook`
     /// first, outside the block.
     func prepareSessionLook() {
         guard giftShown, sessionGift == nil else { return }
-        // The copy's bubble gift never wiggles or twinkles (before it is in the window, so it never
+        // The copy's bubble gift never glints or jiggles (before it is in the window, so it never
         // starts): the session card it hands over to is still.
         gift?.idleEnabled = false
         let g = GiftWrapView(style: .session)
@@ -616,8 +617,11 @@ final class ScratchBubbleCover: UIView {
         onScreen = on
         dust?.setRunning(on && !isHidden)
         // The Gift's idle life, likewise, only while it can be seen.
-        if let g = gift, !g.isHidden {
-            if on { g.restartBob() } else { g.stopBob() }
+        if let g = gift {
+            g.onScreen = on
+            if !g.isHidden {
+                if on { g.restartBob() } else { g.stopBob() }
+            }
         }
     }
 
