@@ -18,7 +18,9 @@ import FirebaseAuth
 
 /// The covers a sender can pick. The raw value is the wire id (shared with Android).
 enum ScratchCover: String, CaseIterable, Identifiable {
-    case plain, like, dislike, love, fire, party, poop
+    /// `gift` (owner 2026-11-30): not rubbed. Red wrapping paper and a gold ribbon the friend pulls
+    /// down to unwrap (`GiftWrap`). A build that does not know "gift" draws it as Plain (`parse`).
+    case plain, like, dislike, love, fire, party, poop, gift
 
     var id: String { rawValue }
 
@@ -31,6 +33,7 @@ enum ScratchCover: String, CaseIterable, Identifiable {
         case .fire: return "Fire"
         case .party: return "Party"
         case .poop: return "Poop"
+        case .gift: return "Gift"
         }
     }
 
@@ -44,11 +47,16 @@ enum ScratchCover: String, CaseIterable, Identifiable {
         case .fire: return ["🔥", "💥", "⚡"]
         case .party: return ["🎉", "🎊", "🎁", "🎈"]
         case .poop: return ["💩", "🤡", "🤮"]
+        case .gift: return []   // wrapping paper, no stickers
         }
     }
 
     /// Plain has no colour, no stickers and no tilt: only the blurred photo under a light veil.
-    var themed: Bool { self != .plain }
+    /// Gift is not themed either: it draws its own opaque wrapping paper (`GiftWrap`), no tint.
+    var themed: Bool { self != .plain && self != .gift }
+
+    /// Unwrapped by pulling the ribbon down, not rubbed.
+    var isGift: Bool { self == .gift }
 
     /// Three soft stops for the diagonal gradient (top-left, middle, bottom-right): the approved
     /// demo's values exactly (fariin-plans/scratch-card-demo.html), so both apps draw the same card.
@@ -65,11 +73,12 @@ enum ScratchCover: String, CaseIterable, Identifiable {
         case .fire: return [c(0xFFE7B2), c(0xFFAE88), c(0xFFD29C)]
         case .party: return [c(0xE9DCFF), c(0xC8E5FF), c(0xFFF0C4)]
         case .poop: return [c(0xF5E8D6), c(0xDBBD99), c(0xEFDCC4)]
+        case .gift: return [c(0xE8344E), c(0xD52A44), c(0xC21F3A)]   // the wrapping paper
         }
     }
 
-    /// What the tile in the picker shows: the first sticker (Plain: none).
-    var tileEmoji: String? { emoji.first }
+    /// What the tile in the picker shows: the first sticker (Plain: none). Also the editor tool's label.
+    var tileEmoji: String? { self == .gift ? "🎁" : emoji.first }
 }
 
 enum ScratchCard {

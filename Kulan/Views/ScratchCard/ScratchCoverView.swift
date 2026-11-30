@@ -116,6 +116,8 @@ import ImageIO
     /// (Plain), the diagonal gradient at 80%, a soft white shine top-left, the grain.
     /// Returns the layers so the caller can lay them out.
     static func tintLayers(for cover: ScratchCover) -> [CALayer] {
+        // The Gift cover is opaque wrapping paper (`GiftWrapView`): nothing to tint.
+        if cover.isGift { return [] }
         var out: [CALayer] = []
         let veil = CALayer()
         veil.backgroundColor = cover.themed ? UIColor.black.withAlphaComponent(0.28).cgColor
@@ -337,6 +339,9 @@ final class ScratchBubbleCover: UIView {
     /// The Plain cover's moving specks (made on first use), and whether the row is on screen.
     private var dust: ScratchDust?
     private var onScreen = true
+    /// The Gift cover's wrapping (made on first use). Over the still, under the pill.
+    private var gift: GiftWrapView?
+    private var giftShown = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -359,6 +364,22 @@ final class ScratchBubbleCover: UIView {
     /// still uploading (its ring sits in the middle).
     func configure(cover: ScratchCover, seed: String, showsPill: Bool) {
         pillWanted = showsPill
+        // The Gift cover (owner 2026-11-30): red paper, ribbon and a bow that bobs, and no "Scratch"
+        // pill (it is not rubbed; the bow is the cue). Opaque over the still.
+        giftShown = cover.isGift
+        if giftShown {
+            let g = gift ?? {
+                let g = GiftWrapView(style: .bubble)
+                g.frame = bounds
+                insertSubview(g, belowSubview: pill)
+                gift = g
+                return g
+            }()
+            g.isHidden = false
+        } else if let g = gift {
+            g.stopBob()
+            g.isHidden = true
+        }
         applyPill()
         // The Plain cover's dust (owner 2026-11-30), above the tint and under the pill.
         if cover == .plain {
@@ -419,7 +440,7 @@ final class ScratchBubbleCover: UIView {
         applyPill()
     }
 
-    private func applyPill() { pill.isHidden = !pillWanted || pillBlocked }
+    private func applyPill() { pill.isHidden = !pillWanted || pillBlocked || giftShown }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -430,6 +451,7 @@ final class ScratchBubbleCover: UIView {
         for t in tints { t.frame = bounds }
         stickerHost.frame = bounds
         dust?.frame = bounds
+        gift?.frame = bounds
         let w = bounds.width, h = bounds.height
         for (l, spot) in stickers {
             let side = max(10, spot.size * w)
@@ -448,6 +470,7 @@ final class ScratchBubbleCover: UIView {
     /// still: an animation that never ends keeps the screen redrawing in a chat nobody touches. Each
     /// sticker goes out and back to its own place twice (about 20 s), so it ends where it rests.
     private func restartDrift() {
+        if giftShown, let g = gift, !g.isHidden { g.restartBob() }
         guard !ScratchArt.reduceMotion, bounds.width > 0 else {
             stickers.forEach { $0.layer.removeAnimation(forKey: "drift") }
             return
@@ -469,6 +492,7 @@ final class ScratchBubbleCover: UIView {
     func reset() {
         stickers.forEach { $0.layer.removeAnimation(forKey: "drift") }
         dust?.setRunning(false)
+        gift?.stopBob()
     }
 
     /// The row is on screen or not (`MediaBubbleView.setOnScreen`): the Plain cover's dust runs only

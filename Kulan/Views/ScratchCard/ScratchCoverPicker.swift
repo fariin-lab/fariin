@@ -12,7 +12,11 @@ struct ScratchCoverPicker: View {
 
     /// The sheet's height: room for the title and the two rows of tiles, and for "Send as a Normal
     /// Photo" when a cover is already picked (340 clipped it). Larger text scrolls inside.
-    static func sheetHeight(selected: ScratchCover?) -> CGFloat { selected == nil ? 340 : 410 }
+    /// Three rows since Gift (2026-11-30): No Effect + 8 covers in 4 columns, one row (~100 pt) more.
+    static func sheetHeight(selected: ScratchCover?) -> CGFloat { selected == nil ? 440 : 510 }
+
+    /// The Gift tile's picture (about a tile's size; it fills the tile).
+    private static let giftTile = GiftArt.tile(CGSize(width: 84, height: 68))
 
     private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 12), count: 4) }
 
@@ -86,7 +90,10 @@ struct ScratchCoverPicker: View {
     @ViewBuilder private func tile(_ cover: ScratchCover) -> some View {
         VStack(spacing: 6) {
             ZStack {
-                if cover.themed {
+                if cover.isGift {
+                    // Red paper, gold ribbon and bow (`GiftArt`), drawn once.
+                    Image(uiImage: Self.giftTile).resizable().scaledToFill()
+                } else if cover.themed {
                     LinearGradient(colors: cover.gradient.map { Color(uiColor: $0) },
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
                     if let e = cover.tileEmoji { Text(e).font(.system(size: 30)) }
