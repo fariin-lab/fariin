@@ -625,6 +625,20 @@ enum ChatWallpapers {
         bumpVersionArrived()   // an admin's change, from the snapshot: the open chat crossfades
     }
 
+    /// A VISITOR'S PAGE (owner 2026-11-30: "the visitor page has no wallpaper"). Someone who has not
+    /// joined a public group or channel cannot read its document, so its `wallpaper` never reaches
+    /// `syncGroupWallpapers`; `publicGroupPreview` carries the same value instead. Taken in exactly
+    /// as a chat-list snapshot would, so the page draws it through `groupResolved` like a member's
+    /// chat. nil = an older server said nothing: nothing changes. "" = the group has none.
+    func noteVisitorWallpaper(_ raw: String?, for cid: String) {
+        guard let raw else { return }
+        let value: String? = raw.isEmpty ? nil : raw
+        guard groupShared[cid] != value else { return }
+        groupShared[cid] = value
+        UserDefaults.standard.set(groupShared, forKey: Self.groupSharedKey)
+        bumpVersionArrived()
+    }
+
     /// A wallpaper that arrives on its own: an admin's or the other person's change from a snapshot,
     /// or a shared photo that finished downloading while the chat is open. Bumped plainly, with no
     /// transaction: `ChatWallpaperBackground` crossfades its own picture, and the "set a wallpaper

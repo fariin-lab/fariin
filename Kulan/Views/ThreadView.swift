@@ -3575,6 +3575,11 @@ struct ThreadView: View {
         let p = g.preview
         repo.noForwarding = p.noForwarding
         repo.noSaving = p.noSaving
+        // The group's wallpaper, as its members see it (owner 2026-11-30). Only while the chat list
+        // does not hold this group: there its own snapshot is the source.
+        if !ConversationsRepository.shared.conversations.contains(where: { $0.id == cid }) {
+            WallpaperStore.shared.noteVisitorWallpaper(p.wallpaper, for: cid)
+        }
         // Only the stand-in conversation (never one from the chat list) takes the preview's switches.
         guard cachedConv != nil,
               !ConversationsRepository.shared.conversations.contains(where: { $0.id == cid }) else { return }

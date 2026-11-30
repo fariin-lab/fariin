@@ -92,6 +92,10 @@ struct PublicGroupPreview: Equatable {
     /// Disable Sharing: no Forward/Quote/Share, no Copy/Save. False when an older server sends none.
     var noForwarding = false
     var noSaving = false
+    /// The group's shared wallpaper as members read it (`wallpaper` on the group document), so a
+    /// visitor's page draws it too (owner 2026-11-30). nil = an older server sent nothing (leave the
+    /// page as it was); "" = the group has none.
+    var wallpaper: String? = nil
 
     init?(_ data: [String: Any]) {
         guard let cid = data["cid"] as? String, GroupDirectory.safeId(cid) else { return nil }
@@ -121,6 +125,7 @@ struct PublicGroupPreview: Equatable {
         }
         self.noForwarding = data["noForwarding"] as? Bool ?? false
         self.noSaving = data["noSaving"] as? Bool ?? false
+        self.wallpaper = data["wallpaper"] as? String
     }
 }
 
