@@ -45,6 +45,8 @@ final class ListCustomEmoji {
         /// SHA-256 of cid + words (the words themselves never go to this file).
         var h: String
         var links: [TextLink]
+        /// When it was last kept (seconds since 1970); nil in files written before it existed.
+        var t: TimeInterval?
     }
     /// uid|cid -> the custom emoji of that chat's newest words the row last showed.
     private lazy var memos: [String: Memo] = Self.readMemos()
@@ -80,9 +82,14 @@ final class ListCustomEmoji {
         guard !cid.isEmpty, words.contains(CustomEmojiText.alt),
               let uid = Auth.auth().currentUser?.uid else { return }
         let k = uid + "|" + cid
-        let m = Memo(h: Self.hash(cid, words), links: links.filter { CustomEmojiText.isMarker($0.url) })
-        guard memos[k] != m else { return }
-        if memos[k] == nil, memos.count >= Self.memoCap { memos.removeAll() }
+        let m = Memo(h: Self.hash(cid, words), links: links.filter { CustomEmojiText.isMarker($0.url) },
+                     t: Date().timeIntervalSince1970)
+        if let old = memos[k], old.h == m.h, old.links == m.links { return }
+        // Full: make room by dropping the one kept longest ago, not every chat's answer.
+        if memos[k] == nil, memos.count >= Self.memoCap,
+           let oldest = memos.min(by: { ($0.value.t ?? 0) < ($1.value.t ?? 0) })?.key {
+            memos.removeValue(forKey: oldest)
+        }
         memos[k] = m
         guard !memoSaveQueued else { return }
         memoSaveQueued = true
@@ -104,19 +111,21 @@ final class ListCustomEmoji {
 
     /// The custom emoji in `words` (positions in `words`), or nil when not known yet. A miss starts
     /// the one read for this chat; `repaint` runs on the main thread when it has finished (whatever
-    /// the answer), so the row can ask again.
+    /// the answer), so the row can ask again. The answer kept from an earlier launch is returned for
+    /// the first frame, but the read still goes out once per launch and its answer replaces it.
     func links(cid: String, words: String, repaint: @escaping () -> Void) -> [TextLink]? {
         guard !cid.isEmpty, words.contains(CustomEmojiText.alt),
               let uid = Auth.auth().currentUser?.uid else { return nil }
         let k = Self.key(uid, cid, words)
         if let hit = cache[k] { return hit }
-        // Kept from an earlier launch: the first frame after a cold start already knows.
-        if let kept = remembered(uid: uid, cid: cid, words: words) { return kept }
-        if let t = failedAt[k], ProcessInfo.processInfo.systemUptime - t < Self.retryAfter { return nil }
-        if waiting[cid] != nil { waiting[cid]?.append(repaint); return nil }
+        // Kept from an earlier launch: the first frame after a cold start already knows. It is only
+        // a stand-in until this launch's read answers (it may be stale), so the read still goes out.
+        let kept = remembered(uid: uid, cid: cid, words: words)
+        if let t = failedAt[k], ProcessInfo.processInfo.systemUptime - t < Self.retryAfter { return kept }
+        if waiting[cid] != nil { waiting[cid]?.append(repaint); return kept }
         waiting[cid] = [repaint]
         fetch(uid: uid, cid: cid, words: words)
-        return nil
+        return kept
     }
 
     private func fetch(uid: String, cid: String, words: String) {
@@ -127,6 +136,8 @@ final class ListCustomEmoji {
             .limit(to: 1)
         Task {
             var found: [TextLink]? = nil
+            // The newest message really is these words (so the answer is theirs to keep).
+            var matched = false
             if let snap = try? await q.getDocuments() {
                 let docs = snap.documents
                 let built: Message? = await Task.detached(priority: .utility) {
@@ -134,8 +145,8 @@ final class ListCustomEmoji {
                 }.value
                 if let m = built {
                     // The forward mark is only on the list line, never in the message's words.
-                    found = (!m.deleted && m.text == words)
-                        ? m.textLinks.filter { CustomEmojiText.isMarker($0.url) } : []
+                    matched = !m.deleted && m.text == words
+                    found = matched ? m.textLinks.filter { CustomEmojiText.isMarker($0.url) } : []
                 } else {
                     found = []   // no message at all: nothing to find for these words
                 }
@@ -144,9 +155,11 @@ final class ListCustomEmoji {
             if Auth.auth().currentUser?.uid == uid {
                 if let found {
                     if cache.count >= Self.cacheCap { cache.removeAll() }
-                    cache[k] = found
+                    // Not these words (newer message, or not opened yet): keep showing the kept
+                    // answer, and never overwrite it with an empty one.
+                    cache[k] = matched ? found : (remembered(uid: uid, cid: cid, words: words) ?? found)
                     failedAt[k] = nil
-                    remember(cid: cid, words: words, links: found)
+                    if matched { remember(cid: cid, words: words, links: found) }
                 } else {
                     failedAt[k] = ProcessInfo.processInfo.systemUptime
                 }

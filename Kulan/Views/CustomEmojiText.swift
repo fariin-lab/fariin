@@ -95,14 +95,24 @@ enum CustomEmojiText {
         return fittedStill(key: key, url: url, side: side)
     }
 
+    /// The disk copies (`CustomEmojiStillStore`) are read on the calling (main) thread only just
+    /// after launch, so the first frames have the real picture: until 3 s after the first look, or
+    /// until the first `renderStills` has finished, whichever comes first. After that a memory miss
+    /// is nil and `renderStills` reads the disk copy (or draws) on its own queue, as before.
+    private static var launchReadsUntil: TimeInterval = ProcessInfo.processInfo.systemUptime + 3
+    private static var launchReadsOpen: Bool {
+        Thread.isMainThread ? ProcessInfo.processInfo.systemUptime < launchReadsUntil : true
+    }
+
     /// `still` from the cache only, never drawn on the calling thread. Nil on a miss.
-    /// The memory cache, else the copy kept on disk by an earlier draw (`CustomEmojiStillStore`,
-    /// owner 2026-11-30: after a cold start the real picture is there on the first frame).
+    /// The memory cache, else (just after launch, `launchReadsOpen`) the copy kept on disk by an
+    /// earlier draw (`CustomEmojiStillStore`, owner 2026-11-30: after a cold start the real picture
+    /// is there on the first frame).
     static func cachedStill(_ key: String, side: CGFloat) -> UIImage? {
         guard let url = CustomReaction.url(key) else { return nil }
         let tag = fittedTag(url, side) as NSString
         if let hit = fittedCache.object(forKey: tag) { return hit }
-        guard let disk = CustomEmojiStillStore.load(key, side: side, kind: .fit) else { return nil }
+        guard launchReadsOpen, let disk = CustomEmojiStillStore.load(key, side: side, kind: .fit) else { return nil }
         fittedCache.setObject(disk, forKey: tag)
         return disk
     }
@@ -112,7 +122,7 @@ enum CustomEmojiText {
     static func cachedCanvasStill(_ key: String, side: CGFloat) -> UIImage? {
         guard let url = CustomReaction.url(key) else { return nil }
         if let hit = TGSSticker.cachedStill(url: url, side: side, fullest: true) { return hit }
-        guard let disk = CustomEmojiStillStore.load(key, side: side, kind: .canvas) else { return nil }
+        guard launchReadsOpen, let disk = CustomEmojiStillStore.load(key, side: side, kind: .canvas) else { return nil }
         TGSSticker.remember(disk, url: url, side: side, fullest: true)
         return disk
     }
@@ -180,6 +190,7 @@ enum CustomEmojiText {
         let f = UIGraphicsImageRendererFormat.default()
         f.opaque = false
         f.scale = canvas.scale
+        f.preferredRange = .standard   // 8-bit sRGB: no wide-colour bitmap for a small emoji
         return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: f).image { _ in
             UIImage(cgImage: crop, scale: canvas.scale, orientation: .up)
                 .draw(in: CGRect(x: 0, y: 0, width: side, height: side))
@@ -237,6 +248,8 @@ enum CustomEmojiText {
                 pendingLock.lock(); let ws = waiters.removeValue(forKey: f.tag) ?? []; pendingLock.unlock()
                 DispatchQueue.main.async { ws.forEach { $0(drew) } }
             }
+            // The first batch is in: from now on a memory miss on main waits for this queue.
+            DispatchQueue.main.async { launchReadsUntil = 0 }
         }
     }
 

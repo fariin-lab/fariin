@@ -83,8 +83,13 @@ enum CustomEmojiStillStore {
     }
 
     /// Keeps `img` on disk for the next launch. The PNG is made and written off the main thread.
+    /// Named with the same scale `load` looks for (`TGSSticker.screenScale`). A still drawn at another
+    /// scale (a queue that drew before the screen's scale was known) is not kept: `load` would give
+    /// it the wrong size.
     static func save(_ img: UIImage, key: String, side: CGFloat, kind: Kind) {
-        guard let n = name(key, side: side, scale: img.scale, kind: kind), let dir = folder else { return }
+        let scale = TGSSticker.screenScale
+        guard Int(img.scale.rounded()) == Int(scale.rounded()),
+              let n = name(key, side: side, scale: scale, kind: kind), let dir = folder else { return }
         io.async {
             let url = dir.appendingPathComponent(n)
             if FileManager.default.fileExists(atPath: url.path) { return }

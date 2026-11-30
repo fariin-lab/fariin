@@ -624,7 +624,11 @@ final class ScratchDust: UIView {
 
     private let veil = CALayer()
     private let smoke: [CAGradientLayer] = (0..<3).map { _ in CAGradientLayer() }
-    private let specks: [CALayer] = (0..<8).map { _ in CALayer() }   // one per `lattice` way
+    /// One moving layer per `lattice` way: a column replicator (y) holding a row replicator (x) holding
+    /// one 96 pt tile layer. Every copy shares the tile's one bitmap, so a layer costs a tile, not a card.
+    private let specks: [CAReplicatorLayer] = (0..<8).map { _ in CAReplicatorLayer() }
+    private let speckRows: [CAReplicatorLayer] = (0..<8).map { _ in CAReplicatorLayer() }
+    private let speckTiles: [CALayer] = (0..<8).map { _ in CALayer() }
     private var running = false
     private var lookShown: Look?
     private var laidFor: CGSize = .zero
@@ -651,14 +655,35 @@ final class ScratchDust: UIView {
             s.isHidden = true
             layer.addSublayer(s)
         }
-        for s in specks {
-            s.opacity = 0.7
-            layer.addSublayer(s)
+        let t = Self.tile
+        for i in specks.indices {
+            let col = specks[i], row = speckRows[i], tile = speckTiles[i]
+            col.opacity = 0.7
+            col.anchorPoint = .zero
+            col.instanceTransform = CATransform3DMakeTranslation(0, t, 0)
+            row.anchorPoint = .zero
+            row.instanceTransform = CATransform3DMakeTranslation(t, 0, 0)
+            tile.anchorPoint = .zero
+            tile.frame = CGRect(x: 0, y: 0, width: t, height: t)
+            row.addSublayer(tile)
+            col.addSublayer(row)
+            layer.addSublayer(col)
         }
         let center = NotificationCenter.default
         for name in [Notification.Name.NSProcessInfoPowerStateDidChange, UIAccessibility.reduceMotionStatusDidChangeNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.apply() }
+            })
+        }
+        // Back from the background: the render server may have dropped the running animations, so
+        // forget what was started and start it again.
+        for name in [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.motionFor = nil
+                    self.apply()
+                }
             })
         }
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (dust: ScratchDust, _: UITraitCollection) in
@@ -715,10 +740,19 @@ final class ScratchDust: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         veil.frame = bounds
-        let pad = 2 * Self.tile   // the farthest a speck layer slides from home, any way
-        for sp in specks {
+        // Each moving layer is whole tiles: enough to cover the card plus the way it slides in one loop
+        // (its `lattice` step), starting behind the card on that side so the card is always covered.
+        let t = Self.tile
+        for (i, sp) in specks.enumerated() {
             sp.removeAllAnimations()
-            sp.frame = bounds.insetBy(dx: -pad, dy: -pad)
+            let (a, b) = Self.lattice[i]
+            let nx = Int((s.width / t).rounded(.up)) + abs(a)
+            let ny = Int((s.height / t).rounded(.up)) + abs(b)
+            sp.instanceCount = max(1, ny)
+            speckRows[i].instanceCount = max(1, nx)
+            speckRows[i].frame = CGRect(x: 0, y: 0, width: CGFloat(nx) * t, height: t)
+            sp.frame = CGRect(x: a > 0 ? -CGFloat(a) * t : 0, y: b > 0 ? -CGFloat(b) * t : 0,
+                              width: CGFloat(nx) * t, height: CGFloat(ny) * t)
         }
         let r = max(s.width, s.height) * 0.55
         for (i, b) in smoke.enumerated() {
@@ -743,7 +777,10 @@ final class ScratchDust: UIView {
         veil.backgroundColor = l.veil.cgColor
         for b in smoke { b.isHidden = l != .smoke }
         let tiles = Self.tiles(for: l)
-        for (i, s) in specks.enumerated() { s.backgroundColor = UIColor(patternImage: tiles[i]).cgColor }
+        for (i, tl) in speckTiles.enumerated() {
+            tl.contents = tiles[i].cgImage
+            tl.contentsScale = tiles[i].scale
+        }
         CATransaction.commit()
         apply()
     }
@@ -787,6 +824,7 @@ final class ScratchDust: UIView {
             drift.toValue = NSValue(cgPoint: CGPoint(x: p.x + d.width, y: p.y + d.height))
             drift.duration = Double(hypot(d.width, d.height) / speed)
             drift.repeatCount = .infinity
+            Self.steady(drift)
             s.add(drift, forKey: "drift")
             let tw = CABasicAnimation(keyPath: "opacity")
             tw.fromValue = 0.35
@@ -796,6 +834,7 @@ final class ScratchDust: UIView {
             tw.repeatCount = .infinity
             tw.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             tw.timeOffset = half * 2 * Double(i) / n
+            Self.steady(tw)
             s.add(tw, forKey: "twinkle")
         }
         guard l == .smoke, !calm else { return }
@@ -810,8 +849,16 @@ final class ScratchDust: UIView {
             a.calculationMode = .paced
             a.duration = Self.orbitPeriods[i]
             a.repeatCount = .infinity
+            Self.steady(a)
             b.add(a, forKey: "orbit")
         }
+    }
+
+    /// A never-ending loop that survives the app going to the background, at a slow frame rate:
+    /// specks this small moving a few points a second look the same at 30 fps and cost far less.
+    private static func steady(_ a: CAAnimation) {
+        a.isRemovedOnCompletion = false
+        a.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
     }
 
     // MARK: Speck tiles
