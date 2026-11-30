@@ -151,8 +151,8 @@ final class PublicStoriesLoader {
     }
 }
 
-/// The page: a pushed page's header (system Back left, title centred, camera right), the search field,
-/// then a three-wide grid of tall story tiles.
+/// The page: a pushed page's header (system Back left, title centred, camera right), a three-wide
+/// grid of tall story tiles, and the system search field in the bottom bar.
 struct PublicStoriesView: View {
     /// The Stories tab's own compose, so the daily limit and the stories-off switch still apply.
     let onCamera: () -> Void
@@ -180,6 +180,7 @@ struct PublicStoriesView: View {
     // laid out, so the animation started it from the origin, top-left of the window, above the bar.
     // Now the page is the `ScrollView` itself (so the bar and the search field inset it, as on every
     // other Stories page), the states sit in its overlay, and only the overlay animates.
+    // The search field is at the foot since build 1283 (see the toolbar below).
     var body: some View {
         let list = shown
         ScrollView(.vertical) {
@@ -202,6 +203,10 @@ struct PublicStoriesView: View {
             }
             .padding(.horizontal, StoryTileGrid.margin)
             .padding(.top, 8)
+            // Tiles a search filters in or out appear and go in place, never inside whatever
+            // animation the field's open/close carries (a lazy cell inserted in an animation
+            // starts from the window's origin: the 1282 bug).
+            .transaction(value: search) { $0.animation = nil }
             if loader.phase == .ready && loader.moreFailed {
                 Button("Couldn't load more. Retry") { loader.retryMore() }
                     .font(.system(size: 15, weight: .semibold))
@@ -223,6 +228,15 @@ struct PublicStoriesView: View {
                 }
                 .accessibilityLabel("Add Story")
             }
+            // ⛔ THE SEARCH FIELD AT THE FOOT, THE SYSTEM'S iOS 26 BOTTOM BAR — owner, build 1283:
+            // tap Search, then X, and the first tile jumped up over Back and the search field. In
+            // the bar's drawer (the default placement) focusing the field hides the bar and Cancel
+            // brings it back, animated, so this scroll view's top inset shrinks and grows under a
+            // lazy grid; the grid was left drawn at the old offset, over the header. At the foot
+            // the header never moves, so the top inset is the same in every state (focused,
+            // typing, X, cleared, no results, loading, pull to refresh). The same placement as
+            // Archived, Blocked Users and the Glow lists.
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
         }
         .searchable(text: $search, prompt: "Search")
         .onAppear { loader.start() }
