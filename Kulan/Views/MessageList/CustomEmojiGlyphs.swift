@@ -24,6 +24,9 @@ import UIKit
 /// One custom emoji drawn over its place in a bubble's words.
 final class CustomEmojiGlyphView: UIView {
     private let player = TGSPlayer()
+    /// The label's own (fitted) still, at the box's place in this canvas, while the canvas still
+    /// is not drawn yet: the emoji is never blank in between (the label's copy is cleared).
+    private let fallbackLayer = CALayer()
     private(set) var key = ""
     private var still: CGImage?
     private var laidOutSize: CGSize = .zero
@@ -47,6 +50,8 @@ final class CustomEmojiGlyphView: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         isAccessibilityElement = false
+        fallbackLayer.contentsGravity = .resizeAspect
+        layer.addSublayer(fallbackLayer)
         layer.addSublayer(player)
         CustomEmojiMotion.register(self)
         // An uploaded emoji (cu_) whose file was not here when the words were planned (deep check
@@ -63,7 +68,9 @@ final class CustomEmojiGlyphView: UIView {
     deinit { if let landedObserver { NotificationCenter.default.removeObserver(landedObserver) } }
 
     /// `still` is the picture the label had there; it shows until (and whenever) it is not moving.
-    func show(_ key: String, still: UIImage?) {
+    /// `fallback` (the label's fitted still, at `fallbackRect` in this view) shows only while
+    /// `still` is nil, until the canvas still is drawn.
+    func show(_ key: String, still: UIImage?, fallback: UIImage? = nil, fallbackRect: CGRect = .zero) {
         isHidden = false
         if key != self.key {
             stop()
@@ -71,10 +78,19 @@ final class CustomEmojiGlyphView: UIView {
             self.key = key
         }
         self.still = still?.cgImage
+        setFallback(still == nil ? fallback?.cgImage : nil, rect: fallbackRect)
         if !moving || !player.hasFrame { showStill() }
         if still == nil { fetchStill() }
         load()
         refresh()
+    }
+
+    private func setFallback(_ image: CGImage?, rect: CGRect) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fallbackLayer.contents = image
+        if image != nil { fallbackLayer.frame = rect }
+        CATransaction.commit()
     }
 
     /// The still, drawn off the main thread (the plan only used cached ones, `CustomEmojiText.inline`
@@ -88,6 +104,7 @@ final class CustomEmojiGlyphView: UIView {
             guard let self, self.key == k, self.still == nil,
                   let img = CustomEmojiText.cachedCanvasStill(k, side: side) else { return }
             self.still = img.cgImage
+            self.setFallback(nil, rect: .zero)
             if !self.moving || !self.player.hasFrame { self.showStill() }
         }
     }
@@ -98,6 +115,7 @@ final class CustomEmojiGlyphView: UIView {
         player.clear()
         key = ""
         still = nil
+        setFallback(nil, rect: .zero)
         isHidden = true
     }
 
@@ -319,7 +337,12 @@ final class CustomEmojiGlyphs {
             // Never rlottie here on main: the cached canvas still, else the view draws it off the
             // main thread (`CustomEmojiGlyphView.fetchStill`). Not the label's picture: that one is
             // fitted to the box (`CustomEmojiText.fitted`), so it would show zoomed in this frame.
-            v.show(it.key, still: CustomEmojiText.cachedCanvasStill(it.key, side: drawn.width))
+            // Until that canvas still is drawn, the label's own still (the one about to be cleared
+            // below) stands in at the box's place, so the emoji never draws blank.
+            let labelStill = placeholder ? CustomEmojiText.cachedStill(it.key, side: side)
+                : (it.attachment.image ?? CustomEmojiText.cachedStill(it.key, side: side))
+            v.show(it.key, still: CustomEmojiText.cachedCanvasStill(it.key, side: drawn.width),
+                   fallback: labelStill, fallbackRect: r.offsetBy(dx: -drawn.minX, dy: -drawn.minY))
             // Clear, at the size it is drawn: the bounds may not survive to the label (see
             // `drawnBounds`), and then a 1 pt image would close the words up.
             let blank = CustomEmojiText.EmojiAttachment.make(image: CustomEmojiText.placeholder(side: side),
