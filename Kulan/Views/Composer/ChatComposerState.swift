@@ -102,6 +102,16 @@ struct ChatComposerState: Equatable {
     var recordingHeld: Bool { holdStarted && !recordLocked }
     /// "The composer is not the composer at the moment" — any recording, held or locked.
     var recordingActive: Bool { holdStarted || recordLocked }
+
+    /// A pick in the emoji suggestion strip (owner 2026-11-30, `EmojiSuggest`): the emoji right
+    /// before the caret becomes the custom emoji `key`, or goes away (`key` nil, a sticker was sent
+    /// for it). Done once per `id`; the field checks the emoji is still there first.
+    struct EmojiSwap: Equatable {
+        let id: Int
+        let emoji: String
+        let key: String?
+    }
+    var emojiSwap: EmojiSwap? = nil
 }
 
 /// Bold spans in the composer's field (owner 2026-11-07). The field writes them on every change;
@@ -118,6 +128,13 @@ struct ChatComposerState: Equatable {
         self.text = text
         self.bold = bold
         self.links = links
+    }
+
+    /// A custom emoji ends at UTF-16 offset `end` of `raw` (the field's untrimmed text): its ⭐ alt
+    /// there is a picture, not a typed star (the emoji suggestion strip, owner 2026-11-30).
+    static func customEmojiEnds(at end: Int, in raw: String) -> Bool {
+        guard raw == text else { return false }
+        return links.contains { CustomEmojiText.isMarker($0.url) && $0.location + $0.length == end }
     }
 
     /// Whether the noted spans belong to `raw` (the field has caught up with it).

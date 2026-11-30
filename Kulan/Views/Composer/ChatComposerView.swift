@@ -308,6 +308,8 @@ final class ChatComposerView: UIView {
     private var slowTimer: Timer?
     /// Format > Bold in the selection menu (`ChatComposerState.canFormat`).
     private var formatAllowed = false
+    /// The last emoji suggestion pick done (`swapEmojiBeforeCaret`), so a re-sent state never does it twice.
+    private var lastEmojiSwap = 0
     /// Text just let in outside a link, whose link mark comes off once UIKit has inserted it.
     private var pendingPlain: NSRange?
     private let slowTip = UIView()
@@ -802,6 +804,12 @@ final class ChatComposerView: UIView {
 
         // Content that never animates: text, focus, glyphs, tints, the review's data.
         syncText(new, wasFocused: old.focused)
+        // The emoji suggestion strip's pick (owner 2026-11-30): once per id, a turn later so the
+        // field's own change report does not run inside this pass.
+        if let sw = new.emojiSwap, sw.id != old.emojiSwap?.id, sw.id != lastEmojiSwap {
+            lastEmojiSwap = sw.id
+            DispatchQueue.main.async { [weak self] in self?.swapEmojiBeforeCaret(sw) }
+        }
         refreshStatic()
         syncBanners(from: old.banners, to: new.banners)
         // The paused voice review: no liquid response to touch on its bar (owner 2026-10-26, "only
@@ -2725,6 +2733,41 @@ extension ChatComposerView: UITextViewDelegate {
         textView.selectedRange = NSRange(location: range.location + piece.length, length: 0)
         resetTypingAttributes()
         CustomEmojiRecents.use(key)
+        textViewDidChange(textView)   // placeholder, send button, height and the stored spans
+    }
+
+    /// The suggestion strip's pick (owner 2026-11-30): the emoji just before the caret becomes the
+    /// custom emoji's picture (as `insertCustomEmoji` puts one in), or is taken out when a sticker
+    /// went for it. Nothing happens unless that very emoji still sits right before the caret.
+    func swapEmojiBeforeCaret(_ sw: ChatComposerState.EmojiSwap) {
+        let storage = textView.textStorage
+        let caret = textView.selectedRange
+        let n = (sw.emoji as NSString).length
+        let start = caret.location - n
+        guard caret.length == 0, n > 0, start >= 0, caret.location <= storage.length,
+              (storage.string as NSString).substring(with: NSRange(location: start, length: n)) == sw.emoji,
+              storage.attribute(.attachment, at: start, effectiveRange: nil) == nil else { return }
+        let range = NSRange(location: start, length: n)
+        if let key = sw.key {
+            guard CustomEmojiAccess.enabled, formatAllowed,
+                  let img = CustomEmojiText.still(key, side: CustomEmojiText.side(for: baseFont)) else { return }
+            var attrs = textView.typingAttributes
+            attrs[.composerLink] = nil
+            attrs[.composerBold] = nil
+            attrs[.foregroundColor] = ComposerTextView.ink
+            let piece = CustomEmojiText.attachment(key, image: img, font: baseFont, attrs: attrs)
+            storage.beginEditing()
+            storage.replaceCharacters(in: range, with: piece)
+            storage.endEditing()
+            textView.selectedRange = NSRange(location: start + piece.length, length: 0)
+            CustomEmojiRecents.use(key)
+        } else {
+            storage.beginEditing()
+            storage.replaceCharacters(in: range, with: "")
+            storage.endEditing()
+            textView.selectedRange = NSRange(location: start, length: 0)
+        }
+        resetTypingAttributes()
         textViewDidChange(textView)   // placeholder, send button, height and the stored spans
     }
 
