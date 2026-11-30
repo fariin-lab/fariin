@@ -458,12 +458,19 @@ struct PublicGroupSheet: View {
             // Known from the cache, the server now says no (banned, closed): the page or the guest
             // chat's Join bar goes grey with its words, as the invite link's page does (audit
             // 2026-10-26 item 19: Join stayed live and only failed).
+            // Not when the channel's own peek said yes: a refusal that is really the callable
+            // running before sign-in finished would otherwise lock a readable channel for good
+            // (`askAgainWhileLocked` stops while `refusal` is set).
+            let peekSaidYes = await earlyPeek.value == true
+            guard !Task.isCancelled else { return }
             refusedText = why
             guest?.refusal = why
-            lockInPlace()
             // Any readable visitor page, not only one drawn before the peek: a refusal locks it,
             // and the locked page drops its rows (ThreadView `guest?.readable`).
-            if let g = guest, !g.joined, g.readable { g.readable = false }
+            if !peekSaidYes {
+                lockInPlace()
+                if let g = guest, !g.joined, g.readable { g.readable = false }
+            }
             guest?.awaitingPeek = false
             provisionalGuest = false
         case .failed(let why):

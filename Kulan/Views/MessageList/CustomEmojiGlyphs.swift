@@ -148,7 +148,12 @@ final class CustomEmojiGlyphView: UIView {
         moving = true
         CEMODiag.log("begin key=\(key.suffix(8)) box=\(player.pixelBox)")
         let k = key
-        player.onFirstFrame = { CEMODiag.log("frame key=\(k.suffix(8))") }
+        // The loop's first frame covers the label's fitted still: take the still away then, or it
+        // shows behind the moving frames when the canvas still never arrived.
+        player.onFirstFrame = { [weak self] in
+            CEMODiag.log("frame key=\(k.suffix(8))")
+            DispatchQueue.main.async { if let self, self.key == k { self.setFallback(nil, rect: .zero) } }
+        }
         player.play()
     }
 
