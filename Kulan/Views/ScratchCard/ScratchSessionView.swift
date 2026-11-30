@@ -1802,6 +1802,8 @@ extension ScratchCard {
     /// Where the card rests (window points), as `ScratchSessionView.cardRect` puts it.
     let cardFrame: CGRect
     private(set) var cancelled = false
+    /// Called once when a tap on the dim cancels the open (the opener drops its photo read).
+    var onUserCancel: (() -> Void)?
     private var claimed = false
     private var landed = false
     private var onLand: (() -> Void)?
@@ -1929,12 +1931,27 @@ extension ScratchCard {
 
     /// Puts `v` (the session) right under the copy.
     func putUnder(_ v: UIView) {
-        guard let parent = host.superview else { return }
+        guard let parent = host.superview else {
+            // The copy's host left its window (rare): the session still goes up on the key window,
+            // or the bubble would stay hidden with nothing on screen.
+            let window = UIApplication.shared.connectedScenes
+                .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+            if let window {
+                v.frame = window.bounds
+                window.addSubview(v)
+            }
+            return
+        }
         v.frame = parent.bounds
         parent.insertSubview(v, belowSubview: host)
     }
 
-    @objc private func tapDim() { cancel() }
+    @objc private func tapDim() {
+        let hook = onUserCancel
+        onUserCancel = nil
+        cancel()
+        hook?()
+    }
 
     /// Flies the copy back into its bubble (or fades it where the bubble cannot be found) and gives
     /// the bubble back. Nothing once the session has taken over.

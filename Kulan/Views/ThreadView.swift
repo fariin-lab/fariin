@@ -12659,6 +12659,9 @@ struct ThreadView: View {
         // card now, while the photo is read; the session takes over from it when it is ready, and any
         // way out below flies it home (`cancel` does nothing once the session has it).
         let flight = ScratchOpenFlight.begin(cover: cover, seed: mid, sourceKey: key)
+        // The keyboard goes down with the tap, not after the photo has loaded, or it sits over the
+        // flying copy for the whole read.
+        if flight != nil { lowerKeysForMedia() }
         // The token is held until the gated block runs, so leaving the chat (onDisappear clears it)
         // also cancels an open still waiting on the keyboard or a closing viewer.
         let release: () -> Void = { if scratchLoad?.id == token { scratchLoad = nil } }
@@ -12697,6 +12700,8 @@ struct ThreadView: View {
             lowerKeysForMedia()   // the field's focus state follows the resign the gate made
         }
         scratchLoad = (token, task)
+        // A tap on the dim while the photo is read: the read stops and the next tap opens again.
+        flight?.onUserCancel = { task.cancel(); release() }
     }
 
     private func showChatPhoto(_ m: Message) {
