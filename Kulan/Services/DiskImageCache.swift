@@ -122,6 +122,17 @@ final class DiskImageCache {
     // kind of hitch this cache exists to avoid.
     private var index = Set<String>()
     private let indexLock = NSLock()
+    /// The directory listing has landed in `index`. Under `indexLock`.
+    ///
+    /// ⛔ BEFORE IT HAS, AN EMPTY INDEX IS NOT "NOT ON DISK" (owner 2026-11-30, cold start: his own
+    /// face on the pinned row and on the Settings tab grey for a second, the rows under it fine).
+    /// `seedIndex` lists the folder on the background `io` queue, and this singleton is first
+    /// touched by the very first avatar of the launch. That avatar asked `isCached` before the
+    /// listing was back, got "no", drew the placeholder and waited for the async read. The rows
+    /// built a moment later found the index filled. So until the seed is in, a miss probes the
+    /// file itself (see `probeBeforeSeed`): a few `fileExists` calls in the first milliseconds of
+    /// a launch, and none after.
+    private var seeded = false
 
     private func indexInsert(_ k: String) { indexLock.lock(); index.insert(k); indexLock.unlock() }
     private func indexRemove(_ k: String) { indexLock.lock(); index.remove(k); indexLock.unlock() }
@@ -134,8 +145,10 @@ final class DiskImageCache {
         let k = key(url)
         indexLock.lock()
         let here = index.contains(k)
+        let ready = seeded
         indexLock.unlock()
         if here { return true }
+        if !ready, probeBeforeSeed(url, k) { return true }
         // The same picture cached under another message's url (a forward, `MediaOrigin`): the read
         // paths below clone it into this url's slot, so this counts as cached and nothing downloads.
         guard let other = MediaOrigin.imageSource(for: url) else { return false }
@@ -170,8 +183,19 @@ final class DiskImageCache {
             let keys = names.filter { $0.hasSuffix(".\(Self.cacheExt)") || $0.hasSuffix(".\(Self.ownedExt)")
                                       || $0.hasSuffix(".\(Self.aliasExt)") }
                 .map { String($0.dropLast(4)) }
-            indexLock.lock(); index.formUnion(keys); indexLock.unlock()
+            indexLock.lock(); index.formUnion(keys); seeded = true; indexLock.unlock()
         }
+    }
+
+    /// `isCached` while the listing is still out: is this url's file (owned, cache or alias) there?
+    /// A hit goes into the index so the next ask is the plain Set lookup.
+    private func probeBeforeSeed(_ url: String, _ k: String) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: fileURL(url, owned: true).path)
+                || fm.fileExists(atPath: fileURL(url).path)
+                || fm.fileExists(atPath: aliasFileURL(url).path) else { return false }
+        indexInsert(k)
+        return true
     }
 
     private func key(_ url: String) -> String {
