@@ -924,6 +924,8 @@ enum MediaOpen {
     ///            opened from the attach grid draws it ABOVE its tool bar, and landing anywhere else
     ///            would jump at the hand-over.
     ///   - destinationCornerRadius: the media's radius at rest on that screen (the editor rounds tall photos).
+    ///   - backdropAlpha: how dark the black under the copy gets. 1 for a viewer; the Scratch Card
+    ///            session (2026-11-30) flies over the chat dimmed 28%, and back into the bubble with 0.
     ///   - present: reveals the real viewer. Called with the copy still on screen and matching it exactly.
     @discardableResult
     static func fly(image: UIImage,
@@ -936,6 +938,7 @@ enum MediaOpen {
                     timingDuration: TimeInterval? = nil,
                     phases: OpenPhases? = nil,
                     backdropFade: TimeInterval? = nil,
+                    backdropAlpha: CGFloat = 1,
                     under: UIView? = nil,
                     onStart: (() -> Void)? = nil,
                     present: @escaping () -> Void) -> FlightHandle {
@@ -1015,11 +1018,11 @@ enum MediaOpen {
             clipView.frame = window.bounds
             container.frame = peak
             container.layer.cornerRadius = destinationCornerRadius
-            if backdropFade == nil { backdrop.alpha = 1 }
+            if backdropFade == nil { backdrop.alpha = backdropAlpha }
         }
         if let backdropFade {
             // Options 0 (ease-in-out), as the reference's gallery view fades its black in.
-            UIView.animate(withDuration: backdropFade, delay: 0, options: []) { backdrop.alpha = 1 }
+            UIView.animate(withDuration: backdropFade, delay: 0, options: []) { backdrop.alpha = backdropAlpha }
         }
         // cornerRadius is a CALayer property and does not ride a UIView animation block on its own.
         let radius = CABasicAnimation(keyPath: "cornerRadius")

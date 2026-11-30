@@ -116,6 +116,8 @@ import ImageIO
     /// (Plain), the diagonal gradient at 80%, a soft white shine top-left, the grain.
     /// Returns the layers so the caller can lay them out.
     static func tintLayers(for cover: ScratchCover) -> [CALayer] {
+        // The Gift cover is opaque wrapping paper (`GiftWrapView`): nothing to tint.
+        if cover.isGift { return [] }
         var out: [CALayer] = []
         let veil = CALayer()
         veil.backgroundColor = cover.themed ? UIColor.black.withAlphaComponent(0.28).cgColor
@@ -334,6 +336,12 @@ final class ScratchBubbleCover: UIView {
     private var pillWanted = false
     /// ... and nothing else is drawn in the middle (the download badge).
     private var pillBlocked = false
+    /// The Plain cover's moving specks (made on first use), and whether the row is on screen.
+    private var dust: ScratchDust?
+    private var onScreen = true
+    /// The Gift cover's wrapping (made on first use). Over the still, under the pill.
+    private var gift: GiftWrapView?
+    private var giftShown = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -363,7 +371,37 @@ final class ScratchBubbleCover: UIView {
     func configure(cover: ScratchCover, seed: String, showsPill: Bool) {
         Self.coveredIds.insert(seed)
         pillWanted = showsPill
+        // The Gift cover (owner 2026-11-30): red paper, ribbon and a bow that bobs, and no "Scratch"
+        // pill (it is not rubbed; the bow is the cue). Opaque over the still.
+        giftShown = cover.isGift
+        if giftShown {
+            let g = gift ?? {
+                let g = GiftWrapView(style: .bubble)
+                g.frame = bounds
+                insertSubview(g, belowSubview: pill)
+                gift = g
+                return g
+            }()
+            g.isHidden = false
+        } else if let g = gift {
+            g.stopBob()
+            g.isHidden = true
+        }
         applyPill()
+        // The Plain cover's dust (owner 2026-11-30), above the tint and under the pill.
+        if cover == .plain {
+            let d = dust ?? {
+                let d = ScratchDust(frame: bounds)
+                insertSubview(d, belowSubview: pill)
+                dust = d
+                return d
+            }()
+            d.isHidden = false
+            d.setRunning(onScreen && !isHidden)
+        } else if let d = dust {
+            d.setRunning(false)
+            d.isHidden = true
+        }
         if shown?.cover == cover, shown?.seed == seed { restartDrift(); return }
         shown = (cover, seed)
         tints.forEach { $0.removeFromSuperlayer() }
@@ -409,7 +447,7 @@ final class ScratchBubbleCover: UIView {
         applyPill()
     }
 
-    private func applyPill() { pill.isHidden = !pillWanted || pillBlocked }
+    private func applyPill() { pill.isHidden = !pillWanted || pillBlocked || giftShown }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -419,6 +457,8 @@ final class ScratchBubbleCover: UIView {
         tintHost.frame = bounds
         for t in tints { t.frame = bounds }
         stickerHost.frame = bounds
+        dust?.frame = bounds
+        gift?.frame = bounds
         let w = bounds.width, h = bounds.height
         for (l, spot) in stickers {
             let side = max(10, spot.size * w)
@@ -437,6 +477,7 @@ final class ScratchBubbleCover: UIView {
     /// still: an animation that never ends keeps the screen redrawing in a chat nobody touches. Each
     /// sticker goes out and back to its own place twice (about 20 s), so it ends where it rests.
     private func restartDrift() {
+        if giftShown, let g = gift, !g.isHidden { g.restartBob() }
         guard !ScratchArt.reduceMotion, bounds.width > 0 else {
             stickers.forEach { $0.layer.removeAnimation(forKey: "drift") }
             return
@@ -457,5 +498,151 @@ final class ScratchBubbleCover: UIView {
 
     func reset() {
         stickers.forEach { $0.layer.removeAnimation(forKey: "drift") }
+        dust?.setRunning(false)
+        gift?.stopBob()
+    }
+
+    /// The row is on screen or not (`MediaBubbleView.setOnScreen`): the Plain cover's dust runs only
+    /// while it can be seen.
+    func setOnScreen(_ on: Bool) {
+        onScreen = on
+        dust?.setRunning(on && !isHidden)
+    }
+
+    override var isHidden: Bool {
+        didSet { if isHidden != oldValue { dust?.setRunning(onScreen && !isHidden) } }
+    }
+}
+
+/// ⛔ THE PLAIN COVER IS A SPOILER'S DUST, NOT A STILL SMEAR (owner 2026-11-30, as the reference app's
+/// hidden photos look): over the blurred photo, hundreds of tiny light specks (1 to 2 pt) drifting
+/// slowly every way and twinkling, each fading as it grows in and out. A `CAEmitterLayer`, so the
+/// render server moves them and the main thread does nothing per frame. It runs only on screen, and
+/// in Low Power Mode or with Reduce Motion it is a still scatter of the same specks instead.
+/// Themed covers (Like, Love, Poop ...) keep their stickers and have no dust.
+final class ScratchDust: UIView {
+    private let emitter = CAEmitterLayer()
+    private let still = CALayer()
+    private var running = false
+    private var powerToken: NSObjectProtocol?
+
+    /// One speck: a soft white dot, 4 px, drawn once.
+    private static let speck: CGImage? = {
+        let f = UIGraphicsImageRendererFormat.default()
+        f.scale = 1
+        f.opaque = false
+        return UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4), format: f).image { ctx in
+            let c = ctx.cgContext
+            let colors = [UIColor.white.cgColor, UIColor.white.withAlphaComponent(0).cgColor] as CFArray
+            guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.35, 1]) else { return }
+            c.drawRadialGradient(g, startCenter: CGPoint(x: 2, y: 2), startRadius: 0,
+                                 endCenter: CGPoint(x: 2, y: 2), endRadius: 2, options: [])
+        }.cgImage
+    }()
+
+    /// The still scatter (Low Power, Reduce Motion): a 96 pt tile of specks, repeated.
+    private static let stillTile: UIImage = {
+        var rng = ScratchArt.SeededRandom(seed: "scratch-dust")
+        let side: CGFloat = 96
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { ctx in
+            for _ in 0..<70 {
+                let r = 0.5 + CGFloat(rng.next()) * 0.5
+                let p = CGPoint(x: CGFloat(rng.next()) * side, y: CGFloat(rng.next()) * side)
+                ctx.cgContext.setFillColor(UIColor.white.withAlphaComponent(0.45 + CGFloat(rng.next()) * 0.5).cgColor)
+                ctx.cgContext.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+            }
+        }
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        clipsToBounds = true
+        still.backgroundColor = UIColor(patternImage: Self.stillTile).cgColor
+        still.isHidden = true
+        layer.addSublayer(still)
+        emitter.emitterShape = .rectangle
+        emitter.emitterMode = .surface
+        emitter.renderMode = .additive
+        emitter.birthRate = 0
+        layer.addSublayer(emitter)
+        powerToken = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.apply() }
+        }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (dust: ScratchDust, _: UITraitCollection) in
+            dust.configureCell()
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        if let powerToken { NotificationCenter.default.removeObserver(powerToken) }
+    }
+
+    /// Whether it should move at all (on screen and wanted). Off = no specks are born; those in the
+    /// air finish their short lives.
+    func setRunning(_ on: Bool) {
+        guard running != on else { return }
+        running = on
+        apply()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        apply()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        still.frame = bounds
+        emitter.frame = bounds
+        emitter.emitterPosition = CGPoint(x: bounds.midX, y: bounds.midY)
+        emitter.emitterSize = bounds.size
+        CATransaction.commit()
+        configureCell()
+    }
+
+    private var stillOnly: Bool {
+        ProcessInfo.processInfo.isLowPowerModeEnabled || UIAccessibility.isReduceMotionEnabled
+    }
+    private func apply() {
+        let live = running && window != nil && !stillOnly
+        still.isHidden = !stillOnly
+        emitter.birthRate = live ? 1 : 0
+    }
+
+    private var cellFor: CGSize = .zero
+    private var cellLight: Bool?
+
+    /// About one speck per 150 square points in the air at once (a little denser in light mode),
+    /// so a bubble has a few hundred and the big card about twice that.
+    private func configureCell() {
+        let s = bounds.size
+        let light = traitCollection.userInterfaceStyle != .dark
+        guard s.width > 1, s.height > 1, s != cellFor || light != cellLight, let speck = Self.speck else { return }
+        cellFor = s
+        cellLight = light
+        let lifetime: Float = 2.2
+        let alive = Float(s.width * s.height) / (light ? 120 : 150)
+        let cell = CAEmitterCell()
+        cell.contents = speck
+        cell.birthRate = alive / lifetime
+        cell.lifetime = lifetime
+        cell.lifetimeRange = 1.2
+        cell.velocity = 4
+        cell.velocityRange = 4
+        cell.emissionRange = .pi * 2
+        cell.scale = 0.35
+        cell.scaleRange = 0.15
+        cell.scaleSpeed = 0.08
+        cell.alphaRange = 0.4
+        cell.alphaSpeed = -1 / lifetime
+        cell.color = UIColor.white.withAlphaComponent(0.95).cgColor
+        cell.spin = 0
+        emitter.emitterCells = [cell]
     }
 }

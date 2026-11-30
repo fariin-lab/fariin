@@ -4,12 +4,12 @@ import CoreHaptics
 // SCRATCH CARD: THE SCRATCH SESSION (owner 2026-11-29, numbers from the approved demo
 // fariin-plans/scratch-card-demo.html).
 //
-// A full-window overlay over a frozen picture of the chat, dimmed 28%. The card springs out of the
-// bubble to the middle (~0.36 s); the finger rubs the cover away (a bitmap mask, strokes 48 pt with a
+// A full-window overlay over a frozen picture of the chat, dimmed 28%. The card flies out of the
+// bubble to the middle on the photo viewer's own flight (`MediaOpen.fly`, 2026-11-30); the finger rubs the cover away (a bitmap mask, strokes 48 pt with a
 // 54 pt soft edge at 25%); a 160 x 160 grid measures how much is gone (brush radius 25 pt, a sample
 // every 4 pt). Letting go at 50% or more, or reaching 81% while still rubbing, reveals: the rest of
-// the cover fades (0.28 s), a ripple and a small burst of the theme's emoji, then the card springs
-// back into the bubble (~0.34 s) and the photo is marked revealed on this phone.
+// the cover fades (0.28 s), a ripple and a small burst of the theme's emoji, then the card flies
+// back into the bubble on the same flight and the photo is marked revealed for this account.
 //
 // Everything that moves per frame (stickers, tilt, the grain's drift, the mask upload) runs on one
 // display link that exists only while this overlay is up, capped at 60 Hz.
@@ -33,17 +33,30 @@ final class ScratchSessionView: UIView {
     static func present(image: UIImage, cover: ScratchCover, seed: String, sourceKey: String,
                         cid: String, mid: String, onRevealed: @escaping () -> Void) {
         guard current == nil, let window = AppWindow.keyWindow else { return }
-        // The bubble's own view or nothing: a recorded rect can belong to a recycled cell.
-        let source = MediaOpenRects.liveViewRect(sourceKey)
+        // ⛔ WHERE THE BUBBLE IS (owner 2026-11-30, screen recording: the bubble went blank and the
+        // card just appeared in the middle). This read `liveViewRect` alone, and a chat bubble is a
+        // UIKit row that only RECORDS its rect (`MessageRowView.registerFlightRects`); no live view
+        // was ever registered under a chat key, so the answer was always nil and the open took its
+        // no-source fade. Now the cover registers itself (`MediaBubbleView`), with the rect the tap
+        // refreshed as the fallback, as the photo viewer flies from. Off screen = no source.
+        let source = Self.bubbleRect(sourceKey, in: window)
         // The bubble steps aside first, so the frozen chat behind the card has the hole it came from.
+        // Its copy covers that hole in the same turn (the flight below), so there is no blank frame.
         MediaSourceVisibility.shared.hide(sourceKey)
         let snapshot = window.snapshotView(afterScreenUpdates: true)
         let v = ScratchSessionView(frame: window.bounds, image: image, cover: cover, seed: seed,
                                    sourceKey: sourceKey, source: source, cid: cid, mid: mid,
                                    snapshot: snapshot, onRevealed: onRevealed)
-        window.addSubview(v)
         current = v
-        v.open()
+        v.open(in: window)
+    }
+
+    /// The bubble's rect in window points, when it is on screen: its live view, else the rect its
+    /// row last recorded (refreshed by the tap, and by every configure).
+    private static func bubbleRect(_ key: String, in window: UIWindow) -> CGRect? {
+        guard let r = MediaOpenRects.liveRect(key), r.width > 1, r.height > 1,
+              r.intersects(window.bounds) else { return nil }
+        return r
     }
 
     // MARK: - State
@@ -126,6 +139,23 @@ final class ScratchSessionView: UIView {
     }
     private var bodies: [Body] = []
 
+    // THE GIFT COVER (owner 2026-11-30, demo gift-cover-demo.html): not rubbed, the ribbon's tail is
+    // pulled down. `pull` 0...1 = the drag's distance over half the card's height; at 1, or on a
+    // downward flick whose projected end passes 1, it unwraps. Let go short and it springs back (0.3 s).
+    private var isGift: Bool { cover.isGift }
+    private var giftView: GiftWrapView?
+    private var pull: CGFloat = 0
+    private var pullStartY: CGFloat = 0
+    /// The tenth of the pull the finger is in (a light rigid tick on each new one).
+    private var pullStep = 0
+    /// The last sample and the smoothed speed down the card (points per second), for the flick.
+    private var pullSample: (y: CGFloat, t: CFTimeInterval) = (0, 0)
+    private var pullVelocity: CGFloat = 0
+    /// The spring back after an early release: from which pull, since when.
+    private var springFrom: CGFloat = 0
+    private var springStart: CFTimeInterval?
+    private var pullSpan: CGFloat { max(1, size.height * 0.5) }
+
     private var link: CADisplayLink?
 
     // MARK: - Build
@@ -160,7 +190,7 @@ final class ScratchSessionView: UIView {
         }
         dim.frame = bounds
         dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        dim.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        dim.backgroundColor = UIColor.black.withAlphaComponent(dimAlpha)
         dim.alpha = 0
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapOutside))
         tap.delegate = self
@@ -203,7 +233,8 @@ final class ScratchSessionView: UIView {
         card.addSubview(film)
         filmImage.frame = local.insetBy(dx: -local.width * 0.04, dy: -local.height * 0.04)
         filmImage.contentMode = .scaleAspectFill
-        filmImage.image = Self.still(for: image, key: mid)
+        // The Gift cover's paper is opaque: no blurred still under it.
+        filmImage.image = isGift ? nil : Self.still(for: image, key: mid)
         film.addSubview(filmImage)
         tints = ScratchArt.tintLayers(for: cover)
         for t in tints {
@@ -214,9 +245,26 @@ final class ScratchSessionView: UIView {
             g.frame = local.insetBy(dx: -6, dy: -6)
             grainLayer = g
         }
+        // The Plain cover's dust (owner 2026-11-30), as on the bubble. Inside the film, so the mask
+        // takes it away with the cover: a rubbed-away patch has no specks.
+        if cover == .plain {
+            let dust = ScratchDust(frame: local)
+            film.addSubview(dust)
+            dust.setRunning(true)
+        }
+        // The Gift cover (2026-11-30): the wrapped present fills the film. No mask: nothing is rubbed
+        // away; the paper's flaps part on the unwrap. The film's red stays under it until then.
+        if isGift {
+            film.backgroundColor = GiftArt.wrapBottom
+            let g = GiftWrapView(style: .session)
+            g.frame = local
+            film.addSubview(g)
+            g.layoutIfNeeded()
+            giftView = g
+        }
         maskLayer.frame = local
         maskLayer.contentsGravity = .resize
-        makeMask()   // sets the film's mask only once it has a real image
+        if !isGift { makeMask() }   // sets the film's mask only once it has a real image
 
         stickerHost.frame = local
         card.layer.addSublayer(stickerHost)
@@ -232,9 +280,11 @@ final class ScratchSessionView: UIView {
 
         card.addSubview(pill)
         pill.place(centeredIn: local)
+        pill.isHidden = isGift   // the bow is the Gift's cue, not the "Scratch" pill
 
-        hint.image = UIImage(systemName: "hand.point.up.left.fill",
-                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 44, weight: .regular))
+        // The Gift's ghost hand rests a finger on the ribbon's tail and pulls it down.
+        hint.image = UIImage(systemName: isGift ? "hand.point.up.fill" : "hand.point.up.left.fill",
+                             withConfiguration: UIImage.SymbolConfiguration(pointSize: isGift ? 32 : 44, weight: .regular))
         hint.tintColor = .white
         hint.layer.shadowColor = UIColor.black.cgColor
         hint.layer.shadowOpacity = 0.35
@@ -258,11 +308,11 @@ final class ScratchSessionView: UIView {
         touchPad.onEnded = { [weak self] in self?.touchEnded() }
         touchPad.onCancelled = { [weak self] in self?.touchCancelled() }
         touchPad.isAccessibilityElement = true
-        touchPad.accessibilityLabel = "Scratch card"
-        touchPad.accessibilityHint = "Rub to reveal the photo."
+        touchPad.accessibilityLabel = isGift ? "Gift" : "Scratch card"
+        touchPad.accessibilityHint = isGift ? "Pull the ribbon down to unwrap the photo." : "Rub to reveal the photo."
         touchPad.accessibilityTraits = [.allowsDirectInteraction]
         touchPad.accessibilityCustomActions = [
-            UIAccessibilityCustomAction(name: "Reveal photo") { [weak self] _ in
+            UIAccessibilityCustomAction(name: isGift ? "Unwrap photo" : "Reveal photo") { [weak self] _ in
                 guard let self, !self.revealed, !self.busy else { return false }
                 self.reveal(at: CGPoint(x: self.size.width / 2, y: self.size.height / 2))
                 return true
@@ -274,7 +324,7 @@ final class ScratchSessionView: UIView {
         ]
         addSubview(touchPad)
 
-        caption.text = "Rub to reveal"
+        caption.text = isGift ? "Pull the ribbon down to unwrap" : "Rub to reveal"
         caption.textColor = .white
         caption.font = UIFontMetrics(forTextStyle: .subheadline)
             .scaledFont(for: .systemFont(ofSize: 15, weight: .medium), maximumPointSize: 24)
@@ -394,16 +444,14 @@ final class ScratchSessionView: UIView {
 
     // MARK: - Open / close
 
-    /// One scale for both axes (the card has the bubble's shape), centred on the bubble.
-    private func flightTransform(to target: CGRect) -> CGAffineTransform {
-        let k = target.width / max(1, cardFrame.width)
-        return CGAffineTransform(translationX: target.midX - cardFrame.midX, y: target.midY - cardFrame.midY)
-            .scaledBy(x: k, y: k)
-    }
-
-    private func open() {
+    /// ⛔ THE PHOTO VIEWER'S OWN ZOOM (owner 2026-11-30: "the same animation the normal photo viewer
+    /// uses"). The card flies out of its bubble on `MediaOpen.fly`, the very flight a tapped photo
+    /// takes: a copy of the card, clipped to the chat's viewport, its corners going from the bubble's
+    /// to the card's, on the house spring, over the chat dimmed as the session dims it. The session
+    /// is put up at the landing, under the copy, which then goes. No source (off screen) or Reduce
+    /// Motion: the card fades in where it rests.
+    private func open(in window: UIWindow) {
         busy = true
-        startLink()
         haptics.prepare()
         let landed: () -> Void = { [weak self] in
             guard let self, !self.closing else { return }
@@ -416,23 +464,61 @@ final class ScratchSessionView: UIView {
                 self.scheduleHint(after: 1)
             }
         }
+        if !reduceMotion, let source = sourceRect, let copy = Self.picture(of: card, onScreen: false) {
+            MediaOpen.fly(image: copy, from: source,
+                          sourceCornerRadius: MediaOpenRects.cornerRadius(sourceKey),
+                          clip: MediaOpenRects.clipRect,
+                          to: cardFrame, destinationCornerRadius: 22,
+                          backdropAlpha: dimAlpha) { [self] in
+                // Held strongly: nothing else holds the session until it is in the window (`current`
+                // is weak), and the flight always lands exactly once (its own safety timer).
+                // Landed: the session goes up under the copy (removed a turn later), already dimmed.
+                self.dim.alpha = 1
+                window.addSubview(self)
+                self.startLink()
+                // The copy has no shadow; the card's comes in rather than popping.
+                let shadow = CABasicAnimation(keyPath: "shadowOpacity")
+                shadow.fromValue = 0
+                shadow.toValue = self.tiltView.layer.shadowOpacity
+                shadow.duration = 0.2
+                self.tiltView.layer.add(shadow, forKey: "shadowIn")
+                UIView.animate(withDuration: 0.2) {
+                    self.caption.alpha = 1
+                    self.closeButton.alpha = 1
+                }
+                landed()
+            }
+            return
+        }
+        window.addSubview(self)
+        startLink()
         UIView.animate(withDuration: 0.28) {
             self.dim.alpha = 1
             self.caption.alpha = 1
             self.closeButton.alpha = 1
         }
-        if reduceMotion || sourceRect == nil {
-            flyView.alpha = 0
-            UIView.animate(withDuration: 0.2, animations: { self.flyView.alpha = 1 }, completion: { _ in landed() })
-            return
+        flyView.alpha = 0
+        UIView.animate(withDuration: 0.2, animations: { self.flyView.alpha = 1 }, completion: { _ in landed() })
+    }
+
+    /// The chat's dim behind the card (the `dim` view's black).
+    private let dimAlpha: CGFloat = 0.28
+
+    /// The card as it looks right now, for the flying copy. On screen it is drawn as shown (the
+    /// scratched mask included); before it is in the window, from its layers (the cover is whole then).
+    private static func picture(of v: UIView, onScreen: Bool) -> UIImage? {
+        let b = v.bounds
+        guard b.width > 1, b.height > 1 else { return nil }
+        v.layoutIfNeeded()
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = false
+        return UIGraphicsImageRenderer(bounds: b, format: format).image { ctx in
+            if onScreen, v.window != nil {
+                _ = v.drawHierarchy(in: b, afterScreenUpdates: false)
+            } else {
+                v.layer.render(in: ctx.cgContext)
+            }
         }
-        flyView.transform = flightTransform(to: sourceRect!)
-        // ⛔ owner 2026-11-29 ("looks jumping, use my animation"): the 0.74 spring overshot and
-        // wobbled. The photo viewer's own open spring (critically damped, no bounce) instead.
-        let a = UIViewPropertyAnimator(duration: MediaOpen.duration, timingParameters: MediaOpen.spring)
-        a.addAnimations { self.flyView.transform = .identity }
-        a.addCompletion { _ in landed() }
-        a.startAnimation()
     }
 
     @objc private func tapOutside() { close() }
@@ -467,7 +553,15 @@ final class ScratchSessionView: UIView {
         busy = true
         pendingBegin = nil
         touchPad.isUserInteractionEnabled = false
-        endStroke(check: false)
+        if isGift {
+            // A pull in progress stops where it is; the card flies home square, not squeezed.
+            drawing = false
+            pressed = false
+            springStart = nil
+            card.transform = .identity
+        } else {
+            endStroke(check: false)
+        }
         hideHint()
         if revealed { tellRevealed() }
         UIView.animate(withDuration: 0.28) {
@@ -476,9 +570,9 @@ final class ScratchSessionView: UIView {
             self.closeButton.alpha = 0
         }
         tiltTarget = .zero
-        // The bubble's own view or nothing (a recorded rect can be a recycled cell's): no bubble,
-        // no landing, a fade.
-        let target = fade ? nil : MediaOpenRects.liveViewRect(sourceKey)
+        // The bubble on screen (its live view, else the rect its row recorded), or nothing: no
+        // bubble, no landing, a fade. Read with the live chat, so a moved bubble is found where it is.
+        let target = fade ? nil : window.flatMap { Self.bubbleRect(sourceKey, in: $0) }
         // The chat moved under the frozen picture (a new message scrolled it): the picture fades
         // during the flight, so the card lands on the live chat where the bubble really is.
         let moved: Bool = {
@@ -507,7 +601,10 @@ final class ScratchSessionView: UIView {
             UIView.animate(withDuration: 0.2, animations: { self.alpha = 0 }, completion: { _ in finish() })
             return
         }
-        if reduceMotion || target == nil {
+        // The card as it is now (the revealed photo after a reveal, the cover as far as it was rubbed
+        // otherwise), for the copy that flies home.
+        let drawn = (reduceMotion || target == nil) ? nil : Self.picture(of: card, onScreen: true)
+        guard let home = target, let copy = drawn else {
             UIView.animate(withDuration: 0.15, animations: { self.flyView.alpha = 0 }, completion: { _ in finish() })
             return
         }
@@ -517,17 +614,23 @@ final class ScratchSessionView: UIView {
         tiltView.layer.transform = CATransform3DIdentity
         glare.opacity = 0
         CATransaction.commit()
-        // Nothing else runs during the flight: the frame loop's work is done (tilt flat, cover gone
-        // or kept), and every frame it ran was a frame the flight could drop.
+        // Nothing else runs during the flight (ship4 2026-11-29, "not smooth"): the frame loop's work
+        // is done (tilt flat, card hidden under the copy), and every frame it ran was one the flight
+        // could drop. `finish` stops it again, harmlessly.
         stopLink()
-        // The photo viewer's close spring, the same as the open above (owner 2026-11-29: "not smooth").
-        let a = UIViewPropertyAnimator(duration: MediaOpen.duration, timingParameters: MediaOpen.spring)
-        a.addAnimations {
-            self.flyView.transform = self.flightTransform(to: target!)
-            if moved { self.backdrop?.alpha = 0 }
+        // ⛔ HOME ON THE PHOTO VIEWER'S FLIGHT (owner 2026-11-30): `MediaOpen.fly` from the card to
+        // the bubble, the card's corners going back to the bubble's, on the same spring as the open.
+        // The copy is above this session; the card under it goes at once, and the session (frozen
+        // chat, dim, X) fades while the copy flies. The landing shows the bubble, then the copy goes.
+        flyView.alpha = 0
+        MediaOpen.fly(image: copy, from: convert(cardFrame, to: nil), sourceCornerRadius: 22,
+                      to: home, destinationCornerRadius: MediaOpenRects.cornerRadius(sourceKey),
+                      backdropAlpha: 0) {
+            finish()
         }
-        a.addCompletion { _ in finish() }
-        a.startAnimation()
+        if moved {
+            UIView.animate(withDuration: MediaOpen.duration) { self.backdrop?.alpha = 0 }
+        }
     }
 
     /// The chat repaints the bubble as a photo once, as early as possible: during the pause after a
@@ -558,6 +661,7 @@ final class ScratchSessionView: UIView {
             pendingBegin = p
             return
         }
+        if isGift { giftBegan(p); return }
         hideHint()
         pressed = true
         setFinger(p)
@@ -585,6 +689,7 @@ final class ScratchSessionView: UIView {
             pendingBegin = p
             return
         }
+        if isGift { giftMoved(points); return }
         guard pressed, let p = points.last else { return }
         setFinger(p)
         if drawing { queue.append(contentsOf: points) }
@@ -595,6 +700,7 @@ final class ScratchSessionView: UIView {
             pendingBegin = nil
             return
         }
+        if isGift { giftEnded(release: true); return }
         endStroke(check: true)
     }
 
@@ -602,6 +708,7 @@ final class ScratchSessionView: UIView {
     /// but the finger was never lifted, so it never reveals; the hint comes back instead.
     private func touchCancelled() {
         pendingBegin = nil
+        if isGift { giftEnded(release: false); return }
         let wasDrawing = drawing
         endStroke(check: false)
         if wasDrawing, !revealed, !closing { scheduleHint(after: 1) }
@@ -783,6 +890,7 @@ final class ScratchSessionView: UIView {
         CATransaction.setDisableActions(true)
         physics(time: now, frames: frames)
         stepTilt(frames: frames)
+        if isGift { stepGift(time: now) }
         if !reduceMotion, now - lastGrain > 0.09, let g = grainLayer, !revealed {
             lastGrain = now
             let t = CGFloat(now)
@@ -888,6 +996,7 @@ final class ScratchSessionView: UIView {
     // MARK: - Reveal
 
     private func reveal(at p: CGPoint) {
+        if isGift { unwrap(); return }   // VoiceOver's "Unwrap photo" comes here too
         guard !revealed else { return }
         revealed = true
         drawing = false
@@ -993,6 +1102,214 @@ final class ScratchSessionView: UIView {
         }
     }
 
+    // MARK: - Gift
+
+    private func giftBegan(_ p: CGPoint) {
+        guard !revealed else { return }
+        hideHint()
+        pressed = true
+        drawing = true
+        springStart = nil
+        // Caught while springing back: the pull goes on from where it is, not from 0.
+        pullStartY = p.y - pull * pullSpan
+        pullStep = Int((pull * 10).rounded(.down))
+        pullSample = (p.y, CACurrentMediaTime())
+        pullVelocity = 0
+    }
+
+    private func giftMoved(_ points: [CGPoint]) {
+        guard drawing, !revealed, !closing, let p = points.last else { return }
+        let now = CACurrentMediaTime()
+        let dt = now - pullSample.t
+        if dt > 0.004 {
+            let v = (p.y - pullSample.y) / CGFloat(dt)
+            pullVelocity = pullVelocity * 0.4 + v * 0.6
+            pullSample = (p.y, now)
+        }
+        setPull((p.y - pullStartY) / pullSpan, tick: true)
+        if pull >= 1 { unwrap() }
+    }
+
+    /// The finger lifted (`release`) or the system took the touch. A release on a quick flick down
+    /// whose projected end (UIKit's fast deceleration, 0.99) reaches the end unwraps; anything else
+    /// springs back.
+    private func giftEnded(release: Bool) {
+        guard drawing else { return }
+        drawing = false
+        pressed = false
+        guard !revealed, !closing else { return }
+        // A finger that stopped before lifting has no flick: its last speed is stale.
+        let v = CACurrentMediaTime() - pullSample.t < 0.1 ? pullVelocity : 0
+        if release, v > 250, pull + v * 0.099 / pullSpan >= 1 {
+            unwrap()
+            return
+        }
+        if reduceMotion || pull <= 0 {
+            springStart = nil
+            setPull(0, tick: false)
+        } else {
+            springFrom = pull
+            springStart = CACurrentMediaTime()
+        }
+        scheduleHint(after: 1)
+    }
+
+    /// Sets the pull (clamped), redraws the tail and bow, and squeezes the box. `tick`: a light rigid
+    /// tap on every new tenth (the finger's pull, not the spring back).
+    private func setPull(_ value: CGFloat, tick: Bool) {
+        let v = max(0, min(1, value))
+        let step = Int((v * 10).rounded(.down))
+        if step != pullStep {
+            if tick { haptics.pullStep() }
+            pullStep = step
+        }
+        pull = v
+        giftView?.setPull(v)
+        applySqueeze(time: CACurrentMediaTime())
+    }
+
+    /// The box squeezes as the ribbon tightens: up to 4% narrower and 2% taller, about the ribbon
+    /// crossing, with a slight tremble while it is held (the demo's numbers).
+    private func applySqueeze(time: CFTimeInterval) {
+        guard !revealed, !closing else { return }
+        var s = pull * 0.04
+        if !reduceMotion { s += sin(CGFloat(time) * 30) * pull * 0.004 }
+        guard s != 0 else {
+            card.transform = .identity
+            return
+        }
+        let c = GiftArt.cross(size)
+        let dx = c.x - size.width / 2, dy = c.y - size.height / 2
+        card.transform = CGAffineTransform(translationX: dx, y: dy)
+            .scaledBy(x: 1 - s, y: 1 + s * 0.5)
+            .translatedBy(x: -dx, y: -dy)
+    }
+
+    /// Per frame: the spring back after an early release (0.3 s, easing out), or the tremble while
+    /// the ribbon is held.
+    private func stepGift(time: CFTimeInterval) {
+        guard !revealed, !closing else { return }
+        if let start = springStart {
+            let k = min(1, CGFloat((time - start) / 0.3))
+            setPull(springFrom * (1 - k) * (1 - k), tick: false)
+            if k >= 1 { springStart = nil }
+        } else if pull > 0, !reduceMotion {
+            applySqueeze(time: time)
+        }
+    }
+
+    /// Unwrapped: a heavy tap and the success buzz, the bow loosens, the paper's four flaps fold away
+    /// (0.55 s) and confetti bursts from the crossing. The photo is then revealed exactly as a fully
+    /// scratched card is (marked for this account); the card stays up until it is closed, and flies
+    /// home into an uncovered bubble. Reduce Motion: the wrapping crossfades away, no confetti.
+    private func unwrap() {
+        guard !revealed, !closing else { return }
+        revealed = true
+        drawing = false
+        pressed = false
+        springStart = nil
+        hideHint()
+        caption.text = ""
+        haptics.unwrap()
+        ScratchReveal.mark(cid: cid, mid: mid)
+        UIAccessibility.post(notification: .announcement, argument: "Photo revealed")
+        card.transform = .identity
+        film.backgroundColor = .clear
+        if reduceMotion {
+            UIView.animate(withDuration: 0.3) { self.film.alpha = 0 }
+            return
+        }
+        giftView?.unwrap(duration: 0.55)
+        confetti(from: giftView?.crossing ?? GiftArt.cross(size))
+        after(0.6) { [weak self] in self?.film.alpha = 0 }
+    }
+
+    /// 120 small paper rects burst from `c` and fall, the demo's physics (speed 3 to 10 a frame and a
+    /// lift of 4, gravity 0.25, drag 0.98, a life of 84 frames at 60 Hz) scaled to the card's width.
+    /// Worked out here once and played as keyframes by the render server: nothing runs per frame.
+    private func confetti(from c: CGPoint) {
+        func rgb(_ hex: UInt32) -> UIColor {
+            UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                    blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        }
+        let colors = [rgb(0xFFD34D), rgb(0x2F7CF6), rgb(0xFF6B8B), rgb(0x4FD19A), UIColor.white]
+        let k = max(0.8, size.width / 280)
+        let frames = 84, every = 4
+        let duration = Double(frames) / 60
+        let now = CACurrentMediaTime()
+        var made: [CALayer] = []
+        for i in 0..<120 {
+            let a = CGFloat.random(in: 0..<(2 * .pi))
+            let speed = CGFloat.random(in: 3...10)
+            var x: CGFloat = 0, y: CGFloat = 0
+            var vx = cos(a) * speed, vy = sin(a) * speed - 4
+            var r = CGFloat.random(in: 0..<6)
+            var life: CGFloat = 1
+            var pos: [NSValue] = [], rot: [NSNumber] = [], fade: [NSNumber] = []
+            for f in 0...frames {
+                if f % every == 0 {
+                    pos.append(NSValue(cgPoint: CGPoint(x: c.x + x * k, y: c.y + y * k)))
+                    rot.append(NSNumber(value: Double(r)))
+                    fade.append(NSNumber(value: Double(max(0, life))))
+                }
+                x += vx
+                y += vy
+                vy += 0.25
+                vx *= 0.98
+                r += 0.2
+                life -= 0.012
+            }
+            let side = CGFloat.random(in: 3...7) * k
+            let l = CALayer()
+            l.bounds = CGRect(x: 0, y: 0, width: side, height: side / 2)
+            l.backgroundColor = colors[i % colors.count].cgColor
+            l.position = c
+            l.opacity = 0
+            let p = CAKeyframeAnimation(keyPath: "position")
+            p.values = pos
+            let rz = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+            rz.values = rot
+            let o = CAKeyframeAnimation(keyPath: "opacity")
+            o.values = fade
+            let g = CAAnimationGroup()
+            g.animations = [p, rz, o]
+            g.duration = duration
+            g.beginTime = now
+            g.fillMode = .both
+            g.isRemovedOnCompletion = false
+            fxHost.addSublayer(l)
+            l.add(g, forKey: "confetti")
+            made.append(l)
+        }
+        let layers = made
+        after(duration + 0.1) { layers.forEach { $0.removeFromSuperlayer() } }
+    }
+
+    /// The ghost hand on the ribbon's tail, pulling it down every 2.6 s (it fades in on the way down
+    /// and out on the way back) until a finger takes the ribbon. Reduce Motion: it rests there.
+    private func showGiftHint() {
+        guard let g = giftView else { return }
+        hint.layer.removeAllAnimations()
+        let tip = g.convert(g.tailTip, to: card)
+        hint.center = CGPoint(x: tip.x + hint.bounds.width * 0.1, y: tip.y + 4 + hint.bounds.height / 2)
+        if reduceMotion {
+            hint.alpha = 0
+            UIView.animate(withDuration: 0.3) { self.hint.alpha = 0.9 }
+            return
+        }
+        hint.alpha = 1
+        let ty = CAKeyframeAnimation(keyPath: "transform.translation.y")
+        ty.values = [0, 40, 0]
+        let op = CAKeyframeAnimation(keyPath: "opacity")
+        op.values = [0, 0.9, 0]
+        let grp = CAAnimationGroup()
+        grp.animations = [ty, op]
+        grp.duration = 2.6
+        grp.repeatCount = .infinity
+        grp.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        hint.layer.add(grp, forKey: "pull")
+    }
+
     // MARK: - Hint
 
     /// Runs `work` on the main actor after `seconds`.
@@ -1013,6 +1330,7 @@ final class ScratchSessionView: UIView {
     }
 
     private func showHint() {
+        if isGift { showGiftHint(); return }
         hint.layer.removeAllAnimations()
         hint.alpha = 0
         UIView.animate(withDuration: 0.3) { self.hint.alpha = 1 }
@@ -1100,6 +1418,8 @@ private final class ScratchTouchPad: UIView {
     private let light = UIImpactFeedbackGenerator(style: .light)
     private let firm = UIImpactFeedbackGenerator(style: .rigid)
     private let soft = UIImpactFeedbackGenerator(style: .soft)
+    private let heavy = UIImpactFeedbackGenerator(style: .heavy)
+    private let success = UINotificationFeedbackGenerator()
 
     init() {
         guard CHHapticEngine.capabilitiesForHardware().supportsHaptics, let e = try? CHHapticEngine() else { return }
@@ -1113,6 +1433,8 @@ private final class ScratchTouchPad: UIView {
     func prepare() {
         light.prepare()
         firm.prepare()
+        heavy.prepare()
+        success.prepare()
     }
 
     func tick() {
@@ -1125,6 +1447,17 @@ private final class ScratchTouchPad: UIView {
 
     func land() {
         if !play([(0, 0.4, 0.15)]) { soft.impactOccurred(intensity: 0.7) }
+    }
+
+    /// The Gift's ribbon: a light rigid tap on each tenth of the pull.
+    func pullStep() {
+        firm.impactOccurred(intensity: 0.5)
+    }
+
+    /// The Gift unwrapped: a heavy tap and the success buzz.
+    func unwrap() {
+        heavy.impactOccurred()
+        success.notificationOccurred(.success)
     }
 
     func stop() {
