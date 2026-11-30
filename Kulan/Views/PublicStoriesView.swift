@@ -84,7 +84,7 @@ final class PublicStoriesLoader {
         Task { await refresh() }
     }
 
-    /// The first page again (on appear, pull-to-refresh, the Refresh menu, Retry). The grid on
+    /// The first page again (on appear, pull-to-refresh, Retry). The grid on
     /// screen stays until the new first page is in; a failed refresh keeps it rather than blanking it.
     func refresh() async {
         gen += 1
@@ -151,7 +151,7 @@ final class PublicStoriesLoader {
     }
 }
 
-/// The page: the Stories tab's header (••• left, title centred, camera right), the search field,
+/// The page: a pushed page's header (system Back left, title centred, camera right), the search field,
 /// then a three-wide grid of tall story tiles.
 struct PublicStoriesView: View {
     /// The Stories tab's own compose, so the daily limit and the stories-off switch still apply.
@@ -171,36 +171,67 @@ struct PublicStoriesView: View {
         return loader.items.filter { $0.name.localizedCaseInsensitiveContains(q) }
     }
 
+    // ⛔ THE SCROLL VIEW IS THE PAGE'S ROOT, LIKE THE FRIENDS PAGE — owner, build 1282: the first
+    // tile sat at the very top-left of the screen, over the status bar, the back button and the
+    // search field, with the rest of the page blank. The grid used to live inside a `ZStack` beside
+    // the skeleton and the notes, and the whole `ZStack` carried `.animation(value: loader.phase)`.
+    // The first page lands in the same update that flips the phase to `.ready`, so the grid's first
+    // cells were inserted INSIDE that animation: a lazy grid gives a new cell no frame until it is
+    // laid out, so the animation started it from the origin, top-left of the window, above the bar.
+    // Now the page is the `ScrollView` itself (so the bar and the search field inset it, as on every
+    // other Stories page), the states sit in its overlay, and only the overlay animates.
     var body: some View {
         let list = shown
-        ZStack {
-            ScrollView(.vertical) {
-                LazyVGrid(columns: columns, spacing: StoryTileGrid.gap) {
-                    ForEach(Array(list.enumerated()), id: \.element.id) { i, item in
-                        Button { open(item, among: list) } label: {
-                            PublicStoryTile(item: item)
-                        }
-                        .buttonStyle(.plain)
-                        // The viewer's source: it zooms out of this tile and, on close, back into
-                        // wherever the tile has scrolled to.
-                        .modifier(MediaRectReporter(id: item.rectKey, scope: .storyRow,
-                                                    cornerRadius: Self.corner))
-                        // The grid's last row (and the one above it, so it is ready in time)
-                        // asks for the next page.
-                        .onAppear {
-                            if i >= list.count - 2 * StoryTileGrid.columns { loader.loadMore() }
-                        }
+        ScrollView(.vertical) {
+            LazyVGrid(columns: columns, spacing: StoryTileGrid.gap) {
+                ForEach(Array(list.enumerated()), id: \.element.id) { i, item in
+                    Button { open(item, among: list) } label: {
+                        PublicStoryTile(item: item)
+                    }
+                    .buttonStyle(.plain)
+                    // The viewer's source: it zooms out of this tile and, on close, back into
+                    // wherever the tile has scrolled to.
+                    .modifier(MediaRectReporter(id: item.rectKey, scope: .storyRow,
+                                                cornerRadius: Self.corner))
+                    // The grid's last row (and the one above it, so it is ready in time)
+                    // asks for the next page.
+                    .onAppear {
+                        if i >= list.count - 2 * StoryTileGrid.columns { loader.loadMore() }
                     }
                 }
-                .padding(.horizontal, StoryTileGrid.margin)
-                .padding(.top, 8)
-                if loader.phase == .ready && loader.moreFailed {
-                    Button("Couldn't load more. Retry") { loader.retryMore() }
-                        .font(.system(size: 15, weight: .semibold))
-                        .padding(.top, 12)
-                }
-                Spacer(minLength: 24)
             }
+            .padding(.horizontal, StoryTileGrid.margin)
+            .padding(.top, 8)
+            if loader.phase == .ready && loader.moreFailed {
+                Button("Couldn't load more. Retry") { loader.retryMore() }
+                    .font(.system(size: 15, weight: .semibold))
+                    .padding(.top, 12)
+            }
+            Spacer(minLength: 24)
+        }
+        .refreshable { await loader.refresh() }
+        .overlay { stateOverlay(list) }
+        .navigationTitle("Public stories")
+        .navigationBarTitleDisplayMode(.inline)
+        // Back on the left is the system's (this is a pushed page); Refresh is pull-to-refresh, so
+        // the old ••• menu that sat beside Back is gone (owner, build 1282: two buttons on the left).
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { onCamera() } label: {
+                    Image("ic_story_camera").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 22, height: 22)
+                }
+                .accessibilityLabel("Add Story")
+            }
+        }
+        .searchable(text: $search, prompt: "Search")
+        .onAppear { loader.start() }
+    }
+
+    /// Skeleton, empty and failed states, over the scroll view (never around it). The fade is
+    /// scoped to this overlay so the grid's own inserts are never animated.
+    @ViewBuilder private func stateOverlay(_ list: [PublicStoryItem]) -> some View {
+        ZStack {
             if loader.phase == .loading && loader.items.isEmpty {
                 PublicStoriesSkeleton().transition(.opacity)
             }
@@ -214,30 +245,7 @@ struct PublicStoriesView: View {
                              topInset: 0) { loader.retry() }
             }
         }
-        .refreshable { await loader.refresh() }
         .animation(.easeOut(duration: 0.2), value: loader.phase)
-        .navigationTitle("Public stories")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Menu {
-                    Button { loader.retry() } label: {   // keeps the grid until the new page is in
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { onCamera() } label: {
-                    Image("ic_story_camera").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 22, height: 22)
-                }
-                .accessibilityLabel("Add Story")
-            }
-        }
-        .searchable(text: $search, prompt: "Search")
-        .onAppear { loader.start() }
     }
 
     /// Opens the viewer on this story. Swiping goes on through the grid as it is shown (search
@@ -268,40 +276,43 @@ private struct PublicStoryTile: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PublicStoriesView.corner, style: .continuous)
-        ZStack(alignment: .bottomLeading) {
+        // The size comes from ONE view (a 9:16 box, the cell's width) and everything else is an
+        // overlay pinned inside it, as `GlowStoryCardView` builds its card: nothing in the tile can
+        // propose a size of its own or be laid out outside the box.
+        Color.clear
+            .aspectRatio(PublicStoriesView.aspect, contentMode: .fit)
             // Opaque, never clear: nothing behind the page shows through a loading tile.
-            Color.black
-                .aspectRatio(PublicStoriesView.aspect, contentMode: .fit)
-                .overlay {
-                    StoryImage(url: item.story.previewUrl, maxPixels: StoryImage.cardPixels,
-                               blurThumb: item.story.blurThumb)
-                        .scaledToFill()
+            .background(Color.black)
+            .overlay {
+                StoryImage(url: item.story.previewUrl, maxPixels: StoryImage.cardPixels,
+                           blurThumb: item.story.blurThumb)
+            }
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .bottom, endPoint: .top)
+                    .frame(height: 64)
+                    .allowsHitTesting(false)
+            }
+            .overlay(alignment: .bottomLeading) {
+                HStack(spacing: 5) {
+                    AvatarView(name: item.name, photoUrl: item.photoUrl, size: 20)
+                    Text(item.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
                 }
-                .clipped()
-            LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .bottom, endPoint: .top)
-                .frame(height: 64)
-                .frame(maxHeight: .infinity, alignment: .bottom)
-                .allowsHitTesting(false)
-            HStack(spacing: 5) {
-                AvatarView(name: item.name, photoUrl: item.photoUrl, size: 20)
-                Text(item.name)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+                .padding(8)
             }
-            .padding(8)
-            if item.story.isVideo {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(6)
-                    .background(.black.opacity(0.45), in: Circle())
-                    .padding(8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .overlay(alignment: .topTrailing) {
+                if item.story.isVideo {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(6)
+                        .background(.black.opacity(0.45), in: Circle())
+                        .padding(8)
+                }
             }
-        }
-        .compositingGroup()
-        .clipShape(shape)
+            .clipShape(shape)
         .contentShape(shape)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(item.story.isVideo ? "Video story" : "Photo story") by \(item.name)")
