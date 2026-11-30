@@ -140,6 +140,14 @@ struct ChatImageEditor: View {
     /// A cover was picked but Scratch Card went off (or locked) before Send: say so, never send the
     /// photo open instead (2026-11-29 check).
     @State private var scratchGoneAlert = false
+    /// The cover preview (owner 2026-11-30): with a cover picked, the photo shows under the same cover
+    /// the receiver first sees. "View Image" (tap) or a long press (while held) shows it bare.
+    @State private var peekToggled = false
+    @State private var peekHeld = false
+    /// The stickers' layout seed for this editor's preview (the receiver's card is seeded by the
+    /// message id, which does not exist yet).
+    @State private var scratchSeed = UUID().uuidString
+    private var coverShown: Bool { scratchCover != nil && !peekToggled && !peekHeld }
     @State private var penHue = 0.01      // palette slider (0 = white end); default RED (user spec
                                           // 2026-07-14) — 0.01 = the red start of the rainbow band
     @State private var isHighlighter = false
@@ -223,8 +231,11 @@ struct ChatImageEditor: View {
             .sheet(isPresented: $showScratchPicker) {
                 ScratchCoverPicker(photo: base, selected: scratchCover) { picked in
                     scratchCover = picked
+                    peekToggled = false
+                    peekHeld = false
                     // One or the other: a view-once photo is a pill, never a card.
-                    if picked != nil { viewOnce = false }
+                    // The preview shows the card as the receiver first sees it: at fit, not zoomed.
+                    if picked != nil { viewOnce = false; zoomOutToken += 1 }
                     showScratchPicker = false
                 }
                 // Dark like the editor under it (the sheet is not inside its environment): the
@@ -449,6 +460,9 @@ struct ChatImageEditor: View {
                               zoomOutToken: zoomOutToken,
                               probe: zoomProbe)
                     .frame(width: area.width, height: area.height)
+                if scratchCover != nil {
+                    scratchPreview(area)
+                }
             }
         }
         // Media sits in the area ABOVE the bottom chrome (top-anchored, like the video editor): the photo
@@ -462,6 +476,55 @@ struct ChatImageEditor: View {
     // 9:16 or taller → the long-portrait presentation (rounded, fully visible). Standard ratios unchanged.
     private var isTallMedia: Bool {
         edited.size.width > 0 && edited.size.height >= edited.size.width * (16.0 / 9.0) - 1
+    }
+
+    /// The Scratch Card preview (owner 2026-11-30): the receiver's own cover view (the bubble's
+    /// `ScratchBubbleCover`: blurred still of this photo, the theme's tint and stickers, the "Scratch"
+    /// pill) drawn over the photo's fitted rect, so the sender sees what goes out. A "View Image" pill
+    /// shows the bare photo until tapped again; a long press shows it while held. While a cover is
+    /// picked the photo stays at fit (the touch layer takes the pinch), so the cover always matches it.
+    @ViewBuilder private func scratchPreview(_ area: CGSize) -> some View {
+        let img = edited.size
+        let fit = img.width > 0 && img.height > 0 ? min(area.width / img.width, area.height / img.height) : 0
+        let fitted = CGSize(width: img.width * fit, height: img.height * fit)
+        ZStack {
+            // Touches: tap drops the keyboard (as the photo's own tap does), long press peeks.
+            Color.clear
+                .contentShape(Rectangle())
+                .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 40, perform: {
+                    peekHeld = true
+                }, onPressingChanged: { pressing in
+                    if !pressing { peekHeld = false }
+                })
+                .onTapGesture { captionFocused = false }
+            if let cover = scratchCover, fitted.width > 0 {
+                EditorScratchCover(cover: cover, seed: scratchSeed, image: edited)
+                    .frame(width: fitted.width, height: fitted.height)
+                    .clipShape(RoundedRectangle(cornerRadius: isTallMedia ? 22 : 0, style: .continuous))
+                    .opacity(coverShown ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.18), value: coverShown)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                Button { peekToggled.toggle() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: peekToggled ? "eye.slash" : "eye")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(peekToggled ? "Show Cover" : "View Image")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .liquidGlass(Capsule(), interactive: true)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 12)
+                .frame(width: fitted.width, height: fitted.height, alignment: .bottom)
+                .accessibilityLabel(peekToggled ? "Show Cover" : "View Image")
+            }
+        }
+        .frame(width: area.width, height: area.height)
     }
 
     // Composite the current strokes INTO the image (at the exact rect they were drawn in) and clear
@@ -618,31 +681,38 @@ struct ChatImageEditor: View {
             // Tool row: crop · draw · HD — HIDDEN while typing a caption (keyboard up). HD is album-level
             // in edit-only mode, so it's dropped there.
             if !captionFocused {
-                HStack(spacing: 10) {
-                    tool("crop", active: false) { whenSettled { withAnimation(.easeInOut(duration: 0.28)) { showCrop = true } } }
-                    tool("scribble", active: isDrawing) { if isDrawing { bakeDrawing() }; isDrawing.toggle() }
-                    if !editOnly {
-                        tool("", active: hd, label: "HD") { hd.toggle() }
-                            .accessibilityValue(hd ? "High quality" : "Standard quality")
-                    }
-                    if offersScratch {
-                        // The chosen theme's sticker on the button; the hand while none or Plain.
-                        tool("hand.draw", active: scratchCover != nil && !scratchLocked,
-                             label: scratchLocked ? nil : scratchCover?.tileEmoji) {
-                            captionFocused = false
-                            if scratchLocked {
-                                // The one answer to a locked Plus feature: its gate sheet.
-                                PlusStore.presentLocked(feature: ScratchCard.plusFeature)
-                            } else {
-                                showScratchPicker = true
+                HStack(spacing: 0) {
+                    // One glass capsule holding every tool (owner 2026-11-30 "make them one group"):
+                    // the iOS 26 grouped toolbar look; material capsule below iOS 26 (`liquidGlass`).
+                    HStack(spacing: 4) {
+                        tool("crop", active: false) { whenSettled { withAnimation(.easeInOut(duration: 0.28)) { showCrop = true } } }
+                        tool("scribble", active: isDrawing) { if isDrawing { bakeDrawing() }; isDrawing.toggle() }
+                        if !editOnly {
+                            tool("", active: hd, label: "HD") { hd.toggle() }
+                                .accessibilityValue(hd ? "High quality" : "Standard quality")
+                        }
+                        if offersScratch {
+                            // The chosen theme's sticker on the button; the hand while none or Plain.
+                            tool("hand.draw", active: scratchCover != nil && !scratchLocked,
+                                 label: scratchLocked ? nil : scratchCover?.tileEmoji) {
+                                captionFocused = false
+                                if scratchLocked {
+                                    // The one answer to a locked Plus feature: its gate sheet.
+                                    PlusStore.presentLocked(feature: ScratchCard.plusFeature)
+                                } else {
+                                    showScratchPicker = true
+                                }
                             }
+                            .overlay(alignment: .bottomTrailing) {
+                                if scratchLocked { PlusCornerMark(size: 15).offset(x: 1, y: 1).allowsHitTesting(false) }
+                            }
+                            .accessibilityLabel("Scratch Card")
+                            .accessibilityValue(scratchCover.map { "\($0.title) cover" } ?? "Off")
                         }
-                        .overlay(alignment: .bottomTrailing) {
-                            if scratchLocked { PlusCornerMark(size: 15).offset(x: 3, y: 3).allowsHitTesting(false) }
-                        }
-                        .accessibilityLabel("Scratch Card")
-                        .accessibilityValue(scratchCover.map { "\($0.title) cover" } ?? "Off")
                     }
+                    .padding(.horizontal, 4)
+                    .frame(height: 40)
+                    .liquidGlass(Capsule())
                     Spacer()
                 }
                 .photoQualityHint(hd: hd)
@@ -721,23 +791,26 @@ struct ChatImageEditor: View {
         .padding(.trailing, Self.barTrailing)
     }
 
-    // Round glass tool button (crop · pen · HD): 40pt (user spec), white glyph, accent when active.
+    // One tool inside the shared glass capsule (crop · pen · HD · Scratch Card): 40pt tall, white
+    // glyph; when on (HD, pen, a cover picked) an accent glyph on a soft round highlight inside the
+    // capsule. The capsule itself carries the glass, so the buttons have none of their own.
     @ViewBuilder
     private func tool(_ icon: String, active: Bool, label: String? = nil, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Group {
                 if let label {
-                    Text(label).font(.system(size: 12, weight: .bold))
+                    Text(label).font(.system(size: label == "HD" ? 12 : 18, weight: .bold))
                 } else {
                     Image(systemName: icon).font(.system(size: 16, weight: .medium))
                 }
             }
             .foregroundStyle(active ? Color(hex: 0x3DA1FD) : .primary)
+            .frame(width: 34, height: 34)
+            .background(Circle().fill(Color.white.opacity(active ? 0.16 : 0)))
             .frame(width: 40, height: 40)
-            .liquidGlass(Circle(), interactive: true)
-            .contentShape(Circle())
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(StoryPressStyle())
     }
 
     private func send() {
@@ -892,5 +965,21 @@ extension ChatImageEditor {
         var copy = self
         copy.onSendScratch = allowed ? send : nil
         return copy
+    }
+}
+
+/// The receiver's Scratch Card cover (`ScratchBubbleCover`) over the photo in the send editor, with
+/// the "Scratch" pill the receiver's card wears. Its blurred still is made from the photo as edited
+/// now (filter, crop, drawing), keyed by that picture so a new edit gets a new still.
+private struct EditorScratchCover: UIViewRepresentable {
+    let cover: ScratchCover
+    let seed: String
+    let image: UIImage
+    func makeUIView(context: Context) -> ScratchBubbleCover { ScratchBubbleCover(frame: .zero) }
+    func updateUIView(_ v: ScratchBubbleCover, context: Context) {
+        v.configure(cover: cover, seed: seed, showsPill: true)
+        let photo = image
+        v.setStill(key: "editor:\(seed):\(ObjectIdentifier(photo).hashValue)",
+                   sharp: { .image(photo) }, rough: { nil })
     }
 }
