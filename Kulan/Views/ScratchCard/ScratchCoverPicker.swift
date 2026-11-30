@@ -3,7 +3,8 @@ import UIKit
 
 /// The cover picker the photo editor opens from its Scratch Card button (owner 2026-11-29). One tile
 /// per theme: its gradient and first sticker, Plain as the photo itself blurred. Picking a tile
-/// turns the send into a Scratch Card; "Off" sends a normal photo again.
+/// turns the send into a Scratch Card; "No Effect", the picked tile tapped again, or "Send as a
+/// Normal Photo" takes the cover off (none of them sends).
 struct ScratchCoverPicker: View {
     let photo: UIImage
     let selected: ScratchCover?
@@ -30,14 +31,21 @@ struct ScratchCoverPicker: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             LazyVGrid(columns: columns, spacing: 14) {
+                // "No Effect" first: the way back to a normal photo (owner 2026-11-30).
+                Button { onPick(nil) } label: { noEffectTile }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("No Effect")
+                    .accessibilityAddTraits(selected == nil ? .isSelected : [])
                 ForEach(ScratchCover.allCases) { cover in
-                    Button { onPick(cover) } label: { tile(cover) }
+                    // Tapping the picked cover again takes it off.
+                    Button { onPick(selected == cover ? nil : cover) } label: { tile(cover) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(cover.title) cover")
                         .accessibilityAddTraits(selected == cover ? .isSelected : [])
                 }
             }
             if selected != nil {
+                // Takes the cover off and goes back to the editor; it does not send.
                 Button { onPick(nil) } label: {
                     Text("Send as a Normal Photo")
                         .font(.callout.weight(.semibold))
@@ -50,6 +58,29 @@ struct ScratchCoverPicker: View {
         .padding(.horizontal, 20)
         .padding(.top, 22)
         .padding(.bottom, 12)
+    }
+
+    /// The photo as it is, with a slashed circle: no cover.
+    private var noEffectTile: some View {
+        let on = selected == nil
+        return VStack(spacing: 6) {
+            ZStack {
+                Image(uiImage: photo).resizable().scaledToFill()
+                Color.black.opacity(0.25)
+                Image(systemName: "circle.slash").font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(height: 68)
+            .frame(maxWidth: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(on ? Color(hex: 0x3DA1FD) : Color.white.opacity(0.12),
+                                  lineWidth: on ? 2.5 : 1)
+            )
+            Text("No Effect").font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(on ? Color(hex: 0x3DA1FD) : .primary)
+        }
     }
 
     @ViewBuilder private func tile(_ cover: ScratchCover) -> some View {
