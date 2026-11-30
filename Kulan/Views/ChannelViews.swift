@@ -345,14 +345,21 @@ struct DiscoverChannelsView: View {
                       !LeaveGroupUndo.shared.hiddenIds.contains(open) else { return }
                 door = nil
             }
+            // ⛔ ITS OPENS PUSH ON THIS STACK (owner 2026-11-30: Explore > channel > a quote card >
+            // Back landed on Explore). This page is an item push, so a path change made by the
+            // router (`pendingChatPush`, `pendingPublicGroup`) took the channel off the stack under
+            // the new one. With the flag, the channel pushes the next chat or page on top of itself
+            // (`ThreadView.pushHere` / `openPublic`).
             .navigationDestination(item: $door) { d in
                 switch d {
                 case .chat(let t):
                     ThreadView(cid: t.id, title: t.name, photoUrl: t.photo).id(t.id)
+                        .environment(\.chatPushesInOwnStack, true)
                 case .page(let t):
                     PublicGroupSheet(target: t, pushed: true, openInStack: { chat in
                         door = .chat(chat)
                     }).id(t.id)
+                        .environment(\.chatPushesInOwnStack, true)
                 }
             }
             // ⛔ LEAVE FROM A CHAT OPENED HERE COMES BACK HERE (owner 2026-11-11), same scroll, in one

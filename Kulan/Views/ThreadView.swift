@@ -693,7 +693,7 @@ struct ThreadView: View {
     @State private var openingFileIds: Set<String> = []
     /// Audit round 2, A35 (2026-11-26): a chat this one pushes on its own stack (`pushHere`).
     @Environment(\.chatPushesInOwnStack) private var pushesInOwnStack
-    @State private var pushedHere: ChatTarget?
+    @State private var pushedHere: InChatPush?
     @HeapState private var forwardTarget: Message? = nil    // forward-to-chat picker
     /// The forward sheet is open for Quote: it picks one chat and sends nothing itself.
     @State private var forwardIsQuote = false
@@ -5829,8 +5829,35 @@ struct ThreadView: View {
         let title = conv?.displayName(me) ?? name ?? followed?.title ?? "Chat"
         let pic = conv?.displayPhoto(me) ?? photo ?? followed?.avatarUrl
         let target = ChatTarget(id: id, name: title, photo: pic)
-        PresentationGate.whenClear { pushedHere = target }
+        PresentationGate.whenClear { pushedHere = .chat(target) }
         return true
+    }
+
+    /// ⛔ A PUBLIC GROUP OR CHANNEL BY ITS CID, AT ONCE (owner 2026-11-30: a quote card from a
+    /// channel he does not follow sat for seconds with no feedback). The card already carries the
+    /// cid, so there is nothing to look up: the old way built a fariin.com/<name> link and awaited
+    /// `GroupDirectory.resolve` (a `resolveUsername` call) before anything moved. The visitor page
+    /// goes on now, drawn from its kept preview or as the skeleton, and asks the server itself.
+    /// On a non-Chats stack (Explore, Settings > Fariin News, Calls, Stories) it goes on THAT stack,
+    /// so Back returns to this chat; on the Chats stack the router appends it to the Chats path.
+    private func openPublic(_ id: String, name: String?, title: String? = nil, photo: String? = nil) {
+        guard Flags.groupsEnabled, !id.isEmpty, id != cid else { return }
+        // In it or following it: the chat itself (as `GroupDirectory.open` decides).
+        let mine = ConversationsRepository.shared.conversations.contains {
+            $0.id == id && ($0.users.contains(me) || $0.isFollower(me))
+        } || ChannelFollows.shared.conversations.contains { $0.id == id }
+        if mine, pushHere(id, name: title, photo: photo) { return }
+        guard pushesInOwnStack else {
+            GroupDirectory.open(cid: id, name: name, push: true)
+            return
+        }
+        let next: InChatPush
+        if let p = GroupDirectory.cachedPreview(name: name, cid: id), p.isMember {
+            next = .chat(ChatTarget(id: id, name: p.title, photo: p.photoUrl))
+        } else {
+            next = .page(PublicGroupTarget(cid: id, name: name))
+        }
+        PresentationGate.whenClear { pushedHere = next }
     }
 
     private func openQuoteSource(_ it: QuotedInItem) {
@@ -5844,9 +5871,15 @@ struct ThreadView: View {
         }
         let known = ConversationsRepository.shared.conversations.contains { $0.id == it.cid }
             || ChannelFollows.shared.conversations.contains { $0.id == it.cid }
-        if !known, !it.username.isEmpty, let u = URL(string: "https://fariin.com/\(it.username)"), openGroupLink(u) { return }
         let r = AppRouter.shared
         r.pendingMessageId = it.mid
+        // A public channel I do not follow: its visitor page by cid, at once (`openPublic`), with
+        // the post handed over above. One turn after the tap, as a link waits (`openGroupLink`).
+        if !known, !it.username.isEmpty, Flags.groupsEnabled {
+            let (id, name, title, photo) = (it.cid, it.username, it.title, it.photoUrl)
+            DispatchQueue.main.async { [self] in openPublic(id, name: name, title: title, photo: photo) }
+            return
+        }
         if pushHere(it.cid, name: it.title, photo: it.photoUrl) { return }   // A35
         r.pendingChatName = it.title
         r.pendingChatPhoto = it.photoUrl
@@ -5888,7 +5921,7 @@ struct ThreadView: View {
                 r.pendingChatPush = true
                 r.pendingChatId = f.cid
             } else {
-                GroupDirectory.open(cid: f.cid, name: nil, push: true)
+                openPublic(f.cid, name: nil, title: f.title, photo: f.photo)
             }
         }
     }
@@ -6093,9 +6126,17 @@ struct ThreadView: View {
             // door every other public channel link uses.
             let known = ConversationsRepository.shared.conversations.contains { $0.id == c.cid }
                 || ChannelFollows.shared.conversations.contains { $0.id == c.cid }
-            if !known, !c.username.isEmpty, let u = URL(string: "https://fariin.com/\(c.username)"), openGroupLink(u) { return }
             let r = AppRouter.shared
             r.pendingMessageId = c.mid
+            // ⛔ BY CID, NOT BY ITS fariin.com/<name> LINK (owner 2026-11-30: seconds of a frozen
+            // screen). The link path awaited a `resolveUsername` call before any push, though the
+            // card already holds the cid; it also returned before the post above was handed over,
+            // so the page never landed on it. Now the visitor page goes on at once (`openPublic`).
+            if !known, !c.username.isEmpty, Flags.groupsEnabled {
+                let (id, name, title, photo) = (c.cid, c.username, c.title, c.photoUrl)
+                DispatchQueue.main.async { [self] in openPublic(id, name: name, title: title, photo: photo) }
+                return
+            }
             if pushHere(c.cid, name: c.title, photo: c.photoUrl) { return }   // A35
             r.pendingChatName = c.title
             r.pendingChatPhoto = c.photoUrl
@@ -6292,8 +6333,8 @@ struct ThreadView: View {
                 inputFocused = false
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 // Looked up when the card was drawn (`GroupDirectory.prewarm(name:)`): opens at once.
-                if let cid = GroupDirectory.cachedCid(name: name) {
-                    GroupDirectory.open(cid: cid, name: name, push: true)
+                if let found = GroupDirectory.cachedCid(name: name) {
+                    openPublic(found, name: name)
                     return
                 }
                 openNamedGroup(name)
@@ -6319,8 +6360,8 @@ struct ThreadView: View {
     /// A public name not looked up yet: the group if it is one, else that person.
     private func openNamedGroup(_ name: String) {
         Task { @MainActor in
-            if case .group(let cid) = await GroupDirectory.resolve(name) {
-                GroupDirectory.open(cid: cid, name: name, push: true)
+            if case .group(let found) = await GroupDirectory.resolve(name) {
+                openPublic(found, name: name)
             } else {
                 openProfileHandle(name)
             }
@@ -17570,22 +17611,46 @@ extension String {
     }
 }
 
+/// What `ThreadView` pushes on its own stack: a chat, or a public group's visitor page.
+enum InChatPush: Hashable, Identifiable {
+    case chat(ChatTarget)
+    case page(PublicGroupTarget)
+    var id: String {
+        switch self {
+        case .chat(let t): return "c:" + t.id
+        case .page(let t): return "p:" + t.id
+        }
+    }
+}
+
 /// Audit round 2, A35 (2026-11-26): the destination for `ThreadView.pushHere`. Only declared on a
 /// chat whose host stack asked for it (`chatPushesInOwnStack`), a value fixed per host, so the view
 /// tree never changes shape. The pushed chat keeps the flag, so it can push the next one too.
 private struct InChatPushHost: ViewModifier {
     let enabled: Bool
-    @Binding var target: ChatTarget?
+    @Binding var target: InChatPush?
     @ViewBuilder func body(content: Content) -> some View {
         if enabled {
-            content.navigationDestination(item: $target) { t in
-                // Same rule as every chat stack: the official channel is its own screen.
-                if OfficialChannel.isOfficial(t.id) {
-                    OfficialChatView().id(t.id)
-                } else {
-                    ThreadView(cid: t.id, title: t.name, photoUrl: t.photo)
-                        .id(t.id)
-                        .environment(\.chatPushesInOwnStack, true)
+            content.navigationDestination(item: $target) { d in
+                switch d {
+                case .chat(let t):
+                    // Same rule as every chat stack: the official channel is its own screen.
+                    if OfficialChannel.isOfficial(t.id) {
+                        OfficialChatView().id(t.id)
+                    } else {
+                        ThreadView(cid: t.id, title: t.name, photoUrl: t.photo)
+                            .id(t.id)
+                            .environment(\.chatPushesInOwnStack, true)
+                    }
+                case .page(let t):
+                    // A public group or channel I am not in (owner 2026-11-30: a quote card opened
+                    // from Explore went over the Chats path, so Back skipped the channel the card was
+                    // in). Its visitor page on THIS stack; Join / Follow swaps it for the chat here.
+                    PublicGroupSheet(target: t, pushed: true, openInStack: { chat in
+                        target = .chat(chat)
+                    })
+                    .id(t.id)
+                    .environment(\.chatPushesInOwnStack, true)
                 }
             }
         } else {
