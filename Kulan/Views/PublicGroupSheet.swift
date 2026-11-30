@@ -456,6 +456,9 @@ struct PublicGroupSheet: View {
             refusedText = why
             guest?.refusal = why
             lockInPlace()
+            // Any readable visitor page, not only one drawn before the peek: a refusal locks it,
+            // and the locked page drops its rows (ThreadView `guest?.readable`).
+            if let g = guest, !g.joined, g.readable { g.readable = false }
             guest?.awaitingPeek = false
             provisionalGuest = false
         case .failed(let why):

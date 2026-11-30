@@ -774,7 +774,11 @@ final class ThreadRepository {
         syncPinnedPreviews()
     }
 
-    init(cid: String, warmOnly: Bool = false) {
+    /// `visitor`: a public group or channel seen from outside (ThreadView `guest`). It is
+    /// `previewOnly` from the start and seeds NOTHING from this phone (no cached rows, pins or
+    /// store): what a visitor sees comes from the server's answer only, so a page that is now
+    /// locked or refused (left, banned) never shows posts kept from before.
+    init(cid: String, warmOnly: Bool = false, visitor: Bool = false) {
         self.cid = cid
         self.warmOnly = warmOnly
         self.pageSize = warmOnly ? 30 : 60
@@ -793,6 +797,7 @@ final class ThreadRepository {
            let conv = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) {
             myChatClearedAtMillis = conv.clearedAt[me] ?? 0
         }
+        if visitor { previewOnly = true; return }
         // Restore anything still unsent from a previous visit to this chat, BEFORE the cached window is
         // seeded, so a pending message is on screen from the very first frame with its sending/failed
         // state intact and its retry affordance available.
@@ -1483,6 +1488,11 @@ final class ThreadRepository {
             return
         }
         if lockedGuest {
+            // A locked page shows no posts: anything drawn before it locked goes (visitor privacy).
+            messages = []
+            byId = [:]
+            pinnedMessageIds = []
+            pinnedPreviews = [:]
             convLoaded = true
             didInitialLoad = true
             canLoadOlder = false

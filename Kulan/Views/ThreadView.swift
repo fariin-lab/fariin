@@ -792,7 +792,8 @@ struct ThreadView: View {
         // One repository per open chat, not one per init — see `ThreadRepository.forChat`.
         // A guest gets its own too, read-only (`previewOnly`), so the member's chat opened after
         // Join starts clean from the shared one.
-        let r = (preview || guest != nil) ? ThreadRepository(cid: cid) : ThreadRepository.forChat(cid)
+        let r = guest != nil ? ThreadRepository(cid: cid, visitor: true)
+            : preview ? ThreadRepository(cid: cid) : ThreadRepository.forChat(cid)
         if guest != nil { r.previewOnly = true }
         if guest?.readable == false { r.lockedGuest = true }
         // A visitor has no listener on the channel document (it may not read it), so its Disable
