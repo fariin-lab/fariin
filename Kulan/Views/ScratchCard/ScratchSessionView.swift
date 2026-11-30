@@ -1,5 +1,8 @@
 import UIKit
 import CoreHaptics
+import Combine
+import Observation
+import FirebaseAuth
 
 // SCRATCH CARD: THE SCRATCH SESSION (owner 2026-11-29, numbers from the approved demo
 // fariin-plans/scratch-card-demo.html).
@@ -43,6 +46,7 @@ final class ScratchSessionView: UIView {
                                        sourceKey: sourceKey, source: flight.source, cid: cid, mid: mid,
                                        snapshot: nil, liveBehind: true, onRevealed: onRevealed)
             current = v
+            v.startWatching()
             v.open(from: flight)
             return
         }
@@ -61,7 +65,22 @@ final class ScratchSessionView: UIView {
                                    sourceKey: sourceKey, source: source, cid: cid, mid: mid,
                                    snapshot: snapshot, liveBehind: false, onRevealed: onRevealed)
         current = v
+        v.startWatching()
         v.open(in: window)
+    }
+
+    /// The message whose card is open now (nil when none), and its chat.
+    static var openMid: String? { current?.mid }
+    static var openCid: String? { current?.cid }
+
+    /// Takes the card (or the tap's copy still waiting for its photo) away without a reveal: the
+    /// chat it belongs to is being left, the message is gone, the account changed. `cid` / `mid`
+    /// limit it to that chat or that message (nil = whatever is open). A card fades: its bubble may
+    /// be gone. Its scratches are dropped and nothing is marked revealed.
+    static func dismiss(cid: String? = nil, mid: String? = nil) {
+        ScratchOpenFlight.pending?.cancel()
+        guard let v = current, cid == nil || v.cid == cid, mid == nil || v.mid == mid else { return }
+        v.close(fade: true)
     }
 
     /// The bubble's rect in window points, when it is on screen: its live view, else the rect its
@@ -172,6 +191,87 @@ final class ScratchSessionView: UIView {
     private var pullSpan: CGFloat { max(1, size.height * 0.5) }
 
     private var link: CADisplayLink?
+
+    // MARK: - Withdrawn while open
+
+    // ⛔ THE CARD GOES WHEN ITS MESSAGE OR ITS ACCOUNT DOES (2026-11-30 audit A9/B4). The card holds
+    // its own decoded photo, and nothing outside it could close it: a Delete for Everyone, a
+    // disappearing timer or a sign-out left it up, and the rest of the rub showed a photo the sender
+    // had already taken back. It now watches, from `present` until it is gone:
+    // - the chat's live repository (only when one is open; never made here): the message missing,
+    //   deleted or past its timer takes the card away;
+    // - the signed-in account changing or the session ending elsewhere;
+    // - an in-app group-call ring (B5): its Accept/Decline screen is drawn under this window-level
+    //   card, so the card steps aside (no reveal) rather than hide the call.
+    // Leaving the chat is the chat's own call (`dismiss(cid:)` from ThreadView.onDisappear).
+    private weak var watchedRepo: ThreadRepository?
+    private var watchingRepo = false
+    private var openUid: String?
+    private var authHandle: AuthStateDidChangeListenerHandle?
+    private var sessionEndedObserver: NSObjectProtocol?
+    private var ringWatch: AnyCancellable?
+
+    private func startWatching() {
+        openUid = Auth.auth().currentUser?.uid
+        if ThreadRepository.isListening(cid) {
+            // The one the open chat holds: `forChat` hands back the live repository when there is one.
+            watchedRepo = ThreadRepository.forChat(cid)
+            watchingRepo = true
+            armMessageWatch()
+        }
+        authHandle = Auth.auth().addStateDidChangeListener { [weak self] _, user in
+            let uid = user?.uid
+            Task { @MainActor in
+                guard let self, uid != self.openUid else { return }
+                self.withdraw()
+            }
+        }
+        sessionEndedObserver = NotificationCenter.default.addObserver(
+            forName: SessionRecovery.sessionEnded, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.withdraw() }
+        }
+        ringWatch = ScratchOpenFlight.groupRingUp { [weak self] in self?.withdraw() }
+    }
+
+    private func stopWatching() {
+        watchingRepo = false
+        watchedRepo = nil
+        if let authHandle { Auth.auth().removeStateDidChangeListener(authHandle) }
+        authHandle = nil
+        if let sessionEndedObserver { NotificationCenter.default.removeObserver(sessionEndedObserver) }
+        sessionEndedObserver = nil
+        ringWatch?.cancel()
+        ringWatch = nil
+    }
+
+    /// `@Observable` in UIKit: one-shot, so it re-arms on the next turn before it checks.
+    private func armMessageWatch() {
+        guard watchingRepo, let repo = watchedRepo else { return }
+        withObservationTracking {
+            _ = repo.items
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.watchingRepo else { return }
+                self.armMessageWatch()
+                self.checkMessage()
+            }
+        }
+    }
+
+    /// The message is still there, not deleted and not past its timer; else the card goes.
+    private func checkMessage() {
+        guard watchingRepo, !closing else { return }
+        guard let repo = watchedRepo else { withdraw(); return }   // the chat's repository is gone
+        guard let m = repo.items.first(where: { $0.id == mid }), !m.deleted,
+              m.expiresAt.map({ ServerClock.now < $0 }) ?? true else { withdraw(); return }
+    }
+
+    /// Away with a fade (the bubble may be gone too). Unrevealed, nothing is marked; an unwrapped
+    /// Gift (it stays open until closed) goes as well.
+    private func withdraw() {
+        guard !closing else { return }
+        close(fade: true)
+    }
 
     // MARK: - Build
 
@@ -633,6 +733,7 @@ final class ScratchSessionView: UIView {
             self.haptics.land()
             if MediaSourceVisibility.shared.hiddenId == self.sourceKey { MediaSourceVisibility.shared.reveal() }
             self.stopLink()
+            self.stopWatching()
             // The engine stops after the land tap has played: stopping it at once cut the tap.
             let haptics = self.haptics
             Task { @MainActor in
@@ -1375,6 +1476,13 @@ final class ScratchSessionView: UIView {
         let cid = self.cid, mid = self.mid
         DispatchQueue.global(qos: .userInitiated).async { ScratchReveal.mark(cid: cid, mid: mid) }
         UIAccessibility.post(notification: .announcement, argument: "Photo revealed")
+        // The Gift stays open after the unwrap (audit A12): VoiceOver reads the photo now, not the
+        // wrapped gift, and keeps only Close (the unwrap action did nothing any more). No
+        // layout-changed post: it would cut off the announcement above.
+        touchPad.accessibilityLabel = "Photo"
+        touchPad.accessibilityHint = "Use the Close action to go back to the chat."
+        touchPad.accessibilityTraits = [.image]
+        touchPad.accessibilityCustomActions = touchPad.accessibilityCustomActions?.filter { $0.name == "Close" }
         after(reduceMotion ? 0.4 : 1.3) { [weak self] in self?.tellRevealed() }
         after(2.2) { [weak self] in
             guard let self else { return }
@@ -1644,6 +1752,14 @@ final class ScratchSessionView: UIView {
         if isGift { showGiftHint(); return }
         hint.layer.removeAllAnimations()
         hint.alpha = 0
+        // The hand rubs where the "Scratch" pill sits (audit B10): the hand takes over as the cue,
+        // the pill goes as on the first touch, rather than the two drawn one over the other.
+        if pill.alpha > 0 {
+            UIView.animate(withDuration: 0.2) {
+                self.pill.alpha = 0
+                self.pill.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+            }
+        }
         UIView.animate(withDuration: 0.3) { self.hint.alpha = 1 }
         let total = 3 * 1.1
         if !reduceMotion {
@@ -1840,11 +1956,23 @@ extension ScratchCard {
         if let hit = DiskImageCache.shared.memoryImage(s) { return hit }
         if let disk = await DiskImageCache.shared.image(for: s) { return disk }
         guard let cipher = try? await MediaSession.fieldData(s, via: (cid: cid, mid: m.id)) else { return nil }
+        let clear: Data
         if let meta = m.enc {
-            guard let clear = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) else { return nil }
-            return UIImage(data: clear)
+            guard let c = await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta) else { return nil }
+            clear = c
+        } else {
+            clear = cipher
         }
-        return UIImage(data: cipher)
+        guard let raw = UIImage(data: clear) else { return nil }
+        // ⛔ KEPT, AS THE BUBBLE'S OWN DOWNLOAD KEEPS IT (2026-11-30 audit A10). With auto-download off
+        // (or a photo over its limit) this read is the only copy: it was dropped, so the revealed
+        // card flew home onto a bubble still waiting to download, and opening the photo read it a
+        // second time. Stored the way `MediaFetch.photoFinisher` stores a chat photo. Nothing shows
+        // early: every place that draws it checks `ScratchCard.hidesPhoto` itself.
+        let bounded = raw.boundedForDisplay()
+        let ready = (bounded === raw ? raw.preparingForDisplay() : bounded) ?? raw
+        DiskImageCache.shared.store(ready, data: clear, for: s, owned: false)
+        return raw
     }
 }
 
@@ -1877,11 +2005,20 @@ extension ScratchCard {
     private var landed = false
     private var onLand: (() -> Void)?
     private let bubbleRadius: CGFloat
-    private let host = UIView()
+    private let host = ScratchFlightHost()
     private let dim = UIView()
     private let frameView = UIView()
     private let copy = ScratchBubbleCover(frame: .zero)
+    /// Shown only when the photo is still loading a moment after the landing (audit A11): a cached
+    /// photo never flashes it.
+    private let spinner = UIActivityIndicatorView(style: .medium)
     private var animator: UIViewPropertyAnimator?
+    /// The still the copy wears (the bubble's, keyed by the message), and whether it was already the
+    /// one made from the photo at the tap (audit B7).
+    private var stillKey = ""
+    private var startedSharp = false
+    /// An in-app group-call ring sends the copy home (audit B5).
+    private var ringWatch: AnyCancellable?
     private static let cardRadius: CGFloat = 22
     private static let dimAlpha: CGFloat = 0.28   // the session's own dim
 
@@ -1932,14 +2069,25 @@ extension ScratchCard {
         frameView.layer.cornerCurve = .continuous
         frameView.layer.cornerRadius = Self.cardRadius
         frameView.isUserInteractionEnabled = true   // a touch on the waiting card does nothing
+        // VoiceOver: the waiting card says what it is waiting for, and the escape gesture flies it home.
+        frameView.isAccessibilityElement = true
+        frameView.accessibilityLabel = "Loading photo"
+        frameView.accessibilityTraits = [.updatesFrequently]
+        host.onEscape = { [weak self] in self?.tapDim() }
         copy.frame = frameView.bounds
         // The pill as the card wears it: "Scratch" on the scratch covers; none on the Gift, whose card
         // is opened by pulling the ribbon (its hint hand and words come with the card).
         copy.configure(cover: cover, seed: seed, showsPill: !cover.isGift)
         // The bubble's own still (made when the bubble was drawn), never the photo.
         copy.setStill(key: seed, sharp: { nil }, rough: { nil })
+        stillKey = seed
+        startedSharp = ScratchStill.cached(seed)?.sharp == true
         frameView.addSubview(copy)
         copy.layoutIfNeeded()
+        spinner.color = .white
+        spinner.hidesWhenStopped = true
+        spinner.center = CGPoint(x: frameView.bounds.midX, y: frameView.bounds.maxY - 36)
+        frameView.addSubview(spinner)
         // It turns into the card's own look on the way (`setSessionLook`), so the hand-over to the
         // session at the landing changes nothing on screen.
         copy.prepareSessionLook()
@@ -1950,6 +2098,8 @@ extension ScratchCard {
         window.addSubview(host)
         // The same turn as the copy: the bubble is never hidden with nothing over its place.
         MediaSourceVisibility.shared.hide(sourceKey)
+        UIAccessibility.post(notification: .screenChanged, argument: frameView)
+        ringWatch = Self.groupRingUp { [weak self] in self?.cancel() }
 
         // The corners: the bubble's at the start (in the copy's own, scaled-down units), the card's at rest.
         let r = CABasicAnimation(keyPath: "cornerRadius")
@@ -1980,6 +2130,13 @@ extension ScratchCard {
         let f = onLand
         onLand = nil
         f?()
+        // Still waiting for the photo a moment after the landing: say so.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.cancelled, !self.claimed else { return }
+                self.spinner.startAnimating()
+            }
+        }
     }
 
     /// Still up in `window` (not flown home, not taken away with its window).
@@ -1992,14 +2149,55 @@ extension ScratchCard {
         claimed = true
         let go: () -> Void = { [weak self] in
             guard let self else { return }
-            ready()
-            let host = self.host
-            Task { @MainActor in
-                host.removeFromSuperview()
-                if ScratchOpenFlight.pending === self { ScratchOpenFlight.pending = nil }
+            self.spinner.stopAnimating()
+            self.ringWatch?.cancel()
+            self.ringWatch = nil
+            let put: () -> Void = { [weak self] in
+                guard let self else { return }
+                ready()
+                let host = self.host
+                Task { @MainActor in
+                    host.removeFromSuperview()
+                    if ScratchOpenFlight.pending === self { ScratchOpenFlight.pending = nil }
+                }
+            }
+            if self.sharpenStill() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { MainActor.assumeIsolated { put() } }
+            } else {
+                put()
             }
         }
         if landed { go() } else { onLand = go }
+    }
+
+    /// ⛔ THE COPY WEARS THE CARD'S STILL BEFORE IT GOES (2026-11-30 audit B7). A card received before
+    /// its photo had loaded wears the rough still (the inline thumbnail or the blurhash); the photo
+    /// read for the session then makes the sharp still, and the session's cover is drawn from that, so
+    /// the hand-over swapped the blur's colours and shapes in one frame. The copy now cross-fades to
+    /// the sharp still first (0.2 s), then the session goes under it. True when it is fading.
+    private func sharpenStill() -> Bool {
+        guard !startedSharp, ScratchStill.cached(stillKey)?.sharp == true else { return false }
+        let key = stillKey
+        guard host.window != nil, !UIAccessibility.isReduceMotionEnabled else {
+            copy.setStill(key: key, sharp: { nil }, rough: { nil })
+            return false
+        }
+        UIView.transition(with: copy, duration: 0.2, options: [.transitionCrossDissolve]) { [copy] in
+            copy.setStill(key: key, sharp: { nil }, rough: { nil })
+        }
+        return true
+    }
+
+    /// An in-app group-call invitation (`IncomingGroupCallLayer`, drawn inside the root view, so under
+    /// anything put straight on the window) is up or comes up: `fire` runs once for it.
+    static func groupRingUp(_ fire: @escaping @MainActor () -> Void) -> AnyCancellable {
+        let s = GroupCallService.shared
+        return s.$incomingInvite.combineLatest(s.$groupRingScreen)
+            .map { invite, ring in CallFeatures.groupCalls && (invite != nil || ring != nil) }
+            .removeDuplicates()
+            .filter { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { _ in MainActor.assumeIsolated { fire() } }
     }
 
     /// Puts `v` (the session) right under the copy.
@@ -2032,6 +2230,9 @@ extension ScratchCard {
         guard !cancelled, !claimed else { return }
         cancelled = true
         onLand = nil
+        spinner.stopAnimating()
+        ringWatch?.cancel()
+        ringWatch = nil
         host.isUserInteractionEnabled = false
         animator?.stopAnimation(true)   // stays where it is now, on screen
         animator = nil
@@ -2071,5 +2272,16 @@ extension ScratchCard {
         }
         a.addCompletion { _ in done() }
         a.startAnimation()
+    }
+}
+
+/// The flight's full-screen host: VoiceOver's escape (two-finger scrub) flies the copy home, as a
+/// tap on the dim does.
+private final class ScratchFlightHost: UIView {
+    var onEscape: (() -> Void)?
+    override func accessibilityPerformEscape() -> Bool {
+        guard let onEscape else { return false }
+        onEscape()
+        return true
     }
 }
