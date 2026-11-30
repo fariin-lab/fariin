@@ -993,6 +993,12 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         // for the folder being left, so `settleListSwitch` always finds no place and goes to the top.
         // (The 2026-11-21 per-folder memory is retired; the clean switch itself stays.)
         scrollMemory.removeAll()
+        // ⛔ A FOLDED SEARCH FIELD STAYS FOLDED (owner 2026-11-29, two screen recordings: "scroll
+        // down, tap tab 2: the header blur disappears and the Search bar appears"). The reference app
+        // opens the new filter at its first chat with the field still away and the header band still
+        // on. So "its top" here is the folded top when the field was folded at the switch, and the
+        // open top only when the list was resting open.
+        listSwitchKeepsFieldFolded = restingTop() - tableView.adjustedContentInset.top > 0.5
         listSwitchOwed = true
         listOffsetOwed = false
         // ⛔ A SWITCH SEEN AT THE TOP IS A DIFF, NOT A CROSS-FADE (owner 2026-11-29: "switching tabs
@@ -1016,6 +1022,9 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
 
     /// The switch now on its way to `apply` animates as a row diff (see `noteListKey`).
     private var listSwitchDiffs = false
+    /// The search field was folded away when the switch began: the new folder opens at the folded
+    /// top, field still away, header band still on (see `noteListKey`).
+    private var listSwitchKeepsFieldFolded = false
 
     /// A switch may run as a row diff: on screen, nothing moving, at the open top, in front of him,
     /// no search over the list, and Reduce Motion off. Anything else takes the cross-fade.
@@ -1039,7 +1048,11 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         let saved = scrollMemory.removeValue(forKey: key) ?? 0
         tableView.layoutIfNeeded()   // `contentSize` for the new rows
         let top = tableView.adjustedContentInset.top
-        let rest = restingTop()
+        let keepFolded = listSwitchKeepsFieldFolded
+        listSwitchKeepsFieldFolded = false
+        if keepFolded { bandFromOpenTop = true }
+        // Folded at the switch: the folded top (the current, smaller inset) so the field stays away.
+        let rest = keepFolded ? top : restingTop()
         let maxY = max(-top, tableView.contentSize.height + tableView.adjustedContentInset.bottom
                                 - tableView.bounds.height)
         let y = saved > 0.5 ? max(-rest, min(-rest + saved, maxY)) : -rest
@@ -1428,8 +1441,23 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         if let i = view.subviews.firstIndex(of: headerBand), let t = view.subviews.firstIndex(of: tableView), i < t {
             view.insertSubview(headerBand, aboveSubview: tableView)
         }
-        let scrolled = tableView.contentOffset.y + tableView.adjustedContentInset.top > 0.5
-        setHeaderBandShown(scrolled && !searchCoversList, animated: !searchCoversList)
+        setHeaderBandShown(bandScrolled(tableView) && !searchCoversList, animated: !searchCoversList)
+    }
+
+    /// After a folder switch that kept the search field folded (`settleListSwitch`), the band is
+    /// measured from the OPEN top, so the new folder's first chat under a folded field still has it
+    /// (owner 2026-11-29: the blur must not disappear when tab 2 opens). Only until the field is
+    /// open again: everywhere else the old rule (the current inset) stands, so a search Cancel or a
+    /// stale remembered inset (rotation, Split View) cannot flash or pin the band.
+    private var bandFromOpenTop = false
+
+    private func bandScrolled(_ table: UITableView) -> Bool {
+        let top = table.adjustedContentInset.top
+        if bandFromOpenTop {
+            if searchHold || restingTop() - top <= 0.5 { bandFromOpenTop = false }
+            else { return table.contentOffset.y + restingTop() > 0.5 }
+        }
+        return table.contentOffset.y + top > 0.5
     }
 
     private func setHeaderBandShown(_ on: Bool, animated: Bool) {
@@ -2708,9 +2736,10 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard let table = scrollView as? UITableView else { return }
         topCardHeader.pin(table)
-        // The header band: one comparison, a fade only when the list crosses its top.
-        let scrolled = table.contentOffset.y + table.adjustedContentInset.top > 0.5
-        setHeaderBandShown(scrolled && !searchCoversList, animated: true)
+        // The header band: one comparison, a fade only when the list crosses its top. The same rule
+        // as `updateHeaderBand` (`bandScrolled`), or the first scroll after a folder switch with
+        // the field folded would take the band away again.
+        setHeaderBandShown(bandScrolled(table) && !searchCoversList, animated: true)
         trackPlayerFold(table)
         noteRestingTop()   // the open-field top, for a folder switch (`restingTopInset`)
         ListAvatarVideos.shared.noteScroll(table)   // video pictures: nothing new while moving fast

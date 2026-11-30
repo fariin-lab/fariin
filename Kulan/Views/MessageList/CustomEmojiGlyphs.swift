@@ -433,13 +433,43 @@ final class CustomEmojiGlyphs {
                 out.append(nil)
                 continue
             }
-            let frag = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
-            let loc = lm.location(forGlyphAt: g)   // the glyph's origin on its baseline, in the fragment
+            var lineGlyphs = NSRange()
+            let frag = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: &lineGlyphs)
+            let loc = lm.location(forGlyphAt: g)
             let b = Self.drawnBounds(a)
+            // ⛔ THE LINE'S BASELINE, NOT THE ATTACHMENT'S OWN Y (owner 2026-11-29, build 1278: every
+            // custom emoji sat ~4 pt under the words). Since the emoji rect reaches 4 pt below the
+            // baseline (`emojiBounds`, minY -4), the attachment glyph's own location no longer gives
+            // the line's baseline. A plain letter on the same line does; a line of only emoji takes
+            // it from the font (the line is as tall as the taller of the font and the picture).
+            let baseline = Self.lineBaseline(lm, storage, lineGlyphs)
+                ?? Self.fontBaseline(storage, at: i, b)
+            if out.isEmpty { CEMODiag.log("base own=\(String(format: "%.1f", loc.y)) line=\(String(format: "%.1f", baseline)) minY=\(Int(b.minY))") }
             // An attachment sits with its bounds' origin on the baseline, y up: its top is `maxY` above.
-            out.append(fit(CGPoint(x: frag.minX + loc.x, y: frag.minY + loc.y - b.maxY + dy), b, size, "tk1", &why))
+            out.append(fit(CGPoint(x: frag.minX + loc.x, y: frag.minY + baseline - b.maxY + dy), b, size, "tk1", &why))
         }
         return out
+    }
+
+    /// The baseline of a line, from its first glyph that is not an attachment (in the fragment).
+    private static func lineBaseline(_ lm: NSLayoutManager, _ storage: NSTextStorage, _ glyphs: NSRange) -> CGFloat? {
+        guard glyphs.length > 0 else { return nil }
+        for g in glyphs.location..<NSMaxRange(glyphs) {
+            let c = lm.characterIndexForGlyph(at: g)
+            guard c < storage.length else { continue }
+            if storage.attribute(.attachment, at: c, effectiveRange: nil) != nil { continue }
+            let ch = (storage.string as NSString).character(at: c)
+            if ch == 0x0A || ch == 0x0D || ch == 0x2028 || ch == 0x2029 { continue }
+            return lm.location(forGlyphAt: g).y
+        }
+        return nil
+    }
+
+    /// A line of only emoji: its baseline sits as far down as the taller of the font's ascent and
+    /// the picture's height above the baseline.
+    private static func fontBaseline(_ storage: NSTextStorage, at i: Int, _ b: CGRect) -> CGFloat {
+        let font = (storage.attribute(.font, at: i, effectiveRange: nil) as? UIFont) ?? UIFont.preferredFont(forTextStyle: .body)
+        return max(font.ascender, b.maxY)
     }
 
     private static func textKit2(_ s: NSAttributedString, at indices: [Int], in size: CGSize,

@@ -9,13 +9,20 @@ import UIKit
 // Shimmering gray that fills its frame — the building block for every skeleton, and
 // usable on its own (e.g. as an image placeholder instead of a spinner).
 struct SkeletonFill: View {
+    /// A light see-through tint instead of the opaque grey (channel posts over a wallpaper, owner
+    /// 2026-11-29: the solid grey cards read as heavy slabs covering the screen).
+    var soft = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         // Opaque system greys — a REAL skeleton block that's clearly visible on any background
         // (including over a chat wallpaper), not a near-transparent tint that vanished.
-        let base = scheme == .dark ? Color(.systemGray5) : Color(.systemGray4)
-        let highlight = scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.55)
+        let base = soft
+            ? (scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.07))
+            : (scheme == .dark ? Color(.systemGray5) : Color(.systemGray4))
+        let highlight = soft
+            ? (scheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.30))
+            : (scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.55))
         // A timeline drives the sweep, never repeatForever (iOS 26 deadlock, build 959; audit H3).
         base.overlay(
             TimelineView(.animation) { ctx in
@@ -36,8 +43,9 @@ struct SkeletonBlock: View {
     var width: CGFloat? = nil
     var height: CGFloat = 12
     var radius: CGFloat = 6
+    var soft = false
     var body: some View {
-        SkeletonFill()
+        SkeletonFill(soft: soft)
             .frame(width: width, height: height)
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
@@ -135,8 +143,12 @@ struct ThreadSkeleton: View {
         (false, 180), (false, 120), (true, 150), (false, 210), (true, 90),
         (false, 160), (true, 200), (false, 130), (true, 110), (false, 175),
     ]
-    /// Post card heights, newest last: text posts of a few lines and posts with a big photo.
-    private let posts: [CGFloat] = [96, 220, 64, 130, 240, 80, 150, 72]
+    /// Post cards, oldest first, newest at the foot: (height, share of the card width).
+    /// ⛔ owner 2026-11-29 ("this skeleton loading is hard"): a full screen of solid grey slabs up
+    /// to 240pt tall buried the wallpaper. Now three soft see-through cards at the foot, the way a
+    /// channel's last posts sit, and the rest of the screen stays wallpaper.
+    private let posts: [(h: CGFloat, w: CGFloat)] = [(120, 0.86), (58, 0.62), (84, 0.78)]
+    @State private var shown = false
 
     var body: some View {
         Group {
@@ -149,35 +161,23 @@ struct ThreadSkeleton: View {
         .overlay(alignment: .top) { SlowLoadNote().padding(.top, 110) }
     }
 
-    /// Bottom-anchored like the bubbles; as many cards as fill the height, clipped at the top.
+    /// Bottom-anchored like the bubbles: a few soft cards at the foot, faded in.
     private var channelPosts: some View {
         GeometryReader { g in
-            let cardWidth = min(max(g.size.width - 28 - 44, 0), 380)
-            let count = Self.postCount(posts, toFill: g.size.height)
-            VStack(alignment: .leading, spacing: 12) {
+            let full = min(max(g.size.width - 28 - 44, 0), 380)
+            VStack(alignment: .leading, spacing: 8) {
                 Spacer(minLength: 0)
-                ForEach(0..<count, id: \.self) { i in
-                    SkeletonBlock(width: cardWidth, height: posts[(count - 1 - i) % posts.count], radius: 18)
+                ForEach(posts.indices, id: \.self) { i in
+                    SkeletonBlock(width: full * posts[i].w, height: posts[i].h, radius: 18, soft: true)
                 }
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 12)
             .frame(width: g.size.width, height: g.size.height, alignment: .bottomLeading)
             .clipped()
+            .opacity(shown ? 1 : 0)
+            .onAppear { withAnimation(.easeOut(duration: 0.25)) { shown = true } }
         }
-    }
-
-    /// Enough cards to reach the top (heights plus the 12pt gaps), at least one full round.
-    private static func postCount(_ heights: [CGFloat], toFill height: CGFloat) -> Int {
-        guard !heights.isEmpty else { return 0 }
-        var total: CGFloat = 0
-        var n = 0
-        while total < height || n < heights.count {
-            total += heights[n % heights.count] + 12
-            n += 1
-            if n > 64 { break }
-        }
-        return n
     }
 
     // owner 2026-10-27 ("the skeleton looks half, make it full screen"): ten fixed bubbles filled

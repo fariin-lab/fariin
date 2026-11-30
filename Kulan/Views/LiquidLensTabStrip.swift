@@ -214,8 +214,16 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     private var hasProgress = false
     private var progressTarget: CGFloat = 0
     private var progressFrom: CGFloat = 0
+    /// 0 = the glide's clock starts on its first frame (`stepProgressGlide`), not when it was asked
+    /// for: the folder switch's list work can hold the main thread for several frames, and a clock
+    /// already running would spend the glide in that stall and then jump the pill to its tab.
     private var progressStart: CFTimeInterval = 0
     private var progressLink: CADisplayLink?
+    /// The last `animatesProgress` from SwiftUI: a tap on such a bar starts the glide itself (`select`).
+    private var glidesItself = false
+    /// A tapped tab whose pick has not reached SwiftUI yet (`select`): an update in that turn still
+    /// carries the old `progress` and must not glide the pill back.
+    private var pendingPick: CGFloat?
 
     /// `liftedContainer`: where the lifted lens draws. `LensTabStripHost` passes a view OUTSIDE the
     /// bar's glass that clips nothing, so the lifted rim is never cut. nil = this view.
@@ -354,7 +362,10 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
             layoutIfNeeded()
             rebuilt = true
         }
-        if !animatesProgress {
+        glidesItself = animatesProgress
+        if let p = pendingPick, animatesProgress, progress != p {
+            // The old progress, sent before the tapped pick went out: the glide keeps its target.
+        } else if !animatesProgress {
             stopProgressLink()
             progressTarget = progress
             self.progress = progress
@@ -390,7 +401,7 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
 
     private func startProgressGlide() {
         progressFrom = progress
-        progressStart = CACurrentMediaTime()
+        progressStart = 0   // set on the first frame
         guard progressLink == nil else { return }
         // The link holds this view only until the glide ends (at most 2.5 responses) or the view
         // leaves its window (`didMoveToWindow`).
@@ -401,6 +412,12 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
 
     @objc private func stepProgressGlide(_ link: CADisplayLink) {
         let response = LiquidLens.selectSpringResponse
+        // One frame in already on the first tick, so that frame shows the pill moving.
+        if progressStart == 0 { progressStart = CACurrentMediaTime() - max(link.duration, 1.0 / 120) }
+        // A tapped pick waits until the pill's first moving frame has been drawn: this tick runs
+        // after that frame was committed, and the pick still goes out a main-queue turn later.
+        glideFrames += 1
+        if glideFrames >= 2 { sendPendingSelect() }
         let t = CACurrentMediaTime() - progressStart
         let omega = 2 * Double.pi / response
         let left = (1 + omega * t) * exp(-omega * t)       // a critically damped spring, no bounce
@@ -416,6 +433,23 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
     private func stopProgressLink() {
         progressLink?.invalidate()
         progressLink = nil
+        // A pick never leaves with the glide stopped early (view left the window, a new non-gliding
+        // update): it goes out now.
+        sendPendingSelect()
+    }
+
+    /// The tapped tab's pick, held by `select` until the glide has drawn a frame.
+    private var pendingSelect: Int?
+    private var glideFrames = 0
+
+    private func sendPendingSelect() {
+        guard let i = pendingSelect else { return }
+        pendingSelect = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.pendingPick == CGFloat(i) { self.pendingPick = nil }
+            self.onSelect?(i)
+        }
     }
 
     override func didMoveToWindow() {
@@ -690,6 +724,20 @@ final class LensTabStripView: UIView, UIScrollViewDelegate, UIContextMenuInterac
         tapDriven = changed
         // A lift only for a new tab; the picked tab's re-tap still reaches `onSelect` (folders use it).
         if changed { liftForTap() }
+        // ⛔ THE PILL MOVES ON THE TAP, NOT AFTER THE LIST (owner 2026-11-29: "when I tap a tab the
+        // liquid glass takes time"; the reference app's lens leaves at once). On a bar that glides
+        // itself (the folder tabs) the glide starts here, and the pick goes out one main-queue turn
+        // later, so the lift and the glide's start reach the screen before the new folder's rows are
+        // built. SwiftUI's own `progress` then arrives equal to the target and changes nothing.
+        if changed, glidesItself, hasProgress, window != nil, !UIAccessibility.isReduceMotionEnabled {
+            progressTarget = CGFloat(i)
+            pendingPick = CGFloat(i)
+            // A second tap before the first went out replaces it: only the last tab is picked.
+            pendingSelect = i
+            glideFrames = 0
+            startProgressGlide()
+            return
+        }
         onSelect?(i)
     }
 

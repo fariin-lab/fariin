@@ -2209,7 +2209,9 @@ final class MessageRowView: UIView {
             v.isHidden = false
             v.frame = rect
             v.configure(fp, title: row.forwardFrom ?? "",
-                        photoUrl: row.forwardPhoto ?? ForwardFromView.heldPhoto(cid: row.forwardCid),
+                        // The source's CURRENT photo first (owner 2026-11-29: two forwards of one
+                        // channel showed two photos); the one frozen at forward time is the fallback.
+                        photoUrl: ForwardFromView.heldPhoto(cid: row.forwardCid) ?? row.forwardPhoto,
                         isChannel: row.forwardIsChannel)
             return
         }
@@ -3407,7 +3409,17 @@ final class ForwardFromView: UIView {
         let held = ConversationsRepository.shared.conversations.first { $0.id == cid }?.avatarUrl
             ?? ChannelFollows.shared.conversations.first { $0.id == cid }?.avatarUrl
             ?? GroupDirectory.cachedPreview(name: nil, cid: cid)?.photoUrl
+        if held?.isEmpty ?? true { askPhotoOnce(cid) }
         return (held?.isEmpty ?? true) ? nil : held
+    }
+
+    /// A source the phone holds nothing for: ask the server's public preview once per run, so the
+    /// next time the row draws it shows the current photo (it is kept on disk with the other
+    /// previews). A private source answers no and keeps the photo frozen at forward time.
+    private static var askedPhoto = Set<String>()
+    private static func askPhotoOnce(_ cid: String) {
+        guard askedPhoto.insert(cid).inserted else { return }
+        Task { _ = await GroupDirectory.preview(name: nil, cid: cid) }
     }
 
     func setPressed(_ on: Bool) {
