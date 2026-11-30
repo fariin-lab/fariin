@@ -58,20 +58,106 @@ enum CustomEmojiText {
         min((font.pointSize * 1.2).rounded(), max(1, floor(font.ascender - font.descender)))
     }
 
-    /// A picture of the emoji (thread-safe, cached by `TGSSticker`). Nil while an uploaded one is
-    /// still downloading (asked for here); the alt emoji is drawn meanwhile.
+    /// ⛔ THE ART IS DRAWN BIGGER THAN ITS BOX (owner 2026-11-30, channel post "👍🫶 oky kalay" with
+    /// two custom emoji: "clearly smaller than the text and sit low"). The box (`side`, 20 at 17 pt)
+    /// is already the font's line height, the size of an Apple emoji. But a custom emoji's file is a
+    /// 512 canvas whose art fills only about 90% of it (median of the 181 shipped ones, measured
+    /// 2026-11-30; a few fill 40-60%), so the art inside a 20 pt box was about 18 pt: smaller than
+    /// the Apple emoji beside it. The reference app draws its inline emoji layer bigger than the
+    /// line box for the same reason. So the CANVAS is drawn `artZoom` times the box, centred on it:
+    /// the visible art comes out at the box's size (about 1.2x the point size, like an Apple emoji)
+    /// while the box, and so every line's height and the bubble's measure, stays exactly as before.
+    ///   • moving views (bubbles, the composer overlay) are laid out at `drawnRect` around the box
+    ///     (they may reach a point or two past it; nothing clips them);
+    ///   • a still the words draw themselves (the field, the chat list, the reply banner, a bubble
+    ///     emoji with no moving view) cannot reach past its box, so `still` draws the canvas at
+    ///     `drawnSide` and keeps the centre: exactly the box when the art fits in it, more when the
+    ///     art is bigger (then scaled into the box), so no art is ever cut.
+    static let artZoom: CGFloat = 1.15
+
+    /// The side the emoji's whole canvas is drawn at for a box of `side`: 23 for the 20 pt box.
+    static func drawnSide(_ side: CGFloat) -> CGFloat { max(1, (side * artZoom).rounded()) }
+
+    /// The square a moving view takes for an emoji whose box is `box`: `drawnSide`, same centre.
+    static func drawnRect(_ box: CGRect) -> CGRect {
+        let d = drawnSide(box.width)
+        return CGRect(x: (box.midX - d / 2).rounded(), y: (box.midY - d / 2).rounded(), width: d, height: d)
+    }
+
+    /// A picture of the emoji for words to draw in a box of `side` (thread-safe, cached here). Nil
+    /// while an uploaded one is still downloading (asked for here); the alt emoji is drawn meanwhile.
     /// owner 2026-11-28 (a sent emoji showed a half-drawn loading arc): the FULLEST frame of its
     /// loop, not frame 0, which many of these draw on from nothing. The field, the bubble's still
-    /// and the panel's still (`CustomReactionView`) all use this same frame.
+    /// and the panel's still (`CustomReactionView`) all use this same frame. Its art is zoomed to
+    /// the box (`artZoom`, `fitted`).
     static func still(_ key: String, side: CGFloat) -> UIImage? {
         guard let url = CustomReaction.url(key) else { return nil }
-        return TGSSticker.still(url: url, side: side, fullest: true)
+        return fittedStill(url: url, side: side)
     }
 
     /// `still` from the cache only, never drawn on the calling thread. Nil on a miss.
     static func cachedStill(_ key: String, side: CGFloat) -> UIImage? {
         guard let url = CustomReaction.url(key) else { return nil }
+        return fittedCache.object(forKey: fittedTag(url, side) as NSString)
+    }
+
+    /// The whole canvas at `side` (a moving view's own still: the loop's frames are drawn the same
+    /// way, so nothing jumps when it starts). Cache only, like `cachedStill`.
+    static func cachedCanvasStill(_ key: String, side: CGFloat) -> UIImage? {
+        guard let url = CustomReaction.url(key) else { return nil }
         return TGSSticker.cachedStill(url: url, side: side, fullest: true)
+    }
+
+    private static let fittedCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 256
+        return c
+    }()
+    private static func fittedTag(_ url: URL, _ side: CGFloat) -> String { "\(url.path)#\(Int(side))#fit" }
+
+    private static func fittedStill(url: URL, side: CGFloat) -> UIImage? {
+        let tag = fittedTag(url, side) as NSString
+        if let hit = fittedCache.object(forKey: tag) { return hit }
+        guard let canvas = TGSSticker.still(url: url, side: drawnSide(side), fullest: true),
+              let img = fitted(canvas, side: side) else { return nil }
+        fittedCache.setObject(img, forKey: tag)
+        return img
+    }
+
+    /// The centre of `canvas` (drawn at `drawnSide(side)`) as a picture of `side`: the centre square
+    /// `side` wide when every drawn pixel is inside it, else the smallest centred square that holds
+    /// them all, scaled down into `side`. Any thread.
+    static func fitted(_ canvas: UIImage, side: CGFloat) -> UIImage? {
+        guard let cg = canvas.cgImage, side > 0 else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0 else { return nil }
+        // Every pixel's alpha, in a format we know (premultiplied RGBA, 8 bits).
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = ctx.data else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let px = data.bindMemory(to: UInt8.self, capacity: w * h * 4)
+        let cx = CGFloat(w) / 2, cy = CGFloat(h) / 2
+        var reach: CGFloat = 0   // the farthest drawn pixel from the centre, either axis, in pixels
+        for y in 0..<h {
+            let row = y * w * 4
+            for x in 0..<w where px[row + x * 4 + 3] > 8 {
+                reach = max(reach, abs(CGFloat(x) + 0.5 - cx), abs(CGFloat(y) + 0.5 - cy))
+            }
+        }
+        let boxPx = CGFloat(w) * side / drawnSide(side)
+        let half = min(min(cx, cy), max(boxPx / 2, reach))
+        let x0 = max(0, Int((cx - half).rounded(.down))), y0 = max(0, Int((cy - half).rounded(.down)))
+        let cropRect = CGRect(x: x0, y: y0, width: max(1, w - 2 * x0), height: max(1, h - 2 * y0))
+        guard let crop = cg.cropping(to: cropRect) else { return nil }
+        let f = UIGraphicsImageRendererFormat.default()
+        f.opaque = false
+        f.scale = canvas.scale
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: f).image { _ in
+            UIImage(cgImage: crop, scale: canvas.scale, orientation: .up)
+                .draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+        }
     }
 
     private static let renderQueue = DispatchQueue(label: "CustomEmojiStills", qos: .userInitiated)
@@ -99,12 +185,14 @@ enum CustomEmojiText {
     /// with no file yet (an uploaded one still downloading) is skipped; its view redraws on
     /// `UploadedEmoji.landed`. Callable from any thread; the screen scale is read on main when here,
     /// else the one captured at launch.
-    static func renderStills(_ keys: [String], side: CGFloat, _ done: @escaping () -> Void) {
+    /// `canvas` true: the whole canvas at `side` (a moving view's still, `cachedCanvasStill`), else
+    /// the words' still for a box of `side` (`cachedStill`).
+    static func renderStills(_ keys: [String], side: CGFloat, canvas: Bool = false, _ done: @escaping () -> Void) {
         if Thread.isMainThread { TGSSticker.captureScreenScale() }
         var tags: [String: URL] = [:]
         for k in keys {
             guard let url = CustomReaction.url(k) else { continue }
-            tags["\(url.path)#\(Int(side))"] = url
+            tags["\(url.path)#\(Int(side))\(canvas ? "#canvas" : "#fit")"] = url
         }
         guard !tags.isEmpty else { return }
         let tally = Tally(tags.count, done)
@@ -118,7 +206,8 @@ enum CustomEmojiText {
         guard !fresh.isEmpty else { return }
         renderQueue.async {
             for f in fresh {
-                let drew = TGSSticker.still(url: f.url, side: side, fullest: true) != nil
+                let drew = canvas ? TGSSticker.still(url: f.url, side: side, fullest: true) != nil
+                    : fittedStill(url: f.url, side: side) != nil
                 pendingLock.lock(); let ws = waiters.removeValue(forKey: f.tag) ?? []; pendingLock.unlock()
                 DispatchQueue.main.async { ws.forEach { $0(drew) } }
             }

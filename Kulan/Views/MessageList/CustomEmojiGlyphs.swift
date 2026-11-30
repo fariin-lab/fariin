@@ -80,11 +80,13 @@ final class CustomEmojiGlyphView: UIView {
     /// The still, drawn off the main thread (the plan only used cached ones, `CustomEmojiText.inline`
     /// `cachedOnly`), shown when it is in unless a frame of the loop is already up.
     private func fetchStill() {
-        let k = key, side = bounds.width.rounded()   // the plan's side is whole points
+        // The view is `CustomEmojiText.drawnRect` (whole points): its still is the whole canvas at
+        // that side, the way the player draws the loop's frames.
+        let k = key, side = bounds.width.rounded()
         guard !k.isEmpty, side > 0 else { return }
-        CustomEmojiText.renderStills([k], side: side) { [weak self] in
+        CustomEmojiText.renderStills([k], side: side, canvas: true) { [weak self] in
             guard let self, self.key == k, self.still == nil,
-                  let img = CustomEmojiText.cachedStill(k, side: side) else { return }
+                  let img = CustomEmojiText.cachedCanvasStill(k, side: side) else { return }
             self.still = img.cgImage
             if !self.moving || !self.player.hasFrame { self.showStill() }
         }
@@ -309,12 +311,15 @@ final class CustomEmojiGlyphs {
             if used < views.count { v = views[used] } else { v = CustomEmojiGlyphView(); views.append(v) }
             used += 1
             if v.superview !== label { v.removeFromSuperview(); label.addSubview(v) }
-            v.frame = r
+            // The art's whole canvas, bigger than the box and on its centre (`CustomEmojiText.artZoom`,
+            // owner 2026-11-30: the emoji were smaller than the words).
+            let drawn = CustomEmojiText.drawnRect(r)
+            v.frame = drawn
             v.onScreen = onScreen
-            // Never rlottie here on main: a blank or missing picture takes the cached still, else
-            // the view draws it off the main thread (`CustomEmojiGlyphView.fetchStill`).
-            v.show(it.key, still: placeholder || it.attachment.image == nil
-                   ? CustomEmojiText.cachedStill(it.key, side: side) : it.attachment.image)
+            // Never rlottie here on main: the cached canvas still, else the view draws it off the
+            // main thread (`CustomEmojiGlyphView.fetchStill`). Not the label's picture: that one is
+            // fitted to the box (`CustomEmojiText.fitted`), so it would show zoomed in this frame.
+            v.show(it.key, still: CustomEmojiText.cachedCanvasStill(it.key, side: drawn.width))
             // Clear, at the size it is drawn: the bounds may not survive to the label (see
             // `drawnBounds`), and then a 1 pt image would close the words up.
             let blank = CustomEmojiText.EmojiAttachment.make(image: CustomEmojiText.placeholder(side: side),
@@ -636,9 +641,11 @@ final class ComposerEmojiOverlay: NSObject {
         var next: [(key: String, rect: CGRect)] = []
         var stills: [UIImage?] = []
         for it in items {
-            guard let r = Self.rect(at: it.index, it.attachment, in: tv) else { continue }
+            guard let box = Self.rect(at: it.index, it.attachment, in: tv) else { continue }
+            // Bigger than the box, on its centre, the canvas still (as the bubbles, `apply`).
+            let r = CustomEmojiText.drawnRect(box)
             next.append((it.key, r))
-            stills.append(it.attachment.image)
+            stills.append(CustomEmojiText.cachedCanvasStill(it.key, side: r.width))
         }
         let same = next.count == placed.count
             && zip(next, placed).allSatisfy { $0.key == $1.key && $0.rect == $1.rect }
