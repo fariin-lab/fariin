@@ -1522,11 +1522,12 @@ private extension StoryDetailView {
                             // A reaction area that cannot react takes no touch: the tap advances.
                             .allowsHitTesting(t.reaction?.canReact ?? true)
                             .onTapGesture {
-                                if t.reaction != nil { tapReaction(t, story: story, rect: r) } else { armTapArea(t) }
+                                // The live copy sits on the sticker's own rectangle, not the touch one.
+                                if t.reaction != nil { tapReaction(t, story: story, rect: tapRect(t, in: geo.size)) } else { armTapArea(t) }
                             }
                     }
                     ForEach(reactionBursts) { b in
-                        StoryReactionBurst(emoji: b.emoji, size: b.size)
+                        StoryReactionBurst(item: b)
                             .position(b.point)
                     }
                     // ⛔ A POST CARD'S "View post" AND "Shared from", DRAWN LIVE (owner 2026-11-15:
@@ -1723,17 +1724,24 @@ private extension StoryDetailView {
     /// ⛔ A REACTION STICKER ANSWERS ON THE FIRST TAP (2026-11-30, the reference app's behaviour):
     /// no "are you sure" bubble, because nothing leaves the app. The host sends the emoji as this
     /// viewer's reaction (`.storyReactionStickerTap`; it sends nothing on the viewer's own story and
-    /// always SETS, never toggles off); the burst and the tick play here either way.
+    /// always SETS, never toggles off); the squash and the animated emoji play here either way.
     ///
-    /// ⚠️ NO PRESS-SHRINK. The reference shrinks its live sticker to 0.9 under the finger; ours is
-    /// baked into the picture, and shrinking a live copy over it would show the baked one behind.
+    /// The squash moves only the EMOJI of a live bubble laid over the baked one; the bubble itself
+    /// never shrinks, because a smaller live bubble would show the baked one behind it.
+    /// `rect` is the sticker's full rectangle (`tapRect`), the same one the count bubble uses.
     private func tapReaction(_ t: StoryTapArea, story: Story, rect: CGRect) {
         guard let r = t.reaction, r.canReact else { return }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        let item = ReactionBurstItem(emoji: r.emoji, point: CGPoint(x: rect.midX, y: rect.midY),
-                                     size: max(40, min(rect.width, rect.height)))
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let side = min(rect.width, rect.height)
+        let item = ReactionBurstItem(tapID: t.id, emoji: r.emoji, dark: r.dark, flipped: r.flipped,
+                                     count: r.count, rotation: t.rotation,
+                                     point: CGPoint(x: rect.midX, y: rect.midY), size: rect.size,
+                                     animated: StoryReactionEffectSeam.animated?(r.emoji, side * StoryReactionBurst.animatedSide))
+        // A second tap while one plays starts it again from the top: the old one goes now (its own
+        // timer later removes nothing, it looks for its own id).
+        reactionBursts.removeAll { $0.tapID == t.id }
         reactionBursts.append(item)
-        DispatchQueue.main.asyncAfter(deadline: .now() + StoryReactionBurst.duration) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + StoryReactionBurst.duration(for: item)) {
             reactionBursts.removeAll { $0.id == item.id }
         }
         NotificationCenter.default.post(name: .storyReactionStickerTap, object: story.id,
