@@ -310,6 +310,19 @@ final class ScratchPill: UIView {
         label.frame = CGRect(x: x, y: 0, width: max(0, bounds.width - x - 14), height: bounds.height)
     }
 
+    /// The Gift cover's pill (owner 2026-11-30): a gift and the word "Open", so the wrapped photo is
+    /// plainly something to tap. The others say "Scratch" with a hand.
+    func setGift(_ gift: Bool) {
+        guard isGift != gift else { return }
+        isGift = gift
+        icon.image = UIImage(systemName: gift ? "gift.fill" : "hand.draw",
+                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+        label.text = gift ? "Open" : "Scratch"
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+    }
+    private var isGift = false
+
     /// Centred in `rect`, at its natural size (narrower when the rect is small).
     func place(centeredIn rect: CGRect) {
         let s = intrinsicContentSize
@@ -371,8 +384,8 @@ final class ScratchBubbleCover: UIView {
     func configure(cover: ScratchCover, seed: String, showsPill: Bool) {
         Self.coveredIds.insert(seed)
         pillWanted = showsPill
-        // The Gift cover (owner 2026-11-30): red paper, ribbon and a bow that bobs, and no "Scratch"
-        // pill (it is not rubbed; the bow is the cue). Opaque over the still.
+        // The Gift cover (owner 2026-11-30): the wrapped present, with its idle wiggle and sparkles,
+        // and the "Open" pill under the bow. Opaque over the still.
         giftShown = cover.isGift
         if giftShown {
             let g = gift ?? {
@@ -447,7 +460,12 @@ final class ScratchBubbleCover: UIView {
         applyPill()
     }
 
-    private func applyPill() { pill.isHidden = !pillWanted || pillBlocked || giftShown }
+    /// The Gift cover wears the "Open" pill (owner 2026-11-30: it must read as something to open).
+    private func applyPill() {
+        pill.setGift(giftShown)
+        pill.isHidden = !pillWanted || pillBlocked
+        setNeedsLayout()
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -469,7 +487,14 @@ final class ScratchBubbleCover: UIView {
             l.position = CGPoint(x: spot.x * w, y: spot.y * h)
         }
         CATransaction.commit()
-        pill.place(centeredIn: bounds)
+        // ⛔ THE PILL IS PLACED FROM THE BOUNDS ON EVERY LAYOUT, AT ITS OWN SIZE (never scaled): the
+        // Gift's sits low, under the bow and its tails; the others in the middle.
+        if giftShown {
+            let h = bounds.height
+            pill.place(centeredIn: CGRect(x: 0, y: h * 0.58, width: w, height: h * 0.4))
+        } else {
+            pill.place(centeredIn: bounds)
+        }
         restartDrift()
     }
 
@@ -507,6 +532,10 @@ final class ScratchBubbleCover: UIView {
     func setOnScreen(_ on: Bool) {
         onScreen = on
         dust?.setRunning(on && !isHidden)
+        // The Gift's idle life, likewise, only while it can be seen.
+        if let g = gift, !g.isHidden {
+            if on { g.restartBob() } else { g.stopBob() }
+        }
     }
 
     override var isHidden: Bool {

@@ -1947,6 +1947,7 @@ struct ThreadView: View {
         .onDisappear {
             QuotePreviewOverlay.current?.dismiss(animated: false)
             scratchLoad?.task.cancel(); scratchLoad = nil   // a Scratch Card still loading never opens over another screen
+            ScratchOpenFlight.pending?.cancel()             // and its copy, waiting for the photo, goes home
             liveListener?.remove(); liveListener = nil
             WallpaperStore.shared.endPairNoteVisit(cid)   // the "set for both" note, once seen, stays gone
             inputFocused = false
@@ -12653,38 +12654,45 @@ struct ThreadView: View {
         let cover = ScratchCard.cover(m.scratch) ?? .plain
         let chat = cid, mid = m.id, uid = me
         let token = UUID()
+        // ⛔ THE COPY LEAVES THE BUBBLE ON THE TAP (owner 2026-11-30, build 1282: the bubble went blank
+        // and the card appeared a second later with no flight). The copy of the cover grows to the
+        // card now, while the photo is read; the session takes over from it when it is ready, and any
+        // way out below flies it home (`cancel` does nothing once the session has it).
+        let flight = ScratchOpenFlight.begin(cover: cover, seed: mid, sourceKey: key)
         // The token is held until the gated block runs, so leaving the chat (onDisappear clears it)
         // also cancels an open still waiting on the keyboard or a closing viewer.
         let release: () -> Void = { if scratchLoad?.id == token { scratchLoad = nil } }
         let task = Task { @MainActor in
             let image = await ScratchCard.loadPhoto(m, cid: chat)
-            guard !Task.isCancelled else { release(); return }
+            guard !Task.isCancelled else { flight?.cancel(); release(); return }
             guard let image else {
+                flight?.cancel()
                 release()
                 showJumpToast("Couldn't load photo")
                 return
             }
             // Still there and still hidden: a delete or a reveal meanwhile leaves nothing to scratch.
             guard let live = repo.items.first(where: { $0.id == mid }),
-                  ScratchCard.hidesPhoto(live, cid: chat, me: uid) else { release(); return }
+                  ScratchCard.hidesPhoto(live, cid: chat, me: uid) else { flight?.cancel(); release(); return }
             MediaPresentGate.present {
                 // Still this open (not cancelled by leaving the chat), and the photo still hidden.
-                guard scratchLoad?.id == token else { return }
+                guard scratchLoad?.id == token else { flight?.cancel(); return }
                 scratchLoad = nil
-                guard !ScratchSessionView.isOpen,
-                      let live = repo.items.first(where: { $0.id == mid }),
-                      ScratchCard.hidesPhoto(live, cid: chat, me: uid) else { return }
+                // `present` itself refuses (and flies the copy home) when a session is already up.
+                guard let live = repo.items.first(where: { $0.id == mid }),
+                      ScratchCard.hidesPhoto(live, cid: chat, me: uid) else { flight?.cancel(); return }
                 ScratchSessionView.present(image: image, cover: cover, seed: mid, sourceKey: key,
-                                           cid: chat, mid: mid) {
+                                           cid: chat, mid: mid, flight: flight) {
                     scratchRevealTick += 1   // only this row (and a reply quoting it) rebuilds
                 }
             }
             // Belt: the gate keeps only the newest queued block, so one replaced there never runs.
             // The token goes after the gate's longest wait (keyboard 0.45 s + a closing viewer 0.6 s);
-            // a block arriving later finds it gone and does nothing.
+            // a block arriving later finds it gone and does nothing. A copy no session took flies home.
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 release()
+                flight?.cancel()
             }
             lowerKeysForMedia()   // the field's focus state follows the resign the gate made
         }
