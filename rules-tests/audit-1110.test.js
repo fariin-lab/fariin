@@ -50,6 +50,8 @@ const msgPath = `${convPath}/messages/file1`;
 const plainFile = { authorId: MEMBER, createdAt: REQ_TIME, text: '', type: 'file',
   fileUrl: 'https://x/y.pdf', fileName: 'y.pdf', fileSize: 10 };
 const sealedFile = { ...plainFile, fileName: 'Document.pdf', fileNameEnc: 'enc1:name' };
+const scratchPhoto = { authorId: MEMBER, createdAt: REQ_TIME, text: '', type: 'image',
+  imageUrl: 'https://x/y.jpg', scratch: { v: 1, cover: 'c1' } };
 const tomb = { authorId: MEMBER, createdAt: REQ_TIME, text: '', type: 'text', deleted: true };
 const send = (over) => [MEMBER, `${convPath}/messages/new1`, 'create',
   { authorId: MEMBER, createdAt: REQ_TIME, text: 'enc1:x', ...over }, null, convMocks(g)];
@@ -88,6 +90,11 @@ const cases = [
     { ...tomb, fileNameEnc: 'enc1:name' }, sealedFile, convMocks(g)],
   ['OK      my tombstone of a plain-name document', 'ALLOW', 'ALLOW', MEMBER, msgPath, 'update',
     tomb, plainFile, convMocks(g)],
+  // A22 (2026-11-30): a Scratch Card's `scratch` marker goes with the photo on Delete for Everyone.
+  ['FIX     my tombstone drops the scratch marker', 'DENY', 'ALLOW', MEMBER, msgPath, 'update',
+    tomb, scratchPhoto, convMocks(g)],
+  ['FIX     my tombstone keeps the scratch marker', 'ALLOW', 'DENY', MEMBER, msgPath, 'update',
+    { ...tomb, scratch: scratchPhoto.scratch }, scratchPhoto, convMocks(g)],
   // C2 check: every kind's duration is a real length (a voice note's still at most 1,900 s).
   ['OK      a message with a 30 s duration', 'ALLOW', 'ALLOW', ...send({ duration: 30 })],
   ['FIX     a message with a 1e300 duration', 'ALLOW', 'DENY', ...send({ duration: 1e300 })],
