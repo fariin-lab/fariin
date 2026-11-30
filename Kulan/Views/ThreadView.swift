@@ -11925,13 +11925,13 @@ struct ThreadView: View {
     private var savedRowNeedsPaging: Bool {
         guard !quiet, !openedOnFocusMessage, openMid == nil, unreadOnOpen == 0, firstUnreadId == nil, !openCacheBehind,
               let saved = ChatScrollStore.shared.position(for: cid) else { return false }
-        // ⛔ NEVER HOLD THE FIRST LAND ON THE NETWORK WITH NOTHING, OR FOR A CHANNEL (owner video
+        // ⛔ NEVER HOLD A CHANNEL'S FIRST LAND ON THE NETWORK (owner video
         // 2026-11-30: a followed channel opened from the list showed no posts for 4.5 s, then the
         // posts at the wrong place, then a jump). With no rows there is nothing to page from: the
         // walk only waited on the server while the list stayed hidden. A channel lands at its
         // newest post when the saved row is not already local; the reference app never holds a
         // channel's first frame on a network page.
-        if repo.items.isEmpty { return false }
+        // Channels only: 1:1 and groups keep the old rule (hold until the saved row is paged in).
         if conversation?.isChannel == true || Conversation.Right.isChannel(cid) { return false }
         return !repo.items.contains(where: { $0.rowId == saved.rowId })
     }
