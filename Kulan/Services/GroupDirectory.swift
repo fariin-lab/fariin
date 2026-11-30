@@ -647,7 +647,7 @@ enum GroupNameCheck: Equatable {
     /// `push`: slide the chat in from the right (a link tapped inside a chat). Off everywhere else:
     /// from search the Chats tab must REPLACE its path while the search page closes (owner
     /// 2026-10-23: pushing there left the chat list with no top buttons and no tab bar).
-    static func open(cid: String?, name: String?, push: Bool = false) {
+    static func open(cid: String?, name: String?, push: Bool = false, hint: PublicGroupTarget? = nil) {
         guard Flags.groupsEnabled else { return }
         if let cid, let mine = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }),
            mine.users.contains(AuthService.shared.uid ?? "") || mine.isFollower(AuthService.shared.uid ?? "") {
@@ -660,7 +660,10 @@ enum GroupNameCheck: Equatable {
             openChat(cid, title: p.title, photo: p.photoUrl, push: push)
             return
         }
-        AppRouter.shared.pendingPublicGroup = PublicGroupTarget(cid: cid, name: name)
+        // `hint`: what the tapped card knew (name, photo, count), drawn by the page at once.
+        var t = hint ?? PublicGroupTarget(cid: cid, name: name)
+        t.cid = cid; t.name = name
+        AppRouter.shared.pendingPublicGroup = t
     }
 
     static func openChat(_ cid: String, title: String, photo: String?, push: Bool = false) {
@@ -676,10 +679,28 @@ enum GroupNameCheck: Equatable {
 }
 
 /// What the join page is for: a cid (from search) and/or an @name (from a link).
+///
+/// ⛔ WHAT THE TAP ALREADY KNOWS GOES WITH IT (owner 2026-11-30, his video: a quote card opened
+/// the channel on ~3 s of grey skeleton with no name, photo or count). The card that was tapped
+/// holds the channel's name, photo and often its follower count; the page draws its header and
+/// Follow bar from these on the first frame when no kept preview exists (`PublicGroupSheet.init`).
+/// They are a hint only: the server's preview replaces them, and they take no part in equality,
+/// so the same page asked for twice is still one page.
 struct PublicGroupTarget: Identifiable, Equatable, Hashable {
     var cid: String?
+    /// The @name (`username`), when known.
     var name: String?
+    var title: String? = nil
+    var photo: String? = nil
+    /// Followers as the tapped card showed them; nil = not known.
+    var followers: Int? = nil
+    /// nil = not known (the page then waits for the server before drawing a chat).
+    var isChannel: Bool? = nil
+    var verified: Bool? = nil
     var id: String { (cid ?? "") + "|" + (name ?? "") }
+
+    static func == (a: Self, b: Self) -> Bool { a.cid == b.cid && a.name == b.name }
+    func hash(into h: inout Hasher) { h.combine(cid); h.combine(name) }
 }
 
 // MARK: - Explore's last answer, kept on the phone

@@ -1795,8 +1795,9 @@ struct ThreadView: View {
             if preview {
                 // The reference's preview has no bottom bar at all.
                 EmptyView()
-            } else if let guest {
+            } else if let guest, !searchActive {
                 // owner 2026-10-21: a public group seen from outside, Join where the composer goes.
+                // A visitor searching a channel (2026-11-30) gets the search's up/down bar instead.
                 // No lift of its own: this bar is in the safe-area bar, so the overlays already
                 // stand on its top (`ComposerLiftBox.setComposerUp`, owner 2026-10-23 / 2026-11-21).
                 PublicJoinBar(guest: guest).transition(.opacity)
@@ -2775,13 +2776,24 @@ struct ThreadView: View {
             await openPendingReplies()
             guard let target = AppRouter.shared.pendingMessageId else { return }
             AppRouter.shared.pendingMessageId = nil
-            // The repository starts loading with the view, so give the first page a moment to land
-            // rather than paging backwards from an empty list.
-            try? await Task.sleep(nanoseconds: 400_000_000)
-            guard !Task.isCancelled else { return }
-            if !repo.items.contains(where: { $0.id == target }) {
-                await repo.ensureLoaded(target)
+            // ⛔ NO FIXED WAIT (owner 2026-11-30: a quoted post opened late). It slept 400 ms for the
+            // first page every time. Now: a post already here is landed on by `initialScrollId`, and
+            // only its flash waits a beat for the list's first frame; one not here waits for the
+            // first page itself, then pages back to it (the rowId walk also waits for the paging
+            // cursor a cache-seeded list does not have yet). Bounded: a slow line gives up.
+            if repo.items.contains(where: { $0.id == target }) {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            } else {
+                let until = Date().addingTimeInterval(3)
+                while !repo.didInitialLoad, Date() < until, !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                guard !Task.isCancelled else { return }
+                if !repo.items.contains(where: { $0.id == target }) {
+                    await repo.ensureLoaded(rowId: target, deadline: Date().addingTimeInterval(4))
+                }
             }
+            guard !Task.isCancelled else { return }
             // Not in this chat at all, or too far back to reach: leave the chat where it opened rather
             // than scrolling somewhere arbitrary.
             guard repo.items.contains(where: { $0.id == target }) else { return }
@@ -2803,6 +2815,15 @@ struct ThreadView: View {
         // up type-checking it ("unable to type-check this expression in reasonable time").
         .onReceive(NotificationCenter.default.publisher(for: .groupCardsChanged)) { _ in groupCardTick += 1 }
         .onReceive(NotificationCenter.default.publisher(for: .openPendingReplies)) { _ in pendingRepliesArrived() }
+        // A visitor's channel drawn readable before its peek answered, told no
+        // (`PublicGroupSheet.lockInPlace`, 2026-11-30): THIS screen locks, no rebuild. The refused
+        // listener stops and the locked guest's start runs (no listener, an empty settled list).
+        .onChange(of: guest?.readable) { was, now in
+            guard was == true, now == false, let g = guest, !g.joined else { return }
+            repo.stop()
+            repo.lockedGuest = true
+            repo.start()
+        }
         .toolbar(searchActive ? .hidden : .automatic, for: .navigationBar)
     }
 
@@ -3554,6 +3575,16 @@ struct ThreadView: View {
               !ConversationsRepository.shared.conversations.contains(where: { $0.id == cid }) else { return }
         if let q = p.quotesOff { cachedConv?.quotesOff = q }
         if let mode = p.reactMode { cachedConv?.reactMode = mode; cachedConv?.reactList = p.reactList }
+        // A stand-in drawn from a tapped card (2026-11-30, `PublicGroupSheet.provisional`) had no
+        // description, date or seal: the channel card fills in when the server's preview lands.
+        guard cachedConv?.groupDescription != p.description || cachedConv?.groupVerified != p.verified
+              || (!p.username.isEmpty && cachedConv?.publicName != p.username)
+              || (p.createdAt > 0 && cachedConv?.createdAt == nil) else { return }
+        cachedConv?.groupDescription = p.description
+        cachedConv?.groupVerified = p.verified
+        if !p.username.isEmpty { cachedConv?.publicName = p.username; cachedConv?.isPublic = true }
+        if p.createdAt > 0 { cachedConv?.createdAt = Date(timeIntervalSince1970: p.createdAt / 1000) }
+        if p.isChannel { cachedConv?.followerCount = p.memberCount }
     }
 
     /// ⛔ ONE CHANNEL CARD BEFORE AND AFTER FOLLOWING (owner 2026-11-02). `ChannelFollowerCard` draws
@@ -4221,6 +4252,9 @@ struct ThreadView: View {
     private var presenceSubtitle: String? {
         // A guest's count comes from the join page's preview (the stand-in has nobody in `users`).
         if let g = guest?.preview {
+            // Drawn from a tapped card that had no count (2026-11-30): no line until the server's
+            // preview brings it, never a wrong "0 followers".
+            if guest?.countUnknown == true { return nil }
             // A channel's follow tapped here shows at once (owner 2026-10-30, `pendingDelta`).
             return g.isChannel ? GroupDirectory.followersLine(ChannelCountBias.visitorCount(g.cid, memberCount: g.memberCount, followerCount: g.followerCount))
                                : GroupDirectory.membersLine(g.memberCount)
@@ -5767,9 +5801,9 @@ struct ThreadView: View {
                         sourceVerified: conversation?.groupVerified == true,
                         picture: { await quotesPicture(mid) },
                         onOpen: { item in
-                            closeReplies()
-                            // After the sheet is down, so the push is not lost under it.
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { openQuoteSource(item) }
+                            // After the sheet is down, so the push is not lost under it: on its
+                            // dismiss (`closeRepliesThen`), not after a fixed 0.35 s (2026-11-30).
+                            closeRepliesThen { openQuoteSource(item) }
                         },
                         startTab: quotesStartOnQuotes ? .quotes : .replies,
                         quotesOff: conversation?.quotesOff == true)
@@ -5848,22 +5882,28 @@ struct ThreadView: View {
     /// goes on now, drawn from its kept preview or as the skeleton, and asks the server itself.
     /// On a non-Chats stack (Explore, Settings > Fariin News, Calls, Stories) it goes on THAT stack,
     /// so Back returns to this chat; on the Chats stack the router appends it to the Chats path.
-    private func openPublic(_ id: String, name: String?, title: String? = nil, photo: String? = nil) {
+    /// `followers` / `isChannel` / `verified`: what the tapped card knows, handed to the page with
+    /// its name and photo (`PublicGroupTarget`), so its header and Follow bar draw on the first
+    /// frame instead of the skeleton (owner 2026-11-30).
+    private func openPublic(_ id: String, name: String?, title: String? = nil, photo: String? = nil,
+                            followers: Int? = nil, isChannel: Bool? = nil, verified: Bool? = nil) {
         guard Flags.groupsEnabled, !id.isEmpty, id != cid else { return }
+        let hint = PublicGroupTarget(cid: id, name: name, title: title, photo: photo,
+                                     followers: followers, isChannel: isChannel, verified: verified)
         // In it or following it: the chat itself (as `GroupDirectory.open` decides).
         let mine = ConversationsRepository.shared.conversations.contains {
             $0.id == id && ($0.users.contains(me) || $0.isFollower(me))
         } || ChannelFollows.shared.conversations.contains { $0.id == id }
         if mine, pushHere(id, name: title, photo: photo) { return }
         guard pushesInOwnStack else {
-            GroupDirectory.open(cid: id, name: name, push: true)
+            GroupDirectory.open(cid: id, name: name, push: true, hint: hint)
             return
         }
         let next: InChatPush
         if let p = GroupDirectory.cachedPreview(name: name, cid: id), p.isMember {
             next = .chat(ChatTarget(id: id, name: p.title, photo: p.photoUrl))
         } else {
-            next = .page(PublicGroupTarget(cid: id, name: name))
+            next = .page(hint)
         }
         PresentationGate.whenClear { pushedHere = next }
     }
@@ -5885,7 +5925,11 @@ struct ThreadView: View {
         // the post handed over above. One turn after the tap, as a link waits (`openGroupLink`).
         if !known, !it.username.isEmpty, Flags.groupsEnabled {
             let (id, name, title, photo) = (it.cid, it.username, it.title, it.photoUrl)
-            DispatchQueue.main.async { [self] in openPublic(id, name: name, title: title, photo: photo) }
+            let (followers, verified) = (it.followers, it.verified)
+            DispatchQueue.main.async { [self] in
+                openPublic(id, name: name, title: title, photo: photo,
+                           followers: followers, isChannel: true, verified: verified)
+            }
             return
         }
         if pushHere(it.cid, name: it.title, photo: it.photoUrl) { return }   // A35
@@ -5929,7 +5973,7 @@ struct ThreadView: View {
                 r.pendingChatPush = true
                 r.pendingChatId = f.cid
             } else {
-                openPublic(f.cid, name: nil, title: f.title, photo: f.photo)
+                openPublic(f.cid, name: nil, title: f.title, photo: f.photo, isChannel: f.isChannel)
             }
         }
     }
@@ -6141,8 +6185,11 @@ struct ThreadView: View {
             // card already holds the cid; it also returned before the post above was handed over,
             // so the page never landed on it. Now the visitor page goes on at once (`openPublic`).
             if !known, !c.username.isEmpty, Flags.groupsEnabled {
-                let (id, name, title, photo) = (c.cid, c.username, c.title, c.photoUrl)
-                DispatchQueue.main.async { [self] in openPublic(id, name: name, title: title, photo: photo) }
+                let (id, name, title, photo, verified) = (c.cid, c.username, c.title, c.photoUrl, c.verified)
+                // A quote is always of a channel's post; the card carries no follower count.
+                DispatchQueue.main.async { [self] in
+                    openPublic(id, name: name, title: title, photo: photo, isChannel: true, verified: verified)
+                }
                 return
             }
             if pushHere(c.cid, name: c.title, photo: c.photoUrl) { return }   // A35
@@ -7964,8 +8011,11 @@ struct ThreadView: View {
         }
         // A channel, mine or one I follow: Search, top right (owner 2026-11-07). A follower's bell
         // went: the Mute bar at the bottom already does it, so the bell was the same button twice.
+        // A visitor whose posts are readable gets it too (owner 2026-11-30: the visitor page had no
+        // search icon while the same channel followed had one); its posts are open to read.
         if let conv = conversation, conv.isChannel,
-           conv.users.contains(me) || ChannelFollows.shared.follows(conv.id) {
+           conv.users.contains(me) || ChannelFollows.shared.follows(conv.id)
+            || (guest?.readable == true && guest?.preview.isChannel == true) {
             return .custom([ChatNavigationItem.BarButton(
                 id: "chsearch",
                 image: "ic_search_outline",

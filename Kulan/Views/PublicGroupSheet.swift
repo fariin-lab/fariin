@@ -25,7 +25,16 @@ import Observation
     /// Whether the rules let me read its messages from outside. When they do not (an older, still
     /// encrypted group, or history hidden from new members) the chat still opens, as the reference
     /// app's does, with "join to see the messages" in place of them (owner 2026-10-23).
-    let readable: Bool
+    /// A var since 2026-11-30: a public channel's chat is drawn readable before the peek answers
+    /// (`PublicGroupSheet.init`), and a no turns THIS chat locked in place (ThreadView stops its
+    /// listener), so the screen is never rebuilt for it.
+    var readable: Bool
+    /// The peek has not answered yet: a locked chat keeps its "join to see" words back until it
+    /// does, so a chat that turns out readable never flashes them.
+    var awaitingPeek = false
+    /// The preview was made on this phone from the tapped card, which did not know the count: the
+    /// header shows no count line until the server's preview lands, never a wrong "0 followers".
+    var countUnknown = false
     /// The server's no, in its own words ("You're banned from this group."), once the preview or a
     /// join was refused (audit 2026-10-26 item 19). The Join bar then goes grey and says it.
     var refusal: String?
@@ -78,11 +87,56 @@ struct PublicGroupSheet: View {
             } else {
                 // Loading audit 2026-11-17: the preview is known but not yet whether its messages can
                 // be read. Its chat with Join at the foot is drawn now, from the cached preview, in
-                // place of the skeleton; `load` swaps in the readable chat if the peek says yes.
-                _guest = State(initialValue: PublicGroupGuest(p, readable: false))
+                // place of the skeleton. A public channel is drawn READABLE (2026-11-30): its posts
+                // start loading at once and a no from the peek locks this same chat (`lockInPlace`).
+                // A group is drawn locked, its words held back, and `load` swaps in the readable chat
+                // if the peek says yes.
+                let g = PublicGroupGuest(p, readable: p.isChannel)
+                g.awaitingPeek = true
+                _guest = State(initialValue: g)
                 _provisionalGuest = State(initialValue: true)
+                if p.isChannel { Self.prefetchMedia(p.cid) }
             }
+        } else if let made = Self.provisional(target) {
+            // ⛔ THE HEADER AND FOLLOW ON THE FIRST FRAME (owner 2026-11-30, his video: a quote card
+            // opened ~3 s of grey skeleton with no name, photo or count and a blank grey pill, then
+            // everything landed in one frame). Nothing was kept for this channel, but the card that
+            // was tapped knows its name, photo and often its count (`PublicGroupTarget`). The real
+            // chat is drawn from that now, as the reference app does: header, count and a live
+            // Follow bar at once, the posts loading behind; nothing in the chrome waits for them.
+            // The server's preview replaces the card's data in place (`load`).
+            let p = made.preview
+            _preview = State(initialValue: p)
+            let g = PublicGroupGuest(p, readable: p.isChannel)
+            g.awaitingPeek = true
+            g.countUnknown = !made.countKnown
+            _guest = State(initialValue: g)
+            _provisionalGuest = State(initialValue: true)
+            if p.isChannel { Self.prefetchMedia(p.cid) }
         }
+    }
+
+    /// The tapped card's own data as a preview (see `PublicGroupTarget`), for the first frame when
+    /// no copy is kept. Nil when the card did not say what it is or what it is called: the page then
+    /// waits for the server as before. Sharing is held off (no Forward, no Save) until the server's
+    /// switches land, so a channel with Disable Sharing never offers them for that second.
+    @MainActor private static func provisional(_ t: PublicGroupTarget) -> (preview: PublicGroupPreview, countKnown: Bool)? {
+        guard let cid = t.cid, let isChannel = t.isChannel,
+              let title = t.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
+        var d: [String: Any] = ["cid": cid, "title": title, "username": t.name ?? "", "channel": isChannel,
+                                "noForwarding": true, "noSaving": true]
+        if let photo = t.photo, !photo.isEmpty { d["photoUrl"] = photo }
+        if t.verified == true { d["verified"] = true }
+        var countKnown = false
+        if let n = t.followers, n > 0 {
+            d["memberCount"] = n; d["followerCount"] = n; countKnown = true
+        } else if isChannel, let e = ExploreCache.cachedChannels()?.first(where: { $0.cid == cid }) {
+            // Explore's last answer (its `followerCount` holds the admins too).
+            d["memberCount"] = e.followerCount; d["followerCount"] = max(0, e.followerCount - e.admins)
+            countKnown = true
+        }
+        guard let p = PublicGroupPreview(d) else { return nil }
+        return (p, countKnown)
     }
 
     /// The guest chat in `init` was drawn before the peek answered (see there).
@@ -125,9 +179,13 @@ struct PublicGroupSheet: View {
             } else if let g = guest {
                 ThreadView(cid: g.preview.cid, title: g.preview.title, photoUrl: g.preview.photoUrl,
                            guest: g.joined ? nil : g)
-                    .id(g.readable ? "chat" : "guest")
+                    // One ThreadView per guest object (2026-11-30): a guest locked in place
+                    // (`lockInPlace`) keeps its screen; only a new guest (a locked chat told yes)
+                    // builds a new one, as the old "guest" -> "chat" id swap did.
+                    .id(ObjectIdentifier(g))
                     .overlay {
-                        if !g.readable {
+                        // Held back while the peek has not answered (`awaitingPeek`).
+                        if !g.readable && !g.awaitingPeek {
                             // The reference app's words for a group it cannot show from outside.
                             Text(g.preview.isChannel ? "Follow this channel to see its posts."
                                  : "You need to join this group to view its messages.")
@@ -334,7 +392,16 @@ struct PublicGroupSheet: View {
         async let answerTask = GroupDirectory.preview(name: target.name, cid: target.cid)
         // By @name the cached preview already knows the id: the peek starts now, not after the answer.
         let peekCid = target.cid ?? preview?.cid
-        async let earlyPeek = Self.peek(peekCid)
+        // A task, not `async let`: its answer is read in more than one place below.
+        let earlyPeek = Task { await Self.peek(peekCid) }
+        // The peek is one read and lands long before the preview's call (up to 8 s): a chat drawn
+        // readable before it answered (`init`) is locked by its no now, in place, without waiting
+        // for that call (2026-11-30). Anything else waits for the call first, as before.
+        if provisionalGuest, guest?.readable == true {
+            let early = await earlyPeek.value
+            guard !Task.isCancelled else { return }
+            if early == false { lockInPlace() }
+        }
         let answer = await answerTask
         // Closed while it loaded: nothing opens behind the user's back (audit 2026-10-20).
         guard !Task.isCancelled else { return }
@@ -342,10 +409,22 @@ struct PublicGroupSheet: View {
         case .found(let p):
             if p.isMember { openChat(p); return }
             // owner 2026-10-21: the real chat when the rules let me read it from outside.
-            var peekAnswer = await earlyPeek
+            var peekAnswer = await earlyPeek.value
             if peekAnswer == nil { peekAnswer = await GroupDirectory.peekAnswer(cid: p.cid) }
             let readable = peekAnswer ?? false
             guard !Task.isCancelled else { return }
+            if peekAnswer == false { lockInPlace() }
+            // Drawn readable before the answers (`init`): the same screen carries on and only takes
+            // the server's preview. No view swap, so nothing waits for the push to end.
+            if let g = guest, !g.joined, g.readable, provisionalGuest {
+                g.awaitingPeek = false
+                g.countUnknown = false
+                if g.preview != p { g.preview = p }
+                provisionalGuest = false
+                preview = p
+                if peekAnswer == nil { await confirmWhileOpen(p.cid) }
+                return
+            }
             // ⛔ THE CHAT, ALWAYS (owner 2026-10-23, the reference app read by five agents): a public
             // group's link pushes its chat with Join at the foot, readable or not. The info page is
             // left for a group that could not be found or loaded. An open guest chat stays as it is.
@@ -365,6 +444,8 @@ struct PublicGroupSheet: View {
             // A guest chat kept open (built from the kept copy) takes the fresh answer: a copy saved
             // before Disable Sharing went on, or by an older build, says sharing is allowed.
             if let g = guest, !g.joined, g.preview != p { g.preview = p }
+            guest?.countUnknown = false
+            guest?.awaitingPeek = false
             provisionalGuest = false
             preview = p
             if peekAnswer == nil { await askAgainWhileLocked(p.cid) }
@@ -374,6 +455,9 @@ struct PublicGroupSheet: View {
             // 2026-10-26 item 19: Join stayed live and only failed).
             refusedText = why
             guest?.refusal = why
+            lockInPlace()
+            guest?.awaitingPeek = false
+            provisionalGuest = false
         case .failed(let why):
             if preview == nil { failedText = why }
             // Known from the cache but the server could not be reached (offline): the guest chat with
@@ -381,8 +465,17 @@ struct PublicGroupSheet: View {
             // The posts may still be readable with the header's call down (a cold callable at launch
             // runs past its 8 s), so the peek's own answer counts here too (owner 2026-11-21, VE3).
             else if let p = preview {
-                let peekAnswer = await earlyPeek
+                let peekAnswer = await earlyPeek.value
                 guard !Task.isCancelled else { return }
+                // Drawn readable before the answers (`init`) and not locked by the peek above: it
+                // carries on as it is, the card's data standing in for the server's preview.
+                if let g = guest, !g.joined, g.readable, provisionalGuest {
+                    g.awaitingPeek = false
+                    provisionalGuest = false
+                    if peekAnswer == nil { await confirmWhileOpen(p.cid) }
+                    return
+                }
+                guest?.awaitingPeek = false
                 let readable = peekAnswer ?? GroupDirectory.cachedPeek(p.cid) ?? false
                 if guest == nil || (provisionalGuest && readable && guest?.joined != true) {
                     await afterPush()
@@ -413,6 +506,28 @@ struct PublicGroupSheet: View {
             armFocus()
             guest = PublicGroupGuest(preview ?? now.preview, readable: true)
             Self.prefetchMedia(cid)
+            return
+        }
+    }
+
+    /// A chat drawn readable before the peek answered (`init`), told no: the SAME chat goes locked
+    /// (ThreadView stops its listener and shows the "follow to see" words). Only such a chat; one
+    /// opened readable on a kept yes is left as it was.
+    private func lockInPlace() {
+        guard provisionalGuest, let g = guest, !g.joined, g.readable else { return }
+        g.awaitingPeek = false
+        g.readable = false
+    }
+
+    /// The readable-before-answer chat whose peek got no answer (offline, a cold launch): asked again
+    /// a few times while on screen, and a no locks it in place. A yes needs nothing.
+    private func confirmWhileOpen(_ cid: String) async {
+        for wait in [2.0, 4.0, 8.0, 16.0] {
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled, let g = guest, g.readable, !g.joined else { return }
+            guard let yes = await GroupDirectory.peekAnswer(cid: cid) else { continue }
+            guard !Task.isCancelled, let now = guest, now === g, now.readable, !now.joined else { return }
+            if !yes { now.readable = false }
             return
         }
     }

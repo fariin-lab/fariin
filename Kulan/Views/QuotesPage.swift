@@ -109,6 +109,9 @@ struct QuotesPage: View {
                         ForEach(items) { it in
                             Button { onOpen(it) } label: { quote(it) }
                                 .buttonStyle(.plain)
+                                // A row on screen asks for its channel's visitor page ahead (as
+                                // Explore's rows do), so a tap opens it with its posts ready.
+                                .onAppear { warmIfVisitor(it.cid) }
                             Divider().padding(.leading, 16 + indent)
                         }
                         if !next.isEmpty {
@@ -184,6 +187,15 @@ struct QuotesPage: View {
     /// quote: a 32pt photo with the name and the time on one line; under the name, what they wrote;
     /// then my post in a soft grey card; the quote's views last. Everything after the first line starts under the name (`indent`).
     private let indent: CGFloat = 41
+
+    /// A channel I neither follow nor run: its preview and peek fetched now (`GroupDirectory.warm`).
+    private func warmIfVisitor(_ cid: String) {
+        let me = AuthService.shared.uid ?? ""
+        let mine = ConversationsRepository.shared.conversations.contains {
+            $0.id == cid && ($0.users.contains(me) || $0.isFollower(me))
+        } || ChannelFollows.shared.conversations.contains { $0.id == cid }
+        if !mine { GroupDirectory.warm(cid: cid) }
+    }
 
     private func quote(_ it: QuotedInItem) -> some View {
         VStack(alignment: .leading, spacing: 0) {
