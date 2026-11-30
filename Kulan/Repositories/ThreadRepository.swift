@@ -3372,10 +3372,22 @@ final class ThreadRepository {
     ///   in flight still lands; no new one starts past it.
     @MainActor
     func ensureLoaded(rowId: String, maxPages: Int = 12, deadline: Date) async {
+        await ensureLoaded(maxPages: maxPages, deadline: deadline) { $0.rowId == rowId }
+    }
+
+    /// The same walk for a MESSAGE id (a tapped notification or quoted post names the server id,
+    /// which is not the rowId of a row I sent).
+    @MainActor
+    func ensureLoaded(messageId: String, maxPages: Int = 12, deadline: Date) async {
+        await ensureLoaded(maxPages: maxPages, deadline: deadline) { $0.id == messageId }
+    }
+
+    @MainActor
+    private func ensureLoaded(maxPages: Int, deadline: Date, matches: (Message) -> Bool) async {
         jumpPagingDepth += 1
         defer { jumpPagingDepth -= 1 }
         var pages = 0
-        while !items.contains(where: { $0.rowId == rowId }) && canLoadOlder && pages < maxPages {
+        while !items.contains(where: matches) && canLoadOlder && pages < maxPages {
             guard !Task.isCancelled, Date() < deadline else { break }
             guard oldestDoc != nil || windowTrimmed || chMode == .synced else {
                 try? await Task.sleep(nanoseconds: 100_000_000)

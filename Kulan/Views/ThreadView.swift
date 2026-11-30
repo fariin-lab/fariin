@@ -2791,7 +2791,7 @@ struct ThreadView: View {
                 }
                 guard !Task.isCancelled else { return }
                 if !repo.items.contains(where: { $0.id == target }) {
-                    await repo.ensureLoaded(rowId: target, deadline: Date().addingTimeInterval(4))
+                    await repo.ensureLoaded(messageId: target, deadline: Date().addingTimeInterval(4))
                 }
             }
             guard !Task.isCancelled else { return }
