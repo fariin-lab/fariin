@@ -114,6 +114,12 @@ struct ThreadView: View {
     @State private var mentionToken: String?
     /// The #tag or $tag being typed at the caret ("#f", or a bare "#"), for the tag suggestions.
     @State private var tagToken: String?
+    /// The emoji right before the caret and what stands for it (owner 2026-11-30, `EmojiSuggest`).
+    @State private var emojiSuggestEmoji: String?
+    @State private var emojiSuggestItems: [EmojiSuggest.Item] = []
+    /// A strip pick on its way to the bar (`ChatComposerState.emojiSwap`), and the pick counter.
+    @State private var composerEmojiSwap: ChatComposerState.EmojiSwap?
+    @State private var emojiSwapSeq = 0
     /// The members' @usernames under their names in the mention picker (`loadMentionHandles`).
     @State private var mentionHandles: [String: String] = [:]
     @State private var mentionHandlesAsked = false
@@ -1128,6 +1134,8 @@ struct ThreadView: View {
             // @mention suggestions (owner 2026-11-21): a glass card 8pt above the composer, on the
             // composer's lift and side inset, so it rides the keyboard and the bar's growth.
             .overlay(alignment: .bottom) { mentionOverlay }
+            // Emoji suggestions (owner 2026-11-30): a dark strip with a tail, on the same lift.
+            .overlay(alignment: .bottom) { emojiSuggestOverlay }
             // Clear Messages' Undo bar (owner 2026-11-21): on this layer and lift, above the composer.
             .overlay(alignment: .bottom) { clearUndoLayer }
             // owner 2026-10-27: no "recording" bubble over the list any more; the header says
@@ -9487,6 +9495,54 @@ struct ThreadView: View {
         // Tag suggestions (owner 2026-11-29), in every chat: the tag right before the caret.
         let tt = RecentTags.token(in: mentionSplit.head)
         if tt != tagToken { tagToken = tt }
+        refreshEmojiSuggest()
+    }
+
+    /// The emoji suggestion strip (owner 2026-11-30): the emoji just before the caret, if the last
+    /// thing there is one, and the custom emoji and stickers named for it. A custom emoji already in
+    /// the words ends in its ⭐ alt; that is a picture, not a typed emoji, and suggests nothing.
+    private func refreshEmojiSuggest() {
+        var e: String?
+        if editingMessage == nil {
+            let head = mentionSplit.head
+            if let found = EmojiSuggest.trailingEmoji(head) {
+                let isPicture = found == CustomEmojiText.alt
+                    && (!ComposerFormat.isNoted(input) || ComposerFormat.customEmojiEnds(at: head.utf16.count, in: input))
+                if !isPicture { e = found }
+            }
+        }
+        guard e != emojiSuggestEmoji else { return }
+        emojiSuggestEmoji = e
+        let canFormat = conversation?.isChannel != true || conversation?.users.contains(me) == true
+        let stickersOK = requestStance != .firstMessage && heldBackText(.sendStickers, .stickers) == nil
+        let next = e.map { EmojiSuggest.items(for: $0, custom: CustomEmojiAccess.enabled && canFormat, stickers: stickersOK) } ?? []
+        if next != emojiSuggestItems { emojiSuggestItems = next }
+    }
+
+    /// A tap in the strip: a custom emoji takes the typed emoji's place; a sticker is sent (as from
+    /// the panel, with the reply being written) and the typed emoji goes.
+    private func pickEmojiSuggestion(_ item: EmojiSuggest.Item) {
+        guard let e = emojiSuggestEmoji else { return }
+        switch item.kind {
+        case .custom(let key):
+            requestEmojiSwap(e, key: key)
+        case .sticker(let s):
+            if mediaHeldBackWhileEditing() { return }
+            if sendHeldBack(.sendStickers, .stickers) { return }
+            StickerSend.send(s, cid: cid, replyTo: replyingTo?.id)
+            if replyingTo != nil { replyingTo = nil }
+            requestEmojiSwap(e, key: nil)
+        }
+    }
+
+    private func requestEmojiSwap(_ emoji: String, key: String?) {
+        emojiSwapSeq &+= 1
+        let sw = ChatComposerState.EmojiSwap(id: emojiSwapSeq, emoji: emoji, key: key)
+        composerEmojiSwap = sw
+        // One-shot: gone again once the bar has had it, so a bar built later never replays it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            if composerEmojiSwap?.id == sw.id { composerEmojiSwap = nil }
+        }
     }
 
     /// Tags I used before that start with the one being typed, the newest first.
@@ -13588,6 +13644,7 @@ struct ThreadView: View {
         s.placeholder = conversation?.isChannel == true ? "Broadcast"
             : requestStance == .firstMessage ? "Say hello" : "Message"
         s.focused = inputFocused
+        s.emojiSwap = composerEmojiSwap   // the emoji suggestion strip's pick (owner 2026-11-30)
         s.editing = editingMessage != nil
         s.attachBusy = sendingPhoto
         // The one message to a stranger is text only (owner's spec, 2026-09-11 §9; the rules
@@ -13954,6 +14011,34 @@ struct ThreadView: View {
         }
         .animation(.easeOut(duration: 0.18), value: rows.isEmpty)
         .animation(.easeOut(duration: 0.18), value: tags.isEmpty)
+    }
+
+    /// The emoji suggestion strip (owner 2026-11-30, `EmojiSuggest`): placed like the @mention card
+    /// (`composerLift` + 8, the bar's side inset), its tail over the field just past the "+". Pops
+    /// up with a quick spring from its tail, fades away. Gives way to @mention and tag suggestions.
+    private var emojiSuggestOverlay: some View {
+        let barUp = canShowComposer && !preview && guest == nil && !channelFollowerBarShown
+        let items = barUp && inputFocused && !emojiSuggestItems.isEmpty
+            && mentionCandidates.isEmpty && tagCandidates.isEmpty ? emojiSuggestItems : []
+        // The tail sits near the card's bottom-left corner (`EmojiSuggestStrip.tailX`): the pop grows from there.
+        let tailAnchor = UnitPoint.bottomLeading
+        return LiftReader(box: composerLift) { lift, animated in
+            ZStack(alignment: .bottomLeading) {
+                if !items.isEmpty {
+                    EmojiSuggestStrip(items: items) { pickEmojiSuggestion($0) }
+                        .transition(.asymmetric(
+                            insertion: .scale(scale: 0.4, anchor: tailAnchor).combined(with: .opacity),
+                            removal: .opacity))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .bottomLeading)
+            .padding(.leading, composerSide + 30)
+            .padding(.trailing, composerSide)
+            .padding(.bottom, lift + 8)
+            .animation(animated ? keyboard.systemAnimation : nil, value: lift)
+            .animation(items.isEmpty ? .easeOut(duration: 0.16) : .spring(response: 0.3, dampingFraction: 0.68),
+                       value: items.isEmpty)
+        }
     }
 
     /// One row 52pt; four show, more scroll. Rounded system glass, like the app's other menus.
