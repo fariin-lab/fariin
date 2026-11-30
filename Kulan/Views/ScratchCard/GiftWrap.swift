@@ -126,7 +126,7 @@ enum GiftArt {
     /// fly off). Kept by size: the bubbles of one chat share a few.
     static func paper(_ size: CGSize) -> UIImage {
         let size = CGSize(width: max(1, size.width.rounded()), height: max(1, size.height.rounded()))
-        let key = "paper2 \(size.width)x\(size.height)" as NSString
+        let key = "paper3 \(size.width)x\(size.height)" as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let fmt = UIGraphicsImageRendererFormat.preferred()
         fmt.opaque = true
@@ -136,6 +136,51 @@ enum GiftArt {
         cache.setObject(img, forKey: key, cost: cost(img))
         return img
     }
+
+    /// The still picture under everything that moves: the paper with both ribbons and their
+    /// shadows, no bow (the tile's drawing without it). When the jiggle squashes the moving copy,
+    /// the strip it uncovers shows the same ribbons in place, never a ribbon broken off the edge.
+    static func backing(_ size: CGSize) -> UIImage {
+        let size = CGSize(width: max(1, size.width.rounded()), height: max(1, size.height.rounded()))
+        let key = "backing \(size.width)x\(size.height)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let fmt = UIGraphicsImageRendererFormat.preferred()
+        fmt.opaque = true
+        let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            let c = ctx.cgContext
+            drawPaper(c, size: size)
+            drawRibbons(c, size: size)
+        }
+        cache.setObject(img, forKey: key, cost: cost(img))
+        return img
+    }
+
+    /// Both ribbons on the paper: their hard shadows first, then the satin (vertical, then
+    /// horizontal over it), so neither shadow ever falls on the other ribbon.
+    private static func drawRibbons(_ c: CGContext, size: CGSize) {
+        let w = size.width, h = size.height
+        let p = cross(size)
+        let rb = ribbonWidth(w), hb = bandHeight(w)
+        let v = CGRect(x: p.x - rb / 2, y: 0, width: rb, height: h)
+        let hr = CGRect(x: 0, y: p.y - hb / 2, width: w, height: hb)
+        let off = ribbonShadow(w)
+        c.setFillColor(color(0x3C000F, 0.28).cgColor)
+        c.fill(v.offsetBy(dx: off, dy: 0))
+        c.fill(hr.offsetBy(dx: 0, dy: off))
+        drawSatin(c, in: v, vertical: true)
+        drawSatin(c, in: hr, vertical: false)
+    }
+
+    /// The thin rim light on the card's edge (a still layer over the moving paper, so it stays on
+    /// the edge while the paper squashes).
+    static func rimPath(_ size: CGSize) -> CGPath? {
+        let w = size.width, h = size.height
+        guard w > 4, h > 4 else { return nil }
+        let rr = min(w, h) * 0.09
+        return CGPath(roundedRect: CGRect(x: 0.5, y: 0.5, width: w - 1, height: h - 1),
+                      cornerWidth: rr, cornerHeight: rr, transform: nil)
+    }
+    static let rimColor = UIColor.white.withAlphaComponent(0.18)
 
     /// One satin ribbon band of `size`. `vertical`: the band goes top to bottom (its light runs
     /// across it, left to right).
@@ -152,28 +197,36 @@ enum GiftArt {
         return img
     }
 
-    /// The bow's bitmap, around the knot at (0, 0) of `bowRect`. `loopK` shrinks the loops (the
-    /// pull), `tailL` / `tailR` stretch the tails down (1 = at rest). Kept only when `cacheable`
-    /// (at rest): the pulled bow changes with the finger.
-    static func bowImage(s: CGFloat, loopK: CGFloat, tailL: CGFloat, tailR: CGFloat, cacheable: Bool) -> UIImage {
-        let rect = bowRect(s: s, tailL: tailL, tailR: tailR)
-        let key = "bow \(s) \(loopK) \(tailL) \(tailR)" as NSString
-        if cacheable, let hit = cache.object(forKey: key) { return hit }
+    /// The bow's pieces, back to front. Each is its own bitmap around the knot, drawn once per size
+    /// at rest: the pull only scales them (the left tail down, the loops about the knot), no redraw.
+    enum BowPart: Int, CaseIterable { case tailL, tailR, loops, knot }
+
+    /// One bow piece's bitmap, around the knot at (0, 0) of `bowPartRect`.
+    static func bowPart(_ part: BowPart, s: CGFloat) -> UIImage {
+        let rect = bowPartRect(part, s: s)
+        let key = "bowpart \(part.rawValue) \(s)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
         let fmt = UIGraphicsImageRendererFormat.preferred()
         fmt.opaque = false
         let img = UIGraphicsImageRenderer(size: rect.size, format: fmt).image { ctx in
             let c = ctx.cgContext
             c.translateBy(x: -rect.minX, y: -rect.minY)
-            drawBow(c, s: s, loopK: loopK, tailL: tailL, tailR: tailR)
+            drawBowPart(c, part, s: s)
         }
-        if cacheable { cache.setObject(img, forKey: key, cost: cost(img)) }
+        cache.setObject(img, forKey: key, cost: cost(img))
         return img
     }
 
-    /// The box the bow's bitmap covers around the knot, with room for its soft shadows.
-    static func bowRect(s: CGFloat, tailL: CGFloat, tailR: CGFloat) -> CGRect {
-        let bottom = s * 0.62 * max(tailL, tailR) + s * 0.14
-        return CGRect(x: -s * 0.64, y: -s * 0.52, width: s * 1.28, height: s * 0.52 + bottom).integral
+    /// The box a bow piece's bitmap covers around the knot, with room for its soft shadow.
+    static func bowPartRect(_ part: BowPart, s: CGFloat) -> CGRect {
+        let r: CGRect
+        switch part {
+        case .tailL: r = CGRect(x: -s * 0.36, y: -s * 0.1, width: s * 0.5, height: s * 0.88)
+        case .tailR: r = CGRect(x: -s * 0.14, y: -s * 0.1, width: s * 0.5, height: s * 0.88)
+        case .loops: r = CGRect(x: -s * 0.64, y: -s * 0.52, width: s * 1.28, height: s * 0.9)
+        case .knot: r = CGRect(x: -s * 0.2, y: -s * 0.2, width: s * 0.4, height: s * 0.4)
+        }
+        return r.integral
     }
 
     // MARK: Drawing
@@ -221,15 +274,7 @@ enum GiftArt {
             c.drawRadialGradient(g, startCenter: p, startRadius: 0, endCenter: p, endRadius: h * 0.9,
                                  options: [.drawsAfterEndLocation])
         }
-        // The rim light on the card's edge.
-        if w > 4, h > 4 {
-            let rr = min(w, h) * 0.09
-            c.addPath(CGPath(roundedRect: CGRect(x: 0.5, y: 0.5, width: w - 1, height: h - 1),
-                             cornerWidth: rr, cornerHeight: rr, transform: nil))
-            c.setStrokeColor(UIColor.white.withAlphaComponent(0.18).cgColor)
-            c.setLineWidth(1)
-            c.strokePath()
-        }
+        // (The rim light on the edge is its own still layer: `rimPath`.)
     }
 
     /// A five-point star of radius `r` at `p` (inner points at 45%).
@@ -388,33 +433,41 @@ enum GiftArt {
         return p
     }
 
-    /// The whole bow: the tails, the two loops (each with its fold and rim), the knot.
-    static func drawBow(_ c: CGContext, s: CGFloat, loopK: CGFloat, tailL: CGFloat, tailR: CGFloat) {
-        for side: CGFloat in [-1, 1] {
-            let k = side < 0 ? tailL : tailR
-            fill(c, tailPath(s: s, side: side, k: k), [color(0xF5CC55), color(0xFFE99A), color(0xB8840F)], [0, 0.5, 1],
-                 from: CGPoint(x: side * s * 0.02, y: 0), to: CGPoint(x: side * s * 0.24, y: s * 0.6 * k),
+    /// The whole bow at rest: the tails, the two loops (each with its fold and rim), the knot.
+    static func drawBow(_ c: CGContext, s: CGFloat) {
+        for part in BowPart.allCases { drawBowPart(c, part, s: s) }
+    }
+
+    /// One bow piece at rest, around the knot (0, 0).
+    private static func drawBowPart(_ c: CGContext, _ part: BowPart, s: CGFloat) {
+        switch part {
+        case .tailL, .tailR:
+            let side: CGFloat = part == .tailL ? -1 : 1
+            fill(c, tailPath(s: s, side: side, k: 1), [color(0xF5CC55), color(0xFFE99A), color(0xB8840F)], [0, 0.5, 1],
+                 from: CGPoint(x: side * s * 0.02, y: 0), to: CGPoint(x: side * s * 0.24, y: s * 0.6),
                  shadow: (blur: s * 0.06, dy: s * 0.03, alpha: 0.35))
+        case .loops:
+            let (L, H) = loopSize(s: s, loopK: 1)
+            for side: CGFloat in [-1, 1] {
+                fill(c, loopPath(s: s, side: side, loopK: 1),
+                     [color(0xFFEEB0), color(0xF6CD57), color(0xD9A021), color(0x9A6C0B)], [0, 0.35, 0.75, 1],
+                     from: CGPoint(x: 0, y: -H), to: CGPoint(x: side * L, y: H * 0.5),
+                     shadow: (blur: s * 0.08, dy: s * 0.04, alpha: 0.4))
+                fill(c, loopFoldPath(s: s, side: side, loopK: 1), [color(0x784600, 0.55), color(0x784600, 0.1)], [0, 1],
+                     from: CGPoint(x: side * L * 0.2, y: -H * 0.8), to: CGPoint(x: side * L * 0.7, y: H * 0.2))
+                c.saveGState()
+                c.addPath(loopRimPath(s: s, side: side, loopK: 1))
+                c.setStrokeColor(color(0xFFFFEB, 0.75).cgColor)
+                c.setLineWidth(max(0.5, s * 0.025))
+                c.setLineCap(.round)
+                c.strokePath()
+                c.restoreGState()
+            }
+        case .knot:
+            fill(c, knotPath(s: s), [color(0xFFF3C0), color(0xEBB63A), color(0xA3730E)], [0, 0.6, 1],
+                 from: CGPoint(x: -s * 0.03, y: -s * 0.03), to: .zero, radial: s * 0.11,
+                 shadow: (blur: s * 0.05, dy: 0, alpha: 0.4))
         }
-        let (L, H) = loopSize(s: s, loopK: loopK)
-        for side: CGFloat in [-1, 1] {
-            fill(c, loopPath(s: s, side: side, loopK: loopK),
-                 [color(0xFFEEB0), color(0xF6CD57), color(0xD9A021), color(0x9A6C0B)], [0, 0.35, 0.75, 1],
-                 from: CGPoint(x: 0, y: -H), to: CGPoint(x: side * L, y: H * 0.5),
-                 shadow: (blur: s * 0.08, dy: s * 0.04, alpha: 0.4))
-            fill(c, loopFoldPath(s: s, side: side, loopK: loopK), [color(0x784600, 0.55), color(0x784600, 0.1)], [0, 1],
-                 from: CGPoint(x: side * L * 0.2, y: -H * 0.8), to: CGPoint(x: side * L * 0.7, y: H * 0.2))
-            c.saveGState()
-            c.addPath(loopRimPath(s: s, side: side, loopK: loopK))
-            c.setStrokeColor(color(0xFFFFEB, 0.75).cgColor)
-            c.setLineWidth(max(0.5, s * 0.025))
-            c.setLineCap(.round)
-            c.strokePath()
-            c.restoreGState()
-        }
-        fill(c, knotPath(s: s), [color(0xFFF3C0), color(0xEBB63A), color(0xA3730E)], [0, 0.6, 1],
-             from: CGPoint(x: -s * 0.03, y: -s * 0.03), to: .zero, radial: s * 0.11,
-             shadow: (blur: s * 0.05, dy: 0, alpha: 0.4))
     }
 
     /// The picker's tile: paper, ribbons and bow in one picture, drawn as the bubble draws them.
@@ -424,20 +477,19 @@ enum GiftArt {
         return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
             let c = ctx.cgContext
             drawPaper(c, size: size)
-            let w = size.width, h = size.height
-            let p = cross(size)
-            let rb = ribbonWidth(w), hb = bandHeight(w)
-            let v = CGRect(x: p.x - rb / 2, y: 0, width: rb, height: h)
-            let hr = CGRect(x: 0, y: p.y - hb / 2, width: w, height: hb)
-            let off = ribbonShadow(w)
-            c.setFillColor(color(0x3C000F, 0.28).cgColor)
-            c.fill(v.offsetBy(dx: off, dy: 0))
-            c.fill(hr.offsetBy(dx: 0, dy: off))
-            drawSatin(c, in: v, vertical: true)
-            drawSatin(c, in: hr, vertical: false)
+            drawRibbons(c, size: size)
+            c.saveGState()
             let b = bowCenter(size)
             c.translateBy(x: b.x, y: b.y)
-            drawBow(c, s: bowSize(size), loopK: 1, tailL: 1, tailR: 1)
+            drawBow(c, s: bowSize(size))
+            c.restoreGState()
+            // The rim light last, over everything (the bubble's rim layer sits on top too).
+            if let rim = rimPath(size) {
+                c.addPath(rim)
+                c.setStrokeColor(rimColor.cgColor)
+                c.setLineWidth(1)
+                c.strokePath()
+            }
         }
     }
 
@@ -457,7 +509,7 @@ enum GiftArt {
 
 /// The wrapped present over a Scratch Card photo: the paper as four flaps (one quadrant each, meeting
 /// at the ribbon crossing) over a still copy of it, the two satin ribbons with their glint strips,
-/// and the bow (one bitmap) with its loop glints and knot flash on top. `.bubble`: the chat's cover,
+/// and the bow (four bitmaps: two tails, the loops, the knot) with its loop glints and knot flash on top. `.bubble`: the chat's cover,
 /// with its idle (glint, then jiggle). `.session`: the big card, whose pulled tail follows the
 /// finger and which opens (`unwrap`). At rest both draw the same picture at the same size, so the
 /// tap's flight from bubble to card changes nothing on the way.
@@ -481,11 +533,15 @@ final class GiftWrapView: UIView {
     private let glintH = CAGradientLayer()
     /// The bow: no size, at the knot; its bitmap and highlights hang around it.
     private let bow = CALayer()
-    private let bowArt = CALayer()
+    /// The bow's pieces (`GiftArt.BowPart` order), each hung at the knot: the pull scales them.
+    private let bowParts: [CALayer] = GiftArt.BowPart.allCases.map { _ in CALayer() }
     private let rims: [CAShapeLayer] = (0..<2).map { _ in CAShapeLayer() }
     private let flash = CALayer()
     private let flashGlow = CAGradientLayer()
     private let flashStar = CAShapeLayer()
+    /// The rim light on the card's edge: still, over the moving paper (the squash never pulls it
+    /// off the edge). Goes with the backing on the tear.
+    private let rimLight = CAShapeLayer()
     private var laidOut: CGSize = .zero
     private(set) var pull: CGFloat = 0
     private var unwrapped = false
@@ -524,8 +580,10 @@ final class GiftWrapView: UIView {
             r.addSublayer(box)
             content.addSublayer(r)
         }
-        bowArt.contentsGravity = .resize
-        bow.addSublayer(bowArt)
+        for part in bowParts {
+            part.contentsGravity = .resize
+            bow.addSublayer(part)
+        }
         for r in rims {
             r.fillColor = nil
             r.strokeColor = UIColor.white.cgColor
@@ -545,6 +603,11 @@ final class GiftWrapView: UIView {
         flash.opacity = 0
         bow.addSublayer(flash)
         content.addSublayer(bow)
+        rimLight.fillColor = nil
+        rimLight.strokeColor = GiftArt.rimColor.cgColor
+        rimLight.lineWidth = 1
+        rimLight.contentsScale = scale
+        layer.addSublayer(rimLight)
         // Low Power Mode or Reduce Motion turned on while it plays: back to the still art at once.
         // (Turned off again, the next time the bubble comes on screen starts it.)
         let center = NotificationCenter.default
@@ -595,9 +658,12 @@ final class GiftWrapView: UIView {
         CATransaction.setDisableActions(true)
         content.frame = bounds
         backing.frame = bounds
+        let still = GiftArt.backing(s)
+        backing.contents = still.cgImage
+        backing.contentsScale = still.scale
+        rimLight.frame = bounds
+        rimLight.path = GiftArt.rimPath(s)
         let img = GiftArt.paper(s)
-        backing.contents = img.cgImage
-        backing.contentsScale = img.scale
         let c = crossing
         let w = s.width, h = s.height
         let quads = [CGRect(x: 0, y: 0, width: c.x, height: c.y),
@@ -628,7 +694,12 @@ final class GiftWrapView: UIView {
         ribbonV.shadowOffset = CGSize(width: off, height: 0)
         ribbonH.shadowOffset = CGSize(width: 0, height: off)
         ribbonV.shadowPath = CGPath(rect: CGRect(origin: .zero, size: v.size), transform: nil)
-        ribbonH.shadowPath = CGPath(rect: CGRect(origin: .zero, size: hr.size), transform: nil)
+        // The band casts no shadow on the vertical ribbon under it (the demo draws both shadows
+        // before either satin): two pieces, either side of it.
+        let hs = CGMutablePath()
+        hs.addRect(CGRect(x: 0, y: 0, width: max(0, v.minX), height: hr.height))
+        hs.addRect(CGRect(x: v.maxX, y: 0, width: max(0, w - v.maxX), height: hr.height))
+        ribbonH.shadowPath = hs
         // The glints wait off their ribbons until the idle runs them along.
         let reach = glintReach
         glintBoxV.frame = CGRect(origin: .zero, size: v.size)
@@ -657,30 +728,52 @@ final class GiftWrapView: UIView {
         }
     }
 
-    /// How far the ribbon is pulled, 0...1 (the session). In 50 steps: each step draws the bow anew.
+    /// How far the ribbon is pulled, 0...1 (the session). In 50 steps. Nothing is redrawn: the left
+    /// tail's bitmap stretches down and the loops' bitmap shrinks about the knot.
     func setPull(_ p: CGFloat) {
         let p = (max(0, min(1, p)) * 50).rounded() / 50
         guard p != pull else { return }
         pull = p
-        drawBow()
+        applyPull()
     }
 
+    /// The bow's pieces for this size, drawn once and kept (`GiftArt.bowPart`), each hung at the knot.
     private func drawBow() {
         let size = bounds.size
         guard size.width > 1, size.height > 1 else { return }
         let s = GiftArt.bowSize(size)
-        let loopK = 1 - pull * 0.5
-        let stretch = tailStretch
-        let img = GiftArt.bowImage(s: s, loopK: loopK, tailL: stretch, tailR: 1, cacheable: pull == 0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        bowArt.frame = GiftArt.bowRect(s: s, tailL: stretch, tailR: 1)
-        bowArt.contents = img.cgImage
-        bowArt.contentsScale = img.scale
+        for (part, l) in zip(GiftArt.BowPart.allCases, bowParts) {
+            let rect = GiftArt.bowPartRect(part, s: s)
+            let img = GiftArt.bowPart(part, s: s)
+            l.transform = CATransform3DIdentity
+            l.bounds = CGRect(origin: .zero, size: rect.size)
+            l.anchorPoint = CGPoint(x: -rect.minX / max(1, rect.width), y: -rect.minY / max(1, rect.height))
+            l.position = .zero
+            l.contents = img.cgImage
+            l.contentsScale = img.scale
+        }
         for (i, r) in rims.enumerated() {
-            r.path = GiftArt.loopRimPath(s: s, side: i == 0 ? -1 : 1, loopK: loopK)
+            r.transform = CATransform3DIdentity
+            r.path = GiftArt.loopRimPath(s: s, side: i == 0 ? -1 : 1, loopK: 1)
             r.lineWidth = max(1, s * 0.05)
         }
+        CATransaction.commit()
+        applyPull()
+    }
+
+    /// The pull on the drawn pieces: the left tail stretched down, the loops (and their glint
+    /// rims) shrunk about the knot. Matches `GiftArt.tailPath` (`k` scales y only) and
+    /// `loopPath` (`loopK` scales both).
+    private func applyPull() {
+        let loopK = 1 - pull * 0.5
+        let shrink = CATransform3DMakeScale(loopK, loopK, 1)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bowParts[GiftArt.BowPart.tailL.rawValue].transform = CATransform3DMakeScale(1, tailStretch, 1)
+        bowParts[GiftArt.BowPart.loops.rawValue].transform = shrink
+        for r in rims { r.transform = shrink }
         CATransaction.commit()
     }
 
@@ -880,6 +973,11 @@ final class GiftWrapView: UIView {
         still.fromValue = 1
         still.toValue = 0
         backing.add(GiftTimeline.wrap(still, start: Self.tearAt, duration: 0.12), forKey: "under")
+        rimLight.opacity = 0
+        let rimGo = CABasicAnimation(keyPath: "opacity")
+        rimGo.fromValue = 1
+        rimGo.toValue = 0
+        rimLight.add(GiftTimeline.wrap(rimGo, start: Self.tearAt, duration: 0.12), forKey: "under")
         let red = GiftArt.wrapBottom.cgColor
         backgroundColor = .clear
         let under = CABasicAnimation(keyPath: "backgroundColor")
