@@ -677,7 +677,9 @@ final class ScratchDust: UIView {
         }
         // Back from the background: the render server may have dropped the running animations, so
         // forget what was started and start it again.
-        for name in [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
+        // Foreground only: didBecomeActive also fires after Control Center or a system alert, where
+        // the animations are still running and a restart would make the specks jump home.
+        for name in [UIApplication.willEnterForegroundNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
