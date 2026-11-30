@@ -562,6 +562,10 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     private var historyHeaderWidth: CGFloat = 0
     var headerIsWholeChat = false
     var isChannel = false
+    /// A quote card's channel warmed once its row has stayed on screen (`scheduleQuoteWarm`): the
+    /// pending wait per row id, and the channels already warmed from this list.
+    private var quoteWarmWork: [String: DispatchWorkItem] = [:]
+    private var quoteWarmed = Set<String>()
 
     func setHistoryHeader(_ content: AnyView?, key: String?) {
         guard key != historyHeaderKey else { return }
@@ -6977,6 +6981,64 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
            let id = dataSource.itemIdentifier(for: indexPath) {
             runWaitingBubbleEffect(on: row, id: id)
         }
+        if let row = cell as? MessageRowCell, let id = dataSource.itemIdentifier(for: indexPath) {
+            scheduleQuoteWarm(on: row, id: id)
+        }
+    }
+
+    /// The quote card's id in a row (`fariin-quote://<qid>`), nil for a row without one.
+    private static func quotedQid(_ m: MessageRowModel?) -> String? {
+        guard let m, case .bubble(let row) = m.content else { return nil }
+        let card: BubbleBody.LinkPreview?
+        switch row.body {
+        case .text(let t): card = t.linkPreview
+        case .media(let x): card = x.quoteCard
+        case .album(let a): card = a.quoteCard
+        default: card = nil
+        }
+        let prefix = "fariin-quote://"
+        guard let url = card?.url, url.hasPrefix(prefix) else { return nil }
+        let qid = String(url.dropFirst(prefix.count))
+        return qid.isEmpty ? nil : qid
+    }
+
+    /// ⛔ A QUOTE CARD WARMS ITS CHANNEL WHILE IT IS READ (2026-11-30): a tap on the card then
+    /// opens the other channel at once (`ThreadView.openQuote`). Only after the row has stayed on
+    /// screen 300 ms (a fling past it asks nothing; `didEndDisplaying` cancels), once per channel
+    /// per list. A channel I have: its store read off the main thread (`prewarm`, capped at 3
+    /// queued reads as the chat list does). A public channel I do not have: its page and peek
+    /// (`GroupDirectory.warm`, deduped there), what the visitor page draws on its first frame.
+    private func scheduleQuoteWarm(on cell: MessageRowCell, id: String) {
+        quoteWarmWork.removeValue(forKey: id)?.cancel()
+        guard let qid = Self.quotedQid(cell.model) else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.quoteWarmWork[id] = nil
+            // Still on screen, and still the same quote.
+            guard let ip = self.dataSource.indexPath(for: id),
+                  self.collectionView.indexPathsForVisibleItems.contains(ip),
+                  Self.quotedQid(self.rowModels[id]) == qid else { return }
+            self.warmQuotedChannel(qid)
+        }
+        quoteWarmWork[id] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func warmQuotedChannel(_ qid: String) {
+        // The card as the row drew it; nil while its first answer is on the way (nothing to warm).
+        guard let c = QuoteStore.shared.card(qid), c.state == .ok, c.locked != true,
+              !c.cid.isEmpty, c.cid != cid, GroupDirectory.safeId(c.cid),
+              !quoteWarmed.contains(c.cid), let uid = AuthService.shared.uid else { return }
+        let known = ConversationsRepository.shared.conversations.contains { $0.id == c.cid }
+            || ChannelFollows.shared.conversations.contains { $0.id == c.cid }
+        if known {
+            ChannelHistoryStore.shared.prewarm(uid: uid, cid: c.cid, maxInFlight: 3)
+        } else if !c.username.isEmpty, Flags.groupsEnabled {
+            GroupDirectory.warm(cid: c.cid)
+        } else {
+            return
+        }
+        quoteWarmed.insert(c.cid)
     }
 
     /// ⛔ BUBBLE EFFECTS (owner 2026-11-29, `BubbleEffects`): Slam and Loud move the message's own
@@ -7066,6 +7128,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
                         forItemAt indexPath: IndexPath) {
         (cell as? MessageRowCell)?.setOnScreen(false)   // 2026-10-17: animated stickers stop off screen
+        if let id = (cell as? MessageRowCell)?.model?.id { quoteWarmWork.removeValue(forKey: id)?.cancel() }
         requestRunAvatarPin()   // the run's photo moves to the run's next lowest row, this layout pass
         guard cell === swipingCell else { return }
         resetSwipe(animated: false)
