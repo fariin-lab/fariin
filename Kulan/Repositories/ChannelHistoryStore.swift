@@ -507,6 +507,17 @@ final class ChannelHistoryRegistry<Post: ChannelHistoryPost> {
         }
     }
 
+    /// Read a channel's store into memory ahead of a tap, off the main thread (owner video
+    /// 2026-11-30: a channel below the top 12 opened with no posts). Cheap and deduped: nothing when
+    /// it is already in memory or being read, and only a stat when there is no file. The file read
+    /// runs on the disk queue like `open`, so a tap that comes first gets the same box.
+    func prewarm(uid: String, cid: String) {
+        guard !cid.contains("_") else { return }
+        let k = Self.key(uid, cid)
+        guard boxes[k] == nil, waiting[k] == nil, hasFile(uid: uid, cid: cid) else { return }
+        open(uid: uid, cid: cid) { _ in }
+    }
+
     /// The channel's store is gone (Clear Messages while it was closed): memory and file.
     func forget(uid: String, cid: String) {
         let k = Self.key(uid, cid)

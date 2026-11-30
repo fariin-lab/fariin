@@ -812,19 +812,39 @@ final class ThreadRepository {
         // messages before the push: it pushes, loads on a background queue, and shows the list when
         // the load lands. A miss now does the same; the reveal veil already holds the list hidden
         // until it has something to show, and the live listener still reconciles after.
-        // ⛔ A CHANNEL OPENS FROM ITS OWN STORE (CHANNEL-SYNC-SPEC.md 5 and 9): memory at once, or
-        // its file read off the main thread. ThreadMessageCache's 60-row tail is not used for it.
+        // ⛔ A CHANNEL'S CACHED POSTS ARE ON THE FIRST FRAME, ALWAYS (owner video 2026-11-30: a
+        // followed channel opened from the list drew its header at once and no posts for 4.5 s).
+        // This used to seed only from a store already in memory AND synced, and read the file off
+        // the main thread otherwise, so a channel not opened since launch (or a store not synced
+        // yet) opened empty and waited. Now, in order, all on this frame:
+        //   1. the store in memory, synced or not, when it has rows;
+        //   2. the warm cache's newest rows (`rebuild` writes them for channels too, audit C9);
+        //   3. the store's file, read here: bounded, the disk keeps at most 300 posts (`diskKeep`).
+        // The store stays the truth: `startChannelSync` mirrors it over whatever was seeded, and the
+        // network delta lands after. The reference app does the same: cached posts first, never a
+        // hold on the network.
         let chUid = (!warmOnly && !cid.contains("_")) ? Auth.auth().currentUser?.uid : nil
-        if let chUid, let box = ChannelHistoryStore.shared.memory(uid: chUid, cid: cid), box.history.isSynced {
-            NSLog("[REOPEN] repo seed from CHANNEL STORE rows=%ld", box.history.posts.count)
-            seedFromChannel(box)
-        } else if let chUid, ChannelHistoryStore.shared.hasFile(uid: chUid, cid: cid) {
-            ChannelHistoryStore.shared.open(uid: chUid, cid: cid) { [weak self] box in
-                guard let self, box.history.isSynced, !self.didInitialLoad || self.messages.isEmpty,
-                      self.chMode != .synced else { return }
-                NSLog("[REOPEN] repo seed from CHANNEL STORE (disk) rows=%ld", box.history.posts.count)
-                self.seedFromChannel(box)
+        var chSeedBox: ChannelHistoryBox<Message>?
+        var chWarm: [Message]?
+        if let chUid {
+            let store = ChannelHistoryStore.shared
+            if let box = store.memory(uid: chUid, cid: cid), box.history.isSynced || !box.history.posts.isEmpty {
+                chSeedBox = box
+            } else if let cached = ThreadMessageCache.shared.memoryMessages(for: cid), !cached.isEmpty {
+                chWarm = cached
+            } else if store.hasFile(uid: chUid, cid: cid) {
+                let box = store.openSync(uid: chUid, cid: cid)
+                if box.history.isSynced || !box.history.posts.isEmpty { chSeedBox = box }
             }
+        }
+        if let box = chSeedBox {
+            NSLog("[REOPEN] repo seed from CHANNEL STORE rows=%ld synced=%d", box.history.posts.count, box.history.isSynced ? 1 : 0)
+            seedFromChannel(box)
+        } else if let chWarm {
+            #if DEBUG
+            NSLog("[REOPEN] repo seed CHANNEL from MEMORY rows=%ld", chWarm.count)
+            #endif
+            seed(chWarm)
         } else if let cached = ThreadMessageCache.shared.memoryMessages(for: cid), !cached.isEmpty {
             // ⚠️ TEMPORARY, with the list's [REOPEN] lines: 60 rows here means the cache was cut on backgrounding.
             // Debug builds only (release audit 2026-11-10), as are the other [REOPEN] lines here.

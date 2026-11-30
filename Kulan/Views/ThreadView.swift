@@ -1423,7 +1423,7 @@ struct ThreadView: View {
                 // Also while a thin history pages itself in with nothing to show yet (owner
                 // 2026-11-08, a channel whose newest pages are all deleted posts): loading, not an
                 // empty chat.
-                if (!repo.didInitialLoad && repo.skeletonArmed) || (repo.historyTopUpRunning && repo.items.isEmpty) {
+                if showsSkeleton {
                     // ⛔ IT MUST NOT RUN UP UNDER THE HEADER — his report, 2026-09-16: "skeleton
                     // messages is looks wrong, entering inside the top", with the first placeholder
                     // bubble sitting behind the avatar and name.
@@ -11818,7 +11818,29 @@ struct ThreadView: View {
     private var savedRowNeedsPaging: Bool {
         guard !quiet, !openedOnFocusMessage, openMid == nil, unreadOnOpen == 0, firstUnreadId == nil, !openCacheBehind,
               let saved = ChatScrollStore.shared.position(for: cid) else { return false }
+        // ⛔ NEVER HOLD THE FIRST LAND ON THE NETWORK WITH NOTHING, OR FOR A CHANNEL (owner video
+        // 2026-11-30: a followed channel opened from the list showed no posts for 4.5 s, then the
+        // posts at the wrong place, then a jump). With no rows there is nothing to page from: the
+        // walk only waited on the server while the list stayed hidden. A channel lands at its
+        // newest post when the saved row is not already local; the reference app never holds a
+        // channel's first frame on a network page.
+        if repo.items.isEmpty { return false }
+        if conversation?.isChannel == true || Conversation.Right.isChannel(cid) { return false }
         return !repo.items.contains(where: { $0.rowId == saved.rowId })
+    }
+
+    /// ⛔ ONE SKELETON RULE: NO ROWS AND NOT SETTLED (owner video 2026-11-30). Two separate
+    /// conditions handed the skeleton back and forth on a channel's open: hidden when a cache
+    /// snapshot set `didInitialLoad` with nothing in it, shown again when the top-up started. Before
+    /// the first page: only once armed (a cached chat never flashes it). After: while a thin history
+    /// pages itself in, and for a channel until the server has answered (or its listener failed).
+    /// A 1:1 or group is settled with its first page, as before.
+    private var showsSkeleton: Bool {
+        guard repo.items.isEmpty else { return false }
+        guard repo.didInitialLoad else { return repo.skeletonArmed }
+        if repo.historyTopUpRunning { return true }
+        guard conversation?.isChannel == true, !repo.previewOnly, !repo.lockedGuest, !repo.moderationLocked else { return false }
+        return !repo.serverWindowSettled && !repo.listenerFailed
     }
 
     /// ⛔ THE ROWS ON SCREEN ARE OLDER THAN THE CHAT (owner 2026-11-07). The rows come from

@@ -2771,6 +2771,11 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     }
 
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        // A channel's posts are on the first frame of its open (owner video 2026-11-30): its store
+        // is read into memory, off the main thread, as soon as its row shows. Deduped there.
+        if let c = conversation(at: indexPath), c.isChannel, let uid = AuthService.shared.uid {
+            ChannelHistoryStore.shared.prewarm(uid: uid, cid: c.id)
+        }
         let last: (section: Int, row: Int)
         if !state.unpinned.isEmpty {
             last = (ChatListSection.unpinned.rawValue, state.unpinned.count - 1)
