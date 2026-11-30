@@ -202,7 +202,8 @@ struct ChatStorageView: View {
         switch item.kind {
         case .photo where ScratchCard.hidesPhoto(m, cid: cid):
             // A Scratch Card not scratched yet (2026-11-29 check): its cover, never the photo.
-            ScratchCoverTile(cover: ScratchCard.cover(m.scratch) ?? .plain, seed: m.id)
+            ScratchCoverTile(cover: ScratchCard.cover(m.scratch) ?? .plain, seed: m.rowId,
+                             stillKey: m.rowId, rough: m.previewImage)
         case .photo, .gif, .video:
             if let url = m.imageUrl ?? m.thumbUrl {
                 SecureImageView(imageUrl: url, enc: m.imageUrl != nil ? m.enc : m.thumbEnc, cid: cid,

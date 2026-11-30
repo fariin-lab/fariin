@@ -4309,6 +4309,9 @@ struct ChatsView: View {
     // so we can resolve name/photo, then routes straight to it.
     private func openPendingChat() {
         guard let cid = router.pendingChatId else { return }
+        // A Scratch Card open over another chat goes before this one is pushed over it (2026-11-30):
+        // it sits on the window, so the pushed chat would come up under it. Unrevealed, nothing kept.
+        if let open = ScratchSessionView.openCid, open != cid { ScratchSessionView.dismiss(cid: open) }
         // ⛔ FORWARD / QUOTE ONE-CHAT TAP (owner 2026-11-15): the chat goes on the stack NOW, with no
         // animation, under the picker sheet that is still up, and the sheet is told to slide down a
         // turn later, so it reveals the chat already open. No cover wait: the only cover is that

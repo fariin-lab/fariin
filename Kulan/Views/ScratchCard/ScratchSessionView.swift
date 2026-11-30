@@ -351,7 +351,9 @@ final class ScratchSessionView: UIView {
         filmImage.frame = local.insetBy(dx: -local.width * 0.04, dy: -local.height * 0.04)
         filmImage.contentMode = .scaleAspectFill
         // The Gift cover's paper is opaque: no blurred still under it.
-        filmImage.image = isGift ? nil : Self.still(for: image, key: mid)
+        // Keyed by the cover's seed (`clientId ?? id`, as the bubble keys its still), so the card
+        // finds the still the bubble or `loadPhoto` already made. The reveal stays on `mid`.
+        filmImage.image = isGift ? nil : Self.still(for: image, key: seed)
         film.addSubview(filmImage)
         tints = ScratchArt.tintLayers(for: cover)
         for t in tints {
@@ -1929,14 +1931,44 @@ extension ScratchCard {
     /// springs the card.
     static func loadPhoto(_ m: Message, cid: String) async -> UIImage? {
         guard let raw = await rawPhoto(m, cid: cid) else { return nil }
-        let key = m.id
+        // The still is keyed as the bubble keys it (`Message.rowId`, the clientId else the id;
+        // 2026-11-30 audit A6), so the bubble, the flight and the session share one still. A Gift's
+        // paper is opaque: no still is made under it.
+        let key = m.rowId
+        let wantsStill = ScratchCard.cover(m.scratch)?.isGift != true
         return await Task.detached(priority: .userInitiated) {
             let photo = ScratchCard.preparedPhoto(raw)
-            if ScratchStill.cached(key)?.sharp != true, let still = ScratchStill.make(from: .image(photo)) {
+            if wantsStill, ScratchStill.cached(key)?.sharp != true,
+               let still = ScratchStill.make(from: .image(photo)) {
                 ScratchStill.store(still, sharp: true, for: key)
             }
             return photo
         }.value
+    }
+
+    /// `loadPhoto`, but nil once `seconds` pass (2026-11-30 audit A11): a read that hangs (a stalled
+    /// download, a key fetch that never answers) left the tap's copy and its spinner up for good.
+    /// A continuation, not a task group: a group waits for the hung child on exit. Cancelling the
+    /// caller cancels the read and answers nil at once.
+    static func loadPhoto(_ m: Message, cid: String, within seconds: Double) async -> UIImage? {
+        let load = Task { await loadPhoto(m, cid: cid) }
+        let once = ScratchLoadOnce()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<UIImage?, Never>) in
+                once.arm(c)
+                Task {
+                    let v = await load.value
+                    once.finish(v)
+                }
+                Task {
+                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                    if once.finish(nil) { load.cancel() }
+                }
+            }
+        } onCancel: {
+            load.cancel()
+            once.finish(nil)
+        }
     }
 
     /// Decoded now and no bigger than the card needs (1600 px on the long side; the card is at most
@@ -1973,6 +2005,44 @@ extension ScratchCard {
         let ready = (bounded === raw ? raw.preparingForDisplay() : bounded) ?? raw
         DiskImageCache.shared.store(ready, data: clear, for: s, owned: false)
         return raw
+    }
+}
+
+/// One answer for `ScratchCard.loadPhoto(_:cid:within:)`: the read, the timer or a cancel, whichever
+/// comes first. A cancel can come before the continuation exists; its answer waits for `arm`.
+private final class ScratchLoadOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<UIImage?, Never>?
+    private var done = false
+    private var early: UIImage?? = nil
+
+    func arm(_ c: CheckedContinuation<UIImage?, Never>) {
+        lock.lock()
+        if done, let e = early {
+            early = nil
+            lock.unlock()
+            c.resume(returning: e)
+            return
+        }
+        cont = c
+        lock.unlock()
+    }
+
+    /// True when this call gave the answer.
+    @discardableResult
+    func finish(_ v: UIImage?) -> Bool {
+        lock.lock()
+        guard !done else { lock.unlock(); return false }
+        done = true
+        if let c = cont {
+            cont = nil
+            lock.unlock()
+            c.resume(returning: v)
+        } else {
+            early = .some(v)
+            lock.unlock()
+        }
+        return true
     }
 }
 

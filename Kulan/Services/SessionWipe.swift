@@ -451,6 +451,10 @@ enum SessionWipe {
             "defaultDisappearSeconds", "callsSeenAt", "callsSeenIds",
             // the multi-action swipe switch and its up / down actions (2026-11-08)
             MultiSwipe.onKey, MultiSwipe.upKey, MultiSwipe.downKey,
+            // the old phone-wide Scratch Card reveal list (2026-11-30). The per-uid lists
+            // ("scratch.revealed.v2.<uid>") stay on purpose; this is a backstop so the legacy list
+            // never folds into the next account.
+            "scratch.revealed.v1",
         ]
         for k in exact { d.removeObject(forKey: k) }
         HiddenMessages.clear()   // stored key + its in-memory mirror

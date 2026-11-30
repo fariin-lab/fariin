@@ -1948,6 +1948,7 @@ struct ThreadView: View {
             QuotePreviewOverlay.current?.dismiss(animated: false)
             scratchLoad?.task.cancel(); scratchLoad = nil   // a Scratch Card still loading never opens over another screen
             ScratchOpenFlight.pending?.cancel()             // and its copy, waiting for the photo, goes home
+            ScratchSessionView.dismiss(cid: cid)            // an open card of this chat goes with it (unrevealed)
             liveListener?.remove(); liveListener = nil
             WallpaperStore.shared.endPairNoteVisit(cid)   // the "set for both" note, once seen, stays gone
             inputFocused = false
@@ -12675,7 +12676,9 @@ struct ThreadView: View {
         // also cancels an open still waiting on the keyboard or a closing viewer.
         let release: () -> Void = { if scratchLoad?.id == token { scratchLoad = nil } }
         let task = Task { @MainActor in
-            let image = await ScratchCard.loadPhoto(m, cid: chat)
+            // At most 20 s (2026-11-30 audit A11): a read that hangs is a failed read, so the copy
+            // flies home and the toast says so, instead of a spinner that never ends.
+            let image = await ScratchCard.loadPhoto(m, cid: chat, within: 20)
             guard !Task.isCancelled else { flight?.cancel(); release(); return }
             guard let image else {
                 flight?.cancel()

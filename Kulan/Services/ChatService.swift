@@ -2291,11 +2291,14 @@ enum ChatService {
 
     static func sendImage(cid: String, data rawData: Data, replyTo: ReplyRef? = nil, clientId: String? = nil, group: [String]? = nil, viewOnce: Bool = false, caption: String = "", forwarded: Bool = false,
                           quality: PhotoQuality = .default, prepared: Bool = false, quote: String? = nil,
-                          capture: ScheduleCapture? = nil, scratch: ScratchCover? = nil) async throws {
+                          capture: ScheduleCapture? = nil, scratch: ScratchCover? = nil,
+                          scratchId: String? = nil) async throws {
         if !forwarded { RecentTags.recordSoon(caption) }
         // A Scratch Card photo (2026-11-29) is never also view-once, and publishes no picture of
         // itself to the chat list (see `hidesThumb`): the list would show what the cover hides.
-        let scratch = viewOnce ? nil : scratch
+        // `scratchId` (a forward, 2026-11-30 audit A20): the stored cover id as it came, so a cover a
+        // later build added survives the forward instead of going out as Plain.
+        let scratch: String? = viewOnce ? nil : (scratchId ?? scratch?.rawValue)
         let hidesThumb = viewOnce || scratch != nil   // composer tag suggestions (local)
         // owner 2026-11-28 (Scheduled Messages): with `capture` the photo is sealed and uploaded as
         // always, and the finished message goes to `capture` instead of the chat.
@@ -2415,7 +2418,7 @@ enum ChatService {
         if let replyEnc { imgMsg["replyTo"] = replyEnc }
         if let clientId { imgMsg["clientId"] = clientId }   // reconcile the optimistic bubble
         if viewOnce { imgMsg["viewOnce"] = true }           // view-once photo
-        if let scratch { imgMsg["scratch"] = ScratchCard.wire(scratch) }   // Scratch Card (2026-11-29)
+        if let scratch { imgMsg["scratch"] = ScratchCard.wire(id: scratch) }   // Scratch Card (2026-11-29)
         if let o = await sealedOrigin(forwardOriginNow, cid: cid, members: members) { imgMsg["origin"] = o }   // sealed in a sealed chat (bug 3)
         if forwarded {
             imgMsg["forwarded"] = true
@@ -3927,12 +3930,15 @@ enum ChatService {
     /// every forward path (2026-11-29 check): the cover goes along only while this account may send
     /// Scratch Cards (Plus `scratchCard` on) and never into a channel (nobody scratches a broadcast,
     /// as the composer's `scratchSendAllowed`). A view-once photo is never a Scratch Card.
-    static func forwardScratch(_ m: Message, to targetCid: String) async -> ScratchCover? {
-        guard !m.viewOnce, let cover = ScratchCard.cover(m.scratch) else { return nil }
+    ///
+    /// The stored cover id as it came (2026-11-30 audit A20), written with `ScratchCard.wire(id:)`:
+    /// a cover this build does not know is forwarded as that cover, not flattened to Plain.
+    static func forwardScratch(_ m: Message, to targetCid: String) async -> String? {
+        guard !m.viewOnce, let id = m.scratch else { return nil }
         let allowed = await MainActor.run {
             ScratchCard.sendState == .on && !Conversation.Right.isChannel(targetCid)
         }
-        return allowed ? cover : nil
+        return allowed ? id : nil
     }
 
     private static func forwardMessageBody(_ m: Message, from sourceCid: String, to targetCid: String,
@@ -3978,7 +3984,7 @@ enum ChatService {
             // A Scratch Card stays one when forwarded (2026-11-29): the next person scratches too,
             // unless `forwardScratch` says the cover may not go there.
             try await sendImage(cid: targetCid, data: bytes, clientId: clientId, caption: m.text, forwarded: forwarded,
-                                quality: .high, quote: quoteKept, scratch: await forwardScratch(m, to: targetCid))
+                                quality: .high, quote: quoteKept, scratchId: await forwardScratch(m, to: targetCid))
         } else if m.isAlbum {
             // The album forwards as ONE album, grouped like the original — the owner rejected
             // the reference app's break-apart-into-singles ("is broke is send one by one"). Each item
@@ -4389,8 +4395,8 @@ enum ChatService {
                 // A Scratch Card stays one on this path too (2026-11-29 check: only the re-upload
                 // path kept the cover), and like `sendImage` it puts no picture on the chat list:
                 // the old one is cleared so it does not stand in for this photo.
-                if let cover = await forwardScratch(m, to: targetCid) {
-                    msg["scratch"] = ScratchCard.wire(cover)
+                if let coverId = await forwardScratch(m, to: targetCid) {
+                    msg["scratch"] = ScratchCard.wire(id: coverId)
                     convUpdate["lastImageUrl"] = FieldValue.delete()
                     convUpdate["lastImageEnc"] = FieldValue.delete()
                     convUpdate["lastImages"] = FieldValue.delete()
