@@ -4,12 +4,12 @@ import CoreHaptics
 // SCRATCH CARD: THE SCRATCH SESSION (owner 2026-11-29, numbers from the approved demo
 // fariin-plans/scratch-card-demo.html).
 //
-// A full-window overlay over a frozen picture of the chat, dimmed 28%. The card springs out of the
-// bubble to the middle (~0.36 s); the finger rubs the cover away (a bitmap mask, strokes 48 pt with a
+// A full-window overlay over a frozen picture of the chat, dimmed 28%. The card flies out of the
+// bubble to the middle on the photo viewer's own flight (`MediaOpen.fly`, 2026-11-30); the finger rubs the cover away (a bitmap mask, strokes 48 pt with a
 // 54 pt soft edge at 25%); a 160 x 160 grid measures how much is gone (brush radius 25 pt, a sample
 // every 4 pt). Letting go at 50% or more, or reaching 81% while still rubbing, reveals: the rest of
-// the cover fades (0.28 s), a ripple and a small burst of the theme's emoji, then the card springs
-// back into the bubble (~0.34 s) and the photo is marked revealed on this phone.
+// the cover fades (0.28 s), a ripple and a small burst of the theme's emoji, then the card flies
+// back into the bubble on the same flight and the photo is marked revealed for this account.
 //
 // Everything that moves per frame (stickers, tilt, the grain's drift, the mask upload) runs on one
 // display link that exists only while this overlay is up, capped at 60 Hz.
@@ -33,17 +33,30 @@ final class ScratchSessionView: UIView {
     static func present(image: UIImage, cover: ScratchCover, seed: String, sourceKey: String,
                         cid: String, mid: String, onRevealed: @escaping () -> Void) {
         guard current == nil, let window = AppWindow.keyWindow else { return }
-        // The bubble's own view or nothing: a recorded rect can belong to a recycled cell.
-        let source = MediaOpenRects.liveViewRect(sourceKey)
+        // ⛔ WHERE THE BUBBLE IS (owner 2026-11-30, screen recording: the bubble went blank and the
+        // card just appeared in the middle). This read `liveViewRect` alone, and a chat bubble is a
+        // UIKit row that only RECORDS its rect (`MessageRowView.registerFlightRects`); no live view
+        // was ever registered under a chat key, so the answer was always nil and the open took its
+        // no-source fade. Now the cover registers itself (`MediaBubbleView`), with the rect the tap
+        // refreshed as the fallback, as the photo viewer flies from. Off screen = no source.
+        let source = Self.bubbleRect(sourceKey, in: window)
         // The bubble steps aside first, so the frozen chat behind the card has the hole it came from.
+        // Its copy covers that hole in the same turn (the flight below), so there is no blank frame.
         MediaSourceVisibility.shared.hide(sourceKey)
         let snapshot = window.snapshotView(afterScreenUpdates: true)
         let v = ScratchSessionView(frame: window.bounds, image: image, cover: cover, seed: seed,
                                    sourceKey: sourceKey, source: source, cid: cid, mid: mid,
                                    snapshot: snapshot, onRevealed: onRevealed)
-        window.addSubview(v)
         current = v
-        v.open()
+        v.open(in: window)
+    }
+
+    /// The bubble's rect in window points, when it is on screen: its live view, else the rect its
+    /// row last recorded (refreshed by the tap, and by every configure).
+    private static func bubbleRect(_ key: String, in window: UIWindow) -> CGRect? {
+        guard let r = MediaOpenRects.liveRect(key), r.width > 1, r.height > 1,
+              r.intersects(window.bounds) else { return nil }
+        return r
     }
 
     // MARK: - State
@@ -160,7 +173,7 @@ final class ScratchSessionView: UIView {
         }
         dim.frame = bounds
         dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        dim.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+        dim.backgroundColor = UIColor.black.withAlphaComponent(dimAlpha)
         dim.alpha = 0
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapOutside))
         tap.delegate = self
@@ -213,6 +226,13 @@ final class ScratchSessionView: UIView {
         if let g = tints.last {   // the grain is the last tint; a little larger so it can drift
             g.frame = local.insetBy(dx: -6, dy: -6)
             grainLayer = g
+        }
+        // The Plain cover's dust (owner 2026-11-30), as on the bubble. Inside the film, so the mask
+        // takes it away with the cover: a rubbed-away patch has no specks.
+        if cover == .plain {
+            let dust = ScratchDust(frame: local)
+            film.addSubview(dust)
+            dust.setRunning(true)
         }
         maskLayer.frame = local
         maskLayer.contentsGravity = .resize
@@ -394,16 +414,14 @@ final class ScratchSessionView: UIView {
 
     // MARK: - Open / close
 
-    /// One scale for both axes (the card has the bubble's shape), centred on the bubble.
-    private func flightTransform(to target: CGRect) -> CGAffineTransform {
-        let k = target.width / max(1, cardFrame.width)
-        return CGAffineTransform(translationX: target.midX - cardFrame.midX, y: target.midY - cardFrame.midY)
-            .scaledBy(x: k, y: k)
-    }
-
-    private func open() {
+    /// ⛔ THE PHOTO VIEWER'S OWN ZOOM (owner 2026-11-30: "the same animation the normal photo viewer
+    /// uses"). The card flies out of its bubble on `MediaOpen.fly`, the very flight a tapped photo
+    /// takes: a copy of the card, clipped to the chat's viewport, its corners going from the bubble's
+    /// to the card's, on the house spring, over the chat dimmed as the session dims it. The session
+    /// is put up at the landing, under the copy, which then goes. No source (off screen) or Reduce
+    /// Motion: the card fades in where it rests.
+    private func open(in window: UIWindow) {
         busy = true
-        startLink()
         haptics.prepare()
         let landed: () -> Void = { [weak self] in
             guard let self, !self.closing else { return }
@@ -416,21 +434,61 @@ final class ScratchSessionView: UIView {
                 self.scheduleHint(after: 1)
             }
         }
+        if !reduceMotion, let source = sourceRect, let copy = Self.picture(of: card, onScreen: false) {
+            MediaOpen.fly(image: copy, from: source,
+                          sourceCornerRadius: MediaOpenRects.cornerRadius(sourceKey),
+                          clip: MediaOpenRects.clipRect,
+                          to: cardFrame, destinationCornerRadius: 22,
+                          backdropAlpha: dimAlpha) { [self] in
+                // Held strongly: nothing else holds the session until it is in the window (`current`
+                // is weak), and the flight always lands exactly once (its own safety timer).
+                // Landed: the session goes up under the copy (removed a turn later), already dimmed.
+                self.dim.alpha = 1
+                window.addSubview(self)
+                self.startLink()
+                // The copy has no shadow; the card's comes in rather than popping.
+                let shadow = CABasicAnimation(keyPath: "shadowOpacity")
+                shadow.fromValue = 0
+                shadow.toValue = self.tiltView.layer.shadowOpacity
+                shadow.duration = 0.2
+                self.tiltView.layer.add(shadow, forKey: "shadowIn")
+                UIView.animate(withDuration: 0.2) {
+                    self.caption.alpha = 1
+                    self.closeButton.alpha = 1
+                }
+                landed()
+            }
+            return
+        }
+        window.addSubview(self)
+        startLink()
         UIView.animate(withDuration: 0.28) {
             self.dim.alpha = 1
             self.caption.alpha = 1
             self.closeButton.alpha = 1
         }
-        if reduceMotion || sourceRect == nil {
-            flyView.alpha = 0
-            UIView.animate(withDuration: 0.2, animations: { self.flyView.alpha = 1 }, completion: { _ in landed() })
-            return
+        flyView.alpha = 0
+        UIView.animate(withDuration: 0.2, animations: { self.flyView.alpha = 1 }, completion: { _ in landed() })
+    }
+
+    /// The chat's dim behind the card (the `dim` view's black).
+    private let dimAlpha: CGFloat = 0.28
+
+    /// The card as it looks right now, for the flying copy. On screen it is drawn as shown (the
+    /// scratched mask included); before it is in the window, from its layers (the cover is whole then).
+    private static func picture(of v: UIView, onScreen: Bool) -> UIImage? {
+        let b = v.bounds
+        guard b.width > 1, b.height > 1 else { return nil }
+        v.layoutIfNeeded()
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = false
+        return UIGraphicsImageRenderer(bounds: b, format: format).image { ctx in
+            if onScreen, v.window != nil {
+                _ = v.drawHierarchy(in: b, afterScreenUpdates: false)
+            } else {
+                v.layer.render(in: ctx.cgContext)
+            }
         }
-        flyView.transform = flightTransform(to: sourceRect!)
-        UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.74, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState], animations: {
-            self.flyView.transform = .identity
-        }, completion: { _ in landed() })
     }
 
     @objc private func tapOutside() { close() }
@@ -474,9 +532,9 @@ final class ScratchSessionView: UIView {
             self.closeButton.alpha = 0
         }
         tiltTarget = .zero
-        // The bubble's own view or nothing (a recorded rect can be a recycled cell's): no bubble,
-        // no landing, a fade.
-        let target = fade ? nil : MediaOpenRects.liveViewRect(sourceKey)
+        // The bubble on screen (its live view, else the rect its row recorded), or nothing: no
+        // bubble, no landing, a fade. Read with the live chat, so a moved bubble is found where it is.
+        let target = fade ? nil : window.flatMap { Self.bubbleRect(sourceKey, in: $0) }
         // The chat moved under the frozen picture (a new message scrolled it): the picture fades
         // during the flight, so the card lands on the live chat where the bubble really is.
         let moved: Bool = {
@@ -505,7 +563,10 @@ final class ScratchSessionView: UIView {
             UIView.animate(withDuration: 0.2, animations: { self.alpha = 0 }, completion: { _ in finish() })
             return
         }
-        if reduceMotion || target == nil {
+        // The card as it is now (the revealed photo after a reveal, the cover as far as it was rubbed
+        // otherwise), for the copy that flies home.
+        let drawn = (reduceMotion || target == nil) ? nil : Self.picture(of: card, onScreen: true)
+        guard let home = target, let copy = drawn else {
             UIView.animate(withDuration: 0.15, animations: { self.flyView.alpha = 0 }, completion: { _ in finish() })
             return
         }
@@ -515,11 +576,19 @@ final class ScratchSessionView: UIView {
         tiltView.layer.transform = CATransform3DIdentity
         glare.opacity = 0
         CATransaction.commit()
-        UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
-                       options: [.beginFromCurrentState], animations: {
-            self.flyView.transform = self.flightTransform(to: target!)
-            if moved { self.backdrop?.alpha = 0 }
-        }, completion: { _ in finish() })
+        // ⛔ HOME ON THE PHOTO VIEWER'S FLIGHT (owner 2026-11-30): `MediaOpen.fly` from the card to
+        // the bubble, the card's corners going back to the bubble's, on the same spring as the open.
+        // The copy is above this session; the card under it goes at once, and the session (frozen
+        // chat, dim, X) fades while the copy flies. The landing shows the bubble, then the copy goes.
+        flyView.alpha = 0
+        MediaOpen.fly(image: copy, from: convert(cardFrame, to: nil), sourceCornerRadius: 22,
+                      to: home, destinationCornerRadius: MediaOpenRects.cornerRadius(sourceKey),
+                      backdropAlpha: 0) {
+            finish()
+        }
+        if moved {
+            UIView.animate(withDuration: MediaOpen.duration) { self.backdrop?.alpha = 0 }
+        }
     }
 
     /// The view VoiceOver can land on for `v`: itself or the nearest ancestor that is an element.

@@ -207,6 +207,8 @@ final class MediaBubbleView: UIView {
     var quoteChipFrame: CGRect? { quoteChip.flatMap { $0.isHidden ? nil : $0.frame } }
 
     func configure(_ m: BubbleBody.MediaBody, plan: MediaPlan, cid: String) {
+        // A reused row lets go of the key its cover was registered under (see the cover below).
+        if let v = scratchCover, flightKey != m.flightKey { MediaOpenRects.releaseView(flightKey, ifItIs: v) }
         flightKey = m.flightKey
         // The picture. A gif is its own view because it animates; everything else is one image.
         if m.kind != .sticker { sticker?.reset(); sticker?.isHidden = true }
@@ -276,6 +278,10 @@ final class MediaBubbleView: UIView {
             }()
             v.isHidden = false
             v.frame = plan.media
+            // The cover is the bubble's live view for the scratch session's flight (owner
+            // 2026-11-30): the session asks it where the bubble is at the moment it flies, so a list
+            // that moved after the tap (the keyboard going down) is still met where it is now.
+            MediaOpenRects.captureView(m.flightKey, v)
             // The pill only on a card I still have to scratch, and not while my own send's ring
             // sits in the middle (2026-11-29 check).
             v.configure(cover: cover, seed: m.messageId, showsPill: m.scratchLocked && plan.uploadRing == nil)
@@ -291,9 +297,12 @@ final class MediaBubbleView: UIView {
                 InlineThumbCache.image(id: m.thumbCacheId, base64: m.inlineThumbBase64)
                     ?? m.blurhash.flatMap { BlurHash.decode($0) }
             })
-        } else if let v = scratchCover, !v.isHidden {
-            v.isHidden = true
-            v.reset()
+        } else if let v = scratchCover {
+            MediaOpenRects.releaseView(m.flightKey, ifItIs: v)
+            if !v.isHidden {
+                v.isHidden = true
+                v.reset()
+            }
         }
 
         if let badge = plan.playBadge {
@@ -402,6 +411,7 @@ final class MediaBubbleView: UIView {
         sticker?.setOnScreen(on)
         gif?.onScreen = on
         download.setOnScreen(on)
+        scratchCover?.setOnScreen(on)   // the Plain cover's dust runs only on screen (2026-11-30)
     }
 
     /// The sticker's decrypted bytes, when this bubble is a sticker that has loaded.

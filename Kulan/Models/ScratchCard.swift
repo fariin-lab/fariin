@@ -133,43 +133,75 @@ enum ScratchCard {
     }
 }
 
-/// Which received scratch photos were revealed ON THIS PHONE, keyed "<cid>|<mid>". Cleared at
-/// sign-out (`SessionWipe`). Bounded, newest kept. Locked: the row builders may ask off main.
+/// Which received scratch photos each ACCOUNT revealed on this phone, keyed "<cid>|<mid>".
+/// A reveal belongs to the account (owner 2026-11-30: signing out and back in to the same account
+/// covered his photos again). So the list is kept per uid under "scratch.revealed.v2.<uid>" and is
+/// NOT wiped at sign-out: it holds only ids, no picture or text. Another account on this phone reads
+/// its own key and never sees these reveals. Not synced: a reveal on another phone is not known here.
+/// Bounded, newest kept. Locked: the row builders may ask off main.
 /// The cap is high (an entry is ~60 bytes, 12000 is under 1 MB) so a busy account, or one with many
 /// disappearing cards, does not push out a card it still has and make it scratch a second time.
 enum ScratchReveal {
-    private static let key = "scratch.revealed.v1"
+    /// The old phone-wide list. It was cleared at every sign-out, so what is left in it belongs to
+    /// the signed-in account: moved into that account's own list on its first read, then removed.
+    private static let legacyKey = "scratch.revealed.v1"
+    private static let keyPrefix = "scratch.revealed.v2."
     private static let cap = 12000
     private static let lock = NSLock()
     private static var mirror: Set<String>?
+    private static var mirrorUid: String?
 
     private static func k(_ cid: String, _ mid: String) -> String { "\(cid)|\(mid)" }
+    private static func storeKey(_ uid: String) -> String { keyPrefix + uid }
+    private static var currentUid: String { Auth.auth().currentUser?.uid ?? "" }
+
+    /// The account's stored list, with the old phone-wide list folded in once. Call under `lock`.
+    private static func loadIds(_ uid: String) -> [String] {
+        let d = UserDefaults.standard
+        var ids = d.stringArray(forKey: storeKey(uid)) ?? []
+        if let old = d.stringArray(forKey: legacyKey) {
+            let have = Set(ids)
+            ids = old.filter { !have.contains($0) } + ids
+            if ids.count > cap { ids.removeFirst(ids.count - cap) }
+            d.set(ids, forKey: storeKey(uid))
+            d.removeObject(forKey: legacyKey)
+        }
+        return ids
+    }
 
     static func isRevealed(cid: String, mid: String) -> Bool {
-        lock.withLock {
-            if let m = mirror { return m.contains(k(cid, mid)) }
-            let m = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+        let uid = currentUid
+        guard !uid.isEmpty else { return false }
+        return lock.withLock {
+            if mirrorUid == uid, let m = mirror { return m.contains(k(cid, mid)) }
+            let m = Set(loadIds(uid))
             mirror = m
+            mirrorUid = uid
             return m.contains(k(cid, mid))
         }
     }
 
     static func mark(cid: String, mid: String) {
+        let uid = currentUid
+        guard !uid.isEmpty else { return }
         lock.withLock {
-            var ids = UserDefaults.standard.stringArray(forKey: key) ?? []
+            var ids = loadIds(uid)
             let id = k(cid, mid)
             guard !ids.contains(id) else { return }
             ids.append(id)
             if ids.count > cap { ids.removeFirst(ids.count - cap) }
-            UserDefaults.standard.set(ids, forKey: key)
+            UserDefaults.standard.set(ids, forKey: storeKey(uid))
             mirror = Set(ids)
+            mirrorUid = uid
         }
     }
 
+    /// Sign-out: forget only the in-memory copy. The stored per-account list stays, so the same
+    /// account signing in again keeps its reveals; the next read loads whichever account is in.
     static func clear() {
         lock.withLock {
-            UserDefaults.standard.removeObject(forKey: key)
-            mirror = []
+            mirror = nil
+            mirrorUid = nil
         }
     }
 }
