@@ -80,11 +80,13 @@ final class CustomEmojiGlyphView: UIView {
     /// The still, drawn off the main thread (the plan only used cached ones, `CustomEmojiText.inline`
     /// `cachedOnly`), shown when it is in unless a frame of the loop is already up.
     private func fetchStill() {
-        let k = key, side = bounds.width.rounded()   // the plan's side is whole points
+        // The view is `CustomEmojiText.drawnRect` (whole points): its still is the whole canvas at
+        // that side, the way the player draws the loop's frames.
+        let k = key, side = bounds.width.rounded()
         guard !k.isEmpty, side > 0 else { return }
-        CustomEmojiText.renderStills([k], side: side) { [weak self] in
+        CustomEmojiText.renderStills([k], side: side, canvas: true) { [weak self] in
             guard let self, self.key == k, self.still == nil,
-                  let img = CustomEmojiText.cachedStill(k, side: side) else { return }
+                  let img = CustomEmojiText.cachedCanvasStill(k, side: side) else { return }
             self.still = img.cgImage
             if !self.moving || !self.player.hasFrame { self.showStill() }
         }
@@ -309,12 +311,15 @@ final class CustomEmojiGlyphs {
             if used < views.count { v = views[used] } else { v = CustomEmojiGlyphView(); views.append(v) }
             used += 1
             if v.superview !== label { v.removeFromSuperview(); label.addSubview(v) }
-            v.frame = r
+            // The art's whole canvas, bigger than the box and on its centre (`CustomEmojiText.artZoom`,
+            // owner 2026-11-30: the emoji were smaller than the words).
+            let drawn = CustomEmojiText.drawnRect(r)
+            v.frame = drawn
             v.onScreen = onScreen
-            // Never rlottie here on main: a blank or missing picture takes the cached still, else
-            // the view draws it off the main thread (`CustomEmojiGlyphView.fetchStill`).
-            v.show(it.key, still: placeholder || it.attachment.image == nil
-                   ? CustomEmojiText.cachedStill(it.key, side: side) : it.attachment.image)
+            // Never rlottie here on main: the cached canvas still, else the view draws it off the
+            // main thread (`CustomEmojiGlyphView.fetchStill`). Not the label's picture: that one is
+            // fitted to the box (`CustomEmojiText.fitted`), so it would show zoomed in this frame.
+            v.show(it.key, still: CustomEmojiText.cachedCanvasStill(it.key, side: drawn.width))
             // Clear, at the size it is drawn: the bounds may not survive to the label (see
             // `drawnBounds`), and then a 1 pt image would close the words up.
             let blank = CustomEmojiText.EmojiAttachment.make(image: CustomEmojiText.placeholder(side: side),
@@ -433,13 +438,43 @@ final class CustomEmojiGlyphs {
                 out.append(nil)
                 continue
             }
-            let frag = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
-            let loc = lm.location(forGlyphAt: g)   // the glyph's origin on its baseline, in the fragment
+            var lineGlyphs = NSRange()
+            let frag = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: &lineGlyphs)
+            let loc = lm.location(forGlyphAt: g)
             let b = Self.drawnBounds(a)
+            // ⛔ THE LINE'S BASELINE, NOT THE ATTACHMENT'S OWN Y (owner 2026-11-29, build 1278: every
+            // custom emoji sat ~4 pt under the words). Since the emoji rect reaches 4 pt below the
+            // baseline (`emojiBounds`, minY -4), the attachment glyph's own location no longer gives
+            // the line's baseline. A plain letter on the same line does; a line of only emoji takes
+            // it from the font (the line is as tall as the taller of the font and the picture).
+            let baseline = Self.lineBaseline(lm, storage, lineGlyphs)
+                ?? Self.fontBaseline(storage, at: i, b)
+            if out.isEmpty { CEMODiag.log("base own=\(String(format: "%.1f", loc.y)) line=\(String(format: "%.1f", baseline)) minY=\(Int(b.minY))") }
             // An attachment sits with its bounds' origin on the baseline, y up: its top is `maxY` above.
-            out.append(fit(CGPoint(x: frag.minX + loc.x, y: frag.minY + loc.y - b.maxY + dy), b, size, "tk1", &why))
+            out.append(fit(CGPoint(x: frag.minX + loc.x, y: frag.minY + baseline - b.maxY + dy), b, size, "tk1", &why))
         }
         return out
+    }
+
+    /// The baseline of a line, from its first glyph that is not an attachment (in the fragment).
+    private static func lineBaseline(_ lm: NSLayoutManager, _ storage: NSTextStorage, _ glyphs: NSRange) -> CGFloat? {
+        guard glyphs.length > 0 else { return nil }
+        for g in glyphs.location..<NSMaxRange(glyphs) {
+            let c = lm.characterIndexForGlyph(at: g)
+            guard c < storage.length else { continue }
+            if storage.attribute(.attachment, at: c, effectiveRange: nil) != nil { continue }
+            let ch = (storage.string as NSString).character(at: c)
+            if ch == 0x0A || ch == 0x0D || ch == 0x2028 || ch == 0x2029 { continue }
+            return lm.location(forGlyphAt: g).y
+        }
+        return nil
+    }
+
+    /// A line of only emoji: its baseline sits as far down as the taller of the font's ascent and
+    /// the picture's height above the baseline.
+    private static func fontBaseline(_ storage: NSTextStorage, at i: Int, _ b: CGRect) -> CGFloat {
+        let font = (storage.attribute(.font, at: i, effectiveRange: nil) as? UIFont) ?? UIFont.preferredFont(forTextStyle: .body)
+        return max(font.ascender, b.maxY)
     }
 
     private static func textKit2(_ s: NSAttributedString, at indices: [Int], in size: CGSize,
@@ -606,9 +641,11 @@ final class ComposerEmojiOverlay: NSObject {
         var next: [(key: String, rect: CGRect)] = []
         var stills: [UIImage?] = []
         for it in items {
-            guard let r = Self.rect(at: it.index, it.attachment, in: tv) else { continue }
+            guard let box = Self.rect(at: it.index, it.attachment, in: tv) else { continue }
+            // Bigger than the box, on its centre, the canvas still (as the bubbles, `apply`).
+            let r = CustomEmojiText.drawnRect(box)
             next.append((it.key, r))
-            stills.append(it.attachment.image)
+            stills.append(CustomEmojiText.cachedCanvasStill(it.key, side: r.width))
         }
         let same = next.count == placed.count
             && zip(next, placed).allSatisfy { $0.key == $1.key && $0.rect == $1.rect }
