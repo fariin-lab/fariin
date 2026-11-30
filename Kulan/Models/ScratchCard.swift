@@ -51,7 +51,7 @@ enum ScratchCover: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Plain has no colour, no stickers and no tilt: only the blurred photo under a light veil.
+    /// Plain has no colour, no stickers and no tilt: only the blurred photo under its spoiler dust (`ScratchDust`).
     /// Gift is not themed either: it draws its own opaque wrapping paper (`GiftWrap`), no tint.
     var themed: Bool { self != .plain && self != .gift }
 
