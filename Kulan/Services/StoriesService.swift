@@ -4343,7 +4343,11 @@ final class StoriesRepository {
 
     /// ONE ROW OF A SERVER STORY LIST (owner 2026-11-30, Public stories page). The row uses the
     /// mirror's field names with times as millis (`createdAtMs`, `expiresAtMs`), the shape
-    /// `publicStoriesList` and `tagStories` send. Nil for one that cannot be shown or has expired.
+    /// `publicStoriesList`, `publicStoriesAll` and `tagStories` send (server `publicStoryFields`:
+    /// id, authorUid, createdAtMs|null, expiresAtMs, mediaUrl, thumbUrl, type, caption, duration,
+    /// allowsReplies, blurThumb, captureProtected, stickers?, repostOf?, plus groupId on a group's
+    /// story). Millis arrive as plain JSON numbers (NSNumber); a null reads as absent.
+    /// Nil for one that cannot be shown or has expired.
     /// Every row here is an "Everyone" story, so it is labelled so (Share, Copy Link, Repost).
     func storyFromServerRow(_ row: [String: Any]) -> Story? {
         guard let id = row["id"] as? String, !id.isEmpty, !id.contains("/") else { return nil }

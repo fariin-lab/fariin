@@ -6,15 +6,16 @@ import FirebaseFunctions
 // Every "Everyone" story from people, groups and channels, in one grid. OWNER ACCOUNT ONLY: the
 // compass on the Stories header shows for `ChatService.iAmOwnerAccount` and nowhere else.
 //
-// ⛔ THE LIST COMES FROM THE SERVER CALLABLE `publicStoriesAll`, which is NOT LIVE YET (2026-11-30).
-// `publicStoriesList` answers for one author at a time and nothing lists every author's public
-// stories, nor public group/channel stories. Until the callable is deployed (owner-only on the
-// server too) this page says "Couldn't load public stories" with a Retry; it never fakes a list.
-// Answer shape, the same rows `tagStories` sends plus the owner's kind:
+// ⛔ THE LIST COMES FROM THE SERVER CALLABLE `publicStoriesAll` (live 2026-11-30, me-central1,
+// owner-only on the server too: anyone else gets permission-denied). Newest first, 24 a page.
+// Answer shape (functions/publicStoriesAll.js; story fields = publicStoriesList's publicStoryFields):
 //   { rows: [{ story: { id, authorUid, createdAtMs, expiresAtMs, mediaUrl, thumbUrl, type, caption,
 //              duration, allowsReplies, blurThumb, captureProtected, stickers?, repostOf?, groupId? },
-//              owner: { uid, kind: "user"|"group"|"channel", name, photoUrl } }],
-//     next: String? }
+//              owner: { id, kind: "user"|"group"|"channel", name, photoUrl|null } }],
+//     next: String|null }   (`next` is an opaque cursor, sent back as `cursor`)
+// The owner's key is `id`, NOT `uid`: reading `uid` dropped every row. Times are plain millis
+// numbers (`createdAtMs` can be null on an old doc). A group's/channel's story carries `groupId`
+// but no `groupName`/`groupPhoto`; those are filled in here from the owner so the viewer labels it.
 
 /// One tile: a story and who posted it. A group's or channel's story carries the ring key
 /// ("g:" + conversation id) so the viewer shows it as that group's, as the Stories row does.
@@ -40,14 +41,22 @@ enum PublicStoriesRemoteAll {
 
     @MainActor static func items(_ d: [String: Any]) -> [PublicStoryItem] {
         let repo = StoriesRepository.shared
-        return ((d["rows"] as? [[String: Any]]) ?? []).compactMap { row in
+        return ((d["rows"] as? [[String: Any]]) ?? []).compactMap { row -> PublicStoryItem? in
             guard let s = row["story"] as? [String: Any], let o = row["owner"] as? [String: Any],
-                  let uid = o["uid"] as? String, !uid.isEmpty, !uid.contains("/"),
-                  let story = repo.storyFromServerRow(s) else { return nil }
+                  let uid = (o["id"] as? String) ?? (o["uid"] as? String), !uid.isEmpty, !uid.contains("/")
+            else { return nil }
             let kind = (o["kind"] as? String) ?? "user"
-            let key = (kind == "group" || kind == "channel") ? StoryGroup.groupKeyPrefix + uid : uid
+            let isGroup = kind == "group" || kind == "channel"
+            let key = isGroup ? StoryGroup.groupKeyPrefix + uid : uid
             let name = (o["name"] as? String) ?? ""
-            let photo = o["photoUrl"] as? String
+            let photo = o["photoUrl"] as? String   // null arrives as NSNull, which reads as nil
+            var fields = s
+            if isGroup {
+                if fields["groupId"] == nil { fields["groupId"] = uid }
+                if !name.isEmpty { fields["groupName"] = name }
+                if let photo, !photo.isEmpty { fields["groupPhoto"] = photo }
+            }
+            guard let story = repo.storyFromServerRow(fields) else { return nil }
             return PublicStoryItem(story: story, ownerKey: key,
                                    name: name.isEmpty ? "Member" : name,
                                    photoUrl: (photo?.isEmpty ?? true) ? nil : photo)
@@ -63,29 +72,60 @@ final class PublicStoriesLoader {
     private(set) var items: [PublicStoryItem] = []
     private(set) var loadingMore = false
     private(set) var moreFailed = false
+    /// The server's cursor for the page after the last one in; nil = no more pages.
     private var next: String?
-    private var done = false
     private var started = false
+    /// Bumped by every refresh, so a page that lands after a newer refresh is dropped, never mixed in.
+    private var gen = 0
 
     func start() {
         guard !started else { return }
         started = true
-        Task { await load(first: true) }
+        Task { await refresh() }
     }
 
-    func retry() {
-        phase = .loading
-        items = []
-        next = nil
-        done = false
+    /// The first page again (on appear, pull-to-refresh, the Refresh menu, Retry). The grid on
+    /// screen stays until the new first page is in; a failed refresh keeps it rather than blanking it.
+    func refresh() async {
+        gen += 1
+        let g = gen
+        loadingMore = false
         moreFailed = false
-        Task { await load(first: true) }
+        if items.isEmpty { phase = .loading }
+        do {
+            let (page, nxt) = try await Self.fetchFilling(cursor: nil, known: [])
+            guard g == gen else { return }
+            items = page
+            next = nxt
+            phase = .ready
+        } catch {
+            guard g == gen else { return }
+            phase = items.isEmpty ? .failed : .ready
+        }
     }
 
+    func retry() { Task { await refresh() } }
+
+    /// The next page, while the server still hands out a cursor.
     func loadMore() {
-        guard phase == .ready, !loadingMore, !done, !moreFailed, next != nil else { return }
+        guard phase == .ready, !loadingMore, !moreFailed, let cursor = next else { return }
         loadingMore = true
-        Task { await load(first: false) }
+        let g = gen
+        let known = Set(items.map(\.id))
+        Task {
+            defer { if g == gen { loadingMore = false } }
+            do {
+                let (page, nxt) = try await Self.fetchFilling(cursor: cursor, known: known)
+                guard g == gen else { return }
+                // Deduped again against the list as it is now, not as it was when this started.
+                var seen = Set(items.map(\.id))
+                items += page.filter { seen.insert($0.id).inserted }
+                next = nxt
+            } catch {
+                guard g == gen else { return }
+                moreFailed = true
+            }
+        }
     }
 
     func retryMore() {
@@ -93,28 +133,21 @@ final class PublicStoriesLoader {
         loadMore()
     }
 
-    private func load(first: Bool) async {
-        defer { loadingMore = false }
-        // A page can come back empty with `next` set (the server skipped stories that expired or
-        // went away); a few are asked for in a row before waiting for a scroll.
-        var cursor = first ? nil : next
-        do {
-            for _ in 0..<4 {
-                let d = try await PublicStoriesRemoteAll.fetch(cursor: cursor)
-                let page = PublicStoriesRemoteAll.items(d)
-                let base = first && cursor == nil ? [] : items
-                var seen = Set(base.map(\.id))
-                let fresh = page.filter { seen.insert($0.id).inserted }
-                items = base + fresh
-                next = d["next"] as? String
-                if next == nil { done = true }
-                if !fresh.isEmpty || done { break }
-                cursor = next
-            }
-            phase = .ready
-        } catch {
-            if first && items.isEmpty { phase = .failed } else { moreFailed = true; phase = .ready }
+    /// One page of stories not already in `known` (deduped by story id). A page can come back
+    /// empty with `next` set (everything in it was hidden or had expired), so a few are asked for
+    /// in a row before waiting for the next scroll.
+    private static func fetchFilling(cursor start: String?,
+                                     known: Set<String>) async throws -> ([PublicStoryItem], String?) {
+        var seen = known
+        var fresh: [PublicStoryItem] = []
+        var cursor = start
+        for _ in 0..<4 {
+            let d = try await PublicStoriesRemoteAll.fetch(cursor: cursor)
+            fresh += PublicStoriesRemoteAll.items(d).filter { seen.insert($0.id).inserted }
+            cursor = (d["next"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            if !fresh.isEmpty || cursor == nil { break }
         }
+        return (fresh, cursor)
     }
 }
 
@@ -152,7 +185,11 @@ struct PublicStoriesView: View {
                         // wherever the tile has scrolled to.
                         .modifier(MediaRectReporter(id: item.rectKey, scope: .storyRow,
                                                     cornerRadius: Self.corner))
-                        .onAppear { if i >= list.count - 6 { loader.loadMore() } }
+                        // The grid's last row (and the one above it, so it is ready in time)
+                        // asks for the next page.
+                        .onAppear {
+                            if i >= list.count - 2 * StoryTileGrid.columns { loader.loadMore() }
+                        }
                     }
                 }
                 .padding(.horizontal, StoryTileGrid.margin)
@@ -177,13 +214,14 @@ struct PublicStoriesView: View {
                              topInset: 0) { loader.retry() }
             }
         }
+        .refreshable { await loader.refresh() }
         .animation(.easeOut(duration: 0.2), value: loader.phase)
         .navigationTitle("Public stories")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
-                    Button { loader.retry() } label: {
+                    Button { loader.retry() } label: {   // keeps the grid until the new page is in
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
                 } label: {
