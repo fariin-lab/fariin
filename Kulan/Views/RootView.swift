@@ -590,6 +590,9 @@ struct RootView: View {
         // is Keychain-only now, so the whole fast path is local.
         // 2026-09-24 audit: a cached profile with a handle but NO NAME takes the slow path below, whose
         // `ready` check sends it back to onboarding (see there).
+        // The photo cache lists its folder in the background when first touched; start that now, so
+        // the list is usually in before the first avatar asks (owner 2026-11-30, `DiskImageCache.seeded`).
+        _ = DiskImageCache.shared
         let hasCachedProfile = await ProfileStore.shared.loadCachedMine()
         signInStep("cachedProfile found=\(hasCachedProfile)")
         guard seq == routeSeq else { return }

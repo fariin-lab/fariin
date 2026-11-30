@@ -126,7 +126,12 @@ struct MainShell: View {
         }.count
     }
 
-    init(onSignOut: @escaping () -> Void) { self.onSignOut = onSignOut }
+    init(onSignOut: @escaping () -> Void) {
+        self.onSignOut = onSignOut
+        // My photo on the tab's FIRST frame (owner 2026-11-30: a person glyph after a cold start,
+        // then his face). `.task` below only runs after the first frame; this reads the disk now.
+        _settingsIcon = State(initialValue: SelfTabIcon.firstFrame())
+    }
 
     var body: some View {
         // iOS 26 gets the new `Tab` API: floating Liquid-Glass pill (Chats · Calls · Settings)
@@ -541,8 +546,17 @@ struct MainShell: View {
         // returned — leaving `settingsIcon` holding the photograph that had just been deleted. The
         // tab kept showing it for the rest of the session, and it is the one place in the app that
         // draws your picture without going through `AvatarView`.
-        guard let s = profile.me?.photoUrl, !s.isEmpty else {
+        // No profile read yet is not "no photo": keep the first-frame seed (`SelfTabIcon`) up until
+        // the record answers.
+        guard let me = profile.me else { return }
+        guard let s = me.photoUrl, !s.isEmpty else {
+            SelfTabIcon.remember(nil)
             await MainActor.run { settingsIcon = nil }
+            return
+        }
+        SelfTabIcon.remember(s)
+        if let warm = SelfTabIcon.icon(for: s) {
+            await MainActor.run { settingsIcon = warm }
             return
         }
         // Persistent cache first (same store as every other avatar) — was a raw URLSession fetch that
@@ -553,8 +567,58 @@ struct MainShell: View {
             img = ui
         }
         guard let img else { return }
-        let circ = img.circularIcon(28)   // tab-icon size — 56 overflowed onto the label
+        let circ = SelfTabIcon.make(img, for: s)
         await MainActor.run { settingsIcon = circ }
+    }
+}
+
+/// My own photo as the Settings tab icon, ready on the FIRST frame of a cold start.
+///
+/// ⛔ Owner 2026-11-30: after a kill and reopen the tab showed the person glyph for a second, then
+/// his face, while every chat row's photo was there at once. Rows seed `AvatarView` synchronously
+/// from the disk cache in their initialiser; the tab only had `.task`, which runs after the first
+/// frame and then waits for an async disk read. This is the synchronous half: the url from my
+/// profile record, else the last url this account drew (kept per uid, so it works even in a launch
+/// where the record is not in memory yet), read through `ProfilePhotoLoader.cachedAvatar` (memory,
+/// then the file on disk). Only the url string is kept here; the picture stays in the one cache
+/// that sign-out wipes. No cached file means nil, and the glyph as before.
+enum SelfTabIcon {
+    /// The circle drawn last, by url, so a body pass never redraws it.
+    private static var memo: (url: String, icon: UIImage)?
+
+    private static func key(_ uid: String) -> String { "selfTabPhotoUrl.\(uid)" }
+
+    static func firstFrame() -> UIImage? {
+        let url: String?
+        if let me = ProfileStore.shared.me {
+            url = me.photoUrl
+        } else if let uid = Auth.auth().currentUser?.uid {
+            url = UserDefaults.standard.string(forKey: key(uid))
+        } else {
+            url = nil
+        }
+        guard let url, !url.isEmpty else { return nil }
+        return icon(for: url)
+    }
+
+    /// The tab circle for this url from memory or disk, or nil. Synchronous.
+    static func icon(for url: String) -> UIImage? {
+        if let m = memo, m.url == url { return m.icon }
+        guard let img = ProfilePhotoLoader.shared.cachedAvatar(url) else { return nil }
+        return make(img, for: url)
+    }
+
+    static func make(_ img: UIImage, for url: String) -> UIImage {
+        let circ = img.circularIcon(28)   // tab-icon size — 56 overflowed onto the label
+        memo = (url, circ)
+        return circ
+    }
+
+    /// The url my record carries now; nil or empty = no photo, so the next launch draws the glyph.
+    static func remember(_ url: String?) {
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        let d = UserDefaults.standard
+        if d.string(forKey: key(uid)) != (url ?? "") { d.set(url ?? "", forKey: key(uid)) }
     }
 }
 
