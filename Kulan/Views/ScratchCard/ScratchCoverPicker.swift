@@ -20,11 +20,20 @@ struct ScratchCoverPicker: View {
 
     private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 12), count: 4) }
 
+    /// The content's measured height (owner 2026-11-30, screenshot: empty space under "Send as a
+    /// Normal Photo"). The sheet is exactly as tall as what it holds; the fixed guess
+    /// (`sheetHeight`) only until the first measure, and as a cap so larger text scrolls.
+    @State private var fitHeight: CGFloat = 0
+
     var body: some View {
         ScrollView {
             content
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                    if abs(h - fitHeight) > 0.5 { fitHeight = h }
+                }
         }
         .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.height(fitHeight > 0 ? min(fitHeight, Self.sheetHeight(selected: selected) + 60) : Self.sheetHeight(selected: selected))])
     }
 
     private var content: some View {

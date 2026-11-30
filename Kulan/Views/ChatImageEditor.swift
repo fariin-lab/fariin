@@ -241,7 +241,7 @@ struct ChatImageEditor: View {
                 // Dark like the editor under it (the sheet is not inside its environment): the
                 // sheet's own presentation, so its background and the tiles' light borders match.
                 .preferredColorScheme(.dark)
-                .presentationDetents([.height(ScratchCoverPicker.sheetHeight(selected: scratchCover))])
+                // Height: the picker measures its own content (`ScratchCoverPicker.fitHeight`).
                 .presentationDragIndicator(.visible)
             }
             .alert("Scratch Card isn't available", isPresented: $scratchGoneAlert) {
