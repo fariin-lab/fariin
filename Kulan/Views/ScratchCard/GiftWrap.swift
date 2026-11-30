@@ -19,6 +19,44 @@ import UIKit
 // The paper is opaque: nothing of the photo shows under it, in the chat, in a snapshot or a tile.
 // Our own drawing (the reference the owner sent has no license: only the idea was taken).
 
+/// ⛔ THE UNWRAP RUNS ON ITS OWN CLOCK (owner 2026-11-30, build 1283: the bow dropped, then the photo
+/// sat at 85% in a dark frame for about two seconds with no tear, flash or confetti, then jumped to
+/// full size). Every step used to be timed from `CACurrentMediaTime()` read in `unwrap`, as an
+/// absolute `beginTime`. Those times only mean something if the transaction carrying them reaches the
+/// render server at once; any hold-up on the main thread before that commit (the reveal's own
+/// bookkeeping ran in the same turn) put the whole sequence in the past, so it arrived already over:
+/// the flaps, bow and ribbons at their end (gone), the flash and rays faded, the photo's spring lost.
+/// Now each step is a group with no `beginTime` (Core Animation sets it to the commit's own time),
+/// holding its real step `start` seconds into that, so the sequence starts when it is on screen,
+/// whatever ran before.
+enum GiftTimeline {
+    /// `anims` played together for `duration`, starting `start` s after the commit that carries them,
+    /// held at their first values before and their last values after.
+    static func step(_ anims: [CAAnimation], start: CFTimeInterval, duration: CFTimeInterval,
+                     timing: CAMediaTimingFunction? = nil) -> CAAnimationGroup {
+        let inner = CAAnimationGroup()
+        inner.animations = anims
+        inner.beginTime = start   // in the outer group's time
+        inner.duration = duration
+        inner.fillMode = .both
+        inner.timingFunction = timing
+        return wrap(inner, start: start, duration: duration)
+    }
+
+    /// One animation (a spring keeps its own curve) on the same clock.
+    static func wrap(_ a: CAAnimation, start: CFTimeInterval, duration: CFTimeInterval) -> CAAnimationGroup {
+        a.beginTime = start
+        a.duration = duration
+        a.fillMode = .both
+        let outer = CAAnimationGroup()
+        outer.animations = [a]
+        outer.duration = start + duration
+        outer.fillMode = .forwards
+        outer.isRemovedOnCompletion = false
+        return outer
+    }
+}
+
 enum GiftArt {
     static let wrapTop = UIColor(red: 0xF2 / 255, green: 0x4D / 255, blue: 0x65 / 255, alpha: 1)
     static let wrapMid = UIColor(red: 0xE8 / 255, green: 0x34 / 255, blue: 0x4E / 255, alpha: 1)
@@ -615,12 +653,12 @@ final class GiftWrapView: UIView {
     /// When the paper tears, from the start of `unwrap` (the session times its burst on it).
     static let tearAt: CFTimeInterval = 0.45
 
-    /// The present opens, all on Core Animation from `t0`: the box shakes three times (0 to 0.3 s),
+    /// The present opens, all on Core Animation from the commit that carries it: the box shakes three times (0 to 0.3 s),
     /// the bow pops up and spins away while the two ribbons slide out to the sides (0.3 s), the
     /// paper tears at `tearAt`: the four flaps fold out on their outer edges in perspective and fade
     /// (0.5 s), the red under them going as they lift. Reduce Motion: nothing here (the session
-    /// crossfades the whole cover).
-    func unwrap(at t0: CFTimeInterval, reduceMotion: Bool) {
+    /// crossfades the whole cover). Timed from the commit that carries it (`GiftTimeline`).
+    func unwrap(reduceMotion: Bool) {
         guard !unwrapped else { return }
         unwrapped = true
         stopBob()
@@ -634,14 +672,7 @@ final class GiftWrapView: UIView {
         }
         func group(_ anims: [CAAnimation], begin: CFTimeInterval, duration: CFTimeInterval,
                    timing: CAMediaTimingFunction? = nil) -> CAAnimationGroup {
-            let g = CAAnimationGroup()
-            g.animations = anims
-            g.beginTime = t0 + begin
-            g.duration = duration
-            g.fillMode = .both
-            g.isRemovedOnCompletion = false
-            g.timingFunction = timing
-            return g
+            GiftTimeline.step(anims, start: begin, duration: duration, timing: timing)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -690,10 +721,7 @@ final class GiftWrapView: UIView {
         let under = CABasicAnimation(keyPath: "backgroundColor")
         under.fromValue = red
         under.toValue = UIColor.clear.cgColor
-        under.beginTime = t0 + Self.tearAt
-        under.duration = 0.12
-        under.fillMode = .backwards
-        layer.add(under, forKey: "under")
+        layer.add(GiftTimeline.wrap(under, start: Self.tearAt, duration: 0.12), forKey: "under")
         CATransaction.commit()
     }
 }
