@@ -80,6 +80,18 @@ enum EmojiSuggest {
         return list.contains { normalized(String($0)) == want }
     }
 
+    /// The moving version of a plain emoji, for the story reaction sticker's tap (2026-11-30): the
+    /// custom emoji the admin panel names as exactly that emoji, else one whose names include it.
+    /// Built-in ones come first (`all` lists them first) and an uploaded one counts only once its
+    /// file is on this phone, so the animation never starts blank. Nil when the panel names none.
+    @MainActor static func animatedKey(for emoji: String) -> String? {
+        let alt = LiveFeatures.shared.customEmojiAlt
+        guard !alt.isEmpty, !normalized(emoji).isEmpty else { return nil }
+        let ready = CustomReaction.all.filter { alt[$0] != nil && CustomReaction.url($0) != nil }
+        if let exact = ready.first(where: { normalized(alt[$0] ?? "") == normalized(emoji) }) { return exact }
+        return ready.first { alt[$0].map { names($0, emoji) } ?? false }
+    }
+
     @MainActor static func items(for emoji: String, custom: Bool, stickers: Bool) -> [Item] {
         var out: [Item] = []
         var seen = Set<String>()

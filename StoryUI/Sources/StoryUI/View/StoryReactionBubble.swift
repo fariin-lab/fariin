@@ -42,11 +42,16 @@ public struct StoryReactionBubble: View {
     public var flipped: Bool
     public var count: Int
     public var opaqueDark: Bool
+    /// The viewer's tap squash (`StoryReactionBurst`): the emoji alone scales, the bubble stays.
+    public var emojiScale: CGFloat
+    /// 0 while the app's animated copy of the emoji plays in its place.
+    public var emojiOpacity: Double
 
     public init(emoji: String, dark: Bool = false, flipped: Bool = false, count: Int = 0,
-                opaqueDark: Bool = false) {
+                opaqueDark: Bool = false, emojiScale: CGFloat = 1, emojiOpacity: Double = 1) {
         self.emoji = emoji; self.dark = dark; self.flipped = flipped
         self.count = count; self.opaqueDark = opaqueDark
+        self.emojiScale = emojiScale; self.emojiOpacity = emojiOpacity
     }
 
     /// The count as the reference shows it: plain up to 9999, then 10K, 1.2M.
@@ -92,6 +97,8 @@ public struct StoryReactionBubble: View {
                         .transition(.scale(scale: 0.1).combined(with: .opacity))
                 }
                 .frame(width: w * 0.8, height: w * 0.8)
+                .scaleEffect(emojiScale)
+                .opacity(emojiOpacity)
                 .position(x: g.size.width / 2 - w / 2 + w * 0.49,
                           y: g.size.height / 2 - w / 2 + w * (showCount ? 0.42 : 0.47))
                 if showCount {
@@ -108,46 +115,80 @@ public struct StoryReactionBubble: View {
     }
 }
 
-/// The reaction burst over a sticker that was tapped in the viewer: the emoji pops up big from the
-/// sticker and a ring of small ones flies out and fades. Self-contained: it plays once on appear.
-/// Not hit-testable; the caller removes it after `StoryReactionBurst.duration`.
+/// ⛔ THE TAP ON A REACTION STICKER IN THE VIEWER (owner 2026-11-30, his screenshot: a ring of
+/// small static emoji and a big faded copy "looks cheap"; do it the way the reference app does).
+/// A live copy of the bubble is laid exactly over the baked one (the baked emoji cannot move) and
+/// only its emoji squashes: down to 0.85, then a loose spring back that overshoots 1. When the app
+/// has a moving version of the emoji (`StoryReactionEffectSeam`) it plays once over the emoji,
+/// bigger than the bubble and not clipped by it, while the still emoji steps aside; at the end it
+/// fades and the still comes back. No moving version: the squash alone, nothing else drawn.
+/// Not hit-testable; the caller removes it after `duration(for:)`.
 struct StoryReactionBurst: View {
-    let emoji: String
-    /// The sticker's width on screen; the burst is sized from it.
-    let size: CGFloat
-    static let duration: Double = 1.1
+    let item: ReactionBurstItem
 
-    @State private var go = false
-    // State, not lets: a parent redraw must not re-roll where the pieces are flying.
-    @State private var angles: [Double] = (0..<12).map { Double($0) / 12 * 2 * .pi + Double.random(in: 0...0.35) }
-    @State private var reach: [CGFloat] = (0..<12).map { _ in CGFloat.random(in: 1.0...1.6) }
+    /// Squash only.
+    static let squashDuration: Double = 0.7
+    /// With the animated emoji. A fixed time: the app's player does not say how long a file runs.
+    static let animatedDuration: Double = 2.2
+    static func duration(for item: ReactionBurstItem) -> Double {
+        item.animated == nil ? squashDuration : animatedDuration
+    }
+
+    @State private var emojiScale: CGFloat = 1
+    @State private var animatedOn = false
 
     var body: some View {
+        let size = item.size
+        let w = min(size.width, size.height)
         ZStack {
-            ForEach(0..<12, id: \.self) { i in
-                Text(emoji)
-                    .font(.system(size: max(10, size * 0.22)))
-                    .scaleEffect(go ? 1.1 : 0.3)
-                    .offset(x: go ? CGFloat(cos(angles[i])) * size * reach[i] : 0,
-                            y: go ? CGFloat(sin(angles[i])) * size * reach[i] : 0)
-                    .opacity(go ? 0 : 1)
+            StoryReactionBubble(emoji: item.emoji, dark: item.dark, flipped: item.flipped,
+                                count: item.count, opaqueDark: true,
+                                emojiScale: emojiScale, emojiOpacity: animatedOn ? 0 : 1)
+                .frame(width: size.width, height: size.height)
+            if let animated = item.animated {
+                // Centred where the bubble draws its emoji (see `StoryReactionBubble`).
+                animated
+                    .frame(width: w * Self.animatedSide, height: w * Self.animatedSide)
+                    .scaleEffect(emojiScale)
+                    .opacity(animatedOn ? 1 : 0)
+                    .position(x: size.width / 2 - w / 2 + w * 0.49,
+                              y: size.height / 2 - w / 2 + w * (item.count > 0 ? 0.42 : 0.47))
             }
-            Text(emoji)
-                .font(.system(size: max(20, size * 0.6)))
-                .scaleEffect(go ? 2.4 : 0.8)
-                .opacity(go ? 0 : 1)
         }
+        .frame(width: size.width, height: size.height)
+        .rotationEffect(.radians(item.rotation))
         .allowsHitTesting(false)
         .onAppear {
-            withAnimation(.timingCurve(0.15, 0.8, 0.3, 1, duration: 0.9)) { go = true }
+            withAnimation(.easeOut(duration: 0.09)) { emojiScale = 0.85 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
+                // Low damping so it passes 1 and settles back: the bounce.
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.45)) { emojiScale = 1 }
+            }
+            guard item.animated != nil else { return }
+            // A beat late so the moving copy has drawn its first frame before the still goes.
+            withAnimation(.easeOut(duration: 0.12).delay(0.06)) { animatedOn = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.animatedDuration - 0.25) {
+                withAnimation(.easeInOut(duration: 0.25)) { animatedOn = false }
+            }
         }
     }
+
+    /// The moving emoji's box against the bubble's width: larger than the bubble so it spills out.
+    static let animatedSide: CGFloat = 1.5
 }
 
-/// One burst playing in the viewer.
+/// One tap playing in the viewer. Carries everything the live bubble copy needs to sit exactly on
+/// the baked one (the same rectangle, turn and flip as the owner's count bubble).
 struct ReactionBurstItem: Identifiable {
     let id = UUID()
+    /// The tap area it plays on: a second tap there replaces it, so it restarts from the top.
+    let tapID: String
     let emoji: String
+    let dark: Bool
+    let flipped: Bool
+    let count: Int
+    let rotation: Double
     let point: CGPoint
-    let size: CGFloat
+    let size: CGSize
+    let animated: AnyView?
 }

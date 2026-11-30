@@ -63,6 +63,12 @@ struct KulanApp: App {
                             ?? DiskImageCache.shared.memoryImage("\($0)#\(Int(StoryImage.cardPixels))")
                     }
                     StoryPosterSource.fullMedia = { DiskImageCache.shared.memoryImage($0) }
+                    // The reaction sticker's tap plays the emoji's moving version once, through the
+                    // same player as custom reactions (2026-11-30). None named for it: squash only.
+                    StoryReactionEffectSeam.animated = { emoji, side in
+                        guard let key = EmojiSuggest.animatedKey(for: emoji) else { return nil }
+                        return AnyView(CustomReactionTile(key: key, side: side, motion: .limited(loops: 1)))
+                    }
                     // STORYIMG# lines from the story viewer's photo loads (owner 2026-11-29).
                     StoryDiagSeam.log = { DiagLog.add($0) }
                     // A failed or slow story load sends the log (2026-11-29; capped in StoryUI).
