@@ -188,6 +188,16 @@ struct ScheduledMessagesView: View {
         _ = WallpaperStore.shared.version
         return ChatColorStore.shared.color(for: cid)
     }
+    /// The header's look over this chat's wallpaper: the chat header's own measured answer
+    /// (`WallpaperBlur.headerBackdrop`, cached per wallpaper and theme); the app's look without one.
+    private var headerScheme: ColorScheme {
+        guard onWallpaper else { return scheme }
+        switch WallpaperBlur.headerBackdrop(for: cid, dark: dark) {
+        case .dark: return .dark
+        case .light: return .light
+        default: return scheme
+        }
+    }
     /// The send button wears the chat's colour, exactly as the composer's does (`sendTint`).
     private var sendTint: Color { chatColor?.swatch ?? Theme.defaultBubble(dark) }
 
@@ -344,11 +354,14 @@ struct ScheduledMessagesView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { header(count) }
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-        // owner 2026-11-28: the chat's REAL wallpaper behind the list, filling the sheet (the sheet's
-        // own rounded corners clip it). With no wallpaper this draws the plain chat background.
-        .background {
+        // owner 2026-11-28: the chat's REAL wallpaper behind the list, filling the sheet. With no
+        // wallpaper this draws the plain chat background.
+        // ⛔ AS THE SHEET'S OWN BACKGROUND, NOT A LAYER ON TOP OF IT (owner 2026-11-30, build 1282: a
+        // thin light line along the top corners). Laid in `.background`, the picture sat over the
+        // system sheet background and both were cut by the same rounded corner, so the light sheet
+        // showed through the edge's soft pixels as a rim. Now the picture IS the sheet's background.
+        .presentationBackground {
             ChatWallpaperBackground(cid: cid)
-                .ignoresSafeArea()
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { s in
                     if s != sheetSize { sheetSize = s }
                 }
@@ -668,6 +681,11 @@ struct ScheduledMessagesView: View {
         TagPostsHeader(tag: "Scheduled", count: count > 0 ? count : nil,
                        unit: (one: "message", many: "messages"),
                        onClose: { dismiss() })
+            // ⛔ THE WORDS FOLLOW THE WALLPAPER, AS THE CHAT'S HEADER DOES (owner 2026-11-30, build
+            // 1282: dark "Scheduled" on a navy wallpaper, phone in light mode). Same measured answer
+            // the chat header uses (`WallpaperBlur.headerBackdrop`), so the title, count and X glass
+            // read light on a dark picture; no wallpaper keeps the app's own look.
+            .environment(\.colorScheme, headerScheme)
             .background {
                 HeaderBlurBand(shown: count > 0, cid: cid, pictureSize: sheetSize, edgeSize: 36)
                     .padding(.bottom, -36)
@@ -717,6 +735,8 @@ struct ScheduledMessagesView: View {
         ctx.plusStyleFor = look.plusStyleFor
         // Each bubble shows the time it goes out, not now (the chat clamps a future time).
         ctx.clampTimeToNow = false
+        // Not posted yet (owner 2026-11-30, build 1282): no views eye, Reply bar or share arrow.
+        ctx.notPostedYet = true
         return ctx
     }
 

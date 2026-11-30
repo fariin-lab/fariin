@@ -101,6 +101,9 @@ struct MessageRowContext {
     /// The bubble's time never reads later than now (the chat's rule, see `timeText` in `bubble`).
     /// The Scheduled sheet turns it off: there the time IS in the future, the time it will go out.
     var clampTimeToNow: Bool = true
+    /// The Scheduled sheet's rows (owner 2026-11-30, build 1282): a post not out yet has no views,
+    /// no Reply bar and no share arrow. Drawing only.
+    var notPostedYet: Bool = false
     /// The disappearing timer in force now, and since when (the notice that set it, or nil when that
     /// notice is outside the loaded window). See `provisionalExpiry`.
     var timer: (since: Date?, seconds: Int)? = nil
@@ -580,7 +583,7 @@ enum MessageRowModelBuilder {
                              // arrived after the post was sent, a late pop). My own post shows its
                              // 1 while it goes out too; the spinning clock beside it still says it
                              // is on its way. A failed send shows none.
-                             views: ctx.isChannel && !msg.deleted && msg.sendState != .failed
+                             views: ctx.isChannel && !ctx.notPostedYet && !msg.deleted && msg.sendState != .failed
                                  ? (msg.authorId == ctx.me ? max(msg.views, 1) : msg.views) : nil,
                              signature: ctx.isChannel && ctx.signPosts && !msg.deleted ? ctx.nameFor(msg.authorId) : nil,
                              tick: tick,
@@ -620,7 +623,7 @@ enum MessageRowModelBuilder {
             picture: picture?.id,
             pictureRim: picture?.lightText == true && ctx.dark,
             wide: ctx.isChannel && !msg.deleted,
-            shareable: ctx.isChannel && !msg.deleted && !ctx.noForwarding,
+            shareable: ctx.isChannel && !ctx.notPostedYet && !msg.deleted && !ctx.noForwarding,
             quoteBar: postBar(msg, ctx: ctx),
             customEmoji: jumboEmoji,
             ink: {
@@ -636,7 +639,7 @@ enum MessageRowModelBuilder {
         // ⛔ FROM THE FIRST FRAME (owner 2026-11-10: the post sent small, then "popped" bigger when
         // the Reply bar arrived with the server's answer). A post still sending wears its bar
         // already; only a FAILED send goes without (its retry mark sits there).
-        guard ctx.isChannel, !msg.deleted, msg.sendState != .failed else { return nil }
+        guard ctx.isChannel, !ctx.notPostedYet, !msg.deleted, msg.sendState != .failed else { return nil }
         // Off hides the Reply part entirely (owner 2026-11-07: "in post don't show Reply"); the bar
         // stays only for quotes.
         let showReplies = !msg.repliesOff(channelDefault: ctx.repliesOff)
