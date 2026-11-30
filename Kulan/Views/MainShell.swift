@@ -5446,11 +5446,17 @@ struct ChatRow: View, Equatable {
         let words = decodedLast
         guard words.contains(CustomEmojiText.alt) else { return [] }
         // The phone's own copy covers these words: it decides, even with no custom emoji (a ⭐ typed).
+        // Each answer is also kept for the next launch (`ListCustomEmoji.remember`, owner 2026-11-30:
+        // after a cold start the summaries come in after the first frame, which showed ⭐).
         if let s = ConversationsRepository.shared.localSummaries[conv.id], s.text == words {
+            ListCustomEmoji.shared.remember(cid: conv.id, words: words, links: s.customEmoji)
             return s.customEmoji
         }
         let noted = NotifEmoji.last(cid: conv.id, text: words).map { CustomEmojiText.link(at: $0.location, key: $0.key) }
-        if !noted.isEmpty { return noted }
+        if !noted.isEmpty {
+            ListCustomEmoji.shared.remember(cid: conv.id, words: words, links: noted)
+            return noted
+        }
         // Neither (owner 2026-11-29, a channel row of ⭐: a post this phone never stored and got no
         // push for): the chat's newest message, read once and kept in memory (`ListCustomEmoji`).
         // The row repaints when the read is done (`emojiTick`, read here so the bump redraws it).

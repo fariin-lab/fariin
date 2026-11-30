@@ -68,6 +68,12 @@ enum TGSSticker {
         stills.object(forKey: "\(url.path)#\(Int(side))\(fullest ? "#full" : "")" as NSString)
     }
 
+    /// Puts a still read from elsewhere (the custom emoji disk copy, `CustomEmojiStillStore`) into
+    /// the same cache `still` and `cachedStill` use. Any thread (NSCache is thread-safe).
+    static func remember(_ img: UIImage, url: URL, side: CGFloat, fullest: Bool = false) {
+        stills.setObject(img, forKey: "\(url.path)#\(Int(side))\(fullest ? "#full" : "")" as NSString, cost: cost(img))
+    }
+
     /// The screen's scale, safe to read from any thread. `UIScreen` belongs to the main thread, so
     /// it is read there (and remembered); a render queue gets the remembered value. Captured at
     /// launch (`captureScreenScale`), so a queue that draws before any main-thread still was made
