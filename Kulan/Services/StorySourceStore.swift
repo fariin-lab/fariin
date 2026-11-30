@@ -71,6 +71,14 @@ enum StorySourceStore {
         var chipText: String?
         var style: Int
         var lockX: Bool
+        // 2026-11-30, optional so older records still decode: the reaction and weather stickers.
+        var reactionEmoji: String?
+        var reactionDark: Bool?
+        var reactionFlipped: Bool?
+        var weatherEmoji: String?
+        var weatherTempC: Double?
+        var weatherFahrenheit: Bool?
+        var weatherStyle: Int?
     }
 
     private struct Record: Codable {
@@ -220,7 +228,12 @@ enum StorySourceStore {
                                          scale: Double(s.scale), rotation: s.rotation.radians,
                                          width: Double(s.baseWidth), link: link, place: place,
                                          lat: lat, lon: lon, chipSymbol: s.chip?.symbol, chipText: s.chip?.text,
-                                         style: s.chipStyle.rawValue, lockX: s.lockX))
+                                         style: s.chipStyle.rawValue, lockX: s.lockX,
+                                         reactionEmoji: s.reaction?.emoji, reactionDark: s.reaction?.dark,
+                                         reactionFlipped: s.reaction?.flipped,
+                                         weatherEmoji: s.weather?.emoji, weatherTempC: s.weather?.tempC,
+                                         weatherFahrenheit: s.weather?.fahrenheit,
+                                         weatherStyle: s.weather?.style.rawValue))
         }
         let texts: [TextLayer] = item.overlays.map { o in
             var r: CGFloat = 1, g: CGFloat = 1, b: CGFloat = 1, a: CGFloat = 1
@@ -314,6 +327,15 @@ enum StorySourceStore {
             if let sym = s.chipSymbol, let txt = s.chipText { o.chip = .init(symbol: sym, text: txt) }
             o.chipStyle = StoryChipStyle(rawValue: s.style) ?? .white
             o.lockX = s.lockX
+            if let e = s.reactionEmoji {
+                o.reaction = .init(emoji: e, dark: s.reactionDark ?? false, flipped: s.reactionFlipped ?? false)
+                o.minScale = 0.59
+                o.maxScale = 1.77
+            }
+            if let e = s.weatherEmoji, let t = s.weatherTempC {
+                o.weather = .init(emoji: e, tempC: t, fahrenheit: s.weatherFahrenheit ?? false,
+                                  style: StoryWeatherStyle(rawValue: s.weatherStyle ?? 0) ?? .white)
+            }
             return o
         }
         it.caption = r.caption

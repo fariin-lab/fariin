@@ -227,10 +227,14 @@ public struct StoryTapArea: Identifiable, Hashable {
     /// Live words under the area (a channel post's card: a "View post" pill and "Shared from"),
     /// drawn by the viewer rather than baked into the picture. Nil draws nothing.
     public var chrome: StoryTapChrome?
+    /// ⛔ A REACTION STICKER, NOT A LINK (2026-11-30). A tap sends this emoji as the viewer's
+    /// reaction (the host does the write, `.storyReactionStickerTap`) and plays the burst over the
+    /// sticker; `url` is a placeholder nobody opens. See `StoryTapReaction`.
+    public var reaction: StoryTapReaction?
 
     public init(id: String = UUID().uuidString, x: Double, y: Double, w: Double, h: Double,
                 rotation: Double, url: URL, aspect: Double? = nil, person: StoryTapPerson? = nil,
-                title: String? = nil, chrome: StoryTapChrome? = nil) {
+                title: String? = nil, chrome: StoryTapChrome? = nil, reaction: StoryTapReaction? = nil) {
         self.id = id
         self.x = x; self.y = y; self.w = w; self.h = h
         self.rotation = rotation
@@ -239,6 +243,22 @@ public struct StoryTapArea: Identifiable, Hashable {
         self.person = person
         self.title = title
         self.chrome = chrome
+        self.reaction = reaction
+    }
+}
+
+/// The reaction sticker under a tap area: which emoji, how it was drawn, and (on the author's own
+/// story only, when the host already holds the viewer list) how many viewers reacted with it.
+///
+/// The bubble itself is baked into the story's picture like every other sticker. `count > 0` is the
+/// one case the viewer draws a LIVE bubble, exactly over the baked one, to carry the number.
+public struct StoryTapReaction: Hashable {
+    public var emoji: String
+    public var dark: Bool
+    public var flipped: Bool
+    public var count: Int
+    public init(emoji: String, dark: Bool = false, flipped: Bool = false, count: Int = 0) {
+        self.emoji = emoji; self.dark = dark; self.flipped = flipped; self.count = count
     }
 }
 
@@ -265,6 +285,9 @@ public struct StoryTapPerson: Hashable {
 public extension Notification.Name {
     /// A person bubble was tapped. object = `StoryTapPerson.id`.
     static let storyTapPersonOpen = Notification.Name("storyTapPersonOpen")
+    /// A reaction sticker was tapped. object = the story id; userInfo["emoji"] = the sticker's emoji.
+    /// The host sends it as the viewer's reaction (never on the viewer's own story).
+    static let storyReactionStickerTap = Notification.Name("storyReactionStickerTap")
     /// The page now on screen has STARTED: its photo is up, or its video is moving. Object: its
     /// bucket id. The pager builds the next neighbours on this, not on the landing (see
     /// `StoryPager.Coordinator.prewarmWhenStarted`).

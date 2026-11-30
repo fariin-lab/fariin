@@ -63,10 +63,33 @@ struct StoryTapTarget: Equatable, Codable, Hashable {
     /// are the vast majority of them, and no worse than today for the rest.
     var aspect: Double? = nil
 
+    /// ⛔ A REACTION STICKER (2026-11-30): the emoji a tap sends as the viewer's reaction. Its `url`
+    /// is EMPTY on purpose — `from` below drops anything that is not http/https, and so does every
+    /// build from before this field, so an older app ignores the entry instead of offering a
+    /// "Visit link" over the bubble. Optional (all three) so outbox records written before today
+    /// still decode: a synthesised `Codable` only skips a missing key for an optional.
+    var reaction: String? = nil
+    /// The bubble was drawn dark (black at half opacity) / with its tail on the left. Only the
+    /// owner's live count bubble reads these, to sit exactly over the baked one.
+    var dark: Bool? = nil
+    var flipped: Bool? = nil
+
     var asDictionary: [String: Any] {
         var d: [String: Any] = ["x": x, "y": y, "w": w, "h": h, "rotation": rotation, "url": url]
         if let aspect, aspect > 0 { d["aspect"] = aspect }
+        if let reaction, !reaction.isEmpty {
+            d["reaction"] = reaction
+            d["dark"] = dark ?? false
+            d["flipped"] = flipped ?? false
+        }
         return d
+    }
+
+    /// One emoji and nothing else: what a reaction field may hold, from any phone.
+    static func isReactionEmoji(_ s: String) -> Bool {
+        guard s.count == 1, s.unicodeScalars.count <= 10, let first = s.unicodeScalars.first else { return false }
+        return first.properties.isEmojiPresentation
+            || (first.properties.isEmoji && s.unicodeScalars.count > 1)
     }
 
     /// ⚠️ ANYTHING THAT IS NOT A WEB OR MAPS URL IS DROPPED ON THE WAY IN, not on the way out. This
@@ -74,6 +97,20 @@ struct StoryTapTarget: Equatable, Codable, Hashable {
     /// scheme some other app has registered are refused here, where the rule is written once, rather
     /// than at each of the places that might one day open one.
     static func from(_ raw: Any?) -> StoryTapTarget? {
+        // A reaction sticker carries no url to check; it is kept by its emoji instead. `url` stays
+        // empty whatever the document says, so nothing downstream can ever open it.
+        if let d = raw as? [String: Any], let emoji = d["reaction"] as? String {
+            guard isReactionEmoji(emoji),
+                  let x = d["x"] as? Double, let y = d["y"] as? Double,
+                  let w = d["w"] as? Double, let h = d["h"] as? Double,
+                  w > 0, h > 0 else { return nil }
+            return StoryTapTarget(x: x, y: y, w: w, h: h,
+                                  rotation: d["rotation"] as? Double ?? 0, url: "",
+                                  aspect: (d["aspect"] as? Double).flatMap { $0 > 0 ? $0 : nil },
+                                  reaction: emoji,
+                                  dark: d["dark"] as? Bool ?? false,
+                                  flipped: d["flipped"] as? Bool ?? false)
+        }
         guard let d = raw as? [String: Any],
               let url = d["url"] as? String,
               let scheme = URL(string: url)?.scheme?.lowercased(),

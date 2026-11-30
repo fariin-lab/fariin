@@ -354,6 +354,12 @@ struct StoryEditorView: View {
     /// because a link is where it was written, which is exactly how a rule gets narrower than it
     /// meant to be.
     @State private var chipHintStickerID: UUID?
+    /// The reaction sticker whose emoji row is open over it (2026-11-30), or nil. See `addReactionSticker`.
+    @State private var reactionPickerID: UUID?
+    /// The reaction sticker whose hold-menu (Flip) is open, or nil. See `openStickerMenu`.
+    @State private var stickerMenuID: UUID?
+    /// A short line over the editor ("You can add one reaction sticker per story."), or nil.
+    @State private var stickerNotice: String?
     /// How far above the badge's top edge the hint floats.
     private static let chipHintGap: CGFloat = 14
     /// How long it stays. The owner's number, from his own reference picture — there is nothing to
@@ -1508,6 +1514,8 @@ struct StoryEditorView: View {
                 onLink: { url, name in addLinkSticker(url, name: name) },
                 onPlace: { name, coord in addPlaceSticker(name, coord) },
                 onTime: { addTimeSticker() },
+                onReaction: { addReactionSticker() },
+                onWeather: { emoji, tempC in addWeatherSticker(emoji: emoji, tempC: tempC) },
                 // Photo (owner 2026-11-19): our own library picker, photos only, one pick.
                 onPhoto: { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { pickingPhotoSticker = true } },   // after the tray has slid away
                 // The tray has no system sheet to dismiss itself out of any more, so the close is
@@ -1866,6 +1874,7 @@ struct StoryEditorView: View {
         // Edit Story's saving pill, its toasts and its discard question (one modifier here: this
         // chain is near the type checker's limit).
         .overlay { editLayer }
+        .overlay { stickerNoticeLayer }   // "one reaction sticker per story"
         .toolbar(.hidden, for: .navigationBar)
     }
 
@@ -2041,6 +2050,8 @@ struct StoryEditorView: View {
                         if chipHintStickerID != nil {
                             withAnimation(.smooth(duration: 0.2)) { chipHintStickerID = nil }
                         }
+                        // The reaction sticker's menu and picker belong to where it WAS.
+                        if stickerMenuID != nil || reactionPickerID != nil { closeStickerPopups() }
                         let hot = isOverTrash(live)
                         if hot != trashHot { trashHot = hot; if hot { UIImpactFeedbackGenerator(style: .medium).impactOccurred() } }
                     },
@@ -2060,7 +2071,9 @@ struct StoryEditorView: View {
                     // `onDragEnd` above still owns the DROP — whether this landed on the bin is a
                     // question only a real drag release can answer — and this owns nothing but the
                     // tidy-up, so the two cannot disagree about what happened.
-                    onRelease: { endOverlayDrag() }
+                    onRelease: { endOverlayDrag() },
+                    // Hold: the reaction sticker's options (Flip). Nothing else has any yet.
+                    onLongPress: s.reaction != nil ? { openStickerMenu(s.id) } : nil
                 )
                 .modifier(BinShrink(active: binningID == s.id, anchor: binAnchor, reduceMotion: reduceMotion))
             }
@@ -2091,6 +2104,9 @@ struct StoryEditorView: View {
                     .allowsHitTesting(false)   // the badge under it stays the target
                     .zIndex(6)
             }
+
+            // The reaction sticker's emoji row and its Flip menu. Not stickers: never baked.
+            reactionStickerPopups.zIndex(7)
 
             // Text overlays — above the photo, below the drawing canvas + controls.
             ForEach($overlays) { $o in
@@ -4206,6 +4222,188 @@ struct StoryEditorView: View {
         showChipHint()
     }
 
+    // MARK: Reaction and weather stickers (2026-11-30, the reference app's two)
+
+    /// A still of a reaction bubble, for the draft store and for `drawnSize`'s aspect. What is on
+    /// screen and what is posted are drawn live from the recipe (`storyStickerImage`).
+    @MainActor private static func reactionStill(_ r: StickerOverlay.ReactionRecipe, side: CGFloat) -> UIImage? {
+        let view = StoryReactionBubble(emoji: r.emoji, dark: r.dark, flipped: r.flipped)
+            .frame(width: side, height: side)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 3
+        renderer.isOpaque = false
+        return renderer.uiImage
+    }
+
+    @MainActor private static func weatherStill(_ w: StickerOverlay.WeatherRecipe) -> UIImage? {
+        let renderer = ImageRenderer(content: StoryWeatherChip(recipe: w))
+        renderer.scale = 3
+        renderer.isOpaque = false
+        return renderer.uiImage
+    }
+
+    /// A short line over the editor for two seconds.
+    @MainActor private func showStickerNotice(_ text: String) {
+        withAnimation(.easeInOut(duration: 0.2)) { stickerNotice = text }
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+            guard stickerNotice == text else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { stickerNotice = nil }
+        }
+    }
+
+    /// ⛔ THE REACTION STICKER. A white bubble with ❤️ in the middle of the card, a quarter of the
+    /// card's shorter side, then the emoji row opens over it so another can be picked (the reference
+    /// app's order: the sticker lands first, the row follows a beat later). One per story.
+    @MainActor private func addReactionSticker() {
+        guard !stickers.contains(where: { $0.reaction != nil }) else {
+            showStickerNotice("You can add one reaction sticker per story.")
+            return
+        }
+        let shorter = min(canvasSize.width, canvasSize.height)
+        let side = (shorter > 1 ? shorter : 390) * 0.25
+        let recipe = StickerOverlay.ReactionRecipe(emoji: "❤️")
+        guard let img = Self.reactionStill(recipe, side: side) else { return }
+        drawingOnTop = false
+        var s = StickerOverlay(image: img, center: canvasCentre, baseWidth: side)
+        s.reaction = recipe
+        s.minScale = 0.59
+        s.maxScale = 1.77
+        stickers.append(s)
+        let id = s.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            guard stickers.contains(where: { $0.id == id }) else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { reactionPickerID = id }
+        }
+    }
+
+    /// The emoji picked in the row: the old one shrinks away and the new one grows in (0.2s).
+    @MainActor private func pickReaction(_ emoji: String, for id: UUID) {
+        guard let i = stickers.firstIndex(where: { $0.id == id }), var r = stickers[i].reaction else { return }
+        closeStickerPopups()
+        guard r.emoji != emoji else { return }
+        r.emoji = emoji
+        withAnimation(.easeInOut(duration: 0.2)) { stickers[i].reaction = r }
+        if let img = Self.reactionStill(r, side: stickers[i].baseWidth) { stickers[i].image = img }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    /// Hold on the reaction sticker: its options (Flip), over it.
+    @MainActor private func openStickerMenu(_ id: UUID) {
+        reactionPickerID = nil
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { stickerMenuID = id }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            guard stickerMenuID == id else { return }
+            withAnimation(.easeOut(duration: 0.2)) { stickerMenuID = nil }
+        }
+    }
+
+    @MainActor private func closeStickerPopups() {
+        withAnimation(.easeOut(duration: 0.2)) {
+            stickerMenuID = nil
+            reactionPickerID = nil
+        }
+    }
+
+    /// Mirror the bubble's tail: a 0.25s turn about the vertical axis; the emoji is not mirrored.
+    @MainActor private func flipReaction(_ id: UUID) {
+        closeStickerPopups()
+        guard let i = stickers.firstIndex(where: { $0.id == id }), var r = stickers[i].reaction else { return }
+        r.flipped.toggle()
+        withAnimation(.easeInOut(duration: 0.25)) { stickers[i].reaction = r }
+        if let img = Self.reactionStill(r, side: stickers[i].baseWidth) { stickers[i].image = img }
+    }
+
+    /// ⛔ THE WEATHER STICKER: the reading the tray fetched, in the phone's own unit, white first.
+    /// One per story. A picture with no tap action, like the clock.
+    @MainActor private func addWeatherSticker(emoji: String, tempC: Double) {
+        guard !stickers.contains(where: { $0.weather != nil }) else {
+            showStickerNotice("You can add one weather sticker per story.")
+            return
+        }
+        let recipe = StickerOverlay.WeatherRecipe(emoji: emoji, tempC: tempC,
+                                                  fahrenheit: StoryWeatherUnit.usesFahrenheit)
+        guard let img = Self.weatherStill(recipe) else { return }
+        drawingOnTop = false
+        // Drawn at 36pt type for a sharp still, placed at three quarters of that: about the link
+        // and place chips' height. See `StoryWeatherChip`.
+        var s = StickerOverlay(image: img, center: canvasCentre, baseWidth: img.size.width * 0.75)
+        s.weather = recipe
+        stickers.append(s)
+        showChipHint()
+    }
+
+    /// The emoji row over a just-added reaction sticker, and the hold-menu's Flip.
+    @ViewBuilder private var reactionStickerPopups: some View {
+        if let id = reactionPickerID, let s = stickers.first(where: { $0.id == id }) {
+            ZStack {
+                // A tap anywhere else closes the row and keeps the heart.
+                Color.black.opacity(0.001)
+                    .contentShape(Rectangle())
+                    .onTapGesture { closeStickerPopups() }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(EmojiCatalog.channelReactions, id: \.char) { item in
+                            Button { pickReaction(item.char, for: id) } label: {
+                                Text(item.char).font(.system(size: 28))
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+                .frame(width: min(canvasSize.width - 24, 340), height: 56)
+                .liquidGlass(Capsule(), tint: .black.opacity(0.28))
+                .clipShape(Capsule())
+                .position(x: canvasSize.width / 2,
+                          y: max(40, s.center.y - s.drawnSize.height * s.scale / 2 - 44))
+                .transition(.scale(scale: 0.9).combined(with: .opacity))
+            }
+        } else if let id = stickerMenuID, let s = stickers.first(where: { $0.id == id }) {
+            ZStack {
+                Color.black.opacity(0.001)
+                    .contentShape(Rectangle())
+                    .onTapGesture { closeStickerPopups() }
+                Button { flipReaction(id) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.left.and.right").font(.system(size: 15, weight: .semibold))
+                        Text("Flip").font(.system(size: 16, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .frame(height: 42)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .liquidGlass(Capsule(), interactive: true, tint: .black.opacity(0.28))
+                .position(x: s.center.x,
+                          y: max(30, s.center.y - s.drawnSize.height * s.scale / 2 - 34))
+                .transition(.scale(scale: 0.9).combined(with: .opacity))
+            }
+        }
+    }
+
+    /// The editor's short notice ("one reaction sticker per story"), top centre.
+    @ViewBuilder var stickerNoticeLayer: some View {
+        if let text = stickerNotice {
+            Text(text)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .liquidGlass(Capsule(), tint: .black.opacity(0.28))
+                .padding(.top, max(windowSafeTop - 22, 10) + 52)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .transition(.opacity)
+        }
+    }
+
     /// Solid white with black on it, and that is a decision rather than a default: these two sit on
     /// somebody's photograph and have to be legible on a snowfield and in a night club alike. Glass
     /// takes its colour from what is behind it, which is exactly the wrong property here.
@@ -4256,6 +4454,23 @@ struct StoryEditorView: View {
     /// `UIImage` since the day it was made one, so changing its colour is not a property write, it is
     /// the same render again with different paint. `chip` is the recipe kept for exactly this.
     @MainActor private func cycleChipColour(_ id: UUID) {
+        // The reaction sticker: white <-> dark (the 0.93 dip is `bounce`, already playing).
+        if let i = stickers.firstIndex(where: { $0.id == id }), var r = stickers[i].reaction {
+            if stickerMenuID != nil || reactionPickerID != nil { closeStickerPopups() }
+            r.dark.toggle()
+            withAnimation(.easeInOut(duration: 0.2)) { stickers[i].reaction = r }
+            if let img = Self.reactionStill(r, side: stickers[i].baseWidth) { stickers[i].image = img }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
+        // The weather sticker: white -> black -> see-through -> white.
+        if let i = stickers.firstIndex(where: { $0.id == id }), var w = stickers[i].weather {
+            w.style = w.style.next
+            stickers[i].weather = w
+            if let img = Self.weatherStill(w) { stickers[i].image = img }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
         guard let i = stickers.firstIndex(where: { $0.id == id }), let recipe = stickers[i].chip else { return }
         let next = stickers[i].chipStyle.next
         let r = ImageRenderer(content: stickerChip(symbol: recipe.symbol, text: recipe.text, style: next))
@@ -4708,6 +4923,19 @@ struct StoryEditorView: View {
         let keep = crop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
         guard keep.width > 0.01, keep.height > 0.01 else { return [] }
         return stickers.compactMap { s -> StoryTapTarget? in
+            // ⛔ THE REACTION STICKER: a tap target with NO url (old builds drop it, see
+            // `StoryTapTarget.reaction`), its emoji and how it was drawn.
+            if let r = s.reaction {
+                let drawn = CGSize(width: s.drawnSize.width * s.scale, height: s.drawnSize.height * s.scale)
+                let nx = (s.center.x / canvas.width - keep.minX) / keep.width
+                let ny = (s.center.y / canvas.height - keep.minY) / keep.height
+                guard nx > -0.05, nx < 1.05, ny > -0.05, ny < 1.05 else { return nil }
+                return StoryTapTarget(x: Double(nx), y: Double(ny),
+                                      w: Double((drawn.width / canvas.width) / keep.width),
+                                      h: Double((drawn.height / canvas.height) / keep.height),
+                                      rotation: s.rotation.radians, url: "",
+                                      reaction: r.emoji, dark: r.dark, flipped: r.flipped)
+            }
             guard let action = s.action else { return nil }
             let url: String
             switch action {
@@ -5225,6 +5453,30 @@ struct StickerOverlay: Identifiable, Equatable {
     /// ⛔ UP AND DOWN ONLY (owner 2026-11-15): the channel post card keeps its centre line; a drag
     /// moves it vertically and ignores the horizontal part. Every other sticker moves freely.
     var lockX: Bool = false
+    /// ⛔ A REACTION STICKER (2026-11-30): drawn live from this, on screen and in both bakes
+    /// (`storyStickerImage`), so its emoji swap, its flip and its colour can animate. `image` is
+    /// kept as a still of the same drawing for the draft store. One per story.
+    struct ReactionRecipe: Equatable { var emoji: String; var dark = false; var flipped = false }
+    var reaction: ReactionRecipe? = nil
+    /// ⛔ A WEATHER STICKER (2026-11-30): the reading at the moment it was placed. A picture, not a
+    /// button: no tap target travels with it. One per story.
+    struct WeatherRecipe: Equatable {
+        var emoji: String
+        /// Celsius, as the server answered; `text` turns it into the phone's own unit.
+        var tempC: Double
+        var fahrenheit: Bool
+        var style: StoryWeatherStyle = .white
+        var text: String {
+            let v = fahrenheit ? tempC * 9 / 5 + 32 : tempC
+            return "\(Int(v.rounded()))°\(fahrenheit ? "F" : "C")"
+        }
+    }
+    var weather: WeatherRecipe? = nil
+    /// The pinch's limits. 0.3 and none for most; the reaction sticker keeps the reference's
+    /// 0.59-1.77 of its starting size.
+    var minScale: CGFloat = 0.3
+    var maxScale: CGFloat = .greatestFiniteMagnitude
+    func clampedScale(_ s: CGFloat) -> CGFloat { min(maxScale, max(minScale, s)) }
 
     var drawnSize: CGSize {
         let s = image.size
@@ -5239,6 +5491,60 @@ struct StickerOverlay: Identifiable, Equatable {
             // but `image` is not compared here (a `UIImage` compares by identity and would defeat the
             // diff), so equality has to notice the style or SwiftUI keeps drawing the old bake.
             && a.chipStyle == b.chipStyle
+            // The same reason for the two live-drawn kinds: their look is in the recipe.
+            && a.reaction == b.reaction && a.weather == b.weather
+    }
+}
+
+/// ⛔ THE WEATHER STICKER'S THREE LOOKS, one tap apart (the reference app's order): white with black
+/// type, black with white type, then see-through (black at about a third) with white type.
+enum StoryWeatherStyle: Int, Equatable {
+    case white, black, clear
+
+    var next: StoryWeatherStyle {
+        switch self {
+        case .white: return .black
+        case .black: return .clear
+        case .clear: return .white
+        }
+    }
+    var background: Color {
+        switch self {
+        case .white: return .white
+        case .black: return .black
+        case .clear: return Color.black.opacity(0.32)
+        }
+    }
+    var ink: Color { self == .white ? .black : .white }
+}
+
+/// The weather sticker: a rounded pill, the emoji at its head, the temperature in a rounded semibold
+/// face set tight. Corner radius 0.2 of the type's height, continuous, as the reference draws it.
+///
+/// Drawn at a fixed design size and scaled by the sticker's `baseWidth` like every other sticker.
+/// 36pt type: the reference starts the sticker at 85% of the canvas, which on our canvas is a badge
+/// as wide as the picture; this lands it beside the link and place chips at about their height,
+/// a little bolder, and a pinch takes it as big as anybody wants.
+struct StoryWeatherChip: View {
+    let recipe: StickerOverlay.WeatherRecipe
+    static let fontSize: CGFloat = 36
+
+    var body: some View {
+        let f = Self.fontSize
+        HStack(spacing: f * 0.18) {
+            Text(recipe.emoji).font(.system(size: f * 0.95))
+            Text(recipe.text)
+                .font(.system(size: f, weight: .semibold, design: .rounded))
+                .kerning(-f * 0.035)
+                .monospacedDigit()
+                .foregroundStyle(recipe.style.ink)
+        }
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, f * 0.36)
+        .padding(.vertical, f * 0.2)
+        .background(recipe.style.background,
+                    in: RoundedRectangle(cornerRadius: f * 1.2 * 0.2, style: .continuous))
     }
 }
 
@@ -5312,11 +5618,23 @@ enum StoryOverlayTouch {
 /// seen. Same contract as `storyStyledText` above it, for the same reason.
 @ViewBuilder
 func storyStickerImage(_ s: StickerOverlay) -> some View {
-    Image(uiImage: s.image)
-        .resizable()
-        .interpolation(.high)   // a chip's letters survive the resize into the posted frame
-        .aspectRatio(contentMode: .fit)
-        .frame(width: s.drawnSize.width, height: s.drawnSize.height)
+    // ⛔ THE TWO LIVE KINDS (2026-11-30) are drawn from their recipe, here and therefore in both
+    // bakes too, so the posted type is glyphs at the canvas's resolution and the editor can animate
+    // them. Same frame as the picture would have had, so geometry and tap targets do not change.
+    if let r = s.reaction {
+        StoryReactionBubble(emoji: r.emoji, dark: r.dark, flipped: r.flipped)
+            .frame(width: s.drawnSize.width, height: s.drawnSize.height)
+    } else if let w = s.weather {
+        StoryWeatherChip(recipe: w)
+            .scaleEffect(s.image.size.width > 1 ? s.baseWidth / s.image.size.width : 1)
+            .frame(width: s.drawnSize.width, height: s.drawnSize.height)
+    } else {
+        Image(uiImage: s.image)
+            .resizable()
+            .interpolation(.high)   // a chip's letters survive the resize into the posted frame
+            .aspectRatio(contentMode: .fit)
+            .frame(width: s.drawnSize.width, height: s.drawnSize.height)
+    }
 }
 
 /// Shrinks a sticker or caption into the bin while `active` (see `StoryEditorView.dropInBin`). The
@@ -5349,10 +5667,15 @@ struct StickerOverlayView: View {
     var onSnap: (Bool, Bool) -> Void
     /// Fired when the LAST finger leaves, whichever gesture it belonged to. See `touching`.
     var onRelease: () -> Void = {}
+    /// A hold on the sticker: its options (the reaction sticker's Flip). Nil = no hold recogniser.
+    var onLongPress: (() -> Void)? = nil
 
     @GestureState private var dragT: CGSize = .zero
     @GestureState private var gScale: CGFloat = 1
     @GestureState private var gRot: Angle = .zero
+    /// Set by the hold that opened the options; the tap SwiftUI may still deliver on that finger's
+    /// release spends it. See `onLongPress`.
+    @State private var suppressTap = false
 
     private func snappedPure(_ p: CGPoint) -> CGPoint {
         let cx = canvasSize.width / 2, cy = canvasSize.height / 2, t: CGFloat = 12
@@ -5413,7 +5736,7 @@ struct StickerOverlayView: View {
             // to. See `StoryOverlayTouch.pad`.
             .padding(StoryOverlayTouch.pad)
             .contentShape(Rectangle())
-            .scaleEffect(max(0.3, sticker.scale * gScale) * tapBounce)
+            .scaleEffect(sticker.clampedScale(sticker.scale * gScale) * tapBounce)
             .rotationEffect(sticker.rotation + gRot)
             .position(liveCenter)
             .allowsHitTesting(interactive)
@@ -5425,11 +5748,28 @@ struct StickerOverlayView: View {
             // begins for a finger that does not move, so a tap falls through to here. Only a chip
             // answers — a picture off the tray has no colours of ours to cycle.
             .onTapGesture {
-                guard sticker.chip != nil || tapsAsCard else { return }
+                // The release of the hold that just opened the sticker's menu is not a tap.
+                if suppressTap { suppressTap = false; return }
+                guard sticker.chip != nil || tapsAsCard || sticker.reaction != nil
+                        || sticker.weather != nil else { return }
                 bounce()
                 if tapsAsCard { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }   // felt at the touch
                 onTapChip()
             }
+            // ⛔ HOLD FOR THE STICKER'S OPTIONS (2026-11-30, the reaction sticker's Flip). Only a
+            // sticker that has options gets the recogniser, and it runs ALONGSIDE the transform:
+            // a finger that moves more than 10pt fails it and the drag carries on as before.
+            .simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+                guard let onLongPress else { return }
+                suppressTap = true
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                onLongPress()
+            // `.subviews`, NOT `.none`, when it is off: `.none` would switch off the drag and the
+            // tap above it too, for every sticker without options.
+            }, including: interactive && onLongPress != nil ? .all : .subviews)
+            // If no tap came on that release, the flag must not eat a later one: the option being
+            // used (Flip) clears it too.
+            .onChange(of: sticker.reaction?.flipped) { _, _ in suppressTap = false }
     }
 
     private var transform: some Gesture {
@@ -5457,7 +5797,7 @@ struct StickerOverlayView: View {
             }
         let mag = MagnifyGesture()
             .updating($gScale) { v, s, _ in s = v.magnification }
-            .onEnded { v in sticker.scale = max(0.3, sticker.scale * v.magnification) }
+            .onEnded { v in sticker.scale = sticker.clampedScale(sticker.scale * v.magnification) }
         let rot = RotateGesture()
             .updating($gRot) { v, s, _ in s = v.rotation }
             .onEnded { v in sticker.rotation += v.rotation }

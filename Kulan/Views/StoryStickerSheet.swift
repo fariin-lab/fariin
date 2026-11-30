@@ -1,5 +1,7 @@
 import SwiftUI
 import MapKit
+import FirebaseFunctions
+import StoryUI
 
 // The story editor's STICKER TRAY — his 2026-08-16 request, redesigned the same day against the
 // reference tray he photographed: a search field across the top, a wrapping cloud of actions under
@@ -133,6 +135,10 @@ struct StoryStickerSheet: View {
     var onLink: (URL, String) -> Void
     var onPlace: (String, CLLocationCoordinate2D) -> Void
     var onTime: () -> Void
+    /// The reaction sticker (2026-11-30): the editor places it and opens its emoji row.
+    var onReaction: () -> Void = {}
+    /// The weather sticker: the reading this tray fetched (emoji, Celsius).
+    var onWeather: (String, Double) -> Void = { _, _ in }
     /// "Photo" (owner 2026-11-19): a picture from the library, placed on the story as a sticker.
     var onPhoto: () -> Void = {}
 
@@ -156,6 +162,13 @@ struct StoryStickerSheet: View {
         if let onClose { onClose() } else { dismiss() }
     }
     @State private var route: [Route] = []
+    /// The weather pill's own location fix: the same manager the Location sticker uses.
+    @StateObject private var weatherFix = LocationFetcher()
+    @State private var weather: StoryWeatherService.Reading? = StoryWeatherService.fresh
+    @State private var weatherLoading = false
+    /// The pill was TAPPED and is waiting for a fix or the server: add the sticker when it lands.
+    @State private var weatherWanted = false
+    @State private var weatherNotice: String?
     /// ⚠️ ALWAYS POPULAR, NOT "RECENT IF THERE IS ONE" — his 2026-08-17 correction, second time of
     /// asking: "always default tab is popular".
     ///
@@ -224,6 +237,88 @@ struct StoryStickerSheet: View {
         // the picker.
         .storyAlwaysDark()
         .task(id: tab.id) { if !searching { await load() } }
+        // The pill shows the real weather when it can without asking anything: only with the
+        // permission already given, from the fix the phone already holds.
+        .task {
+            if weather == nil, let c = weatherFix.cached { await loadWeather(c) }
+        }
+        .onChange(of: weatherFix.location?.latitude) { _, _ in
+            guard weatherWanted, let c = weatherFix.location else { return }
+            Task { await loadWeather(c) }
+        }
+        .onChange(of: weatherFix.denied) { _, denied in
+            guard denied, weatherWanted else { return }
+            weatherWanted = false
+            weatherLoading = false
+            flashWeatherNotice("Allow location for Fariin in Settings to add the weather.")
+        }
+        .overlay(alignment: .top) { weatherNoticeView }
+    }
+
+    // MARK: Weather
+
+    @ViewBuilder private var weatherNoticeView: some View {
+        if let text = weatherNotice {
+            Text(text)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .liquidGlass(Capsule(), tint: .black.opacity(0.3))
+                .padding(.top, 62)
+                .padding(.horizontal, 16)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+        }
+    }
+
+    private func flashWeatherNotice(_ text: String) {
+        withAnimation(.easeInOut(duration: 0.2)) { weatherNotice = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+            guard weatherNotice == text else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { weatherNotice = nil }
+        }
+    }
+
+    /// The pill was tapped. A reading in hand adds at once; otherwise the permission is asked for
+    /// (the first time) or the fix fetched, and the sticker is added when the reading lands.
+    private func weatherTapped() {
+        if let w = weather {
+            close(); onWeather(w.emoji, w.tempC)
+            return
+        }
+        weatherWanted = true
+        // Already on its way (the quiet fill on opening): its answer adds the sticker.
+        guard !weatherLoading else { return }
+        if weatherFix.denied {
+            weatherWanted = false
+            flashWeatherNotice("Allow location for Fariin in Settings to add the weather.")
+        } else if let c = weatherFix.cached {
+            Task { await loadWeather(c) }
+        } else {
+            weatherLoading = true
+            weatherFix.request(accuracy: kCLLocationAccuracyKilometer)
+        }
+    }
+
+    private func loadWeather(_ c: CLLocationCoordinate2D) async {
+        weatherLoading = true
+        do {
+            let r = try await StoryWeatherService.reading(at: c)
+            weather = r
+            weatherLoading = false
+            if weatherWanted {
+                weatherWanted = false
+                close(); onWeather(r.emoji, r.tempC)
+            }
+        } catch {
+            weatherLoading = false
+            // Only a tap deserves a word; the quiet fill on opening fails quietly.
+            if weatherWanted {
+                weatherWanted = false
+                flashWeatherNotice("Couldn't get the weather. Try again.")
+            }
+        }
     }
 
     // MARK: Search
@@ -294,6 +389,8 @@ struct StoryStickerSheet: View {
                 actionPill("link", "Link", .blue) { route.append(.link) }.newBadgeCorner("storyStickers.link")
                 actionPill("clock", "Time", .orange) { close(); onTime() }.newBadgeCorner("storyStickers.time")
                 actionPill("photo.on.rectangle.angled", "Photo", .pink) { close(); onPhoto() }.newBadgeCorner("storyStickers.photo")
+                reactionButton.newBadgeCorner("storyStickers.reaction")
+                weatherPill.newBadgeCorner("storyStickers.weather")
             }
         }
         .padding(.horizontal, 16)
@@ -327,6 +424,50 @@ struct StoryStickerSheet: View {
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.capsule)
+    }
+
+    /// ⛔ THE REACTION STICKER'S BUTTON: the bubble's own outline with a heart in it, round glass,
+    /// the pills' height. (The reference's is a 52pt square; here it sits in a row of pills and
+    /// matches them instead.)
+    private var reactionButton: some View {
+        Button { close(); onReaction() } label: {
+            ZStack {
+                StoryReactionBubbleShape()
+                    .stroke(Color.white, lineWidth: 1.8)
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.red)
+                    .offset(x: -0.5, y: -1)
+            }
+            .frame(width: 24, height: 24)
+            .frame(width: 26, height: 26)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .accessibilityLabel("Reaction")
+    }
+
+    /// ⛔ THE WEATHER PILL: today's emoji and temperature when it is known, a placeholder (sun, 24
+    /// degrees in the phone's unit) before that, and a spinner in place of the emoji while it loads.
+    private var weatherPill: some View {
+        Button(action: weatherTapped) {
+            HStack(spacing: 7) {
+                if weatherLoading && weather == nil {
+                    ProgressView().tint(.white).scaleEffect(0.8).frame(width: 20, height: 20)
+                } else {
+                    Text(weather?.emoji ?? "☀️").font(.system(size: 17))
+                }
+                Text(StoryWeatherUnit.text(celsius: weather?.tempC ?? 24))
+                    .font(.system(size: 17, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 4)
+            .frame(height: 26)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.capsule)
+        .accessibilityLabel("Weather")
     }
 
     // MARK: The stickers
@@ -943,4 +1084,53 @@ enum StoryLinkSticker {
     /// rather than a storage one — the URL field beside it has no cap at all, for the same reason in
     /// reverse: nobody reads the URL off the badge.
     static let nameMaxChars = 48
+}
+/// The weather sticker's unit: Fahrenheit where the phone's own settings say so (the region's
+/// default or the Temperature choice in Language & Region), Celsius everywhere else. Asked of
+/// `MeasurementFormatter`, which applies that setting when it formats a temperature.
+enum StoryWeatherUnit {
+    static var usesFahrenheit: Bool {
+        let f = MeasurementFormatter()
+        f.locale = .current
+        let s = f.string(from: Measurement(value: 20, unit: UnitTemperature.celsius))
+        return s.contains("F") || s.contains("\u{2109}")
+    }
+    /// "24°C" / "75°F", no decimals.
+    static func text(celsius: Double) -> String {
+        let f = usesFahrenheit
+        let v = f ? celsius * 9 / 5 + 32 : celsius
+        return "\(Int(v.rounded()))°\(f ? "F" : "C")"
+    }
+}
+
+/// The current weather at a point, from our `storyWeather` callable ({lat, lon} -> {emoji, tempC}).
+/// The last answer is kept for ten minutes so the tray opens on it.
+enum StoryWeatherService {
+    struct Reading: Equatable {
+        var emoji: String
+        var tempC: Double
+        var at: Date
+    }
+    private static var last: Reading?
+
+    /// The last reading, if it is under ten minutes old.
+    static var fresh: Reading? {
+        guard let r = last, Date().timeIntervalSince(r.at) < 600 else { return nil }
+        return r
+    }
+
+    static func reading(at c: CLLocationCoordinate2D) async throws -> Reading {
+        if let r = fresh { return r }
+        let res = try await Functions.functions(region: "me-central1")
+            .httpsCallable("storyWeather")
+            .call(["lat": c.latitude, "lon": c.longitude])
+        guard let d = res.data as? [String: Any],
+              let emoji = d["emoji"] as? String, !emoji.isEmpty, emoji.count <= 2,
+              let t = (d["tempC"] as? NSNumber)?.doubleValue, t.isFinite, abs(t) < 100 else {
+            throw URLError(.badServerResponse)
+        }
+        let r = Reading(emoji: emoji, tempC: t, at: Date())
+        last = r
+        return r
+    }
 }

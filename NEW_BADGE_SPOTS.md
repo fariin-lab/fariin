@@ -113,6 +113,8 @@ The first 12 ids are the old Settings row keys, kept unchanged.
 | `storyStickers.location` | Location | Story editor > Stickers |
 | `storyStickers.link` | Link | Story editor > Stickers |
 | `storyStickers.time` | Time | Story editor > Stickers |
+| `storyStickers.reaction` | Reaction | Story editor > Stickers |
+| `storyStickers.weather` | Weather | Story editor > Stickers |
 | `chatMenu.reply` | Reply | Chat > message long-press menu |
 | `chatMenu.forward` | Forward | Chat > message long-press menu |
 | `chatMenu.quote` | Quote | Chat > message long-press menu |

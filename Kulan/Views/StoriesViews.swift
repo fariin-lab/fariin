@@ -2076,6 +2076,8 @@ struct StoryViewer: View {
                         // Audit #7: the repost column goes FIRST, i.e. UNDER the stickers (the tap layer
                         // draws later items on top), so a link inside the column still says "Visit link".
                         taps: repostTapArea(s) + s.stickers.compactMap { t in
+                            // A reaction sticker: no url, see `reactionTapArea`.
+                            if t.reaction != nil { return reactionTapArea(t, story: s, mine: g.isMine) }
                             guard let u = URL(string: t.url) else { return nil }
                             return StoryUI.StoryTapArea(x: t.x, y: t.y, w: t.w, h: t.h,
                                                         rotation: t.rotation, url: u,
@@ -2417,6 +2419,20 @@ struct StoryViewer: View {
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name.storyTapPersonOpen)) { note in
             guard let uid = note.object as? String, !uid.isEmpty else { return }
             openRepostAuthor(uid)
+        }
+        // ⛔ A REACTION STICKER WAS TAPPED (2026-11-30): its emoji becomes my reaction on that story,
+        // the same write as the heart (`setStoryReaction`: my view receipt, the author's "Seen by").
+        // Always SET, never toggled off — tapping it twice is still a reaction. On my own story
+        // `setStoryReaction` writes nothing; the library has already played the burst either way.
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name.storyReactionStickerTap)) { note in
+            guard let id = note.object as? String,
+                  let emoji = note.userInfo?["emoji"] as? String, StoryTapTarget.isReactionEmoji(emoji),
+                  let story = groups.flatMap(\.stories).first(where: { $0.id == id }) else { return }
+            // The heart button shows the same reaction: keep it red when the sticker sent a heart.
+            if emoji == "❤️", story.authorUid != AuthService.shared.uid, StoryPrefs.viewReceiptsOn {
+                StoryPrefs.setStoryLiked(id, true)
+            }
+            Task { await StoriesService.shared.setStoryReaction(story, emoji: emoji) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .init("storyRepostTapped"))) { note in
             guard let id = note.object as? String else { return }
@@ -5594,6 +5610,23 @@ struct StoryViewer: View {
         let title = known.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) }
         let name = post.name ?? linked.name ?? ((title?.isEmpty ?? true) ? nil : title)
         return StoryUI.StoryTapChrome(title: "View post", subtitle: name.map { "Shared from \($0)" })
+    }
+
+    /// ⛔ A REACTION STICKER'S AREA (2026-11-30). `url` is a placeholder the library never opens: it
+    /// sends `.storyReactionStickerTap` for a reaction area instead (handled in `body`).
+    ///
+    /// THE COUNT, on my own story only, and only from what this phone ALREADY HOLDS: the viewer
+    /// list the "Seen by" sheet loaded this session (`StoryViewerListCache`), counting the viewers
+    /// whose reaction is this emoji. No list in memory → no count, and no read is made for it: the
+    /// only server number short of the list is the story's total reactions, all emoji together.
+    private func reactionTapArea(_ t: StoryTapTarget, story s: Story, mine: Bool) -> StoryUI.StoryTapArea? {
+        guard let emoji = t.reaction, let placeholder = URL(string: "about:blank") else { return nil }
+        let count = mine ? (StoryViewerListCache.get(s.id)?.filter { $0.reaction == emoji }.count ?? 0) : 0
+        return StoryUI.StoryTapArea(id: "reaction-\(s.id)-\(t.x)-\(t.y)", x: t.x, y: t.y, w: t.w, h: t.h,
+                                    rotation: t.rotation, url: placeholder, aspect: t.aspect,
+                                    reaction: StoryUI.StoryTapReaction(emoji: emoji, dark: t.dark ?? false,
+                                                                       flipped: t.flipped ?? false,
+                                                                       count: count))
     }
 
     private func repostTapArea(_ s: Story) -> [StoryUI.StoryTapArea] {

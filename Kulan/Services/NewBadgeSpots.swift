@@ -110,6 +110,8 @@ enum NewBadgeSpots {
         "storyStickers.link": Spot(title: "Link", place: "Story editor > Stickers"),
         "storyStickers.time": Spot(title: "Time", place: "Story editor > Stickers"),
         "storyStickers.photo": Spot(title: "Photo", place: "Story editor > Stickers"),
+        "storyStickers.reaction": Spot(title: "Reaction", place: "Story editor > Stickers"),
+        "storyStickers.weather": Spot(title: "Weather", place: "Story editor > Stickers"),
         "chatMenu.reply": Spot(title: "Reply", place: "Chat > message long-press menu"),
         "chatMenu.forward": Spot(title: "Forward", place: "Chat > message long-press menu"),
         "chatMenu.quote": Spot(title: "Quote", place: "Chat > message long-press menu"),

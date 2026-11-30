@@ -296,6 +296,8 @@ struct StoryDetailView: View {
     /// The link area waiting for its second tap, or nil. See `armTapArea` — the first tap on a link
     /// asks, it does not leave the app.
     @State private var armedTapID: String?
+    /// Reaction stickers tapped in the last second: each plays its burst once. See `tapReaction`.
+    @State private var reactionBursts: [ReactionBurstItem] = []
     @State private var isHolding: Bool = false  // TRUE only after the long-press engages → drives the
                                                 // chrome fade, so a quick tap doesn't flicker the header/bars
     /// A hero open or close is in the air (host posts `storyFlightActive`).
@@ -1497,6 +1499,19 @@ private extension StoryDetailView {
         if !story.taps.isEmpty {
             GeometryReader { geo in
                 ZStack {
+                    // ⛔ THE OWNER'S COUNT ON A REACTION STICKER: a live bubble laid exactly over the
+                    // baked one (same rectangle, turn and flip), only when the host handed a count.
+                    ForEach(story.taps.filter { ($0.reaction?.count ?? 0) > 0 }) { t in
+                        if let r = t.reaction {
+                            let rect = tapRect(t, in: geo.size)
+                            StoryReactionBubble(emoji: r.emoji, dark: r.dark, flipped: r.flipped,
+                                                count: r.count, opaqueDark: true)
+                                .frame(width: rect.width, height: rect.height)
+                                .rotationEffect(.radians(t.rotation))
+                                .position(x: rect.midX, y: rect.midY)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     ForEach(story.taps) { t in
                         let r = centreOnly(t, tapRect(t, in: geo.size), in: geo.size)
                         Color.clear
@@ -1505,7 +1520,13 @@ private extension StoryDetailView {
                             .rotationEffect(.radians(t.rotation))
                             .position(x: r.midX, y: r.midY)
                             .allowsHitTesting(true)
-                            .onTapGesture { armTapArea(t) }
+                            .onTapGesture {
+                                if t.reaction != nil { tapReaction(t, story: story, rect: r) } else { armTapArea(t) }
+                            }
+                    }
+                    ForEach(reactionBursts) { b in
+                        StoryReactionBurst(emoji: b.emoji, size: b.size)
+                            .position(b.point)
                     }
                     // ⛔ A POST CARD'S "View post" AND "Shared from", DRAWN LIVE (owner 2026-11-15:
                     // baked into the story they came out soft). Under the card's own rectangle, crisp
@@ -1696,6 +1717,26 @@ private extension StoryDetailView {
         // Short and barely springy. The old 0.4s spring at 0.72 damping overshot and settled back,
         // which is a lot of motion for a control that is only saying "did you mean this one".
         withAnimation(.spring(response: 0.24, dampingFraction: 0.92)) { armedTapID = t.id }
+    }
+
+    /// ⛔ A REACTION STICKER ANSWERS ON THE FIRST TAP (2026-11-30, the reference app's behaviour):
+    /// no "are you sure" bubble, because nothing leaves the app. The host sends the emoji as this
+    /// viewer's reaction (`.storyReactionStickerTap`; it sends nothing on the viewer's own story and
+    /// always SETS, never toggles off); the burst and the tick play here either way.
+    ///
+    /// ⚠️ NO PRESS-SHRINK. The reference shrinks its live sticker to 0.9 under the finger; ours is
+    /// baked into the picture, and shrinking a live copy over it would show the baked one behind.
+    private func tapReaction(_ t: StoryTapArea, story: Story, rect: CGRect) {
+        guard let r = t.reaction else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let item = ReactionBurstItem(emoji: r.emoji, point: CGPoint(x: rect.midX, y: rect.midY),
+                                     size: max(40, min(rect.width, rect.height)))
+        reactionBursts.append(item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + StoryReactionBurst.duration) {
+            reactionBursts.removeAll { $0.id == item.id }
+        }
+        NotificationCenter.default.post(name: .storyReactionStickerTap, object: story.id,
+                                        userInfo: ["emoji": r.emoji])
     }
 
     private func disarmTapArea() {
