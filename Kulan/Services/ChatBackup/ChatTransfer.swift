@@ -202,6 +202,8 @@ enum ChatTransfer {
             throw Failure.notACode
         }
         guard manifest.uid == uid else { throw Failure.otherAccount }
+        // A23: this account's revealed Scratch Cards come back revealed (before any row is drawn).
+        ScratchReveal.markMany(uid: uid, byChat: manifest.scratchSeen)
         total = manifest.chunks.count + 3
         await progress(done, total)
 

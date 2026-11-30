@@ -217,6 +217,8 @@ actor ICloudBackup {
         guard let mf = manifestFile[BackupArchive.manifestName] else { throw Failure.damaged }
         let manifest = try BackupArchive.readManifest(mf, key: archiveKey)
         guard manifest.uid == uid else { throw BackupArchive.Failure.otherAccount }
+        // A23: this account's revealed Scratch Cards come back revealed (before any row is drawn).
+        ScratchReveal.markMany(uid: uid, byChat: manifest.scratchSeen)
 
         var filed = 0
         // safety review 2026-11-12: a chat with any row that did not convert or file gets no mark.

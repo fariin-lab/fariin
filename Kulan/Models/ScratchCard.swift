@@ -220,6 +220,47 @@ enum ScratchReveal {
         }
     }
 
+    /// Chat backup / phone-to-phone transfer (A23, 2026-11-30): the account's reveals as
+    /// cid -> [mid], read for the backup writer (which keeps only the ids of rows it backs up).
+    /// Takes the uid the backup is for; empty for no uid.
+    static func revealedByChat(uid: String) -> [String: Set<String>] {
+        guard !uid.isEmpty else { return [:] }
+        let ids = lock.withLock { loadIds(uid) }
+        var out: [String: Set<String>] = [:]
+        for id in ids {
+            guard let bar = id.firstIndex(of: "|") else { continue }
+            let cid = String(id[..<bar]), mid = String(id[id.index(after: bar)...])
+            guard !cid.isEmpty, !mid.isEmpty else { continue }
+            out[cid, default: []].insert(mid)
+        }
+        return out
+    }
+
+    /// Restore / transfer: fold the backup's reveals into the account's list in one write. Only
+    /// for the signed-in account (another uid's list is never written from here). Restored ids
+    /// go in front (older), so the cap drops them before a reveal made on this phone.
+    static func markMany(uid: String, byChat: [String: [String]]) {
+        guard !uid.isEmpty, uid == currentUid, !byChat.isEmpty else { return }
+        lock.withLock {
+            var ids = loadIds(uid)
+            let have = Set(ids)
+            var add: [String] = []
+            var seen = Set<String>()
+            for (cid, mids) in byChat where !cid.isEmpty && !cid.contains("|") && cid.count <= 200 {
+                for mid in mids where !mid.isEmpty && !mid.contains("|") && mid.count <= 200 {
+                    let id = k(cid, mid)
+                    if !have.contains(id), seen.insert(id).inserted { add.append(id) }
+                }
+            }
+            guard !add.isEmpty else { return }
+            ids = add + ids
+            if ids.count > cap { ids.removeFirst(ids.count - cap) }
+            UserDefaults.standard.set(ids, forKey: storeKey(uid))
+            mirror = Set(ids)
+            mirrorUid = uid
+        }
+    }
+
     /// Sign-out: forget only the in-memory copy. The stored per-account list stays, so the same
     /// account signing in again keeps its reveals; the next read loads whichever account is in.
     ///

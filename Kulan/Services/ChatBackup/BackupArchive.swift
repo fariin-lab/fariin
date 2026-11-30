@@ -25,6 +25,9 @@ enum ChatBackup {
 ///   password. All bytes are standard base64 with padding.
 /// - `manifest.bin` (encrypted): `{"uid":..,"count":all message rows,"chunks":["m-0001.bin",..],"made":ms}`.
 ///   `chunks` lists the message chunks only; `chats.bin` is always there.
+///   Optional `"scratchSeen":{"<cid>":["<mid>",..]}` (A23, 2026-11-30): the Scratch Cards this
+///   account had revealed, only for message rows in this backup. A reader that does not know it
+///   ignores it; a backup without it restores as before (cards covered).
 /// - `m-0001.bin`, `m-0002.bin`, ... (encrypted): JSON lines, one messages row per line (columns
 ///   cid, id, created_at, sender, type, deleted, edited_at, expires_at, body, updated_at; a null
 ///   column is JSON null), every line ending in "\n", rows ordered by created_at, at most 2000 rows
@@ -97,6 +100,8 @@ enum BackupArchive {
         /// Photos / voice / videos (BackupMedia); empty in a backup without them.
         var media: [BackupMedia.Entry] = []
         var mediaKey: Bytes?
+        /// Revealed Scratch Cards, cid -> mids (empty in an older backup).
+        var scratchSeen: [String: [String]] = [:]
     }
 
     /// What a backup with media should hold: the account's media key, whether videos go in, and
@@ -249,6 +254,9 @@ enum BackupArchive {
         var lost = LocalMessageDB.RowLoss()
         var mediaEntries: [BackupMedia.Entry] = []
         var mediaSeen = Set<String>()
+        // A23: the reveals of this account, kept for the rows that go into this backup.
+        let revealed = ScratchReveal.revealedByChat(uid: uid)
+        var scratchSeen: [String: [String]] = [:]
 
         func flush() throws {
             guard rowsInBuffer > 0 else { return }
@@ -280,6 +288,10 @@ enum BackupArchive {
                 buffer.append(line)
                 rowsInBuffer += 1
                 count += 1
+                if !revealed.isEmpty, let cid = row["cid"] as? String, let mid = row["id"] as? String,
+                   revealed[cid]?.contains(mid) == true {
+                    scratchSeen[cid, default: []].append(mid)
+                }
             }
         }
         try flush()
@@ -314,6 +326,7 @@ enum BackupArchive {
             manifest["mediaKey"] = b64(media.master)
             manifest["media"] = kept.map(\.json)
         }
+        if !scratchSeen.isEmpty { manifest["scratchSeen"] = scratchSeen }
         try writeSealed(Bytes(try json(manifest)), key: archiveKey, to: dir.appendingPathComponent(manifestName))
         names.insert(manifestName, at: 0)
         var counts = Counts(messages: count)
@@ -341,10 +354,16 @@ enum BackupArchive {
         if !chunks.isEmpty && named.isEmpty { throw Failure.damaged }
         let mediaKey = unb64(obj["mediaKey"]).flatMap { $0.count == keyBytes ? $0 : nil }
         let media = mediaKey == nil ? [] : ((obj["media"] as? [[String: Any]]) ?? []).compactMap(BackupMedia.Entry.init)
+        // A23: optional; a wrong shape is ignored, never a reason to refuse the backup.
+        var scratchSeen: [String: [String]] = [:]
+        for (cid, v) in (obj["scratchSeen"] as? [String: Any]) ?? [:] {
+            let mids = ((v as? [Any]) ?? []).compactMap { $0 as? String }
+            if !mids.isEmpty { scratchSeen[cid] = mids }
+        }
         return Manifest(uid: uid, count: (obj["count"] as? NSNumber)?.intValue ?? 0,
                         chunks: named,
                         made: (obj["made"] as? NSNumber)?.int64Value ?? 0,
-                        media: media, mediaKey: mediaKey)
+                        media: media, mediaKey: mediaKey, scratchSeen: scratchSeen)
     }
 
     /// The rows of one encrypted chunk (m-NNNN.bin or chats.bin). Lines that do not parse are skipped.
