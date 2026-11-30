@@ -925,7 +925,9 @@ enum MediaOpen {
     ///            would jump at the hand-over.
     ///   - destinationCornerRadius: the media's radius at rest on that screen (the editor rounds tall photos).
     ///   - backdropAlpha: how dark the black under the copy gets. 1 for a viewer; the Scratch Card
-    ///            session (2026-11-30) flies over the chat dimmed 28%, and back into the bubble with 0.
+    ///            session (2026-11-30) flies over the chat with its own dim, and back into the bubble with 0.
+    ///   - landingFade: 0 = the copy goes in one frame after the landing; more = it fades off the
+    ///            landed screen over that time (the Scratch Card's flight home).
     ///   - present: reveals the real viewer. Called with the copy still on screen and matching it exactly.
     @discardableResult
     static func fly(image: UIImage,
@@ -939,6 +941,7 @@ enum MediaOpen {
                     phases: OpenPhases? = nil,
                     backdropFade: TimeInterval? = nil,
                     backdropAlpha: CGFloat = 1,
+                    landingFade: TimeInterval = 0,
                     under: UIView? = nil,
                     onStart: (() -> Void)? = nil,
                     present: @escaping () -> Void) -> FlightHandle {
@@ -1066,10 +1069,21 @@ enum MediaOpen {
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + (onStart == nil ? 0 : 0.05)) {
                     handle.finished = true
-                    backdrop.removeFromSuperview()
-                    clipView.removeFromSuperview()
-                    OpenTrace.sampler = nil
-                    OpenTrace.end("copy removed")
+                    let drop: () -> Void = {
+                        backdrop.removeFromSuperview()
+                        clipView.removeFromSuperview()
+                        OpenTrace.sampler = nil
+                        OpenTrace.end("copy removed")
+                    }
+                    guard landingFade > 0 else { drop(); return }
+                    // A copy that lands on a bubble wearing more than the copy does (the Scratch
+                    // Card's pill and time, owner 2026-11-30 "appearing like pop") fades off it, so
+                    // those fade in instead of appearing in one frame. Touches go through meanwhile.
+                    backdrop.isUserInteractionEnabled = false
+                    clipView.isUserInteractionEnabled = false
+                    UIView.animate(withDuration: landingFade, delay: 0, options: [.curveEaseOut],
+                                   animations: { clipView.alpha = 0; backdrop.alpha = 0 },
+                                   completion: { _ in drop() })
                 }
             }
             MainActor.assumeIsolated { dropCopy(0) }
