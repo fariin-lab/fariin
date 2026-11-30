@@ -163,11 +163,17 @@ struct StoryStickerSheet: View {
     }
     @State private var route: [Route] = []
     /// The weather pill's own location fix: the same manager the Location sticker uses.
-    /// ⚠️ `autoLocate: false`: opening the tray starts no GPS. Only a tap on the pill asks.
+    /// ⚠️ `autoLocate: false`: opening the tray never raises the permission prompt. With permission
+    /// already granted the tray fetches the weather quietly on open (`prefetchWeather`), so the tap
+    /// almost always has a reading in hand and places the sticker at once.
     @StateObject private var weatherFix = LocationFetcher(autoLocate: false)
     @State private var weather: StoryWeatherService.Reading? = StoryWeatherService.fresh
+    /// A fix or the server call is in flight (from the open-time fetch or from a tap).
     @State private var weatherLoading = false
+    /// A fix was asked for by us; the next one that lands is turned into a weather call.
+    @State private var weatherFixPending = false
     /// The pill was TAPPED and is waiting for a fix or the server: add the sticker when it lands.
+    /// Only this shows the spinner; a background fetch leaves the chip plain.
     @State private var weatherWanted = false
     @State private var weatherNotice: String?
     /// Which tap the running timeout belongs to, so an old timer cannot end a newer attempt.
@@ -240,17 +246,20 @@ struct StoryStickerSheet: View {
         // the picker.
         .storyAlwaysDark()
         .task(id: tab.id) { if !searching { await load() } }
-        // Opening the tray reads nothing and starts nothing: the pill shows the last reading of the
-        // last ten minutes, or the placeholder, until it is tapped. See `StoryWeatherTrayHooks`.
+        // The weather is fetched as the tray opens (permission already granted only), so the pill
+        // shows the real reading before anyone taps it. See `prefetchWeather`.
+        .onAppear { prefetchWeather() }
         .modifier(StoryWeatherTrayHooks(fix: weatherFix, notice: weatherNotice,
                                         onFix: { c in
-                                            guard weatherWanted else { return }
+                                            guard weatherFixPending else { return }
+                                            weatherFixPending = false
                                             Task { await loadWeather(c) }
                                         },
                                         onDenied: {
+                                            weatherFixPending = false
+                                            weatherLoading = false
                                             guard weatherWanted else { return }
                                             weatherWanted = false
-                                            weatherLoading = false
                                             flashWeatherNotice("Allow location for Fariin in Settings to add the weather.")
                                         }))
     }
@@ -272,28 +281,57 @@ struct StoryStickerSheet: View {
             close(); onWeather(w.emoji, w.tempC)
             return
         }
-        // Already on its way: its answer adds the sticker.
-        guard !weatherLoading else { weatherWanted = true; return }
-        if weatherFix.denied {
+        // Already on its way (the open-time fetch): its answer adds the sticker. The timer is
+        // re-armed from this tap so the spinner it brings up is bounded too.
+        if weatherLoading {
+            weatherWanted = true
+            armWeatherTimeout()
+            return
+        }
+        // `denied` is sticky in the fetcher; a permission turned back on in Settings while the
+        // tray was open must not keep refusing.
+        if weatherFix.denied && !weatherFix.authorized {
             flashWeatherNotice("Allow location for Fariin in Settings to add the weather.")
             return
         }
         weatherWanted = true
-        weatherAttempt += 1
-        let attempt = weatherAttempt
-        // ⛔ NEVER A SPINNER FOR EVER. A fix can fail with no callback we act on (indoors, airplane
-        // mode), and the server can hang; after 12 seconds this tap is given up on and says so.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
-            guard attempt == weatherAttempt, weatherWanted, weatherLoading else { return }
-            weatherWanted = false
-            weatherLoading = false
-            flashWeatherNotice("Couldn't get your location. Try again.")
-        }
+        startWeatherFetch()
+    }
+
+    /// Opening the tray: fetch quietly when the permission is already there. Never prompts (a
+    /// prompt nobody asked for, on open, is worse than a short wait on the first tap).
+    private func prefetchWeather() {
+        guard weather == nil, !weatherLoading, weatherFix.authorized else { return }
+        startWeatherFetch()
+    }
+
+    /// One fetch: the phone's cached fix if it has one, else a coarse new fix, then the server.
+    private func startWeatherFetch() {
+        weatherLoading = true
+        armWeatherTimeout()
         if let c = weatherFix.cached {
             Task { await loadWeather(c) }
         } else {
-            weatherLoading = true
+            weatherFixPending = true
             weatherFix.request(accuracy: kCLLocationAccuracyKilometer)
+        }
+    }
+
+    /// ⛔ NEVER A SPINNER FOR EVER. A fix can fail with no callback we act on (indoors, airplane
+    /// mode), and the server can hang; after 12 seconds the fetch is given up on, the chip goes back
+    /// to plain and the next tap starts a new one. A late server answer still fills the chip.
+    private func armWeatherTimeout() {
+        weatherAttempt += 1
+        let attempt = weatherAttempt
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+            guard attempt == weatherAttempt, weatherLoading else { return }
+            // The permission prompt is still up: reading it is not a failure, keep waiting.
+            if weatherFix.undecided { armWeatherTimeout(); return }
+            weatherLoading = false
+            weatherFixPending = false
+            guard weatherWanted else { return }
+            weatherWanted = false
+            flashWeatherNotice("Couldn't get the weather. Try again.")
         }
     }
 
@@ -443,19 +481,22 @@ struct StoryStickerSheet: View {
     }
 
     /// ⛔ THE WEATHER PILL: today's emoji and temperature when it is known, a placeholder (sun, 24
-    /// degrees in the phone's unit) before that, and a spinner in place of the emoji while it loads.
+    /// degrees in the phone's unit) before that. The spinner shows ALONE and only after a tap that
+    /// has to wait (owner 2026-11-30: a spinner next to "24°C" read as "loading forever"); a
+    /// background fetch never shows one.
     private var weatherPill: some View {
         Button(action: weatherTapped) {
             HStack(spacing: 7) {
-                if weatherLoading && weather == nil {
+                if weatherWanted && weather == nil {
                     ProgressView().tint(.white).scaleEffect(0.8).frame(width: 20, height: 20)
+                        .padding(.horizontal, 12)
                 } else {
                     Text(weather?.emoji ?? "☀️").font(.system(size: 17))
+                    Text(StoryWeatherUnit.text(celsius: weather?.tempC ?? 24))
+                        .font(.system(size: 17, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
                 }
-                Text(StoryWeatherUnit.text(celsius: weather?.tempC ?? 24))
-                    .font(.system(size: 17, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
             }
             .padding(.horizontal, 4)
             .frame(height: 26)
@@ -1099,33 +1140,53 @@ enum StoryWeatherUnit {
 }
 
 /// The current weather at a point, from our `storyWeather` callable ({lat, lon} -> {emoji, tempC}).
-/// The last answer is kept for ten minutes so the tray opens on it.
+/// Answers are kept on the phone for ten minutes per rounded spot (2 decimals, about 1 km, the
+/// same rounding and lifetime the server uses), so reopening the tray costs no call at all.
 enum StoryWeatherService {
     struct Reading: Equatable {
         var emoji: String
         var tempC: Double
         var at: Date
     }
+    /// Written from the callable's continuation, read on the main thread: guarded by a lock.
+    private static var byPlace: [String: Reading] = [:]
     private static var last: Reading?
+    private static let lock = NSLock()
 
-    /// The last reading, if it is under ten minutes old.
+    private static func key(_ c: CLLocationCoordinate2D) -> String {
+        String(format: "%.2f,%.2f", c.latitude, c.longitude)
+    }
+    private static func isFresh(_ r: Reading) -> Bool { Date().timeIntervalSince(r.at) < 600 }
+
+    /// The newest reading anywhere, if under ten minutes old: what the pill opens on before any
+    /// fix is known.
     static var fresh: Reading? {
-        guard let r = last, Date().timeIntervalSince(r.at) < 600 else { return nil }
+        let r: Reading? = lock.withLock { last }
+        guard let r, isFresh(r) else { return nil }
         return r
     }
 
     static func reading(at c: CLLocationCoordinate2D) async throws -> Reading {
-        if let r = fresh { return r }
-        let res = try await Functions.functions(region: "me-central1")
-            .httpsCallable("storyWeather")
-            .call(["lat": c.latitude, "lon": c.longitude])
+        let k = key(c)
+        // `withLock`, not lock()/unlock(): the plain pair is not allowed in async code.
+        let hit: Reading? = lock.withLock { byPlace[k] }
+        if let hit, isFresh(hit) { return hit }
+        let callable = Functions.functions(region: "me-central1").httpsCallable("storyWeather")
+        // The SDK's default wait is 70 s; the tray's own timer gives up at 12.
+        callable.timeoutInterval = 10
+        let res = try await callable.call(["lat": c.latitude, "lon": c.longitude])
         guard let d = res.data as? [String: Any],
               let emoji = d["emoji"] as? String, !emoji.isEmpty, emoji.count <= 2,
               let t = (d["tempC"] as? NSNumber)?.doubleValue, t.isFinite, abs(t) < 100 else {
             throw URLError(.badServerResponse)
         }
         let r = Reading(emoji: emoji, tempC: t, at: Date())
-        last = r
+        lock.withLock {
+            // Drop stale spots so the map cannot grow over a long session.
+            byPlace = byPlace.filter { isFresh($0.value) }
+            byPlace[k] = r
+            last = r
+        }
         return r
     }
 }
