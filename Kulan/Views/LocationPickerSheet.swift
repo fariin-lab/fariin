@@ -14,6 +14,10 @@ final class LocationFetcher: NSObject, ObservableObject, CLLocationManagerDelega
     /// 2026-09-24 fix-all #210: set by the chat's location picker only. Sharing where you are needs
     /// metres; the story sticker's "places near you" does not, so it never asks.
     var wantsFullAccuracy = false
+    /// ⛔ WHETHER A PERMISSION ANSWER STARTS A FIX BY ITSELF. True everywhere it always was (the map
+    /// picker, the Location sticker). The story tray's weather pill makes one with `false`, so that
+    /// opening the tray starts no GPS: only `request(...)` turns it on.
+    var autoLocate = true
     private var askedFullAccuracy = false
     private let manager = CLLocationManager()
 
@@ -41,7 +45,13 @@ final class LocationFetcher: NSObject, ObservableObject, CLLocationManagerDelega
     /// a list of places near you does not. A coarser target is answered from wifi and cell towers
     /// instead of waiting on a GPS lock, which is most of the wait. The default is what the map
     /// picker has always used, so that screen is unchanged.
+    convenience init(autoLocate: Bool) {
+        self.init()
+        self.autoLocate = autoLocate
+    }
+
     func request(accuracy: CLLocationAccuracy = kCLLocationAccuracyHundredMeters) {
+        autoLocate = true
         manager.desiredAccuracy = accuracy
         switch manager.authorizationStatus {
         case .notDetermined:        manager.requestWhenInUseAuthorization()   // → callback below fetches
@@ -76,7 +86,8 @@ final class LocationFetcher: NSObject, ObservableObject, CLLocationManagerDelega
 
     func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
         switch m.authorizationStatus {
-        case .authorizedWhenInUse, .authorizedAlways: askFullAccuracyThenLocate()   // 2026-09-24 fix-all #210
+        case .authorizedWhenInUse, .authorizedAlways:
+            if autoLocate { askFullAccuracyThenLocate() }   // 2026-09-24 fix-all #210
         case .denied, .restricted:                    denied = true
         default: break
         }

@@ -2428,9 +2428,10 @@ struct StoryViewer: View {
             guard let id = note.object as? String,
                   let emoji = note.userInfo?["emoji"] as? String, StoryTapTarget.isReactionEmoji(emoji),
                   let story = groups.flatMap(\.stories).first(where: { $0.id == id }) else { return }
-            // The heart button shows the same reaction: keep it red when the sticker sent a heart.
-            if emoji == "❤️", story.authorUid != AuthService.shared.uid, StoryPrefs.viewReceiptsOn {
-                StoryPrefs.setStoryLiked(id, true)
+            // ONE reaction per viewer on the server, so the heart's own memory follows it: red when
+            // the sticker sent a heart, not red when it replaced one with another emoji.
+            if story.authorUid != AuthService.shared.uid, StoryPrefs.viewReceiptsOn {
+                StoryPrefs.setStoryLiked(id, emoji == "❤️")
             }
             Task { await StoriesService.shared.setStoryReaction(story, emoji: emoji) }
         }
@@ -5622,11 +5623,15 @@ struct StoryViewer: View {
     private func reactionTapArea(_ t: StoryTapTarget, story s: Story, mine: Bool) -> StoryUI.StoryTapArea? {
         guard let emoji = t.reaction, let placeholder = URL(string: "about:blank") else { return nil }
         let count = mine ? (StoryViewerListCache.get(s.id)?.filter { $0.reaction == emoji }.count ?? 0) : 0
+        // ⛔ NO FAKE SUCCESS: replies off means the rules refuse the reaction, and receipts off means
+        // nothing is written. Then the sticker is only a picture: no burst, and the tap falls
+        // through to the story. On my own story only the replies setting counts (nothing is sent).
+        let canReact = s.allowsReplies && (mine || StoryPrefs.viewReceiptsOn)
         return StoryUI.StoryTapArea(id: "reaction-\(s.id)-\(t.x)-\(t.y)", x: t.x, y: t.y, w: t.w, h: t.h,
                                     rotation: t.rotation, url: placeholder, aspect: t.aspect,
                                     reaction: StoryUI.StoryTapReaction(emoji: emoji, dark: t.dark ?? false,
                                                                        flipped: t.flipped ?? false,
-                                                                       count: count))
+                                                                       count: count, canReact: canReact))
     }
 
     private func repostTapArea(_ s: Story) -> [StoryUI.StoryTapArea] {

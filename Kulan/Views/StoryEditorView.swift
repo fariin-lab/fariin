@@ -2073,7 +2073,8 @@ struct StoryEditorView: View {
                     // tidy-up, so the two cannot disagree about what happened.
                     onRelease: { endOverlayDrag() },
                     // Hold: the reaction sticker's options (Flip). Nothing else has any yet.
-                    onLongPress: s.reaction != nil ? { openStickerMenu(s.id) } : nil
+                    onLongPress: s.reaction != nil ? { openStickerMenu(s.id) } : nil,
+                    menuOpen: stickerMenuID == s.id
                 )
                 .modifier(BinShrink(active: binningID == s.id, anchor: binAnchor, reduceMotion: reduceMotion))
             }
@@ -4321,9 +4322,10 @@ struct StoryEditorView: View {
             showStickerNotice("You can add one weather sticker per story.")
             return
         }
-        let recipe = StickerOverlay.WeatherRecipe(emoji: emoji, tempC: tempC,
+        var recipe = StickerOverlay.WeatherRecipe(emoji: emoji, tempC: tempC,
                                                   fahrenheit: StoryWeatherUnit.usesFahrenheit)
         guard let img = Self.weatherStill(recipe) else { return }
+        recipe.naturalWidth = img.size.width
         drawingOnTop = false
         // Drawn at 36pt type for a sharp still, placed at three quarters of that: about the link
         // and place chips' height. See `StoryWeatherChip`.
@@ -5466,6 +5468,10 @@ struct StickerOverlay: Identifiable, Equatable {
         var tempC: Double
         var fahrenheit: Bool
         var style: StoryWeatherStyle = .white
+        /// The chip's own width in points at its design size, measured when it was placed. The
+        /// sticker's scale is `baseWidth` over THIS, never over `image.size`: a still read back from
+        /// disk comes in at scale 1 and would report three times the width (Edit Story restore).
+        var naturalWidth: CGFloat = 0
         var text: String {
             let v = fahrenheit ? tempC * 9 / 5 + 32 : tempC
             return "\(Int(v.rounded()))°\(fahrenheit ? "F" : "C")"
@@ -5625,8 +5631,9 @@ func storyStickerImage(_ s: StickerOverlay) -> some View {
         StoryReactionBubble(emoji: r.emoji, dark: r.dark, flipped: r.flipped)
             .frame(width: s.drawnSize.width, height: s.drawnSize.height)
     } else if let w = s.weather {
+        let natural = w.naturalWidth > 1 ? w.naturalWidth : s.image.size.width
         StoryWeatherChip(recipe: w)
-            .scaleEffect(s.image.size.width > 1 ? s.baseWidth / s.image.size.width : 1)
+            .scaleEffect(natural > 1 ? s.baseWidth / natural : 1)
             .frame(width: s.drawnSize.width, height: s.drawnSize.height)
     } else {
         Image(uiImage: s.image)
@@ -5669,6 +5676,8 @@ struct StickerOverlayView: View {
     var onRelease: () -> Void = {}
     /// A hold on the sticker: its options (the reaction sticker's Flip). Nil = no hold recogniser.
     var onLongPress: (() -> Void)? = nil
+    /// This sticker's hold-menu is up. Its closing clears `suppressTap`, however it closed.
+    var menuOpen: Bool = false
 
     @GestureState private var dragT: CGSize = .zero
     @GestureState private var gScale: CGFloat = 1
@@ -5767,9 +5776,9 @@ struct StickerOverlayView: View {
             // `.subviews`, NOT `.none`, when it is off: `.none` would switch off the drag and the
             // tap above it too, for every sticker without options.
             }, including: interactive && onLongPress != nil ? .all : .subviews)
-            // If no tap came on that release, the flag must not eat a later one: the option being
-            // used (Flip) clears it too.
-            .onChange(of: sticker.reaction?.flipped) { _, _ in suppressTap = false }
+            // If no tap came on that release, the flag must not eat a later one: the menu closing
+            // (Flip, a tap elsewhere, a drag, the timeout) clears it.
+            .onChange(of: menuOpen) { _, open in if !open { suppressTap = false } }
     }
 
     private var transform: some Gesture {

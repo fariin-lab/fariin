@@ -163,12 +163,15 @@ struct StoryStickerSheet: View {
     }
     @State private var route: [Route] = []
     /// The weather pill's own location fix: the same manager the Location sticker uses.
-    @StateObject private var weatherFix = LocationFetcher()
+    /// ⚠️ `autoLocate: false`: opening the tray starts no GPS. Only a tap on the pill asks.
+    @StateObject private var weatherFix = LocationFetcher(autoLocate: false)
     @State private var weather: StoryWeatherService.Reading? = StoryWeatherService.fresh
     @State private var weatherLoading = false
     /// The pill was TAPPED and is waiting for a fix or the server: add the sticker when it lands.
     @State private var weatherWanted = false
     @State private var weatherNotice: String?
+    /// Which tap the running timeout belongs to, so an old timer cannot end a newer attempt.
+    @State private var weatherAttempt = 0
     /// ⚠️ ALWAYS POPULAR, NOT "RECENT IF THERE IS ONE" — his 2026-08-17 correction, second time of
     /// asking: "always default tab is popular".
     ///
@@ -237,40 +240,22 @@ struct StoryStickerSheet: View {
         // the picker.
         .storyAlwaysDark()
         .task(id: tab.id) { if !searching { await load() } }
-        // The pill shows the real weather when it can without asking anything: only with the
-        // permission already given, from the fix the phone already holds.
-        .task {
-            if weather == nil, let c = weatherFix.cached { await loadWeather(c) }
-        }
-        .onChange(of: weatherFix.location?.latitude) { _, _ in
-            guard weatherWanted, let c = weatherFix.location else { return }
-            Task { await loadWeather(c) }
-        }
-        .onChange(of: weatherFix.denied) { _, denied in
-            guard denied, weatherWanted else { return }
-            weatherWanted = false
-            weatherLoading = false
-            flashWeatherNotice("Allow location for Fariin in Settings to add the weather.")
-        }
-        .overlay(alignment: .top) { weatherNoticeView }
+        // Opening the tray reads nothing and starts nothing: the pill shows the last reading of the
+        // last ten minutes, or the placeholder, until it is tapped. See `StoryWeatherTrayHooks`.
+        .modifier(StoryWeatherTrayHooks(fix: weatherFix, notice: weatherNotice,
+                                        onFix: { c in
+                                            guard weatherWanted else { return }
+                                            Task { await loadWeather(c) }
+                                        },
+                                        onDenied: {
+                                            guard weatherWanted else { return }
+                                            weatherWanted = false
+                                            weatherLoading = false
+                                            flashWeatherNotice("Allow location for Fariin in Settings to add the weather.")
+                                        }))
     }
 
     // MARK: Weather
-
-    @ViewBuilder private var weatherNoticeView: some View {
-        if let text = weatherNotice {
-            Text(text)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .liquidGlass(Capsule(), tint: .black.opacity(0.3))
-                .padding(.top, 62)
-                .padding(.horizontal, 16)
-                .allowsHitTesting(false)
-                .transition(.opacity)
-        }
-    }
 
     private func flashWeatherNotice(_ text: String) {
         withAnimation(.easeInOut(duration: 0.2)) { weatherNotice = text }
@@ -287,13 +272,24 @@ struct StoryStickerSheet: View {
             close(); onWeather(w.emoji, w.tempC)
             return
         }
-        weatherWanted = true
-        // Already on its way (the quiet fill on opening): its answer adds the sticker.
-        guard !weatherLoading else { return }
+        // Already on its way: its answer adds the sticker.
+        guard !weatherLoading else { weatherWanted = true; return }
         if weatherFix.denied {
-            weatherWanted = false
             flashWeatherNotice("Allow location for Fariin in Settings to add the weather.")
-        } else if let c = weatherFix.cached {
+            return
+        }
+        weatherWanted = true
+        weatherAttempt += 1
+        let attempt = weatherAttempt
+        // ⛔ NEVER A SPINNER FOR EVER. A fix can fail with no callback we act on (indoors, airplane
+        // mode), and the server can hang; after 12 seconds this tap is given up on and says so.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+            guard attempt == weatherAttempt, weatherWanted, weatherLoading else { return }
+            weatherWanted = false
+            weatherLoading = false
+            flashWeatherNotice("Couldn't get your location. Try again.")
+        }
+        if let c = weatherFix.cached {
             Task { await loadWeather(c) }
         } else {
             weatherLoading = true
@@ -313,7 +309,6 @@ struct StoryStickerSheet: View {
             }
         } catch {
             weatherLoading = false
-            // Only a tap deserves a word; the quiet fill on opening fails quietly.
             if weatherWanted {
                 weatherWanted = false
                 flashWeatherNotice("Couldn't get the weather. Try again.")
@@ -1132,5 +1127,38 @@ enum StoryWeatherService {
         let r = Reading(emoji: emoji, tempC: t, at: Date())
         last = r
         return r
+    }
+}
+
+/// The weather pill's hooks on the tray, kept out of the tray's own body (that chain is long enough
+/// for the type checker already): the fix arriving, the permission refused, and the short notice.
+private struct StoryWeatherTrayHooks: ViewModifier {
+    @ObservedObject var fix: LocationFetcher
+    let notice: String?
+    let onFix: (CLLocationCoordinate2D) -> Void
+    let onDenied: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: fix.location?.latitude) { _, _ in
+                if let c = fix.location { onFix(c) }
+            }
+            .onChange(of: fix.denied) { _, denied in
+                if denied { onDenied() }
+            }
+            .overlay(alignment: .top) {
+                if let text = notice {
+                    Text(text)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .liquidGlass(Capsule(), tint: .black.opacity(0.3))
+                        .padding(.top, 62)
+                        .padding(.horizontal, 16)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
     }
 }

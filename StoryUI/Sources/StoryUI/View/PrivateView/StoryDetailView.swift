@@ -1519,7 +1519,8 @@ private extension StoryDetailView {
                             .contentShape(Rectangle())
                             .rotationEffect(.radians(t.rotation))
                             .position(x: r.midX, y: r.midY)
-                            .allowsHitTesting(true)
+                            // A reaction area that cannot react takes no touch: the tap advances.
+                            .allowsHitTesting(t.reaction?.canReact ?? true)
                             .onTapGesture {
                                 if t.reaction != nil { tapReaction(t, story: story, rect: r) } else { armTapArea(t) }
                             }
@@ -1727,7 +1728,7 @@ private extension StoryDetailView {
     /// ⚠️ NO PRESS-SHRINK. The reference shrinks its live sticker to 0.9 under the finger; ours is
     /// baked into the picture, and shrinking a live copy over it would show the baked one behind.
     private func tapReaction(_ t: StoryTapArea, story: Story, rect: CGRect) {
-        guard let r = t.reaction else { return }
+        guard let r = t.reaction, r.canReact else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let item = ReactionBurstItem(emoji: r.emoji, point: CGPoint(x: rect.midX, y: rect.midY),
                                      size: max(40, min(rect.width, rect.height)))

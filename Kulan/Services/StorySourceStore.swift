@@ -79,6 +79,7 @@ enum StorySourceStore {
         var weatherTempC: Double?
         var weatherFahrenheit: Bool?
         var weatherStyle: Int?
+        var weatherNatural: Double?
     }
 
     private struct Record: Codable {
@@ -233,7 +234,8 @@ enum StorySourceStore {
                                          reactionFlipped: s.reaction?.flipped,
                                          weatherEmoji: s.weather?.emoji, weatherTempC: s.weather?.tempC,
                                          weatherFahrenheit: s.weather?.fahrenheit,
-                                         weatherStyle: s.weather?.style.rawValue))
+                                         weatherStyle: s.weather?.style.rawValue,
+                                         weatherNatural: s.weather.map { Double($0.naturalWidth) }))
         }
         let texts: [TextLayer] = item.overlays.map { o in
             var r: CGFloat = 1, g: CGFloat = 1, b: CGFloat = 1, a: CGFloat = 1
@@ -334,7 +336,8 @@ enum StorySourceStore {
             }
             if let e = s.weatherEmoji, let t = s.weatherTempC {
                 o.weather = .init(emoji: e, tempC: t, fahrenheit: s.weatherFahrenheit ?? false,
-                                  style: StoryWeatherStyle(rawValue: s.weatherStyle ?? 0) ?? .white)
+                                  style: StoryWeatherStyle(rawValue: s.weatherStyle ?? 0) ?? .white,
+                                  naturalWidth: CGFloat(s.weatherNatural ?? 0))
             }
             return o
         }

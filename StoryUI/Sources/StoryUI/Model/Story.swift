@@ -257,8 +257,13 @@ public struct StoryTapReaction: Hashable {
     public var dark: Bool
     public var flipped: Bool
     public var count: Int
-    public init(emoji: String, dark: Bool = false, flipped: Bool = false, count: Int = 0) {
+    /// False when a tap could not land (the story takes no reactions, or this viewer sends no
+    /// receipts): the area then takes no touch at all and plays nothing.
+    public var canReact: Bool
+    public init(emoji: String, dark: Bool = false, flipped: Bool = false, count: Int = 0,
+                canReact: Bool = true) {
         self.emoji = emoji; self.dark = dark; self.flipped = flipped; self.count = count
+        self.canReact = canReact
     }
 }
 
