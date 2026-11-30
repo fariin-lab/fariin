@@ -376,6 +376,10 @@ final class ScratchBubbleCover: UIView {
     /// The Gift cover's wrapping (made on first use). Over the still, under the pill.
     private var gift: GiftWrapView?
     private var giftShown = false
+    /// The tap's flying copy only (`ScratchOpenFlight`): the session card's look it turns into on the
+    /// way (`setSessionLook`), and whether it wears that look now.
+    private var sessionGift: GiftWrapView?
+    private var sessionLook = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -508,12 +512,13 @@ final class ScratchBubbleCover: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        still.frame = bounds
+        still.frame = stillFrame
         tintHost.frame = bounds
         for t in tints { t.frame = bounds }
         stickerHost.frame = bounds
         dust?.frame = bounds
         gift?.frame = bounds
+        sessionGift?.frame = bounds
         let w = bounds.width, h = bounds.height
         for (l, spot) in stickers {
             let side = max(10, spot.size * w)
@@ -556,6 +561,42 @@ final class ScratchBubbleCover: UIView {
             a.repeatCount = 2
             l.add(a, forKey: "drift")
         }
+    }
+
+    /// The still as the bubble draws it (its bounds), or as the session card draws it: 8% larger, so
+    /// the blur has no soft edge (`ScratchSessionView.build`, `filmImage`).
+    private var stillFrame: CGRect {
+        let b = bounds
+        return sessionLook ? b.insetBy(dx: -b.width * 0.04, dy: -b.height * 0.04) : b
+    }
+
+    /// ⛔ THE COPY BECOMES THE CARD ON THE WAY (owner 2026-11-30, build 1283: opening "zooms out" at
+    /// the end). The tap's copy is this bubble cover at the card's size, and the session card it hands
+    /// over to is drawn its own way: the Gift's bow 13% of the width (the bubble's is 15%) with longer
+    /// tails and no sparkles, the blurred still 8% larger. At the hand-over the bow and the picture
+    /// shrank in one frame, which read as the card overshooting and coming back. Called inside the
+    /// flight's animation block, the copy turns into the card's look along the flight (and back, for
+    /// a copy that flies home), so the hand-over changes nothing on screen. `prepareSessionLook`
+    /// first, outside the block.
+    func prepareSessionLook() {
+        guard giftShown, sessionGift == nil else { return }
+        let g = GiftWrapView(style: .session)
+        g.frame = bounds
+        g.alpha = 0
+        if let bubbleGift = gift {
+            insertSubview(g, aboveSubview: bubbleGift)
+        } else {
+            insertSubview(g, belowSubview: pill)
+        }
+        g.layoutIfNeeded()
+        sessionGift = g
+    }
+
+    func setSessionLook(_ on: Bool) {
+        sessionLook = on
+        still.frame = stillFrame
+        sessionGift?.alpha = on ? 1 : 0
+        gift?.alpha = on ? 0 : 1
     }
 
     func reset() {

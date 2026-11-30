@@ -207,8 +207,13 @@ final class MediaBubbleView: UIView {
     var quoteChipFrame: CGRect? { quoteChip.flatMap { $0.isHidden ? nil : $0.frame } }
 
     func configure(_ m: BubbleBody.MediaBody, plan: MediaPlan, cid: String) {
-        // A reused row lets go of the key its cover was registered under (see the cover below).
-        if let v = scratchCover, flightKey != m.flightKey { MediaOpenRects.releaseView(flightKey, ifItIs: v) }
+        // A reused row lets go of the key its cover (or its revealed picture) was registered under
+        // (see the cover below).
+        let sameMessage = flightKey == m.flightKey
+        if let v = scratchCover, !sameMessage {
+            MediaOpenRects.releaseView(flightKey, ifItIs: v)
+            MediaOpenRects.releaseView(flightKey, ifItIs: picture)
+        }
         flightKey = m.flightKey
         // The picture. A gif is its own view because it animates; everything else is one image.
         if m.kind != .sticker { sticker?.reset(); sticker?.isHidden = true }
@@ -299,6 +304,13 @@ final class MediaBubbleView: UIView {
             })
         } else if let v = scratchCover {
             MediaOpenRects.releaseView(m.flightKey, ifItIs: v)
+            // ⛔ REVEALED IN PLACE, THE PICTURE ANSWERS FOR THE BUBBLE (owner 2026-11-30, build 1283:
+            // the card flying home landed off the bubble and then snapped). The session repaints the
+            // bubble as the photo while the card is still up, which took the cover and with it the
+            // live view the close asks; the close then flew to the rect written at some layout pass.
+            // The picture of the same message now carries the key, so the close converts the
+            // bubble where it is at that moment.
+            if sameMessage, !v.isHidden { MediaOpenRects.captureView(m.flightKey, picture) }
             if !v.isHidden {
                 v.isHidden = true
                 v.reset()
