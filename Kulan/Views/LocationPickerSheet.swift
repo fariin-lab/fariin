@@ -41,6 +41,18 @@ final class LocationFetcher: NSObject, ObservableObject, CLLocationManagerDelega
         }
     }
 
+    /// Permission already granted. Lets the story tray fetch the weather in the background on open
+    /// without ever raising the permission prompt itself (only a tap may do that).
+    var authorized: Bool {
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways: return true
+        default: return false
+        }
+    }
+
+    /// The permission prompt has not been answered yet (it may be on screen right now).
+    var undecided: Bool { manager.authorizationStatus == .notDetermined }
+
     /// `accuracy` exists for the same reason `cached` does: a map you drop a pin on wants metres, and
     /// a list of places near you does not. A coarser target is answered from wifi and cell towers
     /// instead of waiting on a GPS lock, which is most of the wait. The default is what the map
