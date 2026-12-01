@@ -173,12 +173,13 @@ public struct StoryReactionBubble: View {
 /// app, why using something ugly"). A copy of the bubble laid exactly over the baked one, because the
 /// baked emoji cannot move.
 ///
-/// - White: always up. It is opaque and the same drawing on the same rectangle, so it cannot be told
-///   from the baked one until something in it moves. When the app has a moving version of the emoji
-///   (`StoryReactionEffectSeam`) it loops INSIDE the bubble, in the emoji's own box, the way the
-///   reference app plays its reaction there. Never bigger than the box, never over the bubble's edge.
-/// - Dark: the baked bubble is half see-through, which an opaque copy would not be, so the copy is up
-///   only while it has a count to carry or a press is playing. No moving emoji on a dark one.
+/// - Up only while it has something to do: a count to carry, a press playing, or (white only) the
+///   app's moving version of the emoji (`StoryReactionEffectSeam`), which loops INSIDE the bubble in
+///   the emoji's own box, the way the reference app plays its reaction there. Never bigger than the
+///   box, never over the bubble's edge. Otherwise the baked bubble alone shows (a story baked before
+///   2026-12-01 has the older tail, which a live copy would not hide).
+/// - Dark: the baked bubble is half see-through, which an opaque copy would not be, so no moving
+///   emoji on a dark one; its copy is up only for a count or a press.
 /// - A tap (`taps` going up by one): the emoji dips to 0.9 and springs back past 1 (the reference
 ///   app's press: 0.9 over a short ease, then a stiff spring, damping ratio 0.66), and the moving
 ///   emoji starts again from its first frame. Nothing is drawn outside the bubble.
@@ -191,7 +192,7 @@ struct StoryReactionLive: View {
     let taps: Int
 
     @State private var emojiScale: CGFloat = 1
-    /// A dark sticker's copy is up while this is set (see above).
+    /// The copy is up while this is set, whatever else it carries (see above).
     @State private var pressing = false
     /// Which press is the latest: an earlier one's timer must not end a later one.
     @State private var pressGen = 0
@@ -203,8 +204,8 @@ struct StoryReactionLive: View {
     var body: some View {
         let w = min(size.width, size.height)
         let counted = reaction.count > 0
-        let up = !reaction.dark || counted || pressing
         let animated: AnyView? = reaction.dark ? nil : moving
+        let up = counted || pressing || animated != nil
         let centre = StoryReactionBubble.emojiCentre(counted: counted)
         ZStack {
             if up {
