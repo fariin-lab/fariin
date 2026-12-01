@@ -3170,11 +3170,12 @@ struct ThreadView: View {
             // A preview is a glance, not an open: none of what follows (the call listener, banner
             // suppression, clearing notifications, the unread reset and the read receipt) may happen
             // from it.
-            if !quiet { memberOpenPass() }
+            if !quiet { memberOpenPass() } else if repliesOwnScreen { claimActiveChat() }
         }
         .onDisappear {
             // A preview only stops what it started listening to; it never opened anything else.
             if quiet {
+                if repliesOwnScreen { releaseActiveChat() }
                 repo.stop()
                 groupCallListener?.remove(); groupCallListener = nil
                 dropOwnGroupDoc()
@@ -3196,7 +3197,7 @@ struct ThreadView: View {
             groupCallListener?.remove(); groupCallListener = nil
             dropOwnGroupDoc()
             // Only when it is still ours: a chat pushed over this one has already claimed it.
-            if AppRouter.shared.activeChatId == cid { AppRouter.shared.activeChatId = nil }
+            releaseActiveChat()
             broadcastTyping(false)
             // Keep the local flag in step with the broadcast we just sent — leaving it true meant a
             // quick return from an in-chat push never re-broadcast typing for the whole next burst
@@ -3434,7 +3435,7 @@ struct ThreadView: View {
     /// the read pass. Run from `onAppear`, and from `becameMember` when a visitor follows or joins.
     private func memberOpenPass() {
         if isGroup || !cid.contains("_") { startGroupCallListener() }
-        AppRouter.shared.activeChatId = cid          // suppress this chat's own banners
+        claimActiveChat()                            // suppress this chat's own banners
         // The tapped message is ours now (`openMid`, read in init); spent once.
         if AppRouter.shared.pendingOpenMid?.cid == cid { AppRouter.shared.pendingOpenMid = nil }
         keyChanged = !keyChangedUids.isEmpty   // groups included now, one member is enough
@@ -3556,6 +3557,26 @@ struct ThreadView: View {
     /// resets, drafts or open-landing of the chat; but it has the composer.
     private var inReplyThread: Bool { repo.threadRoot != nil }
     private var replyRootId: String? { repo.threadRoot }
+    /// The replies screen a member opened (not a long-press preview or a visitor's). It is quiet,
+    /// but it is still this group on screen: its own banners and notifications stay away while it
+    /// is open (deep check 2026-12-01; the chat under it had given `activeChatId` up).
+    private var repliesOwnScreen: Bool { inReplyThread && !preview && guest == nil }
+
+    /// Make `cid` the chat on screen, under a fresh claim (`AppRouter.activeChatClaim`).
+    private func claimActiveChat() {
+        let r = AppRouter.shared
+        r.activeChatClaim &+= 1
+        r.activeChatId = cid
+        repo.activeClaim = r.activeChatClaim
+    }
+
+    /// Give `activeChatId` up, only while this screen's claim is still the latest: the chat or the
+    /// replies screen appearing next may already have claimed it, in either order.
+    private func releaseActiveChat() {
+        let r = AppRouter.shared
+        if r.activeChatId == cid, r.activeChatClaim == repo.activeClaim { r.activeChatId = nil }
+        repo.activeClaim = 0
+    }
 
     /// The conversation the chat opens with (moved out of `onAppear`, the body's type-check budget).
     /// A public group seen from outside has none on this phone and may not read the group document

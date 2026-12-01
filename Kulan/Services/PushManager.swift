@@ -766,6 +766,11 @@ extension Notification.Name {
     /// 2026-10-19 groups v2: the public group join page to show (GroupDirectory.open → `PublicGroupSheet` on the Chats tab).
     var pendingPublicGroup: PublicGroupTarget?
     var activeChatId: String?     // the chat currently on screen (suppresses its own banners)
+    /// Moves each time a chat screen sets `activeChatId`. Two screens of one chat can be stacked
+    /// (a group's replies screen over the chat, 2026-12-01), and SwiftUI does not promise the old
+    /// one's disappear before the new one's appear: a screen clears `activeChatId` only while it
+    /// still holds the latest claim.
+    @ObservationIgnored var activeChatClaim = 0
     /// A specific message to land on once that chat is open, rather than opening wherever the chat
     /// normally opens. Set beside `pendingChatId`, consumed once by ThreadView.
     ///

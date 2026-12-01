@@ -1165,6 +1165,9 @@ final class ThreadRepository {
 
     /// The message whose replies this repository shows, or nil for a whole chat. Set once, at init.
     @ObservationIgnored private(set) var threadRoot: String?
+    /// The `AppRouter.activeChatClaim` this screen took when it made `cid` the chat on screen
+    /// (0 = none). Leaving gives `activeChatId` up only when no later screen has claimed it since.
+    @ObservationIgnored var activeClaim = 0
     /// The root message as the chat showed it when its replies were opened (drawn on the first
     /// frame, and kept when the phone's database does not hold it).
     @ObservationIgnored private var threadRootSeed: Message?
