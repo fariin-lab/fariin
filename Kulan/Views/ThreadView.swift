@@ -10520,7 +10520,7 @@ struct ThreadView: View {
             } catch {
                 repo.removePending(clientId: clientId)
                 quoting = ready
-                if input.isEmpty { input = text }
+                if input.isEmpty { input = text; mentionMap = keptMentions }   // as the quote failure above
                 showJumpToast("Couldn't send the quote. Try again.")
             }
         }

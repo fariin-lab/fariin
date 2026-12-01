@@ -249,7 +249,7 @@ enum HistoryCut {
 /// like any other. Process wide, so a chat closed and opened again still sees the wait.
 enum QuoteWait {
     private static let lock = NSLock()
-    private static var ids = Set<String>()
+    nonisolated(unsafe) private static var ids = Set<String>()   // guarded by `lock`
 
     static func begin(_ clientId: String) { lock.withLock { _ = ids.insert(clientId) } }
     static func end(_ clientId: String) { lock.withLock { _ = ids.remove(clientId) } }
