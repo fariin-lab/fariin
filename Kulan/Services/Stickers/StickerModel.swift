@@ -173,7 +173,10 @@ struct StickerWire: Codable, Equatable, Hashable {
     init?(data: [String: Any], pack: String?) {
         var w = StickerWire()
         if let k = data["stickerKind"] as? String, k == StickerKind.video.rawValue { w.kind = k }
-        if let u = data["stkVideoUrl"] as? String, u.hasPrefix("https://"), u.count <= 512, URL(string: u) != nil {
+        // https (the sticker host, or a per-message upload on Storage), or a per-message group upload
+        // on R2 ("r2:chat/...", read through a signed link like any chat file).
+        if let u = data["stkVideoUrl"] as? String, u.count <= 512,
+           (u.hasPrefix("https://") && URL(string: u) != nil) || u.hasPrefix("r2:chat/") {
             w.videoUrl = u
         }
         if let e = data["stkVideoEnc"] as? [String: Any], let n = e["n"] as? String,

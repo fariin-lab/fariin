@@ -83,6 +83,12 @@ final class StickerMediaCache: @unchecked Sendable {
             return mine
         }
         if s.isPublic { return await fetchVideo(key: link, link: link, via: (cid, m.id), open: nil) }
+        // A group that keeps its files in the clear: the MP4 is stored as it is (groups only, as
+        // `Crypto.decryptBytes` rules for a plain file).
+        if m.enc?.isPlain == true {
+            guard Crypto.isGroupCid(cid) else { return nil }
+            return await fetchVideo(key: link, link: link, via: (cid, m.id), open: nil)
+        }
         guard let meta = w.videoMeta(from: m.enc) else { return nil }
         return await fetchVideo(key: link, link: link, via: (cid, m.id)) { cipher in
             await Crypto.shared.decryptBytes(cid, cipher: cipher, meta: meta)

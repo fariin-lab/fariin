@@ -24,6 +24,18 @@ import FirebaseFirestore
 // own in storage.rules plus a server clean-up that knows when the last message using it is gone,
 // which is a deploy, so it waits for the owner. Until then: one put of a 512 px PNG.
 //
+// ⛔ SEAL ONCE, SEND WITHOUT UPLOAD — video stickers + the sticker library, owner 2026-12-01 (vsticker
+// SPEC D6, 1.4, R3, R12, R42). The note above is answered now: every sticker I make is kept ONCE in my
+// server library (StickerLibrary / StickerOutbox), on its own host, outside `chat/`, and no message
+// delete path ever touches it (StickerURLs.isLibraryStickerUrl). So a send of a library sticker
+// uploads NOTHING: it wraps that sticker's one key for this chat (`enc`, the poster's nonce) and names
+// the shared files (`imageUrl` = the still, `stkVideoUrl` + `stkVideoEnc.n` = the MP4 of a video one).
+// A public sticker (pack "pub") is sent by its sha with its plain host links. If the library upload
+// failed, the quota is full, the chat is a group that keeps files in the clear, or no host is named,
+// the send falls back to the per-message upload (an image sticker exactly as before; a video sticker
+// seals its poster and MP4 under one fresh key and uploads both, then writes the message).
+// `imageUrl` is ALWAYS a still picture (old builds draw it); a video sticker is `animated: false`.
+//
 // OLDER BUILDS do not know the type. They fall through to drawing `text`, so `text` carries what
 // they should show: the sealed emoji for a built-in sticker (they draw it big, which is the same
 // picture), and for one I made the reserved "fariin-sticker:" marker, which they turn into the
@@ -69,15 +81,28 @@ enum StickerSend {
             }
         }
 
-        // A sticker I made has to be on this phone to be sent at all.
+        // A sticker I made has to be on this phone to be sent at all. For a video one `png` is its
+        // still poster (the pending bubble draws it) and `video` the MP4 (2026-12-01).
         var mineBytes: Data?
+        var videoBytes: Data?
         if sticker.source == .mine {
             guard let u = StickerStore.shared.fileURL(for: sticker), let d = try? Data(contentsOf: u) else {
                 alert("This sticker is no longer on this phone."); return
             }
             mineBytes = d
+            if sticker.isVideo {
+                guard let v = StickerStore.shared.videoFileURL(for: sticker), let vd = try? Data(contentsOf: v) else {
+                    alert("This sticker is no longer on this phone."); return
+                }
+                videoBytes = vd
+            }
+        }
+        // A public sticker needs the sticker host to be named (it always is once Popular is on).
+        if sticker.isPublic, StickerURLs.publicPoster(sha: sticker.stickerId, kind: sticker.isVideo ? .video : .image) == nil {
+            alert(StickerService.words(for: "unavailable")); return
         }
         let png = mineBytes   // a constant: the send Task below may not capture a var
+        let video = videoBytes
         let size = png.flatMap(pixelSize) ?? CGSize(width: 512, height: 512)
         let clientId = UUID().uuidString
         let group: [String]? = (conv?.isGroup == true) ? conv?.users : nil
@@ -99,8 +124,22 @@ enum StickerSend {
             PendingOutbox.add(pending, to: cid)
             trace.mark("bubble")
             do {
+                // 2026-12-01: a sticker of my library goes without an upload once it is on the server.
+                // Still uploading: the bubble waits (with its clock) for it, then goes; failed / quota
+                // full / no host: the per-message path (R42). Marked sent at queue time (R12).
+                var file: SendFile = .legacy
+                if sticker.source == .mine {
+                    let rec = await StickerLibrary.shared.settled(sticker)
+                    if let rec, rec.upload == .done, rec.lib != nil {
+                        StickerLibrary.shared.noteQueuedSend(sticker)
+                        file = .library(rec)
+                    }
+                    if case .legacy = file, sticker.isVideo, let png, let video { file = .videoUpload(poster: png, mp4: video) }
+                } else if sticker.isPublic {
+                    file = .publicSticker
+                }
                 try await write(sticker, png: png, size: size, cid: cid, reply: reply,
-                                clientId: clientId, group: group, trace: trace,
+                                clientId: clientId, group: group, file: file, trace: trace,
                                 onLanded: { PendingOutbox.markLanded(clientId: clientId) })
                 StickerStore.shared.noteUsed(sticker)
                 DiagLog.add("STICKER# done kind=\(kind) \(trace.line) ok=1")
@@ -133,8 +172,25 @@ enum StickerSend {
 
     // MARK: - The write
 
+    /// Where a send's file comes from (2026-12-01). `.legacy` = exactly the path before: nothing for a
+    /// built-in sticker, the per-message sealed PNG for one of mine.
+    enum SendFile {
+        case legacy
+        /// In my server library: wrap its key for this chat, upload nothing.
+        case library(StickerLibRecord)
+        /// A public sticker: its sha and plain host links.
+        case publicSticker
+        /// A forward that keeps the same files: the key re-wrapped for the target (no upload).
+        case rewrap(imageUrl: String, enc: EncMeta, wire: StickerWire?, sourceCid: String)
+        /// A forward of a public sticker message: its fields as they are.
+        case copy(imageUrl: String, wire: StickerWire?)
+        /// The per-message fallback of a video sticker: poster + MP4 under one fresh key, both uploaded.
+        case videoUpload(poster: Data, mp4: Data)
+    }
+
     private static func write(_ s: Sticker, png: Data?, size: CGSize, cid: String, reply: ReplyRef?,
                               clientId: String, group: [String]?, forwarded: Bool = false,
+                              file: SendFile = .legacy,
                               trace: Trace? = nil, onLanded: (@Sendable () -> Void)? = nil) async throws {
         let clientTs = Date().timeIntervalSince1970 * 1000   // the tap, before any upload
         let db = ChatService.db, uid = ChatService.uid
@@ -153,6 +209,68 @@ enum StickerSend {
         let convRef = db.collection("conversations").document(cid)
         let msgRef = convRef.collection("messages").document()
 
+        // 2026-12-01: the files of a library / public / re-wrapped / video sticker, decided before the
+        // old per-message seal below (which then runs only for `.legacy`). nil = no ready files: the
+        // send goes the per-message way.
+        var ready: (imageUrl: String, enc: EncMeta?, wire: StickerWire?, stickerId: String)?
+        var plan = file
+        switch file {
+        case .legacy, .videoUpload:
+            break
+        case .library(let rec):
+            if let files = rec.lib, let still = StickerURLs.url(forKey: files.stillKey),
+               let enc = try await StickerSeal.encMeta(sid: rec.sid, posterNonce: files.stillNonce,
+                                                       cid: cid, members: members) {
+                var wire: StickerWire?
+                if s.isVideo, let main = StickerURLs.url(forKey: files.main) {
+                    wire = StickerWire(kind: StickerKind.video.rawValue, videoUrl: main, videoNonce: files.n,
+                                       durMs: s.durMs,
+                                       metaEnc: StickerSeal.key(sid: rec.sid).flatMap { StickerSeal.messageMeta(mini: s.mini, key: $0) })
+                } else if let key = StickerSeal.key(sid: rec.sid) {
+                    wire = StickerSeal.messageMeta(mini: s.mini, key: key).map { StickerWire(metaEnc: $0) }
+                }
+                ready = (still, enc, wire, rec.sid)
+            } else if s.isVideo, let png {
+                // No key here or a clear group: the per-message upload of both files.
+                let mp4 = await MainActor.run { StickerStore.shared.videoFileURL(for: s) }.flatMap { try? Data(contentsOf: $0) }
+                plan = mp4.map { SendFile.videoUpload(poster: png, mp4: $0) } ?? SendFile.legacy
+            } else {
+                plan = .legacy
+            }
+        case .publicSticker:
+            let kind: StickerKind = s.isVideo ? .video : .image
+            guard let poster = StickerURLs.publicPoster(sha: s.stickerId, kind: kind) else {
+                throw ChatService.ForwardError.sourceUnavailable
+            }
+            var wire = StickerWire(mini: s.mini)
+            if kind == .video {
+                wire.kind = StickerKind.video.rawValue
+                wire.videoUrl = StickerURLs.publicMain(sha: s.stickerId, kind: .video)
+                wire.durMs = s.durMs
+            }
+            ready = (poster, nil, wire.isEmpty ? nil : wire, s.stickerId)
+        case .rewrap(let imageUrl, let enc, let wire, let sourceCid):
+            var targetPlain = false
+            if members != nil, !GroupCrypto.sealNewMessages { targetPlain = await ChatService.groupIsPlain(cid) }
+            if let newEnc = try await Crypto.shared.rewrapFileKey(enc, fromCid: sourceCid, toCid: cid,
+                                                                  members: members, targetPlain: targetPlain) {
+                ready = (imageUrl, newEnc, wire, s.stickerId)
+            } else {
+                throw ChatService.ForwardError.sourceUnavailable   // the caller sends it the old way
+            }
+        case .copy(let imageUrl, let wire):
+            ready = (imageUrl, nil, wire, s.stickerId)
+        }
+        if case .library = plan, ready == nil { plan = .legacy }
+
+        // A video sticker the per-message way: one fresh key, poster + MP4 sealed and uploaded, the
+        // message written once both are up (never `uploading: true`: the finishing write takes only
+        // `imageUrl` + `enc`). A group that keeps its files in the clear gets them in the clear.
+        if case .videoUpload(let poster, let mp4) = plan {
+            ready = try await uploadVideoPerMessage(poster: poster, mp4: mp4, sticker: s, cid: cid,
+                                                    mid: msgRef.documentID, members: members, clientId: clientId)
+        }
+
         // ⛔ NOTHING WAITS IN LINE BEHIND ANYTHING ELSE (owner 2026-10-18, "custom stickers take too
         // long"). The old order was: the 1:1 conversation write, a full server round trip, THEN the
         // seal, THEN the upload, THEN the two text seals, THEN the message. Now the file is sealed
@@ -160,7 +278,7 @@ enum StickerSend {
         // it, and (2026-10-23) the message no longer waits for the upload at all; see below. Same order the photo path uses
         // (ChatService `ensureConv`). A built-in sticker has no file, so nothing is uploaded at all.
         var sealedFile: (cipher: Data, meta: EncMeta)?
-        if s.source == .mine {
+        if s.source == .mine, ready == nil {
             guard let png else { throw ChatService.ForwardError.sourceUnavailable }
             if let members { sealedFile = try await Crypto.shared.sealBytesForGroup(png, members: members, cid: cid) }
             else { sealedFile = try await Crypto.shared.encryptBytes(cid, png) }
@@ -175,8 +293,8 @@ enum StickerSend {
         async let convReady: Void = ensureOneToOne(convRef, cid: cid, uid: uid, isGroup: members != nil)
 
         var msg: [String: Any] = [
-            "type": "sticker", "stickerPack": s.packId, "stickerId": s.stickerId,
-            "animated": s.animated,
+            "type": "sticker", "stickerPack": s.packId, "stickerId": ready?.stickerId ?? s.stickerId,
+            "animated": s.isVideo ? false : s.animated,
             "width": Double(size.width), "height": Double(size.height),
             "authorId": uid, "createdAt": FieldValue.serverTimestamp(), "clientTs": clientTs,
             "clientId": clientId,
@@ -190,10 +308,16 @@ enum StickerSend {
         // The text seals, under the upload.
         switch s.source {
         case .bundled:
-            msg["imageUrl"] = publicURL(s)
+            msg["imageUrl"] = ready?.imageUrl ?? publicURL(s)
             msg["text"] = try await seal(s.emoji.isEmpty ? oldBuildMarker : s.emoji)
         case .mine:
             msg["text"] = try await seal(oldBuildMarker)
+        }
+        // 2026-12-01: ready files (library, public, re-wrapped, uploaded video): named at once.
+        if let ready {
+            msg["imageUrl"] = ready.imageUrl
+            if let enc = ready.enc { msg["enc"] = enc.asDict }
+            if let wire = ready.wire { for (k, v) in wire.wire { msg[k] = v } }
         }
 
         if let r = reply {
@@ -210,7 +334,7 @@ enum StickerSend {
         // file is attached by the one-way "finishing an upload" write when the put lands (the rules
         // already take it). My bubble already holds the PNG, so it stops showing a send in
         // progress the moment the message is on the server (`onLanded`).
-        if s.source == .mine { msg["uploading"] = true }
+        if s.source == .mine, ready == nil { msg["uploading"] = true }
 
         try await convReady
         try Task.checkCancellation()
@@ -229,8 +353,9 @@ enum StickerSend {
         }
         batch.updateData(FirestorePayload.update(convUpdate, "sticker"), forDocument: convRef)
         try await ChatService.commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId,
-                                                 whole: s.source != .mine)
+                                                 whole: s.source != .mine || ready != nil)
         trace?.mark("commit")
+        if ready != nil { onLanded?(); return }   // nothing left to attach
         guard s.source == .mine else { return }
         onLanded?()
         do {
@@ -250,6 +375,40 @@ enum StickerSend {
             try? await msgRef.delete()
             throw error
         }
+    }
+
+    /// The per-message fallback of a video sticker (R42): poster and MP4 sealed under ONE fresh key
+    /// (each its own nonce, R36), uploaded as `chat/{cid}/{mid}.enc` and `chat/{cid}/{mid}.v.enc`, the
+    /// key wrapped for this chat. A group that keeps its files in the clear stores both in the clear.
+    private static func uploadVideoPerMessage(poster: Data, mp4: Data, sticker s: Sticker, cid: String, mid: String,
+                                              members: [String]?, clientId: String) async throws
+        -> (imageUrl: String, enc: EncMeta?, wire: StickerWire?, stickerId: String) {
+        var plainGroup = false
+        if members != nil, !GroupCrypto.sealNewMessages { plainGroup = await ChatService.groupIsPlain(cid) }
+        var posterBody = poster, mp4Body = mp4
+        var enc = EncMeta.plain
+        var videoNonce: String?
+        var metaEnc: String?
+        if !plainGroup {
+            let key = StickerSeal.newKey()
+            guard let p = StickerSeal.seal(poster, key: key), let v = StickerSeal.seal(mp4, key: key),
+                  let wrapped = try await Crypto.shared.wrapStickerKey(key, nonce: p.nonce, toCid: cid, members: members) else {
+                throw ChatService.ForwardError.sourceUnavailable
+            }
+            posterBody = p.cipher; mp4Body = v.cipher
+            enc = wrapped
+            videoNonce = v.nonce
+            metaEnc = StickerSeal.messageMeta(mini: s.mini, key: key)
+        }
+        let posterPath = "chat/\(cid)/\(mid).enc", mp4Path = "chat/\(cid)/\(mid).v.enc"
+        let posterFinal = posterBody, mp4Final = mp4Body   // constants for the child tasks
+        async let posterUp = ChatService.uploadEncrypted(posterFinal, to: posterPath, progressId: clientId)
+        async let mp4Up = ChatService.uploadEncrypted(mp4Final, to: mp4Path)
+        let (posterURL, mp4URL) = try await (posterUp, mp4Up)
+        if let ui = UIImage(data: poster) { DiskImageCache.shared.store(ui, data: poster, for: posterURL, owned: true) }
+        let wire = StickerWire(kind: StickerKind.video.rawValue, videoUrl: mp4URL, videoNonce: videoNonce,
+                               durMs: s.durMs, metaEnc: metaEnc)
+        return (posterURL, enc, wire, s.stickerId)
     }
 
     /// The sealed file's upload, or nil with no network at all (a built-in sticker has no file).
@@ -272,6 +431,37 @@ enum StickerSend {
     static func forward(_ m: Message, from sourceCid: String, to targetCid: String,
                         clientId: String?, forwarded: Bool) async throws {
         guard let s = m.sticker else { throw ChatService.ForwardError.sourceUnavailable }
+        // 2026-12-01: a public sticker goes with its fields as they are; a sealed one with a wire
+        // (library or video) keeps its files, only the key is wrapped again for the target (no upload).
+        // If that cannot be done, a video sticker is opened here and uploaded again for the target.
+        if s.isPublic, let u = m.imageUrl, !u.isEmpty {
+            let size = CGSize(width: m.width ?? 512, height: m.height ?? 512)
+            try await write(s, png: nil, size: size, cid: targetCid, reply: nil,
+                            clientId: clientId ?? UUID().uuidString, group: nil, forwarded: forwarded,
+                            file: .copy(imageUrl: u, wire: m.stickerWire))
+            return
+        }
+        if s.source == .mine, let enc = m.enc, !enc.isPlain, let u = m.imageUrl, !u.isEmpty,
+           m.stickerWire != nil || StickerURLs.isLibraryStickerUrl(u) {
+            let wire = m.stickerWire
+            let size = CGSize(width: m.width ?? 512, height: m.height ?? 512)
+            do {
+                try await write(s, png: nil, size: size, cid: targetCid, reply: nil,
+                                clientId: clientId ?? UUID().uuidString, group: nil, forwarded: forwarded,
+                                file: .rewrap(imageUrl: u, enc: enc, wire: wire, sourceCid: sourceCid))
+                return
+            } catch ChatService.ForwardError.sourceUnavailable where wire?.isVideo == true {
+                guard let poster = await minePNG(m, cid: sourceCid),
+                      let file = await StickerMediaCache.shared.videoFile(for: m, cid: sourceCid),
+                      let mp4 = try? Data(contentsOf: file) else { throw ChatService.ForwardError.sourceUnavailable }
+                try await write(s, png: poster, size: size, cid: targetCid, reply: nil,
+                                clientId: clientId ?? UUID().uuidString, group: nil, forwarded: forwarded,
+                                file: .videoUpload(poster: poster, mp4: mp4))
+                return
+            } catch ChatService.ForwardError.sourceUnavailable {
+                // An image sticker: the old way below (open the PNG, seal it again).
+            }
+        }
         var png: Data?
         if s.source == .mine {
             png = await minePNG(m, cid: sourceCid)
