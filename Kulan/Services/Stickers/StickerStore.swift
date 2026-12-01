@@ -44,6 +44,8 @@ final class StickerStore {
                 if let uid { self?.restoreFromAccount(uid) }   // 2026-10-27, see StickerBackup
                 // 2026-12-01 server library + sync; on the next turn, never inside the store's own init.
                 if let uid { Task { @MainActor in StickerLibrary.shared.start(uid: uid) } }
+                // 2026-12-01 sticker sets: this account's sets, on the next turn too.
+                if let uid { Task { @MainActor in StickerSets.shared.start(uid: uid) } }
             }
         }
         // 2026-10-20 (owner): after `FirestoreHub.swap` the catalog listener belongs to the stuck
@@ -394,7 +396,8 @@ final class StickerStore {
     @discardableResult
     func addMade(kind: StickerKind, main: Data, poster: Data?, thumb: Data?, mini: String?,
                  durMs: Int?, emojis: [String], keywords: [String],
-                 origin: StickerOrigin = .made, sourceSid: String? = nil) throws -> Sticker {
+                 origin: StickerOrigin = .made, sourceSid: String? = nil,
+                 intoSaved: Bool = true) throws -> Sticker {
         let emojiList = Array(emojis.filter { !$0.isEmpty }.prefix(VideoStickerSpec.maxEmojis))
         let emoji0 = emojiList.first ?? "🙂"
         var keptOrigin = origin
@@ -417,8 +420,11 @@ final class StickerStore {
                   emojis: emojiList.isEmpty ? [emoji0] : emojiList,
                   keywords: Array(keywords.prefix(VideoStickerSpec.maxKeywords)),
                   origin: keptOrigin, sourceSid: sourceSid, createdAt: Date().timeIntervalSince1970)
-        favorites.insert(s, at: 0)
-        save()
+        // `intoSaved` false (2026-12-01 sticker sets): kept for a set only, not shown in Saved.
+        if intoSaved {
+            favorites.insert(s, at: 0)
+            save()
+        }
         // Old phones restore image stickers from the account copy (SPEC 2.5 keeps writing it for now).
         if kind == .image, let uid = Auth.auth().currentUser?.uid { StickerBackup.uploadMine(main, id: id, uid: uid) }
         StickerLibrary.shared.enqueue(s)
@@ -438,8 +444,29 @@ final class StickerStore {
     /// files are renamed, Favorites and Recents point at the new id. Returns the new sticker.
     @discardableResult
     func rekeyMine(from old: String, to new: String) -> Sticker? {
-        guard old != new, Self.safeStem(new),
-              let i = favorites.firstIndex(where: { $0.source == .mine && $0.stickerId == old }) else { return nil }
+        guard old != new, Self.safeStem(new) else { return nil }
+        guard let i = favorites.firstIndex(where: { $0.source == .mine && $0.stickerId == old }) else {
+            // 2026-12-01 sticker sets: a made sticker only a set holds (not in Saved) still has files
+            // here; they move to the new id and the sets follow.
+            guard StickerSets.shared.holdsMine(old) else { return nil }
+            let fm = FileManager.default
+            let files: [(String) -> URL] = [Self.pngFile, Self.mp4File, Self.posterFile, Self.thumbFile, Self.recipeFile]
+            for f in files where fm.fileExists(atPath: f(old).path) {
+                try? fm.removeItem(at: f(new))
+                try? fm.moveItem(at: f(old), to: f(new))
+            }
+            recents = recents.map { r in
+                guard r.source == .mine, r.stickerId == old else { return r }
+                var s = Sticker(source: .mine, packId: r.packId, stickerId: new, emoji: r.emoji, animated: r.animated)
+                s.kind = r.kind; s.durMs = r.durMs; s.bytes = r.bytes; s.sha = r.sha; s.mini = r.mini
+                s.emojis = r.emojis; s.keywords = r.keywords; s.origin = r.origin; s.sourceSid = r.sourceSid
+                s.createdAt = r.createdAt
+                return s
+            }
+            save()
+            StickerSets.shared.rekeyMine(from: old, to: new)
+            return nil
+        }
         let fm = FileManager.default
         let files: [(String) -> URL] = [Self.pngFile, Self.mp4File, Self.posterFile, Self.thumbFile, Self.recipeFile]
         for f in files {
@@ -457,6 +484,7 @@ final class StickerStore {
         favorites[i] = s
         recents = recents.map { $0.id == o.id ? s : $0 }
         save()
+        StickerSets.shared.rekeyMine(from: old, to: new)   // 2026-12-01: every set follows (SEAM V1)
         return s
     }
 
@@ -464,6 +492,8 @@ final class StickerStore {
     /// files already written by StickerLibrary. Added at the end of Favorites unless already here.
     func adoptFromLibrary(_ s: Sticker) {
         guard s.source == .mine, Self.hasMineFile(s.stickerId), !favorites.contains(where: { $0.id == s.id }) else { return }
+        // 2026-12-01 sticker sets: one a set holds is drawn from the set; it was taken out of Saved.
+        guard !StickerSets.shared.holdsMine(s.stickerId) else { return }
         favorites.append(s)
         save()
     }
@@ -471,8 +501,17 @@ final class StickerStore {
     /// Taken out because it was deleted on another phone of this account (the library said so).
     /// Files and Recents go; nothing is sent back to the server.
     func dropDeletedElsewhere(_ stickerId: String) {
-        guard let s = favorites.first(where: { $0.source == .mine && $0.stickerId == stickerId }) else { return }
         let files: [(String) -> URL] = [Self.pngFile, Self.mp4File, Self.posterFile, Self.thumbFile, Self.recipeFile]
+        guard let s = favorites.first(where: { $0.source == .mine && $0.stickerId == stickerId }) else {
+            // 2026-12-01 sticker sets: one only a set held goes too (the set then draws a placeholder),
+            // so a later set change cannot bring a deleted sticker back into Saved.
+            if StickerSets.shared.holdsMine(stickerId) {
+                for f in files { try? FileManager.default.removeItem(at: f(stickerId)) }
+                recents.removeAll { $0.source == .mine && $0.stickerId == stickerId }
+                save()
+            }
+            return
+        }
         for f in files { try? FileManager.default.removeItem(at: f(stickerId)) }
         favorites.removeAll { $0.id == s.id }
         recents.removeAll { $0.id == s.id }
@@ -489,6 +528,58 @@ final class StickerStore {
 
     func isFavorite(_ s: Sticker) -> Bool { favorites.contains { $0.id == s.id } }
 
+    // MARK: Saved and sticker sets (owner 2026-12-01, vsticker SETS-SPEC 1.5)
+
+    /// Saved (the Favorites list, shown as "Saved") holds 200. New saves stop there; a longer list
+    /// from before is never trimmed. Stickers kept by a set change and made stickers are never refused.
+    var savedFull: Bool { favorites.count >= StickerSetLimits.saved }
+
+    /// A made sticker a set change left in no list: back into Saved, whatever its size, never lost.
+    func keepInSaved(_ s: Sticker) {
+        guard !favorites.contains(where: { $0.id == s.id }) else { return }
+        favorites.insert(s, at: 0)
+        save()
+    }
+
+    /// Someone's custom sticker from a chat, kept for a set only (Add to Set): the same copy as Save
+    /// (`addMine`) but NOT put in Saved. Already kept here (in Saved, or a file under the message's
+    /// id): that one is used.
+    @discardableResult
+    func importMine(png: Data, emoji: String, keepingId: String) throws -> Sticker {
+        if let f = favorites.first(where: { $0.source == .mine && $0.stickerId == keepingId }) { return f }
+        if let f = favorites.first(where: { $0.source == .mine && mineBytes($0) == png }) { return f }
+        let id = Self.safeStem(keepingId) ? keepingId : UUID().uuidString.lowercased()
+        let s = Sticker(source: .mine, packId: StickerPackIds.mine, stickerId: id, emoji: emoji, animated: false)
+            .with(kind: .image, bytes: png.count, emojis: [emoji], origin: StickerOrigin.chat,
+                  createdAt: Date().timeIntervalSince1970)
+        if FileManager.default.fileExists(atPath: Self.pngFile(id).path) { return s }
+        try FileManager.default.createDirectory(at: Self.mineDir, withIntermediateDirectories: true)
+        try png.write(to: Self.pngFile(id), options: .atomic)
+        if let uid = Auth.auth().currentUser?.uid { StickerBackup.uploadMine(png, id: id, uid: uid) }
+        StickerLibrary.shared.enqueue(s)
+        return s
+    }
+
+    /// The red Delete of a sticker I made: out of Saved, every set and Recents; its files, server
+    /// library copy and account copy go. The only way a made sticker is lost (owner 2026-10-27).
+    func deleteEverywhere(_ s: Sticker) {
+        if let ref = StickerRef.ref(for: s) { StickerSets.shared.removeEverywhere(ref) }
+        if s.source == .mine, !favorites.contains(where: { $0.id == s.id }) {
+            purgeMine(s)   // only a set held it: removeFavorites below has nothing to take
+        }
+        removeFavorites([s.id])
+        removeFromRecents([s.id])
+    }
+
+    /// A made sticker's files, its server library record and its account copy.
+    private func purgeMine(_ s: Sticker) {
+        try? FileManager.default.removeItem(at: Self.mineDir.appendingPathComponent("\(s.stickerId).png"))
+        let videoFiles: [(String) -> URL] = [Self.mp4File, Self.posterFile, Self.thumbFile, Self.recipeFile]
+        for f in videoFiles { try? FileManager.default.removeItem(at: f(s.stickerId)) }
+        StickerLibrary.shared.didDelete(s)
+        if let uid = Auth.auth().currentUser?.uid { StickerBackup.deleteMine(id: s.stickerId, uid: uid) }
+    }
+
     private func mineBytes(_ s: Sticker) -> Data? {
         try? Data(contentsOf: Self.mineDir.appendingPathComponent("\(s.stickerId).png"))
     }
@@ -504,20 +595,19 @@ final class StickerStore {
 
     /// Takes stickers out of Favorites. A PNG I made goes with it (only source .mine owns a file),
     /// and so does its recents entry, since it would have no picture left to draw.
+    ///
+    /// ⛔ 2026-12-01 STICKER SETS (SETS-SPEC 1.5, SEAM V1): a made sticker that any set still holds
+    /// only leaves Saved. Its files, server library record, account copy and Recents entry stay.
     func removeFavorites(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
-        let uid = Auth.auth().currentUser?.uid
-        for s in favorites where ids.contains(s.id) && s.source == .mine {
-            try? FileManager.default.removeItem(at: Self.mineDir.appendingPathComponent("\(s.stickerId).png"))
-            // A video sticker's files too, and the server library copy (2026-12-01).
-            let videoFiles: [(String) -> URL] = [Self.mp4File, Self.posterFile, Self.thumbFile, Self.recipeFile]
-            for f in videoFiles { try? FileManager.default.removeItem(at: f(s.stickerId)) }
-            StickerLibrary.shared.didDelete(s)
-            // Deleting is the one way a sticker I made goes away (owner 2026-10-27), so it goes from
-            // the account's copy too.
-            if let uid { StickerBackup.deleteMine(id: s.stickerId, uid: uid) }
+        let sets = StickerSets.shared
+        let held = Set(favorites.filter { ids.contains($0.id) && $0.source == .mine && sets.holdsMine($0.stickerId) }.map(\.id))
+        // Deleting is the one way a sticker I made goes away (owner 2026-10-27), so it goes from the
+        // account's copy too; a video sticker's files and the server library copy as well.
+        for s in favorites where ids.contains(s.id) && s.source == .mine && !held.contains(s.id) {
+            purgeMine(s)
         }
-        let gone = Set(favorites.filter { ids.contains($0.id) && $0.source == .mine }.map(\.id))
+        let gone = Set(favorites.filter { ids.contains($0.id) && $0.source == .mine && !held.contains($0.id) }.map(\.id))
         favorites.removeAll { ids.contains($0.id) }
         if !gone.isEmpty { recents.removeAll { gone.contains($0.id) } }
         save()
@@ -604,6 +694,7 @@ final class StickerStore {
         StickerLibrary.shared.wipe()       // 2026-12-01: library records, keys, upload queue
         StickerMediaCache.shared.wipe()    // decrypted sticker videos and posters
         try? FileManager.default.removeItem(at: Self.rootDir)
+        StickerSets.shared.wipe()          // 2026-12-01: sets.json went with the folder above
     }
 
     // MARK: Persistence

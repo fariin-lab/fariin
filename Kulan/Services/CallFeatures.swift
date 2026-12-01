@@ -36,6 +36,10 @@ enum AppFeatures {
     static var storyList: Bool { RemoteFeatures.value("storyList", default: true) }
     /// The sticker panel's Edit button (owner 2026-10-18: switch it off from the panel).
     static var stickerEdit: Bool { RemoteFeatures.value("stickerEdit", default: true) }
+    /// Sticker sets (owner 2026-12-01: "when long press sticker show new feature add to set; when
+    /// create, that sticker set becomes a tab"): Add to Set, the set tabs and Manage Sets. Off until
+    /// both apps ship (vsticker SETS-SPEC S6); off keeps the sets on the phone untouched.
+    static var stickerSets: Bool { RemoteFeatures.value("stickerSets", default: false) }
     /// The sticker panel's GIFs | Stickers switch and its GIF grid (owner 2026-10-19: "remove the GIF
     /// and Sticker tabs, keep only one sticker panel"; GIFs stay in the attach sheet, a GIF feature of
     /// his own comes later). Off = the panel is stickers only. The GIF grid code is kept.
