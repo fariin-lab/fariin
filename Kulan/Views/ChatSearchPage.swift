@@ -778,6 +778,8 @@ struct ChatSearchPage: View {
     /// Show More on Global Search. Kept for the whole search, not reset per query (the reference
     /// app keeps it too); Show Less in the same place folds it again.
     @State private var showAllPeople = false
+    /// Bumped by Show More / Show Less, the one change of rows the table animates.
+    @State private var animateSeq = 0
     /// How many messages are drawn: 50, then 80 more each time the list nears its end.
     @State private var messagePage = ChatSearchPage.messagesFirstPage
     /// The messages matching `messageHitsQuery`, newest first.
@@ -911,7 +913,8 @@ struct ChatSearchPage: View {
                 onSelect: { row in select(row, model) },
                 onAction: { id in headerAction(id) },
                 onNearBottom: { loadMoreMessages() },
-                header: peers.isEmpty ? nil : AnyView(TopPeersRow(peers: peers, me: me, onOpen: openPeer)))
+                header: peers.isEmpty ? nil : AnyView(TopPeersRow(peers: peers, me: me, onOpen: openPeer)),
+                animateSeq: animateSeq)
 
             if model.isEmpty && peers.isEmpty && !shimmer {
                 emptyState
@@ -1467,6 +1470,7 @@ struct ChatSearchPage: View {
         case "clear":
             recents.clear()
         case "global":
+            animateSeq &+= 1
             showAllPeople.toggle()
         default:
             break
@@ -2434,6 +2438,9 @@ struct SearchResultsTable: UIViewControllerRepresentable {
     var onNearBottom: () -> Void = {}
     /// The top people row above Recent (owner 2026-10-25), scrolling with the list. Nil: none.
     var header: AnyView? = nil
+    /// Bumped by Show More / Show Less: the next change of rows is animated. Any other change
+    /// (the server's rows landing, the message index) just appears, as in the reference app.
+    var animateSeq: Int = 0
 
     func makeUIViewController(context: Context) -> SearchResultsTableController {
         let vc = SearchResultsTableController()
@@ -2443,7 +2450,7 @@ struct SearchResultsTable: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: SearchResultsTableController, context: Context) {
         context.coordinator.parent = self
-        vc.apply(sections: sections, query: query)
+        vc.apply(sections: sections, query: query, animateSeq: animateSeq)
         vc.apply(header: header)
     }
 
@@ -2462,6 +2469,8 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     /// What the table was last drawn for. See `apply`.
     private var signature = ""
     private var shownQuery = ""
+    /// The last `animateSeq` an update was drawn for.
+    private var animatedSeq = 0
 
     /// One header view per section TITLE, kept rather than rebuilt (`ChatListTable`'s rule:
     /// `viewForHeaderInSection` is asked on every scroll). By title, not index, because sections
@@ -2522,9 +2531,9 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     /// section titles and the row ids, so the table changes exactly when the RESULTS changed.
     ///
     /// ⛔ HOW IT CHANGES (2026-12-01, the reference app's rule): a NEW query is a new list, swapped
-    /// in one go. The SAME query changing (the server's people landing under the local rows,
-    /// Show More, Show Less, the message index arriving) fades the rows in and out where they are.
-    func apply(sections new: [SearchPageSection], query: String) {
+    /// in one go. The same query changing animates ONLY for Show More / Show Less (`animateSeq`
+    /// moved); the server's people landing or the message index arriving just appear.
+    func apply(sections new: [SearchPageSection], query: String, animateSeq: Int = 0) {
         let sig = Self.signature(of: new)
         guard sig != signature else {
             // Same rows. The headings' words may still have moved (a spinner, Show More).
@@ -2534,10 +2543,12 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
         }
         let old = sections
         let sameQuery = query == shownQuery
+        let asked = animateSeq != animatedSeq
         signature = sig
         shownQuery = query
+        animatedSeq = animateSeq
         askedNearBottom = false
-        guard sameQuery, isViewLoaded, tableView.window != nil, let plan = Self.plan(from: old, to: new) else {
+        guard sameQuery, asked, isViewLoaded, tableView.window != nil, let plan = Self.plan(from: old, to: new) else {
             sections = new
             tableView.reloadData()
             refreshHeaders()
