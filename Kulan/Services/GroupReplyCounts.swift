@@ -91,6 +91,12 @@ final class GroupReplyCounts {
             guard let cid = note.object as? String else { return }
             GroupReplyCounts.shared.noteFiled(cid)
         }
+        // A reply deleted "for me" leaves the count and the replies screen at once (2026-12-01):
+        // it is not in the database's changes, so every chat still counted is read again.
+        NotificationCenter.default.addObserver(forName: .hiddenMessagesChanged, object: nil, queue: .main) { _ in
+            let counts = GroupReplyCounts.shared
+            for cid in counts.watched { counts.noteFiled(cid) }
+        }
     }
 
     private func noteFiled(_ cid: String) {
@@ -133,6 +139,8 @@ final class GroupReplyCounts {
         var n: [String: Int] = [:]
         var ids: [String: [String]] = [:]
         for e in edges {
+            // Hidden for me: not counted and not listed, but still a link of the chain above it.
+            if HiddenMessages.isHidden(e.id) { continue }
             let root = rootOf(e, byId)
             guard root != e.id else { continue }
             n[root, default: 0] += 1
