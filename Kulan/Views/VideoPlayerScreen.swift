@@ -858,8 +858,13 @@ struct VideoPlayerScreen: View {
                 // In a group Delete leads somewhere only when it can go for everyone (no Delete for Me).
                 canDelete: quoteSource == nil && (!ChatService.deletesOnlyForEveryone(cid: cid)
                     || (isMine && ChatService.ownDeleteForEveryoneOpen(message, cid: cid))),
+                // A clip on this phone, not locked from saving, can become a sticker (SPEC 7.2 entry 3).
+                canMakeSticker: !savingLocked && StickerFeatures.createVideo && localVideoURL != nil,
                 actions: PlayerMoreMenu.Actions(setSpeed: { setSpeed($0) }, save: { save() },
-                                                delete: { confirmDelete = true })
+                                                delete: { confirmDelete = true },
+                                                makeSticker: {
+                                                    if let u = localVideoURL { StickerCreatorDoor.makeFromVideo(u, origin: .chat) }
+                                                })
             )
             .equatable()
         }
@@ -1578,6 +1583,7 @@ private struct PlayerMoreMenu: View, Equatable {
     let speed: Float
     let canSave: Bool
     let canDelete: Bool
+    var canMakeSticker = false
     let actions: Actions
 
     /// Closures are not compared: they always do the same thing for one open player.
@@ -1585,10 +1591,12 @@ private struct PlayerMoreMenu: View, Equatable {
         let setSpeed: (Float) -> Void
         let save: () -> Void
         let delete: () -> Void
+        var makeSticker: () -> Void = {}
     }
 
     static func == (a: PlayerMoreMenu, b: PlayerMoreMenu) -> Bool {
         a.speed == b.speed && a.canSave == b.canSave && a.canDelete == b.canDelete
+            && a.canMakeSticker == b.canMakeSticker
     }
 
     var body: some View {
@@ -1608,6 +1616,9 @@ private struct PlayerMoreMenu: View, Equatable {
             }
             if canSave {
                 Button { actions.save() } label: { Label("Save Video", systemImage: "square.and.arrow.down") }
+            }
+            if canMakeSticker {
+                Button { actions.makeSticker() } label: { Label("Make Sticker", systemImage: "face.smiling") }
             }
             if canDelete {
                 Button(role: .destructive) { actions.delete() } label: { Label("Delete", systemImage: "trash") }
