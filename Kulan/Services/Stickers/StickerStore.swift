@@ -492,8 +492,11 @@ final class StickerStore {
     /// files already written by StickerLibrary. Added at the end of Favorites unless already here.
     func adoptFromLibrary(_ s: Sticker) {
         guard s.source == .mine, Self.hasMineFile(s.stickerId), !favorites.contains(where: { $0.id == s.id }) else { return }
-        // 2026-12-01 sticker sets: one a set holds is drawn from the set; it was taken out of Saved.
-        guard !StickerSets.shared.holdsMine(s.stickerId) else { return }
+        // 2026-12-01 sticker sets: one a set holds is drawn from the set when it was taken out of
+        // Saved. One the account's Saved list still has (in Saved AND a set on the other phone) is
+        // added like any other, or a new phone would leave it out of Saved.
+        guard !StickerSets.shared.holdsMine(s.stickerId)
+                || (lastBackedUp?.contains(where: { $0.id == s.id }) ?? false) else { return }
         favorites.append(s)
         save()
     }
@@ -664,8 +667,9 @@ final class StickerStore {
             }
             let here = Set(favorites.map(\.id))
             let usable = got.list.filter { s in
-                !here.contains(s.id) && (s.source == .bundled
-                    || FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(s.stickerId).png").path))
+                // A made VIDEO sticker has no PNG: its MP4 or poster counts (2026-12-01; the library
+                // import may have written them before this restore answered).
+                !here.contains(s.id) && (s.source == .bundled || Self.hasMineFile(s.stickerId))
             }
             restoring = true
             favorites += usable
