@@ -557,6 +557,8 @@ struct ChatSearchPage: View {
         }
         .overlay(alignment: .bottomTrailing) { if query.isEmpty { findChannelsButton } }
         .onAppear { recents.start() }
+        // The top row's order, worked out again (at most once a minute) whenever it is on screen.
+        .task(id: query.isEmpty) { if query.isEmpty { TopPeersRating.shared.refresh(me: me) } }
         .sheet(isPresented: $showFindChannels) {
             // A channel opens the way a public result does, behind the sheet, then the search closes.
             DiscoverChannelsView(onOpen: { cid, handle in
@@ -664,8 +666,8 @@ struct ChatSearchPage: View {
     }
 
     /// The top people row (owner 2026-10-25, the reference app's row above Recent): the people I
-    /// chat with, most recent first, 1:1 chats only, up to 20. Theirs ranks by a server-side rating
-    /// of who you write to; the chat list's own order is ours. Only on an empty query.
+    /// chat with, 1:1 chats only, up to 20. Ordered by who I write to (`TopPeersRating`), then by
+    /// the chat list's order for chats with no score yet. Only on an empty query.
     private var peers: [Conversation] {
         guard query.isEmpty else { return [] }
         // The row is 1:1 chats only: gone under Channels or Groups.
@@ -676,7 +678,12 @@ struct ChatSearchPage: View {
                 && !c.otherUid(me).isEmpty && c.otherUid(me) != me
                 && MessageRequests.stance(c, myUid: me) != .incoming && !c.isCleared(me) && !c.isArchived(me)
         }
-        return Array(list.sorted { $0.updatedAtMillis > $1.updatedAtMillis }.prefix(20))
+        let score = TopPeersRating.shared.scores(for: me)
+        let sorted = list.sorted { a, b in
+            let sa = score[a.id] ?? 0, sb = score[b.id] ?? 0
+            return sa != sb ? sa > sb : a.updatedAtMillis > b.updatedAtMillis
+        }
+        return Array(sorted.prefix(20))
     }
 
     private func openPeer(_ c: Conversation) {
@@ -1606,6 +1613,84 @@ struct SearchPeerRow: View {
         sync()
         ids.insert(cid)
         UserDefaults.standard.set(Array(ids), forKey: Self.key(account))
+    }
+}
+
+/// ⛔ THE TOP ROW'S ORDER (2026-12-01, the reference app's top peers rating): who I write to, not
+/// who wrote last. Each 1:1 chat scores the sum of exp(-age in days / 7) over the messages I sent
+/// in it in the last 30 days, so a message today counts 1, a week ago 0.37, a month ago 0.01.
+///
+/// The reference app rates on its server; ours reads the phone's own copy of the messages (the
+/// Firestore cache, the same `source: .cache` read `ThreadRepository` makes for my unacked sends),
+/// so it costs no server read and never leaves the phone. Worked out at most once a minute, off
+/// the main thread, and only for chats that moved in the last 30 days.
+@MainActor @Observable final class TopPeersRating {
+    static let shared = TopPeersRating()
+    /// Score by conversation id, for `account` only. A chat with no score has none of my messages
+    /// on this phone in the window.
+    private(set) var scores: [String: Double] = [:]
+    @ObservationIgnored private var account = ""
+    @ObservationIgnored private var lastRun = Date.distantPast
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    static let window: TimeInterval = 30 * 86_400
+    static let decayDays: Double = 7
+    /// The most chats read per pass, newest first.
+    static let maxChats = 60
+
+    private init() {}
+
+    /// The scores for whoever asks, empty when they belong to someone else.
+    func scores(for me: String) -> [String: Double] { me == account ? scores : [:] }
+
+    /// Work the scores out again, unless that was done less than a minute ago.
+    func refresh(me: String) {
+        guard !me.isEmpty else { return }
+        if account != me {
+            account = me
+            scores = [:]
+            lastRun = .distantPast
+            task?.cancel()
+            task = nil
+        }
+        guard task == nil, Date().timeIntervalSince(lastRun) >= 60 else { return }
+        lastRun = Date()
+        let since = Date().addingTimeInterval(-Self.window)
+        let sinceMs = since.timeIntervalSince1970 * 1000
+        let cids = ConversationsRepository.shared.conversations
+            .filter { !$0.isGroup && $0.id.contains("_") && $0.updatedAtMillis >= sinceMs }
+            .sorted { $0.updatedAtMillis > $1.updatedAtMillis }
+            .prefix(Self.maxChats)
+            .map(\.id)
+        let db = FirestoreHub.db
+        let decay = Self.decayDays
+        task = Task {
+            var out: [String: Double] = [:]
+            await withTaskGroup(of: (String, Double).self) { group in
+                for cid in cids {
+                    group.addTask {
+                        let q = db.collection("conversations").document(cid).collection("messages")
+                            .whereField("authorId", isEqualTo: me)
+                            .whereField("createdAt", isGreaterThan: Timestamp(date: since))
+                        guard let snap = try? await q.getDocuments(source: .cache) else { return (cid, 0) }
+                        let now = Date()
+                        var sum = 0.0
+                        for doc in snap.documents {
+                            guard let t = (doc.data()["createdAt"] as? Timestamp)?.dateValue() else { continue }
+                            sum += exp(-max(0, now.timeIntervalSince(t)) / 86_400 / decay)
+                        }
+                        return (cid, sum)
+                    }
+                }
+                for await (cid, sum) in group where sum > 0 { out[cid] = sum }
+            }
+            // Cancelled: an account switch already let go of this pass (and may have started another).
+            guard !Task.isCancelled else { return }
+            self.task = nil
+            // Signed out or switched meanwhile: this pass belongs to nobody.
+            guard self.account == me, AuthService.shared.uid == me else { return }
+            if out != self.scores { self.scores = out }
+        }
     }
 }
 
