@@ -2098,6 +2098,7 @@ struct SearchMessageRow: View {
         .padding(.vertical, 8)
         .frame(minHeight: 76)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 
     /// The time today, the weekday within the last six days, then "5 Mar" this year and
@@ -2313,6 +2314,8 @@ struct SearchPeerRow: View {
         .padding(.vertical, 4)
         .frame(minHeight: Self.minHeight)
         .contentShape(Rectangle())
+        // VoiceOver: one stop per row (name, mark, line, count), not four.
+        .accessibilityElement(children: .combine)
         .task(id: uid) {
             guard lastSeen, let uid, line == nil else { return }
             seen = RecentLastSeen.cached(uid)
@@ -2582,6 +2585,10 @@ struct TopPeersRow: View {
         }
         .frame(width: Self.cellWidth, height: Self.height, alignment: .topLeading)
         .contentShape(Rectangle())
+        // VoiceOver: the whole name and the count as one button, not a first name and a number.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(unread > 0 ? "\(name), \(unread) unread" : name)
+        .accessibilityAddTraits(.isButton)
     }
 
     /// The count pill's width: its text plus 10, never under 20 (a round dot for one digit).
@@ -3201,6 +3208,8 @@ final class SearchSectionHeader: UIView {
         didSet {
             guard title != oldValue else { return }
             label.text = title?.uppercased()
+            // Read as words, not spelt out in capitals, and as a heading VoiceOver's rotor finds.
+            label.accessibilityLabel = title
             label.isHidden = title == nil
         }
     }
@@ -3227,6 +3236,7 @@ final class SearchSectionHeader: UIView {
 
         label.font = .systemFont(ofSize: 13)
         label.textColor = .secondaryLabel
+        label.accessibilityTraits = .header
         // ⚠️ THE HEADING YIELDS, THE CONTROL DOES NOT: at the largest widths the title truncates
         // rather than pushing the control off.
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
