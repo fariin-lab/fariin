@@ -12,6 +12,12 @@ import Observation
 // inputView cannot host its own text field's keys). X lifts the card into a window above the
 // keyboard, gives the composer its panel back, and springs the card down onto it at the panel's
 // own height before putting it home. See `expandForGifSearch` / `collapseGifSearch`.
+// ⛔ STICKER SETS — owner 2026-12-01 ("when long press sticker show new feature add to set; when
+// create, that sticker set becomes a tab"; vsticker SETS-SPEC 3.1-3.5). Shelves and strip in this
+// order: Recently Used, Saved (the old Favorites), my sets (StickerSets, the person's order), packs.
+// A set's strip icon is its cover sticker's still; long-press it for Rename, Choose Cover, Manage
+// Sets and Delete Set (Saved: Manage Sets). A set just made plays one entrance on its tab. Edit can
+// take stickers out of a set and has "Add to Set" beside Delete. All behind `AppFeatures.stickerSets`.
 
 /// The panel's height: the last real keyboard's, so the swap does not jump; a per-phone default
 /// until a keyboard has been seen.
@@ -149,17 +155,33 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     private var chromeH: CGFloat = 0
 
     private enum Shelf: Equatable {
-        case recents, favorites, pack(StickerPack)
+        case recents, favorites, set(StickerSetModel), pack(StickerPack)
         var title: String {
             switch self {
             case .recents: return "Recently Used"
-            case .favorites: return "Favorites"
+            case .favorites: return "Saved"   // 2026-12-01: Favorites is shown as "Saved" for stickers
+            case .set(let st): return st.name
             case .pack(let p): return p.title
             }
         }
-        /// Only my own shelves can lose stickers; the packs are everyone's.
-        var editable: Bool { self == .recents || self == .favorites }
-        var key: String { self == .recents ? "r" : "f" }
+        /// Only my own shelves can lose stickers; the packs are everyone's. A set loses a sticker
+        /// from the set only (2026-12-01).
+        var editable: Bool {
+            switch self {
+            case .recents, .favorites, .set: return true
+            case .pack: return false
+            }
+        }
+        /// One key per shelf: "r", "f", "s:<setId>", "p:<packId>" (the grid diff and the picks).
+        var key: String {
+            switch self {
+            case .recents: return "r"
+            case .favorites: return "f"
+            case .set(let st): return "s:" + st.id
+            case .pack(let p): return "p:" + p.id
+            }
+        }
+        var setId: String? { if case .set(let st) = self { return st.id }; return nil }
     }
     /// `preview`: a pack not added to this account (owner 2026-10-21) shows two rows and a "+N" tile.
     private struct Section { let shelf: Shelf; let stickers: [Sticker]; var preview = false }
@@ -230,6 +252,9 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     private let grid: UICollectionView
     private let deleteBar = UIView()
     private let deleteButton = UIButton(type: .system)
+    /// 2026-12-01 sticker sets: "Add to Set" on the Edit bar, left of Delete.
+    private let addToSetButton = UIButton(type: .system)
+    private var setsOn: Bool { AppFeatures.stickerSets }
 
     // Reference numbers (owner-approved report, 2026-10-17).
     private enum M {
@@ -427,6 +452,12 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         deleteButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
         deleteButton.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside)
         deleteBar.addSubview(deleteButton)
+        addToSetButton.setTitleColor(.label, for: .normal)
+        addToSetButton.setTitleColor(.tertiaryLabel, for: .disabled)
+        addToSetButton.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
+        addToSetButton.addTarget(self, action: #selector(addToSetTapped), for: .touchUpInside)
+        addToSetButton.isHidden = !setsOn
+        deleteBar.addSubview(addToSetButton)
         cardView.addSubview(deleteBar)
 
         expandDim.backgroundColor = UIColor(white: 0, alpha: 0.2)   // their content dim
@@ -606,7 +637,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             grid.contentInset.bottom = bottomInset + M.tabsH + 16 + (editing ? 44 : 0)
             let barH = 44 + sb
             deleteBar.frame = CGRect(x: 0, y: h - barH, width: w, height: barH)
-            deleteButton.frame = CGRect(x: 0, y: 0, width: w, height: 44)
+            layoutEditBar(w)
             if lastGridWidth != w { lastGridWidth = w; gridWidthChanged() }
             return
         }
@@ -619,10 +650,21 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         grid.contentInset.bottom = bottomInset + (tabs.isHidden ? 8 : M.tabsH + 16) + (editing ? 44 : 0)
         let barH = 44 + sb
         deleteBar.frame = CGRect(x: 0, y: h - barH, width: w, height: barH)
-        deleteButton.frame = CGRect(x: 0, y: 0, width: w, height: 44)
+        layoutEditBar(w)
         if lastGridWidth != w { lastGridWidth = w; gridWidthChanged() }
     }
     private var lastGridWidth: CGFloat = 0
+
+    /// Delete across the bar; with sets on, "Add to Set" on the left half and Delete on the right.
+    private func layoutEditBar(_ w: CGFloat) {
+        addToSetButton.isHidden = !setsOn
+        if setsOn {
+            addToSetButton.frame = CGRect(x: 0, y: 0, width: w / 2, height: 44)
+            deleteButton.frame = CGRect(x: w / 2, y: 0, width: w / 2, height: 44)
+        } else {
+            deleteButton.frame = CGRect(x: 0, y: 0, width: w, height: 44)
+        }
+    }
 
     /// A new width can change how many stickers a row holds, and so how many a pack's two-row
     /// preview shows (owner 2026-10-21): then the item counts change too, not only the layout.
@@ -708,7 +750,11 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         if window != nil { gifGrid.refreshLocalShelf() }
         if window != nil {
             let store = StickerStore.shared
-            let held = store.favoritesShown + store.recentsShown
+            var held = store.favoritesShown + store.recentsShown
+            if setsOn {
+                StickerSets.shared.refreshIfStale()   // another phone's changes, at most once a minute
+                held += StickerSets.shared.sets.flatMap { StickerSets.shared.stickers(in: $0) }
+            }
             // Stills for the first 40 moving / public tiles, MP4s for the first 15 (SPEC 7.1).
             StickerMediaCache.shared.prefetch(held.filter { $0.isVideo || $0.isPublic })
             StickerRemovedWatch.check(held) { [weak self] in self?.refreshNotes() }
@@ -1176,15 +1222,19 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         let recents = store.recentsShown, favorites = store.favoritesShown
         var s: [Section] = [Section(shelf: .recents, stickers: recents)]
         if !favorites.isEmpty { s.append(Section(shelf: .favorites, stickers: favorites)) }
+        // My sets, each its own shelf and tab after Saved (2026-12-01). An empty one shows a hint line.
+        let mySets = setsOn ? StickerSets.shared.sets : []
+        for st in mySets { s.append(Section(shelf: .set(st), stickers: StickerSets.shared.stickers(in: st))) }
         for p in store.packs { s.append(Section(shelf: .pack(p), stickers: p.stickers, preview: !store.isAdded(p.id))) }
         sections = s
-        let anyMine = !recents.isEmpty || !favorites.isEmpty
+        let anyMine = !recents.isEmpty || !favorites.isEmpty || mySets.contains { !$0.items.isEmpty }
         editButton.isHidden = !anyMine || !stickersOn || !AppFeatures.stickerEdit
         if editing && !anyMine { endEditing() }
         guard let before else {
             grid.reloadData()
             buildStrip()
             if stripAtFoot { layoutCardSubviews() }   // the bar's width follows its icons and Edit
+            playSetEntranceIfNeeded()
             return
         }
         if UIAccessibility.isReduceMotionEnabled || !applyGridDiff(from: before) {
@@ -1199,6 +1249,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
                 self.layoutCardSubviews()
             }
         }
+        playSetEntranceIfNeeded()
     }
 
     /// One key per shelf and one per tile, in the order cellForItemAt draws them: the create tile,
@@ -1209,9 +1260,8 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             var items: [String] = sec.shelf == .recents ? ["+create"] : []
             items += sec.stickers.prefix(shownCount(i)).map(\.id)
             if moreCount(i) > 0 { items.append("+more\(moreCount(i))") }
-            let shelf: String
-            if case .pack(let p) = sec.shelf { shelf = "p:" + p.id } else { shelf = sec.shelf.key }
-            return (shelf: shelf, items: items)
+            if isHintSection(i) { items.append("+hint") }
+            return (shelf: sec.shelf.key, items: items)
         }
     }
 
@@ -1257,6 +1307,12 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     }
 
     private func isCreate(_ ip: IndexPath) -> Bool { sections[ip.section].shelf == .recents && ip.item == 0 }
+
+    /// An empty set's shelf: one line, "Hold any sticker and tap Add to Set." (2026-12-01).
+    private func isHintSection(_ s: Int) -> Bool {
+        sections[s].shelf.setId != nil && sections[s].stickers.isEmpty
+    }
+    private func isHint(_ ip: IndexPath) -> Bool { isHintSection(ip.section) && ip.item == 0 }
 
     private func sticker(at ip: IndexPath) -> Sticker? {
         let sec = sections[ip.section]
@@ -1335,7 +1391,22 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             case .favorites:
                 // His icon (owner 2026-10-18), not the system star.
                 b.setImage(UIImage(named: "ic_star_outline")?.stripIcon(), for: .normal)
-                b.accessibilityLabel = "Favorites"
+                b.accessibilityLabel = "Saved"
+                if setsOn { b.menu = savedStripMenu() }   // long-press: Manage Sets (2026-12-01)
+            case .set(let st):
+                // The cover sticker's still, like a pack's icon; an empty set its own glyph.
+                if let cover = StickerSets.shared.coverSticker(st) {
+                    let still = StickerStillView()
+                    still.frame = CGRect(x: M.stripInset, y: M.stripInset,
+                                         width: M.stripCell - 2 * M.stripInset, height: M.stripCell - 2 * M.stripInset)
+                    still.show(cover, side: M.stripCell - 2 * M.stripInset)
+                    b.addSubview(still)
+                } else {
+                    b.setImage(UIImage(named: "ic_set_empty")?.stripIcon(), for: .normal)
+                }
+                let n = st.items.count
+                b.accessibilityLabel = "\(st.name), sticker set, \(n == 1 ? "1 sticker" : "\(n) stickers")"
+                b.menu = setStripMenu(st)
             case .pack(let p):
                 let player = StickerPlayerView()
                 player.frame = CGRect(x: M.stripInset, y: M.stripInset,
@@ -1418,6 +1489,103 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     @objc private func stripTapped(_ b: UIButton) {
         scrollToSection(b.tag)
+    }
+
+    // MARK: Sticker sets (owner 2026-12-01, vsticker SETS-SPEC 3.4)
+
+    /// Long-press a set's strip icon: Rename, Choose Cover, Manage Sets, Delete Set (red).
+    private func setStripMenu(_ st: StickerSetModel) -> UIMenu {
+        let id = st.id
+        return UIMenu(children: [
+            UIAction(title: "Rename", image: UIImage(named: "ic_pen")) { _ in
+                guard let cur = StickerSets.shared.set(id) else { return }
+                DispatchQueue.main.async { StickerSetActions.rename(cur) }
+            },
+            UIAction(title: "Choose Cover", image: UIImage(named: "ic_image"),
+                     attributes: st.items.isEmpty ? .disabled : []) { [weak self] _ in
+                DispatchQueue.main.async {
+                    StickerSetPageDoor.present(setId: id, chooseCover: true,
+                                               onSend: { s in self?.send(s) },
+                                               flash: { self?.flash($0) })
+                }
+            },
+            UIAction(title: "Manage Sets", image: UIImage(named: "ic_list_reorder")) { [weak self] _ in
+                DispatchQueue.main.async { StickerSetsManagerDoor.present(flash: { self?.flash($0) }) }
+            },
+            UIAction(title: "Delete Set", image: UIImage(named: "ic_trash"), attributes: .destructive) { [weak self] _ in
+                guard let cur = StickerSets.shared.set(id) else { return }
+                DispatchQueue.main.async {
+                    StickerSetActions.confirmDelete(cur) { text in
+                        self?.reload(animated: true)
+                        if let text { self?.flash(text) }
+                    }
+                }
+            },
+        ])
+    }
+
+    /// Long-press the Saved icon: Manage Sets only (Saved cannot be renamed or deleted).
+    private func savedStripMenu() -> UIMenu {
+        UIMenu(children: [
+            UIAction(title: "Manage Sets", image: UIImage(named: "ic_list_reorder")) { [weak self] _ in
+                DispatchQueue.main.async { StickerSetsManagerDoor.present(flash: { self?.flash($0) }) }
+            },
+        ])
+    }
+
+    /// A set just made (StickerSets.freshSetId): its tab grows in (0.6 to 1 with a fade, spring
+    /// 0.35 / 0.8), the strip and the grid scroll to it, and one soft ring pulses round it. Reduce
+    /// Motion: a fade only. Once; only while the panel is on screen on the Stickers tab.
+    private func playSetEntranceIfNeeded() {
+        let sets = StickerSets.shared
+        guard let id = sets.freshSetId, window != nil, stickersOn,
+              let sec = sections.firstIndex(where: { $0.shelf.setId == id }),
+              stripButtons.indices.contains(sec) else { return }
+        sets.freshSetId = nil
+        let b = stripButtons[sec]
+        strip.layoutIfNeeded()
+        scrollToSection(sec)
+        b.alpha = 0
+        if UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.25) { b.alpha = 1 }
+            return
+        }
+        b.transform = CGAffineTransform(scaleX: 0.6, y: 0.6)
+        UIView.animate(withDuration: 0.35, delay: 0.05, usingSpringWithDamping: 0.8, initialSpringVelocity: 0,
+                       options: [.allowUserInteraction]) {
+            b.alpha = 1
+            b.transform = .identity
+        }
+        let ring = UIView(frame: b.frame.insetBy(dx: -2, dy: -2))
+        ring.isUserInteractionEnabled = false
+        ring.layer.cornerRadius = 11
+        ring.layer.cornerCurve = .continuous
+        ring.layer.borderWidth = 2
+        ring.layer.borderColor = UIColor.fariinAction.withAlphaComponent(0.55).cgColor
+        ring.alpha = 0
+        strip.addSubview(ring)
+        UIView.animateKeyframes(withDuration: 0.6, delay: 0.25, options: []) {
+            UIView.addKeyframe(withRelativeStartTime: 0, relativeDuration: 0.35) { ring.alpha = 1 }
+            UIView.addKeyframe(withRelativeStartTime: 0.35, relativeDuration: 0.65) {
+                ring.alpha = 0
+                ring.transform = CGAffineTransform(scaleX: 1.25, y: 1.25)
+            }
+        } completion: { _ in ring.removeFromSuperview() }
+    }
+
+    /// Edit > Add to Set: every picked sticker, once each, into the sheet's multi mode ("Add 3").
+    @objc @MainActor private func addToSetTapped() {
+        guard editing, !picked.isEmpty else { return }
+        var seen: Set<String> = []
+        var list: [Sticker] = []
+        for sec in sections {
+            for st in sec.stickers where picked.contains("\(sec.shelf.key)|\(st.id)") && !seen.contains(st.id) {
+                seen.insert(st.id)
+                list.append(st)
+            }
+        }
+        endEditing()
+        AddToSetDoor.present(list, flash: { [weak self] in self?.flash($0) })
     }
 
     private func scrollToSection(_ sec: Int) {
@@ -1555,7 +1723,8 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         grid.isHidden = shelvesOff
         strip.isHidden = shelvesOff
         stripGlass.isHidden = shelvesOff
-        editButton.isHidden = shelvesOff || (StickerStore.shared.recentsShown.isEmpty && StickerStore.shared.favoritesShown.isEmpty)
+        editButton.isHidden = shelvesOff || (StickerStore.shared.recentsShown.isEmpty && StickerStore.shared.favoritesShown.isEmpty
+            && !(setsOn && StickerSets.shared.sets.contains { !$0.items.isEmpty }))
             || !AppFeatures.stickerEdit
         setNeedsLayout()
     }
@@ -1630,17 +1799,35 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     private func updateDeleteButton() {
         deleteButton.setTitle(picked.isEmpty ? "Delete" : "Delete (\(picked.count))", for: .normal)
         deleteButton.isEnabled = !picked.isEmpty
+        let n = Set(picked.compactMap { $0.split(separator: "|", maxSplits: 1).last.map(String.init) }).count
+        addToSetButton.setTitle(n > 1 ? "Add \(n) to Set" : "Add to Set", for: .normal)
+        addToSetButton.isEnabled = !picked.isEmpty
     }
 
     /// Recents lose the sticker from Recents only; Favorites lose it (and its file, for one I made).
+    /// A set loses it from that set only; a made sticker left in no list goes to Saved (2026-12-01).
     @objc @MainActor private func deleteTapped() {
         guard editing, !picked.isEmpty else { return }
-        let ids = { (k: String) in Set(self.picked.filter { $0.hasPrefix(k + "|") }.map { String($0.dropFirst(2)) }) }
-        let recents = ids(Shelf.recents.key), favorites = ids(Shelf.favorites.key)
+        var byShelf: [String: Set<String>] = [:]
+        for k in picked {
+            let parts = k.split(separator: "|", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { continue }
+            byShelf[parts[0], default: []].insert(parts[1])
+        }
+        let recents = byShelf[Shelf.recents.key] ?? [], favorites = byShelf[Shelf.favorites.key] ?? []
         if !recents.isEmpty { StickerStore.shared.removeFromRecents(recents) }
         if !favorites.isEmpty { StickerStore.shared.removeFavorites(favorites) }
+        var kept = false
+        for sec in sections {
+            guard let setId = sec.shelf.setId, let ids = byShelf[sec.shelf.key] else { continue }
+            for st in sec.stickers where ids.contains(st.id) {
+                guard let ref = StickerRef.ref(for: st) else { continue }
+                if StickerSets.shared.remove(ref, from: setId) { kept = true }
+            }
+        }
         endEditing()
         reload(animated: true)
+        if kept { flash("Kept in Saved") }
     }
 
     // MARK: Grid
@@ -1649,6 +1836,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     func collectionView(_ cv: UICollectionView, numberOfItemsInSection s: Int) -> Int {
         shownCount(s) + (sections[s].shelf == .recents ? 1 : 0) + (moreCount(s) > 0 ? 1 : 0)
+            + (isHintSection(s) ? 1 : 0)
     }
 
     private var itemSide: CGFloat {
@@ -1660,7 +1848,8 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     func collectionView(_ cv: UICollectionView, layout: UICollectionViewLayout,
                         sizeForItemAt ip: IndexPath) -> CGSize {
-        CGSize(width: itemSide, height: itemSide)
+        if isHint(ip) { return CGSize(width: max(1, cv.bounds.width - 2 * M.side), height: 32) }
+        return CGSize(width: itemSide, height: itemSide)
     }
 
     func collectionView(_ cv: UICollectionView, layout: UICollectionViewLayout,
@@ -1692,6 +1881,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             h.title.text = shelf.title + " ›"
             h.onTitleTap = { [weak self] in self?.openPack(p) }
         }
+        // A set's name opens its own page (2026-12-01, SETS-SPEC 3.5).
+        if let setId = shelf.setId {
+            h.title.text = shelf.title + " ›"
+            h.onTitleTap = { [weak self] in
+                StickerSetPageDoor.present(setId: setId, onSend: { s in self?.send(s) },
+                                           flash: { self?.flash($0) })
+            }
+        }
         return h
     }
 
@@ -1703,6 +1900,10 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         }
         if isMore(ip) {
             c.showMore(moreCount(ip.section))
+            return c
+        }
+        if isHint(ip) {
+            c.showHint("Hold any sticker and tap Add to Set.")
             return c
         }
         guard let s = sticker(at: ip) else { return c }
@@ -1729,7 +1930,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     /// Share to Popular / Stop sharing and Try upload again. The card above it plays.
     func collectionView(_ cv: UICollectionView, contextMenuConfigurationForItemsAt ips: [IndexPath],
                         point: CGPoint) -> UIContextMenuConfiguration? {
-        guard !editing, let ip = ips.first, !isCreate(ip), let s = sticker(at: ip) else { return nil }
+        guard !editing, let ip = ips.first, !isCreate(ip), !isHint(ip), let s = sticker(at: ip) else { return nil }
+        // Where the tile sits (2026-12-01 sticker sets): its set ("Remove from <set>"), its pack
+        // ("View Pack"), Recently Used ("Remove from Recents").
+        let shelf = sections[ip.section].shelf
+        var inSet: StickerSetModel?
+        if case .set(let st) = shelf { inSet = StickerSets.shared.set(st.id) ?? st }
+        let pack = (!s.isMine && !s.isPublic) ? StickerStore.shared.packs.first(where: { $0.id == s.packId }) : nil
+        let inRecents = shelf == .recents
         return UIContextMenuConfiguration(identifier: nil, previewProvider: {
             MainActor.assumeIsolated { StickerPreviewController(sticker: s) }
         }) { [weak self] _ in
@@ -1737,7 +1945,13 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
                 StickerTileActions.menu(for: s, hooks: StickerMenuHooks(
                     send: { self?.send(s) },
                     changed: { self?.reload(animated: true) },
-                    flash: { self?.flash($0) }))
+                    flash: { self?.flash($0) },
+                    inSet: inSet,
+                    viewPack: pack == nil ? nil : { if let p = pack { self?.openPack(p) } },
+                    removeFromRecents: inRecents ? {
+                        StickerStore.shared.removeFromRecents([s.id])
+                        self?.reload(animated: true)
+                    } : nil))
             }
         }
     }
@@ -1793,6 +2007,8 @@ private final class StickerCell: UICollectionViewCell {
     private let createLabel = UILabel()
     /// The "+N" tile closing a pack's two-row preview (owner 2026-10-21).
     private let moreLabel = UILabel()
+    /// An empty set's one line (2026-12-01).
+    private let hintLabel = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1818,6 +2034,11 @@ private final class StickerCell: UICollectionViewCell {
         moreLabel.clipsToBounds = true
         moreLabel.isHidden = true
         contentView.addSubview(moreLabel)
+        hintLabel.font = .systemFont(ofSize: 13)
+        hintLabel.textColor = .secondaryLabel
+        hintLabel.textAlignment = .left
+        hintLabel.isHidden = true
+        contentView.addSubview(hintLabel)
         plus.tintColor = .secondaryLabel
         plus.contentMode = .center
         // The tile is `plus`'s own background; the glyph and the word sit on it.
@@ -1850,9 +2071,24 @@ private final class StickerCell: UICollectionViewCell {
         let side = (min(contentView.bounds.width, contentView.bounds.height) * 0.72).rounded()   // was the tile less 4pt
         moreLabel.frame = CGRect(x: (contentView.bounds.width - side) / 2, y: (contentView.bounds.height - side) / 2, width: side, height: side)
         moreLabel.layer.cornerRadius = moreLabel.bounds.width / 2
+        hintLabel.frame = contentView.bounds.insetBy(dx: 4, dy: 0)
+    }
+
+    func showHint(_ text: String) {
+        player.setSticker(url: nil, pixelSize: 0)
+        player.isHidden = true
+        hideVideo()
+        plus.isHidden = true
+        moreLabel.isHidden = true
+        check.isHidden = true
+        hintLabel.text = text
+        hintLabel.isHidden = false
+        accessibilityLabel = text
+        isAccessibilityElement = true
     }
 
     func showMore(_ n: Int) {
+        hintLabel.isHidden = true
         player.setSticker(url: nil, pixelSize: 0)
         player.isHidden = true
         hideVideo()
@@ -1865,6 +2101,7 @@ private final class StickerCell: UICollectionViewCell {
     }
 
     func showCreate() {
+        hintLabel.isHidden = true
         player.setSticker(url: nil, pixelSize: 0)
         player.isHidden = true
         hideVideo()
@@ -1880,6 +2117,7 @@ private final class StickerCell: UICollectionViewCell {
     }
 
     func show(url: URL?, pixelSize: Int) {
+        hintLabel.isHidden = true
         hideVideo()
         player.isHidden = false
         plus.isHidden = true
@@ -1890,6 +2128,7 @@ private final class StickerCell: UICollectionViewCell {
 
     /// A video or public sticker through the shared engine (see `VideoStickerView`).
     func showVideo(_ s: Sticker) {
+        hintLabel.isHidden = true
         player.setSticker(url: nil, pixelSize: 0)
         player.isHidden = true
         plus.isHidden = true
