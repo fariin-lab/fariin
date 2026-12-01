@@ -289,7 +289,8 @@ struct SearchPageRow: Identifiable, Equatable {
     enum Kind: String, CaseIterable, Equatable {
         case chat, group, person, recentChat, recentPerson, publicGroup, findChannels, message, messageLoading
         /// `contact`: somebody I gave a name to (`ContactNames`) with no chat yet, key = uid.
-        case contact
+        /// `invitePhone`: the query is a phone number, key = the query (see `phoneNumber(in:)`).
+        case contact, invitePhone
     }
     let kind: Kind
     /// Conversation id for a chat or a group (a public group too), uid for a person.
@@ -896,6 +897,12 @@ struct ChatSearchPage: View {
         }
 
         var out: [SearchPageSection] = []
+        // ⛔ A PHONE NUMBER GETS ONE ROW ON TOP (the reference app's phone row). Fariin has no
+        // phone numbers (accounts are username-based), so nobody can be found by one; what the
+        // row offers is the app's own invite, the share sheet Settings and New Chat open.
+        if Self.phoneNumber(in: query) != nil, kindFilter == nil || kindFilter == .chats {
+            out.append(SearchPageSection(title: nil, rows: [SearchPageRow(kind: .invitePhone, key: query)]))
+        }
         if !recentRows.isEmpty {
             out.append(SearchPageSection(title: "Recent", isRecent: true, rows: recentRows))
         }
@@ -1008,7 +1015,7 @@ struct ChatSearchPage: View {
         case .publicGroup:
             guard let g = m.groups[r.key] else { return nil }
             return g.isChannel ? .channels : .groups
-        case .findChannels, .message, .messageLoading:
+        case .findChannels, .message, .messageLoading, .invitePhone:
             return nil
         }
     }
@@ -1066,6 +1073,24 @@ struct ChatSearchPage: View {
             if let name = m.contacts[row.key] {
                 RecentPersonRow(uid: row.key, title: name, handle: "")
             }
+        case .invitePhone:
+            HStack(spacing: SearchPeerRow.textInset - SearchPeerRow.leading - SearchPeerRow.avatar) {
+                Image(systemName: "person.badge.plus")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Color.onFariinAction)
+                    .frame(width: SearchPeerRow.avatar, height: SearchPeerRow.avatar)
+                    .background(Circle().fill(Color.fariinAction))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(row.key).font(.system(size: 17, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
+                    Text("Invite to Fariin").font(.system(size: 13)).foregroundStyle(Color.fariinAction).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, SearchPeerRow.leading)
+            .padding(.trailing, 10)
+            .padding(.vertical, 4)
+            .frame(minHeight: SearchPeerRow.minHeight)
+            .contentShape(Rectangle())
         case .message:
             if let h = m.messages[row.key] { SearchMessageRow(hit: h, query: query) }
         case .messageLoading:
@@ -1088,6 +1113,19 @@ struct ChatSearchPage: View {
             .padding(.horizontal, 16).padding(.vertical, 8)
             .contentShape(Rectangle())
         }
+    }
+
+    /// The query read as a phone number ("+252 61 234 5678", "(555) 123-4567"): 5 to 15 digits,
+    /// an optional + first, and only spaces, dashes, dots and brackets between. Nil otherwise.
+    static func phoneNumber(in q: String) -> String? {
+        var digits = 0
+        for (i, ch) in q.enumerated() {
+            if ch.isASCII, ch.isNumber { digits += 1; continue }
+            if ch == "+", i == 0 { continue }
+            if " -.()".contains(ch) { continue }
+            return nil
+        }
+        return (5...15).contains(digits) ? q : nil
     }
 
     /// "12 members" / "40 followers" for a public group's row; nil when nobody knows the count
@@ -1158,6 +1196,9 @@ struct ChatSearchPage: View {
         case .contact:
             guard m.contacts[row.key] != nil else { return }
             openPerson(uid: row.key)
+        case .invitePhone:
+            // The search stays open under the share sheet, as it does under Find Channels.
+            InviteShare.present()
         }
     }
 
