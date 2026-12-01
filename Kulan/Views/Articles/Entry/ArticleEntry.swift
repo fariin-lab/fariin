@@ -8,9 +8,9 @@ import UIKit
 // editor's types beyond the two calls below.
 //
 //   * Reader: `ArticleOpener.open(cid:aid:from:card:)`, the single reader entry SPEC 4.2 names.
-//   * Writer: `writerDoor`, set by the editor lane (I12 / I15) at its first use or at launch. Until
-//     it is set the writer doors say "Articles aren't available right now." and do nothing else;
-//     they are also hidden whenever `ArticleFeature.canWrite` is false.
+//   * Writer: `writerDoor` when a caller set one, else `ArticleWiring`'s door into the editor
+//     (`ArticleEditor.start` / `openEdit`). The writer doors are hidden whenever
+//     `ArticleFeature.canWrite` is false.
 
 @MainActor enum ArticleEntry {
 
@@ -51,10 +51,8 @@ import UIKit
 
     /// Opens the writer. `say` shows a short line in the chat (its toast) when it cannot open.
     static func openWriter(_ request: WriterRequest, say: (String) -> Void) {
-        guard let door = writerDoor else {
-            say(ArticleReason.off.text())
-            return
-        }
+        // The editor lane's door (`ArticleWiring`) stands behind any door set later.
+        let door = writerDoor ?? ArticleWiring.defaultWriterDoor()
         DiagLog.add("ARTICLE# writer cid=\(request.cid.suffix(5))")
         door(request)
     }

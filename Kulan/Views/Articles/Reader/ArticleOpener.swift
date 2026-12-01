@@ -72,7 +72,7 @@ struct ArticleReaderActions {
         stack.removeAll { $0.vc == nil || $0.vc?.isBeingDismissed == true }
         // The same article already on top: nothing to open.
         if let top = stack.last?.vc, top.cid == cid, top.aid == aid { return }
-        let acts = actions ?? hostActions?(cid) ?? ArticleReaderActions()
+        let acts = actions ?? hostActions?(cid) ?? ArticleWiring.defaultReaderActions(cid: cid)
         let conv = conversation ?? knownConversation(cid)
         let vc = ArticleReaderController(cid: cid, aid: aid, card: card, post: post, conversation: conv, actions: acts)
         vc.modalPresentationStyle = .fullScreen
