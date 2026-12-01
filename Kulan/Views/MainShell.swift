@@ -1760,6 +1760,8 @@ struct ChatsView: View {
     @State private var groupHits: [PublicGroupHit] = []
     /// People the server found that I already chat with (its `my` list): Chats and Contacts.
     @State private var myHits: [UserProfile] = []
+    /// The server's ranking of `userHits` and `groupHits` together ("u:uid" / "g:cid").
+    @State private var globalOrder: [String] = []
     /// True only while a server call for the CURRENT query is out. Cleared on every way out of
     /// `lookUpPeople`, a cancelled one included (owner 2026-12-01: "akrea" left the page on a
     /// skeleton for good).
@@ -2243,6 +2245,7 @@ struct ChatsView: View {
                 people: { newPeople },
                 myPeople: { myHits },
                 groups: { groupHits },
+                globalOrder: { globalOrder },
                 personRow: { AnyView(searchPersonRow($0)) },
                 onOpenChat: { conv in
                     openChat(ChatTarget(id: conv.id, name: conv.displayName(me),
@@ -2302,7 +2305,8 @@ struct ChatsView: View {
         // "@V" must be findable), so only an empty query stops here. A '#' query is a hashtag:
         // it is looked for in messages only, never sent as a username (2026-12-01).
         guard !q.trimmingCharacters(in: CharacterSet(charactersIn: "@")).isEmpty, !q.hasPrefix("#") else {
-            userHits = []; myHits = []; groupHits = []; remoteLoading = false; remoteAnswered = key; return
+            userHits = []; myHits = []; groupHits = []; globalOrder = []
+            remoteLoading = false; remoteAnswered = key; return
         }
         // ⛔ THE REFERENCE APP'S TIMING — owner, 2026-10-04. A query answered before is answered again
         // at once with no request, no wait and no loading sign (theirs keeps one context per
@@ -2311,6 +2315,7 @@ struct ChatsView: View {
         // answer stays on screen (theirs does the same) until the new one lands.
         if let cached = globalCache[key] {
             userHits = cached.people; myHits = cached.myPeople; groupHits = cached.groups
+            globalOrder = cached.order
             remoteLoading = false; remoteAnswered = key
             return
         }
@@ -2331,6 +2336,7 @@ struct ChatsView: View {
         guard chatSearch.trimmingCharacters(in: .whitespaces) == q else { return }
         userHits = answer.people
         myHits = answer.myPeople
+        globalOrder = answer.order
         groupHits = answer.groups
         remoteAnswered = key
     }

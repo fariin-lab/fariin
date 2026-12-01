@@ -6444,7 +6444,29 @@ enum ChatService {
         /// server, which has no `my` list.
         var myPeople: [UserProfile] = []
         var groups: [PublicGroupHit] = []
+        /// The server's own ranking of `people` and `groups` together, as "u:<uid>" and
+        /// "g:<cid>" in the order it answered (the reference app keeps the server's order and mixes
+        /// both kinds). Empty when unknown: the page then lists people, then groups.
+        var order: [String] = []
         var failed = false
+    }
+
+    /// The server's rows as "u:<uid>" / "g:<cid>", in its order, each once.
+    private static func rowOrder(_ rows: [[String: Any]]) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for row in rows {
+            let key: String
+            if (row["kind"] as? String) == "group" {
+                guard let cid = row["cid"] as? String, !cid.isEmpty else { continue }
+                key = "g:" + cid
+            } else {
+                guard let owner = row["uid"] as? String, !owner.isEmpty else { continue }
+                key = "u:" + owner
+            }
+            if seen.insert(key).inserted { out.append(key) }
+        }
+        return out
     }
 
     /// What one `searchUsernames` call answered.
@@ -6490,6 +6512,12 @@ enum ChatService {
                 out.people = people
                 out.myPeople = a.myPeople
                 out.groups = a.groups
+                var order = a.order
+                if let u, u.id != uid {
+                    order.removeAll { $0 == "u:" + u.id }
+                    order.insert("u:" + u.id, at: 0)
+                }
+                out.order = order
             }
             return out
         }
@@ -6500,7 +6528,7 @@ enum ChatService {
             let groupHits = groups ? rows.compactMap(PublicGroupHit.init) : []
             let uids = rows.filter { ($0["kind"] as? String) != "group" }
                 .compactMap { $0["uid"] as? String }.filter { $0 != uid }
-            return GlobalAnswer(people: await profiles(uids), groups: groupHits, failed: false)
+            return GlobalAnswer(people: await profiles(uids), groups: groupHits, order: rowOrder(rows), failed: false)
         case .failed:
             var out = GlobalAnswer(failed: true)
             if let u = await findByHandle(q), u.id != uid { out.people = [u] }
@@ -6522,7 +6550,8 @@ enum ChatService {
         let myPeople = await rowPeople(mine)
         let myIds = Set(myPeople.map(\.id))
         let people = await rowPeople(rows).filter { !myIds.contains($0.id) }
-        return .rich(GlobalAnswer(people: people, myPeople: myPeople, groups: groupHits, failed: false))
+        return .rich(GlobalAnswer(people: people, myPeople: myPeople, groups: groupHits,
+                                  order: rowOrder(rows), failed: false))
     }
 
     /// The people in a new server's rows, in its order. A row that carries what the search row

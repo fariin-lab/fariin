@@ -48,6 +48,8 @@ struct ChatSearchOverlay: View {
     var myPeople: () -> [UserProfile] = { [] }
     /// Public groups and channels from the same server answer as `people`.
     var groups: () -> [PublicGroupHit]
+    /// The server's ranking of `people` and `groups` together ("u:uid" / "g:cid").
+    var globalOrder: () -> [String] = { [] }
     var personRow: (UserProfile) -> AnyView
     var onOpenChat: (Conversation) -> Void
     /// A found message: its chat, opened at that message.
@@ -76,6 +78,7 @@ struct ChatSearchOverlay: View {
          people: @escaping () -> [UserProfile],
          myPeople: @escaping () -> [UserProfile] = { [] },
          groups: @escaping () -> [PublicGroupHit] = { [] },
+         globalOrder: @escaping () -> [String] = { [] },
          personRow: @escaping (UserProfile) -> AnyView,
          onOpenChat: @escaping (Conversation) -> Void,
          onOpenMessage: @escaping (Conversation, String) -> Void,
@@ -93,6 +96,7 @@ struct ChatSearchOverlay: View {
         self.people = people
         self.myPeople = myPeople
         self.groups = groups
+        self.globalOrder = globalOrder
         self.personRow = personRow
         self.onOpenChat = onOpenChat
         self.onOpenMessage = onOpenMessage
@@ -116,7 +120,8 @@ struct ChatSearchOverlay: View {
         }
         if isSearching {
             ChatSearchPage(query: query, me: me, dark: dark, searching: searching,
-                           chats: chats, people: people, myPeople: myPeople, groups: groups, personRow: personRow,
+                           chats: chats, people: people, myPeople: myPeople, groups: groups,
+                           globalOrder: globalOrder, personRow: personRow,
                            onOpenChat: onOpenChat, onOpenMessage: onOpenMessage, onOpenPerson: onOpenPerson,
                            onOpenPublicGroup: onOpenPublicGroup, onSuggest: onSuggest)
                 // ⛔ AFTER THE BAR HAS GONE UP (owner 2026-10-18, build 973: "the Recent heading goes
@@ -725,7 +730,7 @@ final class SearchPageMemo {
 ///   2. Chats and Contacts : my chats, groups and channels whose name, @name or the other person's
 ///                           username matches, in the chat list's own order (pinned, then newest)
 ///   3. Global Search      : people and public groups from the server, 3 until Show More (20)
-///   4. Messages           : messages on this phone that match, newest first, 3 until Show More
+///   4. Messages           : messages on this phone that match, newest first, all of them (50 a page)
 ///
 /// Empty query: the top people row and Recent, and nothing else.
 struct ChatSearchPage: View {
@@ -750,6 +755,8 @@ struct ChatSearchPage: View {
     /// Public groups and channels from the same server answer as `people` (one call since
     /// 2026-12-01; this page used to make its own second call).
     var groups: () -> [PublicGroupHit]
+    /// The server's ranking of `people` and `groups` together ("u:uid" / "g:cid").
+    var globalOrder: () -> [String] = { [] }
     /// The stranger row itself, still built by the chat list — the same handover `ChatListTable`
     /// already uses, and for the same reason: `newPersonRow` stays the single place that row is
     /// described, privacy rules included.
@@ -799,6 +806,7 @@ struct ChatSearchPage: View {
          people: @escaping () -> [UserProfile],
          myPeople: @escaping () -> [UserProfile] = { [] },
          groups: @escaping () -> [PublicGroupHit] = { [] },
+         globalOrder: @escaping () -> [String] = { [] },
          personRow: @escaping (UserProfile) -> AnyView,
          onOpenChat: @escaping (Conversation) -> Void,
          onOpenMessage: @escaping (Conversation, String) -> Void,
@@ -813,6 +821,7 @@ struct ChatSearchPage: View {
         self.people = people
         self.myPeople = myPeople
         self.groups = groups
+        self.globalOrder = globalOrder
         self.personRow = personRow
         self.onOpenChat = onOpenChat
         self.onOpenMessage = onOpenMessage
@@ -1197,7 +1206,8 @@ struct ChatSearchPage: View {
                 localRows.append(SearchPageRow(kind: .person, key: u.id))
             }
         }
-        // 3. Global Search: the server's people, then its public groups I am not in.
+        // 3. Global Search: the server's people and its public groups I am not in, in the server's
+        // own order when it gave one (it ranks both kinds in one list).
         var globalRows: [SearchPageRow] = []
         for u in people() where !seen.contains(u.id) {
             m.people[u.id] = u
@@ -1216,6 +1226,18 @@ struct ChatSearchPage: View {
                 DispatchQueue.main.async { GroupDirectory.warm(cid: cid) }
             }
             globalRows.append(SearchPageRow(kind: .publicGroup, key: g.cid))
+        }
+        let ranking = globalOrder()
+        if !ranking.isEmpty {
+            var rank: [String: Int] = [:]
+            for (i, k) in ranking.enumerated() where rank[k] == nil { rank[k] = i }
+            // Stable: a row the ranking does not name keeps its place after the named ones.
+            var indexed: [(Int, Int, SearchPageRow)] = []
+            for (i, r) in globalRows.enumerated() {
+                let k = (r.kind == .person ? "u:" : "g:") + r.key
+                indexed.append((rank[k] ?? Int.max, i, r))
+            }
+            globalRows = indexed.sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }.map { $0.2 }
         }
         // The filter bar: every kind counted first, then only the picked kind kept.
         var counts: [SearchKindFilter: Int] = [:]
