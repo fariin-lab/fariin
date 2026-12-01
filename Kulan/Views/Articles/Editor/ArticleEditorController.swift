@@ -71,6 +71,8 @@ struct ArticleEditorContext {
     var textSegments: [ArticleTextSegment] = []
     weak var focusedSegment: ArticleTextSegment?
     var selectedObjectId: String?
+    /// Where the caret was when Backspace selected the object above; moving away drops the selection.
+    var objectSelectCaret: ArticleCaret?
     /// B / I / U / S / code chosen with a bare caret: applied to what is typed next.
     var caretMarks: ArticleMarks?
     var caretMarksAt: ArticleCaret?
@@ -137,7 +139,13 @@ struct ArticleEditorContext {
         }
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.flushToSession(now: true) }
+            // Leaving the app: phone file now and a server save inside a background task (4.3.7).
+            MainActor.assumeIsolated {
+                guard let self, !self.session.readOnly else { return }
+                if let s = self.focusedSegment, s.markedTextRange != nil { s.unmarkText() }
+                self.flushToSession(now: true)
+                self.session.flushNow()
+            }
         })
         observers.append(center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.keyboardChanged(shown: true) }
@@ -427,7 +435,8 @@ struct ArticleEditorContext {
             if UIApplication.shared.applicationState != .active { session.flushNow() }
         } else {
             sessionPushTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 300_000_000)
+                // Short: the session writes the phone file 1.5 s after this (4.3.7).
+                try? await Task.sleep(nanoseconds: 200_000_000)
                 guard !Task.isCancelled else { return }
                 push()
             }

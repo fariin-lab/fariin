@@ -98,6 +98,7 @@ extension ArticleEditorController {
         }
         guard let seg = textView as? ArticleTextSegment, seg.isFirstResponder else { return }
         focusedSegment = seg
+        if selectedObjectId != nil, currentCaret() != objectSelectCaret { clearObjectSelection() }
         refreshTypingAttributes(seg)
         positionFloaters()
         refreshChrome()
@@ -421,6 +422,7 @@ extension ArticleEditorController {
         } else {
             // First Backspace selects the object above; the second removes it.
             selectObject(prev.id, keepFocus: true)
+            objectSelectCaret = currentCaret()
             Haptics.impact(.light)
         }
         return true
@@ -917,6 +919,7 @@ extension ArticleEditorController {
     func clearObjectSelection() {
         guard selectedObjectId != nil else { return }
         selectedObjectId = nil
+        objectSelectCaret = nil
         refreshObjectSelection()
     }
 

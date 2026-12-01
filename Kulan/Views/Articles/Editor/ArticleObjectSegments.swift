@@ -254,7 +254,7 @@ final class ArticleUploadBadge: UIView {
 
 /// A selectable object of the body: picture, divider, unknown block. `columnInset` = the text
 /// column's side margin; selected = ring + the action pill under it.
-class ArticleObjectView: UIView {
+class ArticleObjectView: UIView, UIGestureRecognizerDelegate {
     let blockId: String
     var theme: ArticleTheme { didSet { themeChanged() } }
     var columnInset: CGFloat = ArticleTheme.sideMargin { didSet { if columnInset != oldValue { relayout() } } }
@@ -283,6 +283,7 @@ class ArticleObjectView: UIView {
         self.theme = theme
         super.init(frame: .zero)
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        tap.delegate = self
         addGestureRecognizer(tap)
         isAccessibilityElement = false
     }
@@ -291,6 +292,14 @@ class ArticleObjectView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func tapped() { onTap?() }
+
+    /// Taps on the caption field and the pill's buttons stay theirs (no select, no end of editing).
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let v = touch.view else { return true }
+        if v is UIControl { return false }
+        if let pill, v.isDescendant(of: pill) { return false }
+        return true
+    }
 
     func installPill(_ view: UIView) {
         pill = view
