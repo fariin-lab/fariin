@@ -174,6 +174,7 @@ final class StickerPopularView: UIView, UICollectionViewDataSource, UICollection
         let cached = StickerPopularCache.lists[list]
         if !loaded || cached == nil { apply() }
         loaded = true
+        guard !loading else { return }   // the tab and the panel's arrival both ask; one call
         let stale = cached?.loadedAt.map { Date().timeIntervalSince($0) > 10 * 60 } ?? true
         if cached == nil || cached?.items.isEmpty == true || stale { load(reset: true) }
     }

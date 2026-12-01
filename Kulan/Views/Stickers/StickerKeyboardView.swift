@@ -1,4 +1,5 @@
 import UIKit
+import Observation
 
 // ⛔ THE STICKER PANEL — owner 2026-10-17 ("go build"). It takes the KEYBOARD'S PLACE: the composer
 // sets it as the field's `inputView` and calls `reloadInputViews`, so the system animates the swap
@@ -88,8 +89,25 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     /// (`CustomEmojiAccess`), and only where the switch shows at all (`AppFeatures.stickerPanelGifs`).
     private let emojiGrid = CustomEmojiPanelGrid()
     private let emojiTab: Bool
+    /// ⛔ THE POPULAR TAB (owner 2026-12-01, video stickers): "GIFs | Stickers | Popular | Emoji",
+    /// Popular only while the server's `popular` switch is on (read when the panel opens).
+    private let popularTab: Bool
+    private let popularView = StickerPopularView()
+    private var popularIndex: Int { popularTab ? 2 : -1 }
+    private var emojiIndex: Int { emojiTab ? (popularTab ? 3 : 2) : -1 }
     private var gifsOn: Bool { tabs.selectedSegmentIndex == 0 }
-    private var emojiOn: Bool { emojiTab && tabs.selectedSegmentIndex == 2 }
+    private var stickersOn: Bool { tabs.selectedSegmentIndex == 1 }
+    private var popularOn: Bool { popularTab && tabs.selectedSegmentIndex == popularIndex }
+    private var emojiOn: Bool { emojiTab && tabs.selectedSegmentIndex == emojiIndex }
+    /// The tabs that hide the sticker shelves' bar (pack strip + Edit).
+    private var shelvesOff: Bool { gifsOn || emojiOn || popularOn }
+    /// ⛔ THE STICKER SEARCH FIELD (owner 2026-12-01): at the top of the Stickers grid, scrolling with
+    /// it; a tap opens the search sheet (`StickerSearchDoor`). Shown while search or Popular is on.
+    private let stickerSearchPill = UIButton(type: .system)
+    private var stickerSearchOn: Bool { StickerFeatures.search || StickerFeatures.popular }
+    private static let searchPillRoom: CGFloat = 44
+    /// A short line over the panel (the app window's toasts sit under the keyboard).
+    private let flashLabel = UILabel()
     private(set) var searchingGifs = false
     private var transitionGen = 0
     private var searchOverlay: PassthroughOverlayView?
@@ -182,6 +200,32 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     private let searchButton = UIButton(type: .system)
     /// The tab last used, for every chat and across launches (owner 2026-10-31). Stickers the first time.
     private static let tabKey = "stickerPanel.lastTab"
+    /// The tab by name (2026-12-01): with Popular in the switch an index no longer names one tab.
+    private static let tabNameKey = "stickerPanel.lastTabName"
+
+    /// The last tab used, as an index into today's switch. Old builds saved only the index (0 GIFs,
+    /// 1 Stickers, 2 Emoji). A tab not in the switch now (Popular switched off) opens Stickers.
+    private static func savedTabIndex(popular: Bool, emoji: Bool) -> Int {
+        let d = UserDefaults.standard
+        var name = d.string(forKey: tabNameKey) ?? "stickers"
+        if d.string(forKey: tabNameKey) == nil {
+            let old = d.object(forKey: tabKey) as? Int ?? 1
+            name = old == 0 ? "gifs" : (old == 2 ? "emoji" : "stickers")
+        }
+        switch name {
+        case "gifs": return 0
+        case "popular": return popular ? 2 : 1
+        case "emoji": return emoji ? (popular ? 3 : 2) : 1
+        default: return 1
+        }
+    }
+
+    private var tabName: String {
+        if gifsOn { return "gifs" }
+        if popularOn { return "popular" }
+        if emojiOn { return "emoji" }
+        return "stickers"
+    }
     private var stripButtons: [UIButton] = []
     private let grid: UICollectionView
     private let deleteBar = UIView()
@@ -198,6 +242,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     init(height: CGFloat) {
         self.height = height
         self.emojiTab = AppFeatures.stickerPanelGifs && CustomEmojiAccess.enabled
+        self.popularTab = AppFeatures.stickerPanelGifs && StickerFeatures.popular
         let layout = UICollectionViewFlowLayout()
         layout.sectionHeadersPinToVisibleBounds = false
         grid = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -220,10 +265,9 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         backdrop.isHidden = true
         cardView.addSubview(backdrop)
 
-        if emojiTab { tabs.insertSegment(withTitle: "Emoji", at: 2, animated: false) }
-        let lastTab = UserDefaults.standard.object(forKey: Self.tabKey) as? Int
-        tabs.selectedSegmentIndex = AppFeatures.stickerPanelGifs
-            ? (lastTab == 0 ? 0 : (lastTab == 2 && emojiTab ? 2 : 1)) : 1
+        if popularTab { tabs.insertSegment(withTitle: "Popular", at: 2, animated: false) }
+        if emojiTab { tabs.insertSegment(withTitle: "Emoji", at: popularTab ? 3 : 2, animated: false) }
+        tabs.selectedSegmentIndex = AppFeatures.stickerPanelGifs ? Self.savedTabIndex(popular: popularTab, emoji: emojiTab) : 1
         let normal = UIFont.systemFont(ofSize: 14, weight: .regular)
         let bold = UIFont.systemFont(ofSize: 14, weight: .semibold)
         tabs.setTitleTextAttributes([.font: normal, .foregroundColor: UIColor.secondaryLabel], for: .normal)
@@ -296,6 +340,48 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             cardView.addSubview(emojiGrid)
         }
 
+        popularView.isHidden = true
+        if popularTab {
+            popularView.onSend = { [weak self] s in self?.send(s) }
+            popularView.onCreate = { [weak self] in self?.onCreate() }
+            popularView.onSearch = { [weak self] in self?.openStickerSearch() }
+            popularView.onScrolled = { [weak self] sv in self?.barsFollowDrag(sv) }
+            popularView.flash = { [weak self] t in self?.flash(t) }
+            cardView.addSubview(popularView)
+        }
+
+        var pc = UIButton.Configuration.glass()
+        pc.cornerStyle = .fixed
+        pc.background.cornerRadius = 10
+        pc.image = UIImage(systemName: "magnifyingglass",
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular))
+        pc.imagePadding = 8
+        pc.title = "Search stickers"
+        pc.baseForegroundColor = .secondaryLabel
+        pc.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+        pc.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
+            var a = a; a.font = .systemFont(ofSize: 16, weight: .regular); return a
+        }
+        stickerSearchPill.configuration = pc
+        stickerSearchPill.contentHorizontalAlignment = .leading
+        stickerSearchPill.accessibilityLabel = "Search stickers"
+        stickerSearchPill.addAction(UIAction { [weak self] _ in
+            guard let self, !self.editing else { return }
+            self.openStickerSearch()
+        }, for: .touchUpInside)
+        stickerSearchPill.isHidden = true
+        grid.addSubview(stickerSearchPill)
+
+        flashLabel.font = .systemFont(ofSize: 14, weight: .medium)
+        flashLabel.textColor = .label
+        flashLabel.textAlignment = .center
+        flashLabel.numberOfLines = 2
+        flashLabel.backgroundColor = .secondarySystemBackground
+        flashLabel.layer.cornerRadius = 16
+        flashLabel.layer.masksToBounds = true
+        flashLabel.alpha = 0
+        flashLabel.isUserInteractionEnabled = false
+
         var sc = UIButton.Configuration.glass()
         sc.cornerStyle = .capsule
         sc.contentInsets = .zero
@@ -359,6 +445,8 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
                                                name: StickerStore.packsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(artArrived),
                                                name: StickerStore.artArrived, object: nil)
+        cardView.addSubview(flashLabel)   // last: over the grids and the bars
+        watchLibrary()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -440,7 +528,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             for v in [stripGlass, strip, editButton] as [UIView] { v.transform = .identity }
             let pad: CGFloat = 6
             let smallEditW: CGFloat = 48, smallEditH: CGFloat = 28
-            let barsOff = gifsOn || emojiOn   // the Emoji tab hides the sticker bars like GIFs do
+            let barsOff = shelvesOff   // the Emoji and Popular tabs hide the sticker bars like GIFs do
             let editRoom: CGFloat = (editButton.isHidden || barsOff) ? 0 : smallEditW + 8
             let room = w - 2 * M.side - 2 * editRoom
             let barW = min(room, strip.contentSize.width + 2 * pad)
@@ -464,7 +552,10 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             let lift = hide ? bar.maxY : 0
             for v in [strip, editButton] as [UIView] { v.transform = CGAffineTransform(translationX: 0, y: -lift) }
             if AppFeatures.stickerPanelGifs {
-                let switchW: CGFloat = emojiTab ? 270 : 200   // three segments for @v (2026-11-28)
+                // Two segments 200, three 270 (Emoji for @v, 2026-11-28); four (Popular, 2026-12-01)
+                // as wide as the row allows beside the round GIF search at the foot's right.
+                let segs = tabs.numberOfSegments
+                let switchW: CGFloat = segs <= 2 ? 200 : (segs == 3 ? 270 : min(340, w - 2 * (M.side + M.tabsH + 6 + 8)))
                 // Back to identity first: a frame set on a shifted view lands shifted the other way,
                 // which is how the switch jumped up the panel on scroll.
                 for v in [tabs, tabGlass, tabThumb] as [UIView] { v.transform = .identity }
@@ -497,6 +588,12 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             gifGrid.footGap = footGap
             gifGrid.bottomRoom = M.tabsH + 16
             gifGrid.layoutIfNeeded()   // inside the hide animation, so its row and grid move with the rest
+            if popularTab {
+                popularView.frame = CGRect(x: 0, y: 0, width: w, height: h)
+                popularView.bottomRoom = bottomInset + M.tabsH + 16
+            }
+            layoutStickerSearch(w: w)
+            flashLabel.frame = flashFrame(w: w)
             if emojiTab {
                 emojiGrid.barHidden = gifsUp
                 emojiGrid.frame = CGRect(x: 0, y: gifTop, width: w, height: max(0, h - gifTop))
@@ -541,12 +638,82 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     }
     private var lastColumns = 0
 
+    /// The search field rides at the top of the Stickers grid, in room the grid's top inset leaves.
+    private func layoutStickerSearch(w: CGFloat) {
+        let on = stickerSearchOn && stickersOn
+        stickerSearchPill.isHidden = !on
+        stickerSearchPill.alpha = editing ? 0.4 : 1
+        stickerSearchPill.frame = CGRect(x: M.side, y: -Self.searchPillRoom + 4, width: max(0, w - 2 * M.side), height: 36)
+        let top: CGFloat = on ? Self.searchPillRoom : 0
+        guard grid.contentInset.top != top else { return }
+        let wasAtTop = grid.contentOffset.y <= -grid.adjustedContentInset.top + 1
+        grid.contentInset.top = top
+        if wasAtTop { grid.contentOffset = CGPoint(x: 0, y: -grid.adjustedContentInset.top) }
+    }
+
+    /// The search sheet, over the chat. The HOST's send and make are handed over (not this panel's),
+    /// so a send still lands if the panel goes down while the sheet is up.
+    private func openStickerSearch() {
+        guard !editing else { return }
+        let send = onSend, make = onCreate
+        collapseExpansion()
+        StickerSearchDoor.present(onSend: { s in send(s) }, onMake: { make() })
+    }
+
+    private func flashFrame(w: CGFloat) -> CGRect {
+        let maxW = max(0, w - 48)
+        let size = flashLabel.sizeThatFits(CGSize(width: maxW, height: 80))
+        let fw = min(maxW, size.width), fh = max(34, size.height + 8)
+        return CGRect(x: (w - fw) / 2, y: M.top + M.stripH + 12, width: fw, height: fh)
+    }
+
+    private func flash(_ text: String) {
+        flashLabel.text = "  \(text)  "
+        flashLabel.frame = flashFrame(w: cardView.bounds.width)
+        flashLabel.layer.removeAllAnimations()
+        cardView.bringSubviewToFront(flashLabel)
+        UIView.animate(withDuration: 0.2) { self.flashLabel.alpha = 1 }
+        UIView.animate(withDuration: 0.3, delay: 1.8, options: [.allowUserInteraction]) { self.flashLabel.alpha = 0 }
+    }
+
+    /// `@Observable` in UIKit: the library's upload / sharing states redraw the tiles' small lines.
+    /// One-shot tracking, re-armed on each change.
+    private func watchLibrary() {
+        withObservationTracking {
+            _ = StickerLibrary.shared.records
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.watchLibrary()
+                self.refreshNotes()
+            }
+        }
+    }
+
+    /// The small line on each visible tile (upload failed, sharing, removed), no reload.
+    private func refreshNotes() {
+        for ip in grid.indexPathsForVisibleItems {
+            guard sections.indices.contains(ip.section), !isCreate(ip), let s = sticker(at: ip),
+                  let c = grid.cellForItem(at: ip) as? StickerCell else { continue }
+            c.setNote(StickerTileActions.noteText(for: s))
+        }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         StickerPlayerView.setPanelScrolling(false)   // a panel closed mid-fling must not stay frozen
+        VideoStickerEngine.shared.noteScrollEnded()
         // Back on screen: pick up what changed while away (a sticker just sent, one just made).
         if window != nil, !editing { reload() }
         if window != nil { gifGrid.refreshLocalShelf() }
+        if window != nil {
+            let store = StickerStore.shared
+            let held = store.favoritesShown + store.recentsShown
+            // Stills for the first 40 moving / public tiles, MP4s for the first 15 (SPEC 7.1).
+            StickerMediaCache.shared.prefetch(held.filter { $0.isVideo || $0.isPublic })
+            StickerRemovedWatch.check(held) { [weak self] in self?.refreshNotes() }
+            if popularOn { popularView.loadIfNeeded() }
+        }
     }
 
     // MARK: GIF search: grow to full screen in place, shrink back on X (owner 2026-10-18)
@@ -753,7 +920,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         let inBand = !tabs.isHidden && tabs.alpha > 0.01 && tabGlass.frame.insetBy(dx: -10, dy: -10).contains(p)
         var hit = inBand ? nil : cardView.hitTest(p, with: nil)
         while let h = hit, h !== cardView {
-            if let s = h as? UIScrollView, s === grid || s === gifGrid.scrollView {
+            if let s = h as? UIScrollView, s === grid || s === gifGrid.scrollView || s === popularView.scrollView {
                 let atTop = s.contentOffset.y <= -s.adjustedContentInset.top + 1
                 return grown && atTop && v.y > 0
             }
@@ -990,6 +1157,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     @objc private func artArrived() {
         for ip in grid.indexPathsForVisibleItems {
             guard !isCreate(ip), let st = sticker(at: ip), let c = grid.cellForItem(at: ip) as? StickerCell else { continue }
+            if Self.playsAsVideo(st) { continue }   // its own view fetches its pictures
             let px = Int(itemSide * min(UIScreen.main.scale, 2))
             c.show(url: StickerStore.shared.fileURL(for: st), pixelSize: px)
         }
@@ -1011,7 +1179,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         for p in store.packs { s.append(Section(shelf: .pack(p), stickers: p.stickers, preview: !store.isAdded(p.id))) }
         sections = s
         let anyMine = !recents.isEmpty || !favorites.isEmpty
-        editButton.isHidden = !anyMine || tabs.selectedSegmentIndex != 1 || !AppFeatures.stickerEdit
+        editButton.isHidden = !anyMine || !stickersOn || !AppFeatures.stickerEdit
         if editing && !anyMine { endEditing() }
         guard let before else {
             grid.reloadData()
@@ -1141,6 +1309,10 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     /// The panel's one send path: Recently Used, the chat, and a grown panel shrinks back.
     private func send(_ s: Sticker) {
+        if StickerRemovedWatch.isRemoved(s) {
+            flash("This sticker is not available.")
+            return
+        }
         // Recents move on the next showing, not under the finger.
         StickerStore.shared.noteUsed(s)
         onSend(s)
@@ -1254,7 +1426,9 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         if let a = grid.layoutAttributesForSupplementaryElement(ofKind: UICollectionView.elementKindSectionHeader, at: ip),
            a.frame.height > 0 {
             let maxY = max(0, grid.contentSize.height - grid.bounds.height + grid.contentInset.bottom)
-            grid.setContentOffset(CGPoint(x: 0, y: min(a.frame.minY - grid.contentInset.top, maxY)), animated: false)
+            // The first shelf brings the search field back into view with it (2026-12-01).
+            let y = sec == 0 ? -grid.adjustedContentInset.top : a.frame.minY
+            grid.setContentOffset(CGPoint(x: 0, y: min(y, maxY)), animated: false)
         } else if grid.numberOfItems(inSection: sec) > 0 {
             grid.scrollToItem(at: ip, at: .top, animated: false)
         }
@@ -1263,6 +1437,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     func scrollViewDidScroll(_ sv: UIScrollView) {
         guard sv === grid else { return }
+        VideoStickerEngine.shared.noteScroll(sv)   // a fast fling holds video frames (2026-12-01)
         let top = grid.indexPathsForVisibleItems.min()
         if let s = top?.section { markStrip(s) }
         // ⛔ THE TABS AND THE PACK STRIP GET OUT OF THE WAY — owner 2026-10-17: scrolling into the
@@ -1297,11 +1472,13 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     func scrollViewDidEndDecelerating(_ sv: UIScrollView) {
         guard sv === grid else { return }
         StickerPlayerView.setPanelScrolling(false)
+        VideoStickerEngine.shared.noteScrollEnded()
     }
 
     func scrollViewDidEndDragging(_ sv: UIScrollView, willDecelerate decelerate: Bool) {
         guard sv === grid, !decelerate else { return }
         StickerPlayerView.setPanelScrolling(false)
+        VideoStickerEngine.shared.noteScrollEnded()
     }
 
     func scrollViewDidEndScrollingAnimation(_ sv: UIScrollView) {
@@ -1353,12 +1530,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     @objc private func tabChanged() {
         UISelectionFeedbackGenerator().selectionChanged()
-        UserDefaults.standard.set(tabs.selectedSegmentIndex, forKey: Self.tabKey)
+        UserDefaults.standard.set(tabName, forKey: Self.tabNameKey)
+        // Old builds read the index: theirs had GIFs 0, Stickers 1, Emoji 2 (Popular reads as Stickers).
+        UserDefaults.standard.set(gifsOn ? 0 : (emojiOn ? 2 : 1), forKey: Self.tabKey)
         UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
                        options: [.allowUserInteraction, .beginFromCurrentState]) { self.layoutTabThumb() }
-        if tabs.selectedSegmentIndex != 1, editing { endEditing() }
+        if !stickersOn, editing { endEditing() }
         // The grids scroll apart: the next drag measures from the one now showing.
-        lastY = (gifsOn ? gifGrid.scrollView : (emojiOn ? emojiGrid.scrollView : grid)).contentOffset.y
+        lastY = (gifsOn ? gifGrid.scrollView : (emojiOn ? emojiGrid.scrollView : (popularOn ? popularView.scrollView : grid))).contentOffset.y
         UIView.transition(with: cardView, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction]) {
             self.applyTab()
             self.layoutCardSubviews()
@@ -1369,12 +1548,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     private func applyTab() {
         if gifsOn { gifGrid.loadIfNeeded() }
         if emojiOn { emojiGrid.loadIfNeeded() }
+        if popularOn { popularView.loadIfNeeded() }
         gifGrid.isHidden = !gifsOn
         emojiGrid.isHidden = !emojiOn
-        grid.isHidden = gifsOn || emojiOn
-        strip.isHidden = gifsOn || emojiOn
-        stripGlass.isHidden = gifsOn || emojiOn
-        editButton.isHidden = gifsOn || emojiOn || (StickerStore.shared.recentsShown.isEmpty && StickerStore.shared.favoritesShown.isEmpty)
+        popularView.isHidden = !popularOn
+        grid.isHidden = shelvesOff
+        strip.isHidden = shelvesOff
+        stripGlass.isHidden = shelvesOff
+        editButton.isHidden = shelvesOff || (StickerStore.shared.recentsShown.isEmpty && StickerStore.shared.favoritesShown.isEmpty)
             || !AppFeatures.stickerEdit
         setNeedsLayout()
     }
@@ -1525,38 +1706,38 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             return c
         }
         guard let s = sticker(at: ip) else { return c }
-        let px = Int(itemSide * min(UIScreen.main.scale, 2))
-        c.show(url: StickerStore.shared.fileURL(for: s), pixelSize: px)
+        if Self.playsAsVideo(s) {
+            c.showVideo(s)
+        } else {
+            let px = Int(itemSide * min(UIScreen.main.scale, 2))
+            c.show(url: StickerStore.shared.fileURL(for: s), pixelSize: px)
+        }
+        c.setNote(StickerTileActions.noteText(for: s))
         let shelf = sections[ip.section].shelf
         c.setChecking(editing && shelf.editable, on: picked.contains("\(shelf.key)|\(s.id)"))
-        c.accessibilityLabel = "Sticker \(s.emoji)"
+        c.accessibilityLabel = VideoStickerView.voiceLabel(emoji: s.emoji, moving: s.isVideo)
         return c
     }
 
-    /// Long press (owner 2026-10-17): Add to / Remove from Favorites on every sticker; Delete only on one
-    /// I made — the packs are everyone's and cannot be deleted.
+    /// A video sticker, or a public one (its pictures come from the sticker host), draws through
+    /// `VideoStickerView` and the shared playback budget (2026-12-01). Packs and my PNGs as before.
+    static func playsAsVideo(_ s: Sticker) -> Bool { s.isVideo || s.isPublic }
+
+    /// Long press (owner 2026-10-17): Add to / Remove from Favorites on a pack sticker; Delete only on one
+    /// I made — the packs are everyone's and cannot be deleted. Since 2026-12-01 the one shared sticker
+    /// menu (`StickerTileActions`): Send first; on a public sticker Save, Report and Hide maker; on mine
+    /// Share to Popular / Stop sharing and Try upload again. The card above it plays.
     func collectionView(_ cv: UICollectionView, contextMenuConfigurationForItemsAt ips: [IndexPath],
                         point: CGPoint) -> UIContextMenuConfiguration? {
         guard !editing, let ip = ips.first, !isCreate(ip), let s = sticker(at: ip) else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: {
+            MainActor.assumeIsolated { StickerPreviewController(sticker: s) }
+        }) { [weak self] _ in
             MainActor.assumeIsolated {
-                let store = StickerStore.shared
-                var items: [UIMenuElement] = []
-                if store.isFavorite(s) {
-                    items.append(UIAction(title: "Remove from Favorites", image: UIImage(systemName: "star.slash")) { [weak self] _ in
-                        store.removeFavorites([s.id]); self?.reload(animated: true)
-                    })
-                } else {
-                    items.append(UIAction(title: "Add to Favorites", image: UIImage(systemName: "star")) { [weak self] _ in
-                        store.addFavorite(s); self?.reload(animated: true)
-                    })
-                }
-                if s.source == .mine {
-                    items.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                        store.removeFavorites([s.id]); store.removeFromRecents([s.id]); self?.reload(animated: true)
-                    })
-                }
-                return UIMenu(children: items)
+                StickerTileActions.menu(for: s, hooks: StickerMenuHooks(
+                    send: { self?.send(s) },
+                    changed: { self?.reload(animated: true) },
+                    flash: { self?.flash($0) }))
             }
         }
     }
@@ -1598,6 +1779,11 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 private final class StickerCell: UICollectionViewCell {
     static let id = "StickerCell"
     let player = StickerPlayerView()
+    /// A video or public sticker (2026-12-01): mini, still, then the moving picture when the engine
+    /// allows it. Only one of `player` / `video` shows at a time.
+    private let video = VideoStickerView(role: .grid)
+    /// Upload failed / Sharing... / Sticker removed, on the tile's foot.
+    private let note = UILabel()
     private let plus = UIImageView(image: UIImage(systemName: "plus",
                                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .medium)))
     private let check = UIImageView()
@@ -1611,6 +1797,18 @@ private final class StickerCell: UICollectionViewCell {
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.addSubview(player)
+        video.isHidden = true
+        contentView.addSubview(video)
+        note.font = .systemFont(ofSize: 9, weight: .semibold)
+        note.textColor = .secondaryLabel
+        note.textAlignment = .center
+        note.adjustsFontSizeToFitWidth = true
+        note.minimumScaleFactor = 0.7
+        note.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.92)
+        note.layer.cornerRadius = 5
+        note.clipsToBounds = true
+        note.isHidden = true
+        contentView.addSubview(note)
         moreLabel.font = .systemFont(ofSize: 18, weight: .bold)   // owner 2026-10-22: "make small, not too much"
         moreLabel.textColor = .secondaryLabel
         moreLabel.textAlignment = .center
@@ -1642,6 +1840,8 @@ private final class StickerCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         player.frame = contentView.bounds.insetBy(dx: 2, dy: 2)
+        video.frame = contentView.bounds.insetBy(dx: 2, dy: 2)
+        note.frame = CGRect(x: 2, y: contentView.bounds.height - 16, width: contentView.bounds.width - 4, height: 14)
         plus.frame = contentView.bounds.insetBy(dx: 4, dy: 4)
         let pb = plus.bounds
         plusGlyph.frame = CGRect(x: 0, y: pb.midY - 22, width: pb.width, height: 26)
@@ -1655,6 +1855,7 @@ private final class StickerCell: UICollectionViewCell {
     func showMore(_ n: Int) {
         player.setSticker(url: nil, pixelSize: 0)
         player.isHidden = true
+        hideVideo()
         plus.isHidden = true
         check.isHidden = true
         moreLabel.isHidden = false
@@ -1666,6 +1867,7 @@ private final class StickerCell: UICollectionViewCell {
     func showCreate() {
         player.setSticker(url: nil, pixelSize: 0)
         player.isHidden = true
+        hideVideo()
         moreLabel.isHidden = true
         plus.isHidden = false
         plus.backgroundColor = UIColor.label.withAlphaComponent(0.06)
@@ -1678,11 +1880,34 @@ private final class StickerCell: UICollectionViewCell {
     }
 
     func show(url: URL?, pixelSize: Int) {
+        hideVideo()
         player.isHidden = false
         plus.isHidden = true
         moreLabel.isHidden = true
         player.setSticker(url: url, pixelSize: pixelSize)
         isAccessibilityElement = true
+    }
+
+    /// A video or public sticker through the shared engine (see `VideoStickerView`).
+    func showVideo(_ s: Sticker) {
+        player.setSticker(url: nil, pixelSize: 0)
+        player.isHidden = true
+        plus.isHidden = true
+        moreLabel.isHidden = true
+        video.isHidden = false
+        video.show(sticker: s)
+        isAccessibilityElement = true
+    }
+
+    private func hideVideo() {
+        video.clear()
+        video.isHidden = true
+        note.isHidden = true
+    }
+
+    func setNote(_ text: String?) {
+        note.text = text
+        note.isHidden = text == nil
     }
 
     /// `animated` only when Edit / Done flips the circle on or off (0.2 s fade); a tick inside edit
@@ -1699,12 +1924,14 @@ private final class StickerCell: UICollectionViewCell {
             check.isHidden = !on
             check.alpha = 1
             player.alpha = dim
+            video.alpha = dim
             return
         }
         if on { check.alpha = 0; check.isHidden = false }
         UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
             self.check.alpha = on ? 1 : 0
             self.player.alpha = dim
+            self.video.alpha = dim
         } completion: { _ in
             // Still fading out (not turned back on, not reused): hide it for real.
             if !on, self.check.alpha == 0 { self.check.isHidden = true; self.check.alpha = 1 }
@@ -1718,6 +1945,9 @@ private final class StickerCell: UICollectionViewCell {
         check.isHidden = true
         check.alpha = 1
         player.alpha = 1
+        video.alpha = 1
+        video.clear()
+        note.isHidden = true
     }
 }
 
