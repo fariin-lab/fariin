@@ -1634,12 +1634,13 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
             refreshHeaders()
             return
         }
-        tableView.performBatchUpdates({
+        let table = tableView
+        table.performBatchUpdates({
             self.sections = new
-            if !plan.deleteSections.isEmpty { tableView.deleteSections(plan.deleteSections, with: .fade) }
-            if !plan.insertSections.isEmpty { tableView.insertSections(plan.insertSections, with: .fade) }
-            if !plan.deleteRows.isEmpty { tableView.deleteRows(at: plan.deleteRows, with: .fade) }
-            if !plan.insertRows.isEmpty { tableView.insertRows(at: plan.insertRows, with: .fade) }
+            if !plan.deleteSections.isEmpty { table.deleteSections(plan.deleteSections, with: .fade) }
+            if !plan.insertSections.isEmpty { table.insertSections(plan.insertSections, with: .fade) }
+            if !plan.deleteRows.isEmpty { table.deleteRows(at: plan.deleteRows, with: .fade) }
+            if !plan.insertRows.isEmpty { table.insertRows(at: plan.insertRows, with: .fade) }
         }, completion: { [weak self] _ in
             self?.refreshSeparators()
         })
