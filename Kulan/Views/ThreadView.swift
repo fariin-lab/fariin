@@ -5492,15 +5492,17 @@ struct ThreadView: View {
                     forwardIsQuote = false
                     forwardTarget = live
                 })
-            } else if channelArticle(m) != nil, postLink(m) != nil {
-                // An article is never copied (SPEC 4.4.2): Forward sends the post itself, its link
-                // with the post's card, through the same Share sheet as the share arrow.
+            } else if channelArticle(m) != nil {
+                // An article is never copied (SPEC 4.4.2): Forward picks the chats as for any
+                // post, and each gets the post's link with its quote, drawn as the full card under
+                // "Forwarded from <channel>" (owner 2026-12-01, F1, `ChatService.forwardArticle`).
                 out.append(CMAction(title: "Forward", icon: "arrowshape.turn.up.right", badge: "chatMenu.forward") {
                     guard let live = repo.items.first(where: { $0.id == m.id }), !live.deleted, canForward(live) else {
                         showJumpToast("That message is no longer available")
                         return
                     }
-                    sharePost = live
+                    forwardIsQuote = false
+                    forwardTarget = live
                 })
             }
             // Quote a channel post into a chat of mine, with my words (owner 2026-11-06).
@@ -6231,7 +6233,7 @@ struct ThreadView: View {
                     return
                 }
                 flashAndScroll(target)
-                if c.kind == "article" { openArticleIfLanded(target) }   // a quoted article (2026-12-01)
+                if ArticleQuotes.isArticle(c) { openArticleIfLanded(target) }   // a quoted article (2026-12-01; the server's kind is the old-app one)
             }
         case .ok:
             // Leaving for the other channel closes my keyboard, so it is not still up when I swipe
@@ -6244,7 +6246,7 @@ struct ThreadView: View {
             let r = AppRouter.shared
             r.pendingMessageId = c.mid
             // A quoted article opens its reader once its channel lands on it (SPEC 4.4.2).
-            if c.kind == "article" { ArticleEntry.openReaderOnLanding() }
+            if ArticleQuotes.isArticle(c) { ArticleEntry.openReaderOnLanding() }
             // ⛔ BY CID, NOT BY ITS fariin.com/<name> LINK (owner 2026-11-30: seconds of a frozen
             // screen). The link path awaited a `resolveUsername` call before any push, though the
             // card already holds the cid; it also returned before the post above was handed over,
