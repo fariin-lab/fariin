@@ -31,6 +31,11 @@ final class HeaderBlurBandView: UIView {
         get { blur.showsTint }
         set { blur.showsTint = newValue }
     }
+    /// The page colour's strength over the blur (no wallpaper); nil = the chat header's 0.85.
+    var plainAlpha: CGFloat? {
+        get { blur.plainAlpha }
+        set { blur.plainAlpha = newValue }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)

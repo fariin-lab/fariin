@@ -1418,6 +1418,10 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     private let headerBand: HeaderBlurBandView = {
         let v = HeaderBlurBandView()
         v.edgeSize = ChatListTableController.headerBandEdge
+        // Owner 2026-12-01 (picture, circled): "my top header blur is so hard ... and don't also
+        // too soft". The page colour at the chat's 0.85 all but erased the rows under the title;
+        // 0.62 keeps the blur doing the work, so rows show through softened, not wiped out.
+        v.plainAlpha = 0.62
         return v
     }()
     /// How far below the header the band reaches, and the height its fade runs over. Owner
