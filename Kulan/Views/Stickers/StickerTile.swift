@@ -295,7 +295,9 @@ enum StickerTileActions {
         if s.isMine {
             // SPEC 17 (owner 2026-12-01): no "Share to Popular". The owner approves what shows in
             // Popular; the maker may keep a sticker of their own out of it at any time.
-            if StickerFeatures.popular, s.originValue == .made, s.uploadState == .done {
+            // Shown while the system may pick stickers (`publish`) too, not only with the Popular tab:
+            // a picked copy goes to the owner's queue under `publish`, so the maker's way out must be there.
+            if StickerFeatures.publish || StickerFeatures.popular, s.originValue == .made, s.uploadState == .done {
                 let off = StickerLibrary.shared.record(for: s.stickerId)?.noPopular == true
                 items.append(UIAction(title: off ? "Allow in Popular" : "Don't show in Popular",
                                       image: UIImage(systemName: off ? "eye" : "eye.slash")) { _ in

@@ -103,7 +103,8 @@ struct StickerInfoSheet: View {
     /// This sticker as one I MADE (Saved or a set), uploaded, with Popular on: it may carry the
     /// "Don't show in Popular" row (SPEC 17). nil hides the row.
     @MainActor private var myMade: Sticker? {
-        guard isMine, StickerFeatures.popular else { return nil }
+        // `publish` too: a picked copy can go to the owner's queue before the Popular tab is on.
+        guard isMine, StickerFeatures.publish || StickerFeatures.popular else { return nil }
         let id = StickerLibrary.shared.currentId(sticker.stickerId)
         guard let mine = StickerStore.shared.mineSticker(id), mine.originValue == .made,
               mine.uploadState == .done else { return nil }

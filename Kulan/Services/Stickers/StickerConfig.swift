@@ -10,7 +10,7 @@ import FirebaseFirestore
 //   • createVideo off: the maker offers photos only;
 //   • publish off: a sticker the server picked for the owner's Popular queue is not sent (SPEC 17:
 //     there is no user "Share to Popular"; only owner-approved stickers show in Popular);
-//   • popular off: no Popular icon tab and no "Don't show in Popular" item;
+//   • popular off: no Popular icon tab ("Don't show in Popular" stays while `publish` is on);
 //   • search off: the sticker search field searches my own stickers only;
 //   • strips off: grids play through the stream engine (cap 8), not the strip engine (step 2b).
 // Applied LIVE (they only open or close doors), and kept on disk so the first frame after a launch
