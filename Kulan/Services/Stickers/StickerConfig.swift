@@ -1,0 +1,127 @@
+import Foundation
+import FirebaseFirestore
+
+// ⛔ THE STICKER SWITCHES — video stickers, owner 2026-12-01 (vsticker SPEC 1.3 `config/stickers`, 3.1).
+//
+// One document, `config/stickers` (signed-in read, written only by the admin panel):
+//   { host: "<sticker host name>", flags: { createVideo, publish, popular, search, strips } }
+// Every flag is OFF until the panel turns it on, and each one can be turned off again without an app
+// update (SPEC 10 #25):
+//   • createVideo off: the maker offers photos only;
+//   • publish off: the "Share to Popular" switch shows disabled with the `gate-off` words;
+//   • popular off: no Popular tab;
+//   • search off: the sticker search field searches my own stickers only;
+//   • strips off: grids play through the stream engine (cap 8), not the strip engine (step 2b).
+// Applied LIVE (they only open or close doors), and kept on disk so the first frame after a launch
+// already knows them. `host` names where library and public sticker files are served from; nil = the
+// server has not named one yet, and nothing is uploaded to the library (sends use the old path).
+final class StickerConfig {
+    static let shared = StickerConfig()
+    private init() { state = Self.loadSaved() }
+
+    struct Flags: Equatable, Codable {
+        var createVideo = false
+        var publish = false
+        var popular = false
+        var search = false
+        var strips = false
+    }
+
+    private struct Saved: Codable, Equatable {
+        var host: String?
+        var flags = Flags()
+    }
+
+    /// Posted on main when the host or a flag changed.
+    static let changed = Notification.Name("kulan.stickerConfigChanged")
+
+    private static let storeKey = "stickerConfig.v1"
+    private let lock = NSLock()
+    private var state: Saved
+    private var listener: ListenerRegistration?
+    private var swapObserver: NSObjectProtocol?
+
+    // MARK: Reads (any thread)
+
+    var flags: Flags { lock.withLock { state.flags } }
+    /// The sticker host ("stk.example.com"), nil until the server names one.
+    var host: String? { lock.withLock { state.host } }
+
+    // MARK: Listener
+
+    /// Started with the other config listeners (RootView). A missing document or an error leaves the
+    /// saved values alone.
+    func start() {
+        stop()
+        watchSwaps()
+        listener = FirestoreHub.db.collection("config").document("stickers")
+            .addSnapshotListener { [weak self] snap, _ in
+                guard let self, let snap, snap.exists, let d = snap.data() else { return }
+                self.apply(d)
+            }
+    }
+
+    func stop() { listener?.remove(); listener = nil }
+
+    private func apply(_ d: [String: Any]) {
+        var next = Saved()
+        if let h = d["host"] as? String { next.host = Self.cleanHost(h) }
+        let f = d["flags"] as? [String: Any] ?? [:]
+        next.flags.createVideo = f["createVideo"] as? Bool ?? false
+        next.flags.publish = f["publish"] as? Bool ?? false
+        next.flags.popular = f["popular"] as? Bool ?? false
+        next.flags.search = f["search"] as? Bool ?? false
+        next.flags.strips = f["strips"] as? Bool ?? false
+        let changed: Bool = lock.withLock {
+            guard state != next else { return false }
+            state = next
+            return true
+        }
+        guard changed else { return }
+        if let data = try? JSONEncoder().encode(next) { UserDefaults.standard.set(data, forKey: Self.storeKey) }
+        DispatchQueue.main.async { NotificationCenter.default.post(name: Self.changed, object: nil) }
+    }
+
+    /// A bare host name only (no scheme, path, port or user part); anything else is refused.
+    static func cleanHost(_ raw: String) -> String? {
+        let h = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !h.isEmpty, h.count <= 253,
+              h.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }),
+              h.contains("."), !h.hasPrefix("."), !h.hasSuffix(".") else { return nil }
+        return h
+    }
+
+    private static func loadSaved() -> Saved {
+        guard let data = UserDefaults.standard.data(forKey: storeKey),
+              let s = try? JSONDecoder().decode(Saved.self, from: data) else { return Saved() }
+        return s
+    }
+
+    /// After `FirestoreHub.swap` the listener belongs to the stuck client: attach again on the new one.
+    private func watchSwaps() {
+        guard swapObserver == nil else { return }
+        swapObserver = NotificationCenter.default.addObserver(
+            forName: FirestoreHub.swapped, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.listener != nil else { return }
+            FirestoreHub.drop([self.listener])
+            self.listener = nil
+            self.start()
+        }
+    }
+}
+
+/// The doors of the new sticker surfaces, one place (feature flag for every new screen and path).
+enum StickerFeatures {
+    /// The maker may pick a video.
+    static var createVideo: Bool { StickerConfig.shared.flags.createVideo }
+    /// The "Share to Popular" switch may be turned on (the server's `stkGate` still decides per account).
+    static var publish: Bool { StickerConfig.shared.flags.publish }
+    /// The Popular tab in the sticker keyboard.
+    static var popular: Bool { StickerConfig.shared.flags.popular }
+    /// The server half of sticker search (my own stickers are always searchable).
+    static var search: Bool { StickerConfig.shared.flags.search }
+    /// Grids on the strip engine (step 2b). Off = stream engine for grids, max 8.
+    static var strips: Bool { StickerConfig.shared.flags.strips }
+    /// Stickers I make are kept in the server library (seal once, send without upload). Needs the host.
+    static var library: Bool { StickerConfig.shared.host != nil }
+}
