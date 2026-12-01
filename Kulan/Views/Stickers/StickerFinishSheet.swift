@@ -360,7 +360,7 @@ struct StickerEmojiField: UIViewRepresentable {
 /// then "Sticker ready" with the poster for 1.5 s. A failure stays a few seconds and a tap on it
 /// opens the editor where it was.
 @MainActor
-final class StickerMakingToast {
+final class StickerMakingToast: NSObject {
     private let pill = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
     private let row = UIStackView()
     private let spinner = UIActivityIndicatorView(style: .medium)
@@ -403,7 +403,8 @@ final class StickerMakingToast {
         hide(after: 5)
     }
 
-    private init() {
+    private override init() {
+        super.init()
         pill.clipsToBounds = true
         pill.isUserInteractionEnabled = false
         pill.translatesAutoresizingMaskIntoConstraints = false
