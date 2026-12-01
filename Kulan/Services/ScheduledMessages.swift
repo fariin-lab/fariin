@@ -33,11 +33,7 @@ final class ScheduleCapture: @unchecked Sendable {
         var out = m
         for k in ["authorId", "createdAt", "clientTs", "clientId", "expiresAt", "uploading",
                   "sc", "nc", "silent", "scheduled", "viewOnce", "storyMention"] { out.removeValue(forKey: k) }
-        // The server takes a reply as {id, authorId, text} only (SERVER-DONE 2026-11-28).
-        if var r = out["replyTo"] as? [String: Any] {
-            for k in ["isStatus", "isReaction", "storyThumb"] { r.removeValue(forKey: k) }
-            out["replyTo"] = r
-        }
+        Self.trimReply(&out)
         self.mid = mid
         self.conv = conv
         msg = out
@@ -45,6 +41,16 @@ final class ScheduleCapture: @unchecked Sendable {
         self.files = files
         self.members = members
         taken = true
+    }
+
+    /// The server takes a reply as {id, authorId, text} only (SERVER-DONE 2026-11-28). The group
+    /// replies chain id (`rootId`, 2026-12-01) goes too, whatever the server rule does with it, so
+    /// a scheduled reply is never refused for it. It is then counted by the chain walk, like a
+    /// reply from an older app.
+    static func trimReply(_ m: inout [String: Any]) {
+        guard var r = m["replyTo"] as? [String: Any] else { return }
+        for k in ["isStatus", "isReaction", "storyThumb", "rootId"] { r.removeValue(forKey: k) }
+        m["replyTo"] = r
     }
 }
 
@@ -350,6 +356,7 @@ final class ScheduledMessages {
             if item.type == "text" { data["summary"] = cap.summary }   // a photo's line stays "📷 Photo"
         }
         msg.removeValue(forKey: "fmt")
+        ScheduleCapture.trimReply(&msg)   // a copy listed back never re-sends a chain id
         data["msg"] = msg
         _ = try await fn.httpsCallable("updateScheduledMessage").call(FirestorePayload.callable(data, "updateScheduledMessage"))
         var list = items[item.cid] ?? []
