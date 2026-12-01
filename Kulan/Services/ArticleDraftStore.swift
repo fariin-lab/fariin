@@ -580,11 +580,13 @@ enum ArticleDraftStore {
             local.pictures[p].ref = nil
         }
         movePictures(from: old, to: local)
-        ArticleDraftStore.remove(old)
         doc = next
         conflict = nil
         local.dirty = true
-        persistLocalSoon()
+        // The new file first, then the old one goes (one serial queue): a kill in between leaves
+        // the old file or both, never neither with the pictures already moved.
+        writeLocal()
+        ArticleDraftStore.remove(old)
         scheduleServerSave()
         pumpUploads()
         onEvent?(.reloaded)
@@ -845,9 +847,9 @@ enum ArticleDraftStore {
         }
         doc = next
         movePictures(from: old, to: local)
-        ArticleDraftStore.remove(old)
         local.dirty = true
         writeLocal()
+        ArticleDraftStore.remove(old)   // after the new file is queued, as in resolveKeepMine
         onEvent?(.reloaded)
         onEvent?(.restored)
         DiagLog.add("ARTICLE# restored from phone cid=\(cid.suffix(5)) old=\((old.aid ?? "-").suffix(5))")
@@ -993,6 +995,10 @@ enum ArticleDraftStore {
         ArticleDraftStore.remove(local)
         local.dirty = false
         readOnly = true   // this session is done; a further edit starts from the published article
+        // An upload still landing (a picture taken out of the text while it went up) or a failed
+        // one would call writeLocal and bring the published draft back to the Drafts list as
+        // "On this phone"; opening that ghost made a new server draft of the article.
+        deleted = true
         status = .saved(Date())
     }
 }
