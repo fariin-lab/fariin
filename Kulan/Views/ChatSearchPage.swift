@@ -44,6 +44,8 @@ struct ChatSearchOverlay: View {
     var searching: Bool
     var chats: () -> [Conversation]
     var people: () -> [UserProfile]
+    /// Public groups and channels from the same server answer as `people`.
+    var groups: () -> [PublicGroupHit]
     var personRow: (UserProfile) -> AnyView
     var onOpenChat: (Conversation) -> Void
     var onOpenPerson: (UserProfile) -> Void
@@ -55,6 +57,9 @@ struct ChatSearchOverlay: View {
 
     @Environment(\.isSearching) private var isSearching
     @Environment(\.dismissSearch) private var dismissSearch
+    /// When the search last opened or closed. A close asked for from outside within 0.6 s of that
+    /// waits out the rest (the reference app ignores a toggle while its own fade is running).
+    @State private var lastToggle = Date.distantPast
 
     /// Posted by the Chats tab to close its search from outside (a notification, a link). The search
     /// is closed from INSIDE it, with `dismissSearch`, rather than through an `isPresented` binding
@@ -68,6 +73,7 @@ struct ChatSearchOverlay: View {
     init(query: String, me: String, dark: Bool, searching: Bool,
          chats: @escaping () -> [Conversation],
          people: @escaping () -> [UserProfile],
+         groups: @escaping () -> [PublicGroupHit] = { [] },
          personRow: @escaping (UserProfile) -> AnyView,
          onOpenChat: @escaping (Conversation) -> Void,
          onOpenPerson: @escaping (UserProfile) -> Void,
@@ -82,6 +88,7 @@ struct ChatSearchOverlay: View {
         self.searching = searching
         self.chats = chats
         self.people = people
+        self.groups = groups
         self.personRow = personRow
         self.onOpenChat = onOpenChat
         self.onOpenPerson = onOpenPerson
@@ -104,7 +111,7 @@ struct ChatSearchOverlay: View {
         }
         if isSearching {
             ChatSearchPage(query: query, me: me, dark: dark, searching: searching,
-                           chats: chats, people: people, personRow: personRow,
+                           chats: chats, people: people, groups: groups, personRow: personRow,
                            onOpenChat: onOpenChat, onOpenPerson: onOpenPerson,
                            onOpenPublicGroup: onOpenPublicGroup, onSuggest: onSuggest)
                 // ⛔ AFTER THE BAR HAS GONE UP (owner 2026-10-18, build 973: "the Recent heading goes
@@ -114,14 +121,25 @@ struct ChatSearchOverlay: View {
                 .transition(.asymmetric(
                     // 0.3s from the tap, the reference's content fade, no wait (owner 2026-10-19:
                     // "Recent appears late"). The list is already hidden, so nothing shows through.
+                    // Closing fades the results out over the same 0.3s as the cover under them
+                    // (2026-12-01: they went in one frame while the cover was still fading).
                     insertion: .opacity.animation(.easeOut(duration: 0.3)),
-                    removal: .identity))
+                    removal: .opacity.animation(.easeOut(duration: 0.3))))
         }
         Color.clear.frame(width: 0, height: 0)
             .allowsHitTesting(false)
-            .onChange(of: isSearching, initial: true) { _, on in onSearchingChange(on) }
+            .onChange(of: isSearching, initial: true) { _, on in
+                lastToggle = Date()
+                onSearchingChange(on)
+            }
             .onReceive(NotificationCenter.default.publisher(for: Self.closeRequest)) { _ in
-                if isSearching { dismissSearch() }
+                guard isSearching else { return }
+                let wait = 0.6 - Date().timeIntervalSince(lastToggle)
+                if wait > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) { dismissSearch() }
+                } else {
+                    dismissSearch()
+                }
             }
     }
 }
@@ -275,7 +293,11 @@ struct ChatSearchOverlay: View {
 /// live when the cell is built, so a row never carries a frozen copy of a conversation.
 struct SearchPageRow: Identifiable, Equatable {
     /// `publicGroup` (2026-10-19 groups v2): a public group I am not in, from the server's search.
-    enum Kind: String, CaseIterable, Equatable { case chat, group, person, recentChat, recentPerson, showMore, publicGroup, findChannels }
+    /// `message`: a message found in the phone's own index (key "cid/messageId");
+    /// `messageLoading`: a placeholder row while that index is still being built.
+    enum Kind: String, CaseIterable, Equatable {
+        case chat, group, person, recentChat, recentPerson, publicGroup, findChannels, message, messageLoading
+    }
     let kind: Kind
     /// Conversation id for a chat or a group (a public group too), uid for a person.
     let key: String
@@ -285,38 +307,50 @@ struct SearchPageRow: Identifiable, Equatable {
 /// A labelled run of rows. `title` nil collapses the heading the way the chat list's does.
 struct SearchPageSection: Equatable {
     var title: String?
-    /// Only Recent draws the Clear control beside its heading.
-    var showsClear: Bool = false
+    /// The control at the heading's right, by id: "clear" (Recent), "global" or "messages"
+    /// (Show More / Show Less). Nil: none.
+    var action: String? = nil
+    /// What that control says.
+    var actionTitle: String? = nil
+    /// Recent rows: a long press offers Remove from Recent.
+    var isRecent = false
+    /// A small spinner beside the heading: the server is still answering this query.
+    var loading = false
     var rows: [SearchPageRow] = []
 }
 
 // MARK: - The page
 
-/// ⛔ WHAT EACH SECTION HOLDS, AND WHY IN THIS ORDER.
+/// Kept across body passes without being state, so writing it while the model is built never
+/// asks SwiftUI for another pass. `recentOrder`: the Recent order each query first showed, so a
+/// row never moves under the finger while the page is up (the reference app freezes it the same
+/// way, one list per query).
+final class SearchPageMemo {
+    var recentOrder: [String: [String]] = [:]
+    /// The query the message index was last asked to catch up for.
+    var messagesStartedFor = ""
+}
+
+/// ⛔ WHAT EACH SECTION HOLDS, AND WHY IN THIS ORDER (rebuilt 2026-12-01 from the reference app's
+/// global search, owner: "copy the search, go deep").
 ///
-/// Typed query, from their `SearchSection` enum (`contactThreads`, `groupThreads`, `contacts`,
-/// `messages`) in that declared order, and their own comment on why chats come before everything:
-/// "we want to give priority to chat and contact results above message results … if I search for a
-/// string like 'Matthew' the first results will be the chat with my contact named 'Matthew'".
-///   1. Chats   — your one-to-one conversations whose name matches
-///   2. Groups  — group conversations whose name matches
-///   3. People  — the one account that OWNS the username you typed, if it is not already above
+/// Typed query, top to bottom, every chat or person shown once (the first section that has them
+/// keeps them):
+///   1. Recent             : things searched before that still match, in the order the page first
+///                           showed them for this query
+///   2. Chats and Contacts : my chats, groups and channels whose name, @name or the other person's
+///                           username matches, in the chat list's own order (pinned, then newest)
+///   3. Global Search      : people and public groups from the server, 3 until Show More (20)
+///   4. Messages           : messages on this phone that match, newest first, 3 until Show More
 ///
-/// ⚠️ THEIR FOURTH SECTION, MESSAGES, IS NOT HERE, and that is a gap rather than a decision I am
-/// hiding: he asked for username and group, the chat list's search has never searched message text
-/// (`searchMatches` matches the name only, because previews are ciphertext until a row decrypts
-/// them), and the app's message-text search already exists on its own screen as `ChatSearchView`.
-///
-/// Empty query: Recent, and nothing else. Theirs shows a blank page with a spinner on an empty
-/// query — `EmptySearchResultCell.configure` starts an activity indicator when `searchText.isEmpty`
-/// — which is exactly the page he is asking us to replace.
+/// Empty query: the top people row and Recent, and nothing else.
 struct ChatSearchPage: View {
     /// Already trimmed by the caller (`searchTrimmed`), so this page never re-answers that question.
     let query: String
     let me: String
     let dark: Bool
-    /// True while the username lookup is in flight — suppresses "no results" for the moment between
-    /// the last keystroke and the server's answer.
+    /// True while the server lookup for THIS query is out (or has not started yet). It is the only
+    /// thing the full-page placeholder waits for (owner 2026-12-01, "akrea").
     var searching: Bool
 
     /// ⚠️ CLOSURES, NOT ARRAYS, AND THE REASON IS THIS FILE'S NEIGHBOUR. `visible` filters and sorts
@@ -326,6 +360,9 @@ struct ChatSearchPage: View {
     /// results — which is only while the field is focused AND something has been typed.
     var chats: () -> [Conversation]
     var people: () -> [UserProfile]
+    /// Public groups and channels from the same server answer as `people` (one call since
+    /// 2026-12-01; this page used to make its own second call).
+    var groups: () -> [PublicGroupHit]
     /// The stranger row itself, still built by the chat list — the same handover `ChatListTable`
     /// already uses, and for the same reason: `newPersonRow` stays the single place that row is
     /// described, privacy rules included.
@@ -342,20 +379,30 @@ struct ChatSearchPage: View {
     /// A recent person's profile fetch failed (offline, or the account is gone) and there was no
     /// existing chat with them to fall back to, so tapping the row did nothing to open on.
     @State private var recentPersonOpenFailed = false
-    /// Show More tapped on the Global Search section; collapses again when the query changes.
+    /// Show More on Global Search. Kept for the whole search, not reset per query (the reference
+    /// app keeps it too); Show Less in the same place folds it again.
     @State private var showAllPeople = false
+    /// Show More on Messages, and how many of them are drawn while it is on.
+    @State private var showAllMessages = false
+    @State private var messagePage = ChatSearchPage.messagesFirstPage
+    /// The messages matching `messageHitsQuery`, newest first.
+    @State private var messageHits: [SearchableMessage] = []
+    @State private var messageHitsQuery = ""
     @State private var showFindChannels = false
+    @State private var memo = SearchPageMemo()
     /// Global results shown before Show More (the reference collapses its global section past 3).
     static let globalCollapsed = 3
-    /// 2026-10-19 groups v2: public groups whose @name starts with the query (GroupDirectory.search),
-    /// asked beside the people search with the same 0.4s settle, answered queries kept for the page.
-    @State private var groupHits: [PublicGroupHit] = []
-    @State private var groupCache: [String: [PublicGroupHit]] = [:]
-    @State private var groupSearching = false
+    /// Global results shown after Show More (the server's own limit).
+    static let globalMax = 20
+    /// Messages: 3 folded, 50 when opened, then 80 more each time the list nears its end.
+    static let messagesCollapsed = 3
+    static let messagesFirstPage = 50
+    static let messagesNextPage = 80
 
     init(query: String, me: String, dark: Bool, searching: Bool,
          chats: @escaping () -> [Conversation],
          people: @escaping () -> [UserProfile],
+         groups: @escaping () -> [PublicGroupHit] = { [] },
          personRow: @escaping (UserProfile) -> AnyView,
          onOpenChat: @escaping (Conversation) -> Void,
          onOpenPerson: @escaping (UserProfile) -> Void,
@@ -367,6 +414,7 @@ struct ChatSearchPage: View {
         self.searching = searching
         self.chats = chats
         self.people = people
+        self.groups = groups
         self.personRow = personRow
         self.onOpenChat = onOpenChat
         self.onOpenPerson = onOpenPerson
@@ -385,6 +433,7 @@ struct ChatSearchPage: View {
 
     var body: some View {
         let model = buildModel()
+        let shimmer = showsShimmer(model)
         ZStack {
             // ⚠️ OPAQUE, AND THAT IS THE WHOLE POINT OF THE PAGE. A translucent overlay would be the
             // chat list with a keyboard over it again, which is the screenshot he sent.
@@ -392,17 +441,33 @@ struct ChatSearchPage: View {
 
             SearchResultsTable(
                 sections: model.sections,
-                // Erased at the handover, because the table draws four unrelated row types through
-                // one closure — see `SearchResultsTable.content`.
+                query: query,
+                // Erased at the handover, because the table draws several unrelated row types
+                // through one closure — see `SearchResultsTable.content`.
                 content: { row in AnyView(content(row, model)) },
                 onSelect: { row in select(row, model) },
-                onClearRecent: { recents.clear() },
+                onAction: { id in headerAction(id) },
+                onNearBottom: { loadMoreMessages() },
                 header: peers.isEmpty ? nil : AnyView(TopPeersRow(peers: peers, me: me, onOpen: openPeer)))
 
-            if model.isEmpty && peers.isEmpty { emptyState }
+            if model.isEmpty && peers.isEmpty && !shimmer {
+                emptyState
+                    .transition(.opacity.animation(.spring(duration: 0.4)))
+            }
+            // ⛔ THE PLACEHOLDER IS ITS OWN LAYER (2026-12-01, the reference app's search): it
+            // appears at once and leaves by fading out over 0.2s after 0.1s, so the rows it covered
+            // are simply there when it goes. Only while nothing at all can be shown yet and the
+            // server is answering; local matches never wait for it.
+            if shimmer {
+                SearchShimmer()
+                    .allowsHitTesting(false)
+                    .transition(.asymmetric(
+                        insertion: .identity,
+                        removal: .opacity.animation(.linear(duration: 0.2).delay(0.1))))
+            }
             // 2026-09-24 feature-audit: older chats are still being fetched for this search, so
             // more matches may come. Under the results, out of the way of the rows.
-            if !model.isEmpty, !query.isEmpty, repo.loadingWholeList {
+            if !query.isEmpty, repo.loadingWholeList, !shimmer {
                 VStack { Spacer(); ProgressView().padding(.bottom, 16) }
                     .allowsHitTesting(false)
             }
@@ -420,13 +485,18 @@ struct ChatSearchPage: View {
             // chat list under this sheet.
             .overlay(alignment: .bottom) { LeaveUndoBar() }
         }
-        .onChange(of: query) { _, _ in showAllPeople = false }
-        .task(id: query) { await lookUpGroups(query) }
+        // The message index: asked again when the query moves or the index has news.
+        .task(id: "\(query)|\(SearchMessageStore.shared.version)") { await findMessages() }
         .alert("Couldn't open", isPresented: $recentPersonOpenFailed) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Check your connection and try again.")
         }
+    }
+
+    /// The full-page placeholder: a typed query with nothing to show yet, while the server answers.
+    private func showsShimmer(_ m: PageModel) -> Bool {
+        !query.isEmpty && searching && !m.hasResults
     }
 
     /// ⛔ FIND CHANNELS IS ONE ROUND BUTTON (owner 2026-10-31: "remove that card, one 44 pt circle
@@ -456,8 +526,14 @@ struct ChatSearchPage: View {
         var people: [String: UserProfile] = [:]
         var groups: [String: PublicGroupHit] = [:]
         var recents: [String: RecentSearches.Entry] = [:]
+        /// Found messages by row key ("cid/messageId").
+        var messages: [String: SearchableMessage] = [:]
         /// The Find Channels door does not count: with nothing else, the empty state still shows.
         var isEmpty: Bool { sections.allSatisfy { $0.rows.allSatisfy { $0.kind == .findChannels } } }
+        /// Something real to show: a placeholder row for the message index is not a result.
+        var hasResults: Bool {
+            sections.contains { $0.rows.contains { $0.kind != .findChannels && $0.kind != .messageLoading } }
+        }
     }
 
     private func buildModel() -> PageModel {
@@ -500,11 +576,10 @@ struct ChatSearchPage: View {
         for e in recents.entries {
             switch e.kind {
             case .chat:
-                // ⛔ THE SECOND PRUNING RULE. A remembered chat is drawn from the LIVE conversation
-                // so it looks exactly like the same chat does in the Chats section — same `ChatRow`,
-                // same preview, same time. A chat that is no longer in the list (deleted, archived,
-                // cleared, or a different account's) has nothing to draw and is simply skipped: a
-                // row that cannot say who it is is worse than one fewer row.
+                // ⛔ THE SECOND PRUNING RULE. A remembered chat is drawn from the LIVE conversation,
+                // so its name and photo are today's. A chat that is no longer in the list (deleted,
+                // archived, cleared, or a different account's) has nothing to draw and is simply
+                // skipped: a row that cannot say who it is is worse than one fewer row.
                 guard let c = byId[e.key] else { continue }
                 m.chats[e.key] = c
                 rows.append(SearchPageRow(kind: .recentChat, key: e.key))
@@ -516,8 +591,7 @@ struct ChatSearchPage: View {
                 if let c = byId[e.key] {
                     m.chats[e.key] = c
                     rows.append(SearchPageRow(kind: .recentChat, key: e.key))
-                } else if let hit = PublicGroupHit(["kind": "group", "cid": e.key, "handle": e.handle,
-                                                     "title": e.title, "photoUrl": e.photo, "channel": e.channel]) {
+                } else if let hit = Self.savedGroup(e) {
                     m.groups[e.key] = hit
                     rows.append(SearchPageRow(kind: .publicGroup, key: e.key))
                     let cid = e.key
@@ -525,132 +599,277 @@ struct ChatSearchPage: View {
                 }
             }
         }
-        // ⛔ THE DOOR TO PUBLIC CHANNELS, FIRST ON THE EMPTY SEARCH (owner 2026-10-30: "where will
-        // channels show up"). It was only under New Chat. Searching is where people go looking.
-        // owner 2026-10-31: no longer a row here; a round button above the keyboard (`findChannelsButton`).
+        // ⛔ THE DOOR TO PUBLIC CHANNELS (owner 2026-10-30: "where will channels show up"): a round
+        // button above the keyboard (`findChannelsButton`, owner 2026-10-31), not a row here.
         m.sections = []
         if !rows.isEmpty {
-            m.sections.append(SearchPageSection(title: "Recent", showsClear: true, rows: rows))
+            m.sections.append(SearchPageSection(title: "Recent", action: "clear", actionTitle: "Clear",
+                                                isRecent: true, rows: rows))
         }
         return m
     }
 
+    /// A public group remembered in Recent, rebuilt from what was saved.
+    private static func savedGroup(_ e: RecentSearches.Entry) -> PublicGroupHit? {
+        PublicGroupHit(["kind": "group", "cid": e.key, "handle": e.handle,
+                        "title": e.title, "photoUrl": e.photo, "channel": e.channel])
+    }
+
     private func resultsModel() -> PageModel {
         var m = PageModel()
-        var chatRows: [SearchPageRow] = []
-        var groupRows: [SearchPageRow] = []
-        /// Channels I follow or run, a section of their own (owner 2026-10-30: they sat under Groups
-        /// or Chats).
-        var channelRows: [SearchPageRow] = []
+        // ⛔ ONE LIST OF WHO IS ALREADY ON THE PAGE (2026-12-01): chat ids and, for a 1:1 chat, the
+        // other person's uid too. Each section skips what an earlier one showed, so one person is
+        // never a Recent row, a chat and a Global Search row at once.
+        var seen = Set<String>()
+        func mark(_ c: Conversation) {
+            seen.insert(c.id)
+            if !c.isGroup {
+                let other = c.otherUid(me)
+                if !other.isEmpty { seen.insert(other) }
+            }
+        }
+        let hits = groups()
+        let mine = Set(repo.conversations.filter { $0.isGroup && $0.users.contains(me) }.map { $0.id })
 
         // ⚠️ ALREADY FILTERED AND SORTED. `visible` has applied the query, the archive rule, the
-        // never-messaged rule and the list filter; this only splits it the way their two sections
-        // do. Nothing here decides which chats match.
-        for c in chats() {
-            m.chats[c.id] = c
-            if c.isChannel || Conversation.Right.isChannel(c.id) {
-                channelRows.append(SearchPageRow(kind: .group, key: c.id))
-            } else if c.isGroup {
-                groupRows.append(SearchPageRow(kind: .group, key: c.id))
-            } else {
-                chatRows.append(SearchPageRow(kind: .chat, key: c.id))
+        // never-messaged rule and the list filter; nothing here decides which chats match.
+        var local = chats()
+        var localIds = Set(local.map(\.id))
+        // ⛔ A PUBLIC GROUP I AM IN, FOUND BY ITS @NAME — owner 2026-10-21 ("waraa3", No Results):
+        // Global Search leaves out groups I am in, so one whose @name matched but whose title did
+        // not showed nowhere. It goes with my chats, as my chat.
+        for g in hits where g.isMember || mine.contains(g.cid) {
+            guard !localIds.contains(g.cid), let c = repo.conversations.first(where: { $0.id == g.cid }) else { continue }
+            local.append(c)
+            localIds.insert(g.cid)
+        }
+        var byId: [String: Conversation] = [:]
+        for c in local { byId[c.id] = c }
+
+        // 1. Recent: what I searched for before and still matches, pulled out of the local list.
+        var recentRows: [SearchPageRow] = []
+        let key = query.lowercased()
+        let order: [String]
+        if let frozen = memo.recentOrder[key] {
+            order = frozen
+        } else {
+            order = recents.entries.map(\.id)
+            memo.recentOrder[key] = order
+        }
+        var entries: [String: RecentSearches.Entry] = [:]
+        for e in recents.entries where entries[e.id] == nil { entries[e.id] = e }
+        for id in order {
+            guard let e = entries[id] else { continue }
+            switch e.kind {
+            case .chat, .group:
+                if let c = byId[e.key] {
+                    guard !seen.contains(c.id) else { continue }
+                    m.chats[c.id] = c
+                    mark(c)
+                    recentRows.append(SearchPageRow(kind: .recentChat, key: c.id))
+                } else if e.kind == .group, !seen.contains(e.key),
+                          ChatSearch.peerMatch(query: query, names: [e.title, e.handle]),
+                          let hit = Self.savedGroup(e) {
+                    m.groups[e.key] = hit
+                    seen.insert(e.key)
+                    recentRows.append(SearchPageRow(kind: .publicGroup, key: e.key))
+                }
+            case .person:
+                guard !seen.contains(e.key) else { continue }
+                // Our chat, when it matched, is drawn as the chat.
+                let cid = ChatService.convId(me, e.key)
+                if let c = byId[cid] {
+                    guard !seen.contains(cid) else { continue }
+                    m.chats[cid] = c
+                    mark(c)
+                    recentRows.append(SearchPageRow(kind: .recentChat, key: cid))
+                    continue
+                }
+                guard ChatSearch.peerMatch(query: query, names: [e.title, e.handle]) else { continue }
+                m.recents[e.key] = e
+                seen.insert(e.key)
+                seen.insert(cid)
+                recentRows.append(SearchPageRow(kind: .recentPerson, key: e.key))
             }
         }
 
-        var personRows: [SearchPageRow] = []
-        for u in people() {
-            m.people[u.id] = u
-            personRows.append(SearchPageRow(kind: .person, key: u.id))
+        // 2. Chats and Contacts: chats, groups and channels together, in the chat list's order.
+        var localRows: [SearchPageRow] = []
+        for c in local where !seen.contains(c.id) {
+            if !c.isGroup, seen.contains(c.otherUid(me)) { continue }
+            m.chats[c.id] = c
+            mark(c)
+            localRows.append(SearchPageRow(kind: c.isGroup ? .group : .chat, key: c.id))
         }
 
-        // ⛔ THE REFERENCE APP'S ORDER — owner, 2026-10-04. (1) Things you searched before and
-        // still match come first (theirs pulls recently-searched peers out of the local list and
-        // shows them on top); the rest keep the chat list's newest-first order. (2) The server's
-        // people go under a "Global Search" heading, after everything local, and only the first 3
-        // show until Show More (theirs collapses the global section past 3; local never collapses).
-        let recentRank = Dictionary(recents.entries.enumerated().map { ($1.key, $0) }, uniquingKeysWith: { a, _ in a })
-        func recentFirst(_ rows: [SearchPageRow]) -> [SearchPageRow] {
-            rows.enumerated().sorted { a, b in
-                let ra = recentRank[a.element.key] ?? Int.max, rb = recentRank[b.element.key] ?? Int.max
-                return ra != rb ? ra < rb : a.offset < b.offset
-            }.map(\.element)
+        // 3. Global Search: the server's people, then its public groups I am not in.
+        var globalRows: [SearchPageRow] = []
+        for u in people() where !seen.contains(u.id) {
+            m.people[u.id] = u
+            seen.insert(u.id)
+            globalRows.append(SearchPageRow(kind: .person, key: u.id))
         }
-        chatRows = recentFirst(chatRows)
-        groupRows = recentFirst(groupRows)
-        channelRows = recentFirst(channelRows)
-        personRows = recentFirst(personRows)
-        // Public groups from the server join the people under Global Search, minus the ones I am in.
-        let mine = Set(repo.conversations.filter { $0.isGroup && $0.users.contains(me) }.map { $0.id })
-        // ⛔ A PUBLIC GROUP I AM IN, FOUND BY ITS @NAME — owner 2026-10-21 ("waraa3", No Results):
-        // the local match reads titles only, and Global Search leaves out groups I am in, so a group
-        // titled "All right" with the link waraa3 showed nowhere. It goes with my groups, as my chat.
-        for g in groupHits where g.isMember || mine.contains(g.cid) {
-            guard m.chats[g.cid] == nil, let c = repo.conversations.first(where: { $0.id == g.cid }) else { continue }
-            m.chats[g.cid] = c
-            if c.isChannel { channelRows.append(SearchPageRow(kind: .group, key: g.cid)) }
-            else { groupRows.append(SearchPageRow(kind: .group, key: g.cid)) }
-        }
-        for g in groupHits where !g.isMember && !mine.contains(g.cid) {
+        var warmed = 0
+        for g in hits where !g.isMember && !mine.contains(g.cid) && !seen.contains(g.cid) {
             m.groups[g.cid] = g
+            seen.insert(g.cid)
             // The first few public hits are fetched ahead, so a tap opens with nothing to wait for
             // (owner 2026-10-21). Next turn: not while the page's model is being built.
-            if m.groups.count <= 3 { let cid = g.cid; DispatchQueue.main.async { GroupDirectory.warm(cid: cid) } }
-            personRows.append(SearchPageRow(kind: .publicGroup, key: g.cid))
+            if warmed < 3 {
+                warmed += 1
+                let cid = g.cid
+                DispatchQueue.main.async { GroupDirectory.warm(cid: cid) }
+            }
+            globalRows.append(SearchPageRow(kind: .publicGroup, key: g.cid))
         }
-        if !showAllPeople, personRows.count > Self.globalCollapsed {
-            personRows = Array(personRows.prefix(Self.globalCollapsed))
-                + [SearchPageRow(kind: .showMore, key: "global")]
+        // Folded past 3, counted after the duplicates above are gone.
+        let globalFolds = globalRows.count > Self.globalCollapsed
+        if globalFolds {
+            globalRows = Array(globalRows.prefix(showAllPeople ? Self.globalMax : Self.globalCollapsed))
         }
 
         var out: [SearchPageSection] = []
-        if !chatRows.isEmpty { out.append(SearchPageSection(title: "Chats", rows: chatRows)) }
-        if !groupRows.isEmpty { out.append(SearchPageSection(title: "Groups", rows: groupRows)) }
-        if !channelRows.isEmpty { out.append(SearchPageSection(title: "Channels", rows: channelRows)) }
-        if !personRows.isEmpty { out.append(SearchPageSection(title: "Global Search", rows: personRows)) }
+        if !recentRows.isEmpty {
+            out.append(SearchPageSection(title: "Recent", isRecent: true, rows: recentRows))
+        }
+        if !localRows.isEmpty {
+            out.append(SearchPageSection(title: "Chats and Contacts", rows: localRows))
+        }
+        if !globalRows.isEmpty {
+            out.append(SearchPageSection(title: "Global Search",
+                                         action: globalFolds ? "global" : nil,
+                                         actionTitle: globalFolds ? (showAllPeople ? "Show Less" : "Show More") : nil,
+                                         loading: searching,
+                                         rows: globalRows))
+        }
+        if let messages = messageSection(&m) { out.append(messages) }
         m.sections = out
         return m
+    }
+
+    /// 4. Messages: what this phone's own index finds, newest first. Until the index has been
+    /// built once, six placeholder rows under the heading instead (never the whole page).
+    private func messageSection(_ m: inout PageModel) -> SearchPageSection? {
+        if messageHits.isEmpty {
+            guard SearchMessageStore.shared.loading else { return nil }
+            let rows = (0..<6).map { SearchPageRow(kind: .messageLoading, key: "\($0)") }
+            return SearchPageSection(title: "Messages", rows: rows)
+        }
+        let folds = messageHits.count > Self.messagesCollapsed
+        let shown = showAllMessages ? messagePage : Self.messagesCollapsed
+        var rows: [SearchPageRow] = []
+        for h in messageHits.prefix(shown) {
+            let k = h.cid + "/" + h.id
+            guard m.messages[k] == nil else { continue }
+            m.messages[k] = h
+            rows.append(SearchPageRow(kind: .message, key: k))
+        }
+        return SearchPageSection(title: "Messages",
+                                 action: folds ? "messages" : nil,
+                                 actionTitle: folds ? (showAllMessages ? "Show Less" : "Show More") : nil,
+                                 rows: rows)
+    }
+
+    // MARK: Messages
+
+    /// The Messages section's matches for `query`, from the phone's index, 0.2 s after the last
+    /// keystroke. Newest first (time, then id, so equal times keep one order).
+    private func findMessages() async {
+        let q = query
+        let store = SearchMessageStore.shared
+        guard !q.isEmpty, !me.isEmpty else {
+            messageHits = []
+            messageHitsQuery = ""
+            return
+        }
+        // Catch the index up once per query (it re-reads only the chats that changed).
+        if memo.messagesStartedFor != q {
+            memo.messagesStartedFor = q
+            store.start(me: me)
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        if Task.isCancelled { return }
+        let terms = ChatSearch.queryTerms(q)
+        guard !terms.isEmpty else {
+            messageHits = []
+            messageHitsQuery = q
+            return
+        }
+        // Only what the chats still show: a chat cleared or gone since the index was built is cut
+        // here too, and so is everything up to my own Clear Chat.
+        var floor: [String: Double] = [:]
+        for c in MessageSearch.searchableConversations(me: me) { floor[c.id] = c.clearedAt[me] ?? 0 }
+        let found = store.corpus.filter { msg in
+            guard let f = floor[msg.cid], msg.date.timeIntervalSince1970 * 1000 > f else { return false }
+            return ChatSearch.matches(tokens: msg.tokens, terms: terms)
+        }.sorted { a, b in a.date != b.date ? a.date > b.date : a.id > b.id }
+        if Task.isCancelled { return }
+        if messageHitsQuery != q { messagePage = Self.messagesFirstPage }
+        messageHits = found
+        messageHitsQuery = q
+    }
+
+    /// Show More on Messages pages on: 80 more each time the list is near its end.
+    private func loadMoreMessages() {
+        guard showAllMessages, messagePage < messageHits.count else { return }
+        messagePage += Self.messagesNextPage
+    }
+
+    /// A heading's control.
+    private func headerAction(_ id: String) {
+        switch id {
+        case "clear":
+            recents.clear()
+        case "global":
+            showAllPeople.toggle()
+        case "messages":
+            showAllMessages.toggle()
+            messagePage = Self.messagesFirstPage
+        default:
+            break
+        }
     }
 
     // MARK: Rows
 
     /// ⚠️ BUILT AT `cellForRowAt`, NOT UP FRONT. The table calls this for the rows it is about to
     /// show, so a hundred remembered names cost a handful of SwiftUI views.
+    ///
+    /// ⛔ ONE COMPACT ROW FOR EVERY PEER (2026-12-01, the reference app's search rows): a 40 pt
+    /// face, the name, one grey line. The full chat row stays only for Messages, where the
+    /// message is the point.
     @ViewBuilder private func content(_ row: SearchPageRow, _ m: PageModel) -> some View {
         switch row.kind {
-        case .recentChat:
-            // ⛔ RECENT IS WHO, NOT WHAT WAS SAID (owner 2026-10-26, the reference app's Recent): a
-            // person's face, name and last seen; a group's face, name and member count. No last
-            // message, no time, no ticks.
+        case .recentChat, .chat, .group:
+            // Recent is who, not what was said (owner 2026-10-26): a person's last seen, a group's
+            // member count. A chat found by name shows its name and, for a group, its size.
             if let c = m.chats[row.key] {
                 if c.isGroup {
-                    RecentRow(name: c.displayName(me), photo: c.displayPhoto(me), uid: nil,
-                              line: c.memberCountLabel, groupBadge: c.showsGroupBadge, groupLabel: c.groupMod.label,
-                              squircle: c.isChannel)
+                    SearchPeerRow(name: c.displayName(me), photo: c.displayPhoto(me),
+                                  line: c.memberCountLabel, groupBadge: c.showsGroupBadge,
+                                  groupLabel: c.groupMod.label, squircle: c.isChannel)
                 } else {
-                    RecentRow(name: c.displayName(me), photo: c.displayPhoto(me), uid: c.otherUid(me), line: nil)
+                    SearchPeerRow(name: c.displayName(me), photo: c.displayPhoto(me), uid: c.otherUid(me),
+                                  lastSeen: row.kind == .recentChat)
                 }
-            }
-        case .chat, .group:
-            if let c = m.chats[row.key] {
-                // The app's own chat row, unchanged. A chat in the search results has to be the same
-                // object it is in the list, or the page is a different app.
-                ChatRow(conv: c, me: me, dark: dark)
             }
         case .person:
             if let u = m.people[row.key] { personRow(u) }
         case .publicGroup:
-            if let g = m.groups[row.key] { PublicGroupHitRow(hit: g) }
+            if let g = m.groups[row.key] {
+                SearchPeerRow(name: g.title, photo: g.photoUrl, line: Self.groupCount(g), handle: g.handle,
+                              groupBadge: g.verified, squircle: g.isChannel)
+            }
         case .recentPerson:
             if let e = m.recents[row.key] {
                 RecentPersonRow(uid: e.key, title: e.title, handle: e.handle)
             }
-        case .showMore:
-            HStack {
-                Text("Show More").foregroundStyle(Color.fariinAction)
-                Spacer()
-            }
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            .contentShape(Rectangle())
+        case .message:
+            if let h = m.messages[row.key] { SearchMessageRow(hit: h, query: query) }
+        case .messageLoading:
+            SearchShimmerRow()
+                .frame(height: SearchShimmer.rowHeight)
+                .allowsHitTesting(false)
         case .findChannels:
             HStack(spacing: 12) {
                 Image(systemName: "megaphone.fill").font(.system(size: 17, weight: .medium))
@@ -667,6 +886,14 @@ struct ChatSearchPage: View {
             .padding(.horizontal, 16).padding(.vertical, 8)
             .contentShape(Rectangle())
         }
+    }
+
+    /// "12 members" / "40 followers" for a public group's row; nil when nobody knows the count
+    /// (a Recent row rebuilt from what was saved, owner 2026-10-23: no "0 members").
+    private static func groupCount(_ g: PublicGroupHit) -> String? {
+        let n = g.memberCount > 0 ? g.memberCount : (GroupDirectory.cachedPreview(name: nil, cid: g.cid)?.memberCount ?? 0)
+        guard n > 0 else { return nil }
+        return g.isChannel ? GroupDirectory.followersLine(n) : GroupDirectory.membersLine(n)
     }
 
     // MARK: Taps
@@ -686,8 +913,13 @@ struct ChatSearchPage: View {
         switch row.kind {
         case .findChannels:
             showFindChannels = true
-        case .showMore:
-            showAllPeople = true
+        case .messageLoading:
+            return
+        case .message:
+            guard let h = m.messages[row.key],
+                  let c = repo.conversations.first(where: { $0.id == h.cid }) else { return }
+            onOpenChat(c)
+            dismissSearch()
         case .chat, .group, .recentChat:
             guard let c = m.chats[row.key] else { return }
             recents.record(chat: c, me: me)
@@ -777,22 +1009,6 @@ struct ChatSearchPage: View {
         }
     }
 
-    /// The group half of global search. A query answered before is answered again at once; a new
-    /// one waits 0.4s and `.task(id:)` cancels it on the next keystroke, as the people search does.
-    private func lookUpGroups(_ q: String) async {
-        guard Flags.groupsEnabled, q.count >= 3 else { groupHits = []; groupSearching = false; return }
-        let key = q.lowercased()
-        if let hit = groupCache[key] { groupHits = hit; groupSearching = false; return }
-        groupSearching = true
-        try? await Task.sleep(nanoseconds: 400_000_000)
-        if Task.isCancelled { return }
-        let found = await GroupDirectory.search(q)
-        if Task.isCancelled { return }
-        groupCache[key] = found
-        groupHits = found
-        groupSearching = false
-    }
-
     // MARK: Empty states
 
     @ViewBuilder private var emptyState: some View {
@@ -816,17 +1032,166 @@ struct ChatSearchPage: View {
             }
             .padding(.horizontal, 40)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if repo.loadingWholeList || searching || groupSearching {
-            // ⛔ LOOKING IS SHOWN AS LOOKING — owner, 2026-09-27, with the message search's skeleton:
-            // "add a loading screen like this while I search a username". It was a bare spinner
-            // for older chats and NOTHING at all while the username lookup was out.
-            ChatListSkeleton()
-                .frame(maxHeight: .infinity, alignment: .top)
-                .allowsHitTesting(false)
-        } else {
+        } else if !searching && !repo.loadingWholeList {
+            // Only once the server has answered this query and every chat is in: until then the
+            // placeholder (server) or the small spinner (older chats) says so.
             NoSearchResults(query: query, suggestion: SearchSuggest.closest(to: query, in: knownNames),
                             onSuggest: onSuggest, onFindChannels: { showFindChannels = true })
         }
+    }
+}
+
+// MARK: - The phone's message index, shared
+
+/// ⛔ MESSAGES IN THE CHAT LIST'S SEARCH (2026-12-01, the reference app's fourth section). The
+/// index is the one the message search screen builds (`MessageSearch.loadCorpus`: the newest 250
+/// messages of each chat, decrypted text only), kept in `MessageSearch.kept` for this run so the
+/// decrypted text has ONE home, the one `SessionWipe` already clears.
+///
+/// Built the first time something is typed, not when the field is tapped (a full build reads every
+/// chat). After that, each new query re-reads only the chats whose newest message, clear point,
+/// block, name or photo moved since.
+@MainActor @Observable final class SearchMessageStore {
+    static let shared = SearchMessageStore()
+
+    /// The first full build is running: the Messages section shows placeholder rows meanwhile.
+    private(set) var loading = false
+    /// Moves every time the index changes, so a page asking again sees the news.
+    private(set) var version = 0
+
+    @ObservationIgnored private var stamps: [String: String] = [:]
+    @ObservationIgnored private var owner = ""
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    private init() {}
+
+    /// The index for whoever is signed in now; empty when it belongs to nobody or someone else.
+    var corpus: [SearchableMessage] {
+        _ = version
+        let uid = AuthService.shared.uid ?? ""
+        guard !uid.isEmpty, let kept = MessageSearch.kept, kept.uid == uid else { return [] }
+        return kept.corpus
+    }
+
+    /// Build the index, or catch it up with the chats that changed. Free when nothing did.
+    func start(me: String) {
+        guard !me.isEmpty, task == nil else { return }
+        let live = Self.liveStamps(me: me)
+        let warm = owner == me && MessageSearch.kept?.uid == me
+        var only: Set<String>? = nil
+        var gone = Set<String>()
+        if warm {
+            let changed = Set(live.filter { stamps[$0.key] != $0.value }.keys)
+            gone = Set(stamps.keys).subtracting(live.keys)
+            guard !changed.isEmpty || !gone.isEmpty else { return }
+            only = changed
+        } else {
+            stamps = [:]
+            loading = true
+        }
+        owner = me
+        let reload = only
+        let dropped = gone
+        task = Task {
+            var loaded = SearchCorpus()
+            if reload.map({ !$0.isEmpty }) ?? true {
+                loaded = await MessageSearch.loadCorpus(me: me, only: reload)
+            }
+            self.finish(me: me, live: live, only: reload, gone: dropped, loaded: loaded)
+        }
+    }
+
+    private func finish(me: String, live: [String: String], only: Set<String>?, gone: Set<String>,
+                        loaded: SearchCorpus) {
+        task = nil
+        loading = false
+        // Signed out or switched meanwhile: nothing of this load is kept.
+        guard AuthService.shared.uid == me, owner == me else { version &+= 1; return }
+        if let only {
+            let reloaded = only.subtracting(loaded.failed)
+            let drop = reloaded.union(gone)
+            if let kept = MessageSearch.kept, kept.uid == me {
+                MessageSearch.kept = (me, kept.corpus.filter { !drop.contains($0.cid) } + loaded.messages,
+                                      kept.capped.subtracting(drop).union(loaded.capped))
+            }
+            for cid in gone { stamps[cid] = nil }
+            for cid in reloaded { stamps[cid] = live[cid] }
+        } else {
+            MessageSearch.kept = (me, loaded.messages, loaded.capped)
+            var s = live
+            // A chat whose read failed counts as changed, so the next query tries it again.
+            for cid in loaded.failed { s[cid] = nil }
+            stamps = s
+        }
+        version &+= 1
+    }
+
+    /// One comparable value per searchable chat, the message search screen's rule: it moves when
+    /// the newest message arrives, is edited or deleted, when I clear or block the chat, and when
+    /// its name or photo changes. Typing and unread counts do not move it.
+    private static func liveStamps(me: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for c in MessageSearch.searchableConversations(me: me) {
+            out[c.id] = "\(c.updatedAtMillis)|\(c.lastMessageCipher.hashValue)|\(c.clearedAt[me] ?? 0)|"
+                + "\(c.isBlockedByMe(me))|\(c.name(for: me))|\(c.photoUrl(for: me) ?? "")"
+        }
+        return out
+    }
+}
+
+/// One found message: the chat's face and name, the date, and two lines of the message with the
+/// matched words in the primary colour. A match far into a long message is brought into view: past
+/// the 24th character the text starts about 12 characters before it, after an ellipsis.
+struct SearchMessageRow: View {
+    let hit: SearchableMessage
+    let query: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            AvatarView(name: hit.chatName, photoUrl: hit.photoUrl, size: 56)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(hit.chatName).font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(Self.dateText(hit.date)).font(.system(size: 15))
+                        .foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                }
+                Text(Self.preview(hit.text, query: query))
+                    .font(.system(size: 15))
+                    .lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(minHeight: 76)
+        .contentShape(Rectangle())
+    }
+
+    /// The time today, the weekday within the last week, the date before (the chat list's rule).
+    static func dateText(_ d: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return d.formatted(date: .omitted, time: .shortened) }
+        if let days = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: Date())).day,
+           days < 7 {
+            return d.formatted(.dateTime.weekday(.abbreviated))
+        }
+        return d.formatted(date: .numeric, time: .omitted)
+    }
+
+    static func preview(_ raw: String, query: String) -> AttributedString {
+        var text = raw.replacingOccurrences(of: "\n", with: " ")
+        if let first = ChatSearch.highlightRanges(in: text, query: query).map(\.lowerBound).min(),
+           text.distance(from: text.startIndex, to: first) > 24,
+           let start = text.index(first, offsetBy: -12, limitedBy: text.startIndex) {
+            text = "\u{2026}" + String(text[start...])
+        }
+        var out = AttributedString(text)
+        out.foregroundColor = Color.secondary
+        for r in ChatSearch.highlightRanges(in: text, query: query) {
+            if let a = Range(r, in: out) { out[a].foregroundColor = Color.primary }
+        }
+        return out
     }
 }
 
@@ -843,9 +1208,11 @@ struct NoSearchResults: View {
     var onFindChannels: (() -> Void)? = nil
     /// ⛔ THE MESSAGE REQUESTS EMPTY PAGE'S TYPE — owner 2026-10-16: "exactly the size, type and
     /// font of the message requests page". Title 17 semibold, line 15 secondary
-    /// (MessageRequestsView `emptyLine`). Same words, still no icon.
+    /// (MessageRequestsView `emptyLine`). Same words, still no icon (the reference app draws an
+    /// animated one here; we have no art of our own for it, so the slot stays empty).
+    /// 8 between the lines and 16 at the sides, the reference's spacing (2026-12-01).
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             Text("No Results")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.primary)
@@ -875,7 +1242,7 @@ struct NoSearchResults: View {
                 .padding(.top, 6)
             }
         }
-        .padding(.horizontal, 40)
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -884,16 +1251,15 @@ struct NoSearchResults: View {
 ///
 /// ⚠️ THE PHOTO IS RESOLVED LIVE, NOT REMEMBERED. `ProfilePhotoIndex.header` answers synchronously
 /// AND applies the Profile Picture audience, so somebody who has since set their photo to Contacts
-/// Only stops showing one here without this row knowing anything about privacy. Same shape as
-/// `newPersonRow` on the chat list: 56pt avatar with 12 above and below, headline name, subheadline
-/// username.
+/// Only stops showing one here without this row knowing anything about privacy. The compact search
+/// row (`SearchPeerRow`), with their last seen under the name.
 private struct RecentPersonRow: View {
     let uid: String
     let title: String
     let handle: String
 
     var body: some View {
-        RecentRow(name: title.isEmpty ? handle : title, photo: photo, uid: uid, line: nil)
+        SearchPeerRow(name: title.isEmpty ? handle : title, photo: photo, uid: uid, lastSeen: true)
             .overlay(alignment: .trailing) {
                 if RecentOpening.shared.uid == uid { ProgressView().padding(.trailing, 16) }
             }
@@ -913,44 +1279,86 @@ private struct RecentPersonRow: View {
     var uid: String?
 }
 
-/// One Recent row: face, name, and one grey line under it. A group passes its member count; a
-/// person passes `uid` and the line is their last seen, read once (`RecentLastSeen`).
-private struct RecentRow: View {
+/// ⛔ THE SEARCH PAGE'S PEER ROW (2026-12-01, the reference app's search rows, owner: "copy the
+/// search"): a 40 pt face 15 pt from the edge, the text from 65 pt, 10 pt clear of the right edge,
+/// about 48 pt tall. Name 17 medium, one line under it 13 regular grey. A global result writes its
+/// @name in the accent colour, then ", 12 members". Every peer on the page uses it: Recent, my chats
+/// found by name, people and public groups; only Messages keeps the full chat row.
+///
+/// A person's line, when nothing else is given and `lastSeen` is on, is their last seen, read
+/// once per person (`RecentLastSeen`); "online" in the accent colour.
+struct SearchPeerRow: View {
     let name: String
     let photo: String?
-    let uid: String?
-    let line: String?
-    var groupBadge = false
+    /// A person: their verified mark, and their last seen when asked for.
+    var uid: String?
+    var line: String?
+    /// A global result's @name, drawn first in the accent colour.
+    var handle: String?
+    var lastSeen: Bool
+    var groupBadge: Bool
     /// Fariin's Scam / Fake label on a group, shown in place of the tick (owner 2026-10-28).
-    var groupLabel = ""
+    var groupLabel: String
     /// A channel's photo is the channel shape, as in the chat list (owner 2026-10-29).
-    var squircle = false
+    var squircle: Bool
     @State private var seen: RecentLastSeen.Line?
 
+    static let avatar: CGFloat = 40
+    static let leading: CGFloat = 15
+    /// Where the text starts, and where the separator under the row starts.
+    static let textInset: CGFloat = 65
+    static let minHeight: CGFloat = 48
+
+    /// ⚠️ SPELLED OUT: the private `@State` above would make the synthesised one private, and
+    /// the chat list (another file) builds this row for found people.
+    init(name: String, photo: String?, uid: String? = nil, line: String? = nil, handle: String? = nil,
+         lastSeen: Bool = false, groupBadge: Bool = false, groupLabel: String = "", squircle: Bool = false) {
+        self.name = name
+        self.photo = photo
+        self.uid = uid
+        self.line = line
+        self.handle = handle
+        self.lastSeen = lastSeen
+        self.groupBadge = groupBadge
+        self.groupLabel = groupLabel
+        self.squircle = squircle
+    }
+
     var body: some View {
-        HStack(spacing: 12) {
-            AvatarView(name: name, photoUrl: photo, size: 56)
+        HStack(spacing: Self.textInset - Self.leading - Self.avatar) {
+            AvatarView(name: name, photoUrl: photo, size: Self.avatar)
                 .avatarSquircle(squircle)
-                .padding(.vertical, 12)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
-                    Text(name).font(.headline).foregroundStyle(.primary).lineLimit(1)
+                    Text(name).font(.system(size: 17, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
                     if let uid { VerifiedMark(uid: uid, size: 14) } else { GroupVerifiedMark(on: groupBadge, size: 14, label: groupLabel) }
                 }
-                if let text = line ?? seen?.text {
-                    Text(text).font(.subheadline)
-                        .foregroundStyle(seen?.online == true && line == nil ? Color.fariinAction : .secondary)
-                        .lineLimit(1)
-                }
+                subtitle
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, Self.leading)
+        .padding(.trailing, 10)
+        .padding(.vertical, 4)
+        .frame(minHeight: Self.minHeight)
         .contentShape(Rectangle())
         .task(id: uid) {
-            guard let uid, line == nil else { return }
+            guard lastSeen, let uid, line == nil else { return }
             seen = RecentLastSeen.cached(uid)
             if let fresh = await RecentLastSeen.load(uid) { seen = fresh }
+        }
+    }
+
+    @ViewBuilder private var subtitle: some View {
+        if let handle, !handle.isEmpty {
+            (Text("@" + handle).foregroundStyle(Color.fariinAction)
+             + Text(line.map { ", " + $0 } ?? "").foregroundStyle(.secondary))
+                .font(.system(size: 13))
+                .lineLimit(1)
+        } else if let text = line ?? (lastSeen ? seen?.text : nil) {
+            Text(text).font(.system(size: 13))
+                .foregroundStyle(line == nil && seen?.online == true ? Color.fariinAction : .secondary)
+                .lineLimit(1)
         }
     }
 }
@@ -1030,9 +1438,15 @@ private struct RecentRow: View {
 
 /// The reference app's top people row: 60pt faces, the name under each in 11pt on one line, an
 /// unread count at the face's top right (grey when muted). Tap opens the chat; a long press offers
-/// Remove. 86pt tall, scrolling sideways.
+/// Remove. Scrolling sideways.
+///
+/// Its numbers (2026-12-01): the row 96 tall, each cell 80 wide, the face at 4 from the top, the
+/// name's top at 68. The count is a 20 pt tall pill, as wide as its text plus 10 (never under 20),
+/// its left edge at the cell width minus 1.8 times its own width, 2 from the top.
 struct TopPeersRow: View {
-    static let height: CGFloat = 92
+    static let height: CGFloat = 96
+    static let cellWidth: CGFloat = 80
+    static let face: CGFloat = 60
     let peers: [Conversation]
     let me: String
     var onOpen: (Conversation) -> Void
@@ -1060,42 +1474,55 @@ struct TopPeersRow: View {
         let first = name.split(separator: " ").first.map(String.init) ?? name
         let unread = c.unread(me)
         let muted = c.isMuted(me, now: Date().timeIntervalSince1970 * 1000)
-        return VStack(spacing: 4) {
-            AvatarView(name: name, photoUrl: c.displayPhoto(me), size: 60)
+        let count = unread > 99 ? "99+" : "\(unread)"
+        let badgeW = Self.badgeWidth(count)
+        return ZStack(alignment: .topLeading) {
+            AvatarView(name: name, photoUrl: c.displayPhoto(me), size: Self.face)
                 .avatarSquircle(c.isChannel)
-                .overlay(alignment: .topTrailing) {
-                    if unread > 0 {
-                        Text(unread > 99 ? "99+" : "\(unread)")
-                            .font(.system(size: 14))
-                            .foregroundStyle(muted ? Color.white : Color.onFariinAction)
-                            .padding(.horizontal, 5)
-                            .frame(minWidth: 20, minHeight: 20)
-                            .background(Capsule().fill(muted ? Color(.systemGray) : Color.fariinAction))
-                            .overlay(Capsule().stroke(Color(.systemBackground), lineWidth: 2))
-                            .offset(x: 4, y: -2)
-                    }
-                }
+                .offset(x: (Self.cellWidth - Self.face) / 2, y: 4)
             Text(first)
                 .font(.system(size: 11))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .frame(maxWidth: 64)
+                .frame(width: Self.cellWidth - 8)
+                .offset(x: 4, y: 68)
+            if unread > 0 {
+                Text(count)
+                    .font(.system(size: 14))
+                    .foregroundStyle(muted ? Color.white : Color.onFariinAction)
+                    .lineLimit(1)
+                    .frame(width: badgeW, height: 20)
+                    .background(Capsule().fill(muted ? Color(.systemGray) : Color.fariinAction))
+                    .overlay(Capsule().stroke(Color(.systemBackground), lineWidth: 2))
+                    .offset(x: Self.cellWidth - badgeW * 1.8, y: 2)
+            }
         }
-        .padding(.top, 4)
-        .frame(width: 72)
+        .frame(width: Self.cellWidth, height: Self.height, alignment: .topLeading)
         .contentShape(Rectangle())
+    }
+
+    /// The count pill's width: its text plus 10, never under 20 (a round dot for one digit).
+    private static func badgeWidth(_ text: String) -> CGFloat {
+        let w = (text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 14)]).width
+        return max(ceil(w) + 10, 20)
     }
 }
 
 struct SearchResultsTable: UIViewControllerRepresentable {
     var sections: [SearchPageSection]
-    /// The row's view, built on demand. `AnyView` because this table draws four different row types
-    /// and two of them are handed in from the screen — the same handover `ChatListTable.personRow`
+    /// The query these rows answer. A new query swaps the list in one go; the same query (the
+    /// server's rows landing, Show More, Show Less) animates what came and went.
+    var query: String = ""
+    /// The row's view, built on demand. `AnyView` because this table draws several row types
+    /// and one of them is handed in from the screen — the same handover `ChatListTable.personRow`
     /// already makes. The cost is that a re-configured cell rebuilds its SwiftUI tree instead of
     /// updating in place, which on a page whose rows live for one query is not a cost.
     var content: (SearchPageRow) -> AnyView
     var onSelect: (SearchPageRow) -> Void
-    var onClearRecent: () -> Void
+    /// A heading's control was tapped (or, for Clear, confirmed): its section's `action` id.
+    var onAction: (String) -> Void
+    /// The list came within 160 pt of its end.
+    var onNearBottom: () -> Void = {}
     /// The top people row above Recent (owner 2026-10-25), scrolling with the list. Nil: none.
     var header: AnyView? = nil
 
@@ -1107,7 +1534,7 @@ struct SearchResultsTable: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: SearchResultsTableController, context: Context) {
         context.coordinator.parent = self
-        vc.apply(sections: sections)
+        vc.apply(sections: sections, query: query)
         vc.apply(header: header)
     }
 
@@ -1123,31 +1550,34 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     var host: SearchResultsTable.Coordinator?
 
     private var sections: [SearchPageSection] = []
-    /// What the table was last RELOADED for. See `apply`.
+    /// What the table was last drawn for. See `apply`.
     private var signature = ""
+    private var shownQuery = ""
 
-    /// One header view per section index, kept rather than rebuilt — `ChatListTable`'s rule, minus
-    /// the half of its reasoning that is about not disturbing a pin in flight. What is left is the
-    /// cheap reason, which is still a reason: `viewForHeaderInSection` is asked on every scroll.
-    private var headerViews: [Int: SearchSectionHeader] = [:]
+    /// One header view per section TITLE, kept rather than rebuilt (`ChatListTable`'s rule:
+    /// `viewForHeaderInSection` is asked on every scroll). By title, not index, because sections
+    /// now come and go with animation and an index can name another section after one.
+    private var headerViews: [String: SearchSectionHeader] = [:]
+
+    /// Distance from the end at which the Messages section asks for more.
+    private static let nearBottom: CGFloat = 160
+    private var askedNearBottom = false
 
     private lazy var tableView: UITableView = {
-        let t = UITableView(frame: .zero, style: .grouped)
+        // ⛔ PLAIN, NOT GROUPED (2026-12-01, the reference app's search list): the headings stay
+        // pinned at the top while their section scrolls under them, on an opaque band.
+        let t = UITableView(frame: .zero, style: .plain)
         t.separatorStyle = .none
         t.backgroundColor = .clear
-        // The grouped style paints each cell on `secondarySystemGroupedBackground` — the raised-card
-        // grey he had removed from the chat list ("why is the chat list Chats card using grey,
-        // remove that"). Cleared on the table and again on every cell.
         t.backgroundView = nil
+        t.sectionHeaderTopPadding = 0
         // ⚠️ SELF-SIZING ROWS, WHICH IS A DELIBERATE DIFFERENCE FROM THE CHAT LIST. That table
         // computes an exact height because a self-sized row inside a `beginUpdates`/`endUpdates`
-        // block corrects itself against offsets the same transaction is moving — his 2026-09-05
-        // "the text and chat cells overlap each other". This table has no such block: it only ever
-        // reloads. So the reference's own choice for its search table applies here unchanged
-        // (`rowHeight = .automaticDimension`, `estimatedRowHeight = 60`); ours estimates 80 because
-        // our row is a 56pt avatar with 12 above and below.
+        // block corrects itself against offsets the same transaction is moving. The rows here are
+        // two fixed shapes (48 for a peer, 76 for a message) so the estimate is close and the
+        // short fades below do not travel far.
         t.rowHeight = UITableView.automaticDimension
-        t.estimatedRowHeight = 80
+        t.estimatedRowHeight = SearchPeerRow.minHeight
         // ⛔ HIS 28pt OF CLEARANCE, the same number the chat list carries: the floating tab bar's
         // margins are transparent, so without it the last row shows through and takes the tap.
         t.contentInset.bottom = 28
@@ -1177,16 +1607,77 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
         ])
     }
 
-    /// ⚠️ THE ARRAYS ARE TAKEN EVERY PASS; THE RELOAD IS NOT. `updateUIViewController` runs on every
+    /// ⚠️ THE ARRAYS ARE TAKEN EVERY PASS; THE REDRAW IS NOT. `updateUIViewController` runs on every
     /// SwiftUI pass of the chat list — a typing indicator on some other chat is enough — and
     /// reloading a table the finger is scrolling is how a list fights back. The signature is the
-    /// section titles and the row ids, so a reload happens exactly when the RESULTS changed.
-    func apply(sections: [SearchPageSection]) {
-        self.sections = sections
-        let sig = Self.signature(of: sections)
-        guard sig != signature else { return }
+    /// section titles and the row ids, so the table changes exactly when the RESULTS changed.
+    ///
+    /// ⛔ HOW IT CHANGES (2026-12-01, the reference app's rule): a NEW query is a new list, swapped
+    /// in one go. The SAME query changing (the server's people landing under the local rows,
+    /// Show More, Show Less, the message index arriving) fades the rows in and out where they are.
+    func apply(sections new: [SearchPageSection], query: String) {
+        let sig = Self.signature(of: new)
+        guard sig != signature else {
+            // Same rows. The headings' words may still have moved (a spinner, Show More).
+            sections = new
+            refreshHeaders()
+            return
+        }
+        let old = sections
+        let sameQuery = query == shownQuery
         signature = sig
-        tableView.reloadData()
+        shownQuery = query
+        askedNearBottom = false
+        guard sameQuery, isViewLoaded, tableView.window != nil, let plan = Self.plan(from: old, to: new) else {
+            sections = new
+            tableView.reloadData()
+            refreshHeaders()
+            return
+        }
+        tableView.performBatchUpdates({
+            self.sections = new
+            if !plan.deleteSections.isEmpty { tableView.deleteSections(plan.deleteSections, with: .fade) }
+            if !plan.insertSections.isEmpty { tableView.insertSections(plan.insertSections, with: .fade) }
+            if !plan.deleteRows.isEmpty { tableView.deleteRows(at: plan.deleteRows, with: .fade) }
+            if !plan.insertRows.isEmpty { tableView.insertRows(at: plan.insertRows, with: .fade) }
+        }, completion: { [weak self] _ in
+            self?.refreshSeparators()
+        })
+        refreshHeaders()
+        refreshSeparators()
+    }
+
+    /// What one batch update has to do to turn `old` into `new`, or nil when it is not a plain
+    /// add-and-remove (a section or a row changed places): those get a reload.
+    private struct UpdatePlan {
+        var deleteSections = IndexSet()
+        var insertSections = IndexSet()
+        var deleteRows: [IndexPath] = []
+        var insertRows: [IndexPath] = []
+    }
+
+    private static func plan(from old: [SearchPageSection], to new: [SearchPageSection]) -> UpdatePlan? {
+        let oldTitles = old.map { $0.title ?? "" }
+        let newTitles = new.map { $0.title ?? "" }
+        guard Set(oldTitles).count == oldTitles.count, Set(newTitles).count == newTitles.count else { return nil }
+        // Sections both lists have must keep their order.
+        let keptOld = oldTitles.filter { newTitles.contains($0) }
+        let keptNew = newTitles.filter { oldTitles.contains($0) }
+        guard keptOld == keptNew else { return nil }
+        var p = UpdatePlan()
+        for (i, t) in oldTitles.enumerated() where !newTitles.contains(t) { p.deleteSections.insert(i) }
+        for (j, t) in newTitles.enumerated() where !oldTitles.contains(t) { p.insertSections.insert(j) }
+        for (j, t) in newTitles.enumerated() {
+            guard let i = oldTitles.firstIndex(of: t) else { continue }
+            let a = old[i].rows.map(\.id), b = new[j].rows.map(\.id)
+            guard Set(a).count == a.count, Set(b).count == b.count else { return nil }
+            let setA = Set(a), setB = Set(b)
+            // Rows both have must keep their order too.
+            guard a.filter({ setB.contains($0) }) == b.filter({ setA.contains($0) }) else { return nil }
+            for (r, id) in a.enumerated() where !setB.contains(id) { p.deleteRows.append(IndexPath(row: r, section: i)) }
+            for (r, id) in b.enumerated() where !setA.contains(id) { p.insertRows.append(IndexPath(row: r, section: j)) }
+        }
+        return p
     }
 
     private var headerHost: UIHostingController<AnyView>?
@@ -1214,7 +1705,7 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
 
     private static func signature(of sections: [SearchPageSection]) -> String {
         sections.map { s in
-            (s.title ?? "") + (s.showsClear ? "*" : "") + "|" + s.rows.map(\.id).joined(separator: ",")
+            (s.title ?? "") + "|" + s.rows.map(\.id).joined(separator: ",")
         }.joined(separator: ";")
     }
 
@@ -1233,53 +1724,88 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         guard let r = row(at: indexPath), let host else { return UITableViewCell() }
         // ⚠️ A REUSE IDENTIFIER PER KIND. A cell that has held a chat row's view tree and is then
-        // handed a person's is the case `ChatListTable`'s two identifiers exist for; four row types
-        // here, four queues.
+        // handed a person's is the case `ChatListTable`'s two identifiers exist for.
         let cell = tableView.dequeueReusableCell(withIdentifier: r.kind.rawValue, for: indexPath)
         guard let c = cell as? SearchResultCell else { return cell }
         c.backgroundColor = .clear
         c.contentConfiguration = UIHostingConfiguration { host.parent.content(r) }.margins(.all, 0)
-        c.selectionStyle = .default
+        c.selectionStyle = r.kind == .messageLoading ? .none : .default
+        configureSeparator(c, at: indexPath)
         return c
+    }
+
+    // MARK: Separators
+
+    /// ⛔ A HAIRLINE UNDER EVERY ROW BUT A SECTION'S LAST (2026-12-01, the reference app's search):
+    /// from the text's start (65) to the right edge under a peer, from 86 to 16 short of the right
+    /// edge under a message.
+    private func configureSeparator(_ c: SearchResultCell, at ip: IndexPath) {
+        guard let r = row(at: ip), let count = sections[safe: ip.section]?.rows.count else { return }
+        let last = ip.row == count - 1
+        switch r.kind {
+        case .message:
+            c.setSeparator(hidden: last, leading: 86, trailing: 16)
+        case .messageLoading, .findChannels:
+            c.setSeparator(hidden: true, leading: 0, trailing: 0)
+        default:
+            c.setSeparator(hidden: last, leading: SearchPeerRow.textInset, trailing: 0)
+        }
+    }
+
+    /// After rows came or went, the row that is now (or no longer) a section's last.
+    private func refreshSeparators() {
+        for ip in tableView.indexPathsForVisibleRows ?? [] {
+            if let c = tableView.cellForRow(at: ip) as? SearchResultCell { configureSeparator(c, at: ip) }
+        }
     }
 
     // MARK: Headers
 
-    /// Their numbers, the same ones the chat list's heading uses: 14 above, 16 leading, 8 below,
-    /// 16 trailing, a headline label in the label colour.
+    /// ⛔ 28 PT HEADINGS (2026-12-01, the reference app's search): the title in 13 pt regular grey
+    /// capitals 16 from the left, the control (Clear, Show More, Show Less) in 13 pt at 16 from the
+    /// right, on the page's own colour so pinned rows pass under it unseen.
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        guard let model = sections[safe: section], model.title != nil else { return UIView() }
+        guard let model = sections[safe: section], let title = model.title else { return UIView() }
         let header: SearchSectionHeader
-        if let existing = headerViews[section] {
+        if let existing = headerViews[title] {
             header = existing
         } else {
             header = SearchSectionHeader()
-            headerViews[section] = header
+            headerViews[title] = header
         }
-        header.title = model.title
-        // Written out rather than as a ternary: a closure and `nil` in the same conditional is the
-        // shape Swift most often calls ambiguous, and this is not worth a CI round to find out.
-        if model.showsClear {
-            header.onClear = { [weak self] in
-                self?.host?.parent.onClearRecent()
-            }
-        } else {
-            header.onClear = nil
-        }
+        configure(header, model)
         return header
     }
 
-    /// An explicit height rather than `automaticDimension`, for the reason the chat list's header
-    /// carries: the automatic answer is a CACHED measurement, and setting the label's text does not
-    /// invalidate that cache.
-    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        guard sections[safe: section]?.title != nil else { return .leastNormalMagnitude }
-        return SearchSectionHeader.height(for: traitCollection)
+    private func configure(_ header: SearchSectionHeader, _ model: SearchPageSection) {
+        header.title = model.title
+        header.loading = model.loading
+        // Written out rather than as a ternary: a closure and `nil` in the same conditional is the
+        // shape Swift most often calls ambiguous, and this is not worth a CI round to find out.
+        if let id = model.action, let words = model.actionTitle {
+            header.setAction(title: words, confirmsClear: id == "clear") { [weak self] in
+                self?.host?.parent.onAction(id)
+            }
+        } else {
+            header.setAction(title: nil, confirmsClear: false, nil)
+        }
     }
 
-    /// "Without returning a footer with a non-zero height, a grouped table view will use a default
-    /// spacing between sections. We do not want that spacing" — their comment, their rule.
-    func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? { UIView() }
+    /// The headings on screen, re-told what they say (a same-query update does not re-ask for them).
+    private func refreshHeaders() {
+        for model in sections {
+            guard let title = model.title, let header = headerViews[title] else { continue }
+            configure(header, model)
+        }
+    }
+
+    /// A fixed height: arithmetic, not a measurement that can go stale behind you.
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        guard sections[safe: section]?.title != nil else { return .leastNormalMagnitude }
+        return SearchSectionHeader.height
+    }
+
+    func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? { nil }
 
     func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
         .leastNormalMagnitude
@@ -1293,33 +1819,88 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
         host?.parent.onSelect(r)
     }
 
+    func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
+        row(at: indexPath)?.kind != .messageLoading
+    }
+
     /// No swipe actions on this page. The reference offers its chat and group results the same
     /// swipes as the inbox; ours are the chat list's handlers and he asked for a search page, not
     /// for a second place to archive from.
     func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool { false }
 
+    // MARK: Paging
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        let left = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom
+            - scrollView.contentOffset.y - scrollView.bounds.height
+        if left < Self.nearBottom {
+            guard !askedNearBottom, scrollView.contentSize.height > scrollView.bounds.height else { return }
+            askedNearBottom = true
+            host?.parent.onNearBottom()
+        } else {
+            askedNearBottom = false
+        }
+    }
+
     // MARK: Long press
 
-    /// A Recent row's long press: Remove from Recent (owner 2026-11-19). Only rows in the Recent
-    /// section (the one with Clear); search results keep no menu.
+    /// A Recent row's long press (owner 2026-11-19): the red Remove from Recent first, then a
+    /// line under it, the reference app's order. Only rows in a Recent section; other results
+    /// keep no menu.
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
                    point: CGPoint) -> UIContextMenuConfiguration? {
-        guard sections[safe: indexPath.section]?.showsClear == true,
+        guard sections[safe: indexPath.section]?.isRecent == true,
               let r = row(at: indexPath),
               r.kind == .recentChat || r.kind == .recentPerson || r.kind == .publicGroup else { return nil }
-        let key = r.key
+        // A Recent chat row is keyed by its chat; a person recorded before the chat existed is
+        // keyed by their uid, so both go.
+        var keys: Set<String> = [r.key]
+        if r.kind == .recentChat, let me = AuthService.shared.uid {
+            let parts = r.key.split(separator: "_").map(String.init)
+            if parts.count == 2, parts.contains(me), let other = parts.first(where: { $0 != me }) { keys.insert(other) }
+        }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
             let remove = UIAction(title: "Remove from Recent", image: UIImage(systemName: "xmark.circle"),
                                   attributes: .destructive) { _ in
-                RecentSearches.shared.remove(key: key)
+                for k in keys { RecentSearches.shared.remove(key: k) }
             }
-            return UIMenu(children: [remove])
+            return UIMenu(children: [UIMenu(options: .displayInline, children: [remove])])
         }
     }
 }
 
-/// A cell that is nothing but a host for the SwiftUI row.
+/// A cell that is nothing but a host for the SwiftUI row, plus the hairline under it.
 private final class SearchResultCell: UITableViewCell {
+    private let separator = UIView()
+    private var separatorLeading: NSLayoutConstraint?
+    private var separatorTrailing: NSLayoutConstraint?
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        separator.backgroundColor = .separator
+        separator.isUserInteractionEnabled = false
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(separator)
+        let leading = separator.leadingAnchor.constraint(equalTo: leadingAnchor)
+        let trailing = separator.trailingAnchor.constraint(equalTo: trailingAnchor)
+        NSLayoutConstraint.activate([
+            leading, trailing,
+            separator.bottomAnchor.constraint(equalTo: bottomAnchor),
+            separator.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
+        ])
+        separatorLeading = leading
+        separatorTrailing = trailing
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setSeparator(hidden: Bool, leading: CGFloat, trailing: CGFloat) {
+        separator.isHidden = hidden
+        separatorLeading?.constant = leading
+        separatorTrailing?.constant = -trailing
+        bringSubviewToFront(separator)
+    }
+
     /// The chat list's fix, carried over rather than rediscovered: a cell holding a content
     /// configuration re-resolves its BACKGROUND configuration against its state, so the clear colour
     /// assigned once at dequeue is not the last word. Deciding it here is UIKit asking the cell what
@@ -1336,88 +1917,112 @@ private final class SearchResultCell: UITableViewCell {
     }
 }
 
-/// The chat list's `ChatListSectionHeader` with one control added: Recent needs a way to be cleared,
-/// and beside its own heading is where that lives. Same margins, same font, same arithmetic height —
-/// a measurement needs a cache that can go stale behind you and arithmetic does not.
+/// A search section's heading: 28 tall, the title in 13 pt grey capitals, and on the right either
+/// a control (Clear, Show More, Show Less) or a small spinner while the server still answers.
 final class SearchSectionHeader: UIView {
-    static let topMargin: CGFloat = 14
-    static let bottomMargin: CGFloat = 8
+    static let height: CGFloat = 28
 
-    static func height(for traits: UITraitCollection) -> CGFloat {
-        let font = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits)
-        return ceil(font.lineHeight) + topMargin + bottomMargin
-    }
-
-    /// Nil collapses the heading; the delegate answers `leastNormalMagnitude` for that section, and
-    /// hiding the label stops it drawing in the sliver that remains.
     var title: String? {
         didSet {
             guard title != oldValue else { return }
-            label.text = title
+            label.text = title?.uppercased()
             label.isHidden = title == nil
         }
     }
 
-    /// Nil hides the control. Assigning it on every pass is free — the button reads it at tap time.
-    var onClear: (() -> Void)? {
-        didSet { clearButton.isHidden = onClear == nil }
+    /// The server is still answering: a small spinner beside the title.
+    var loading = false {
+        didSet {
+            guard loading != oldValue else { return }
+            if loading { spinner.startAnimating() } else { spinner.stopAnimating() }
+        }
     }
 
+    private var onAction: (() -> Void)?
+    private var actionTitle: String?
+    private var confirmsClear = false
     private let label = UILabel()
-    private let clearButton = UIButton(type: .system)
+    private let actionButton = UIButton(type: .system)
+    private let spinner = UIActivityIndicatorView(style: .medium)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
-        directionalLayoutMargins = NSDirectionalEdgeInsets(top: Self.topMargin, leading: 16,
-                                                           bottom: Self.bottomMargin, trailing: 16)
+        // Opaque: pinned at the top, rows scroll under it.
+        backgroundColor = .systemBackground
 
-        label.font = .preferredFont(forTextStyle: .headline)
-        label.adjustsFontForContentSizeCategory = true
-        label.textColor = .label
-        // ⚠️ THE HEADING YIELDS, THE CONTROL DOES NOT. The button is pinned to the trailing margin
-        // and the label is kept 8pt clear of it by a REQUIRED inequality below; at the largest text
-        // sizes a heading wide enough to break that would break the constraint instead. Lowering its
-        // compression resistance lets it truncate, which is the answer, and raising the button's
-        // says which of the two is allowed to.
+        label.font = .systemFont(ofSize: 13)
+        label.textColor = .secondaryLabel
+        // ⚠️ THE HEADING YIELDS, THE CONTROL DOES NOT: at the largest widths the title truncates
+        // rather than pushing the control off.
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
 
-        // ⚠️ `.label`, NOT THE WINDOW TINT. This app's tint is `.primary` by choice — the chat
-        // list's note about the selection tick says the same thing from the other side ("the app's
-        // `.primary` tint draws a white check on a white disc"). The weight is what separates the
-        // control from the heading beside it, not the colour.
-        clearButton.setTitle("Clear", for: .normal)
-        clearButton.setTitleColor(.label, for: .normal)
-        clearButton.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
-        clearButton.titleLabel?.adjustsFontForContentSizeCategory = true
-        clearButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        clearButton.setContentHuggingPriority(.required, for: .horizontal)
-        clearButton.isHidden = true
-        clearButton.addTarget(self, action: #selector(clearTapped), for: .touchUpInside)
-        clearButton.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(clearButton)
+        spinner.hidesWhenStopped = true
+        spinner.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(spinner)
 
-        let g = layoutMarginsGuide
-        // One point below required, for the reason the chat list's header states: a collapsed
-        // section is squashed by UIKit's own required height constraint, and a required bottom
-        // constraint here logs a conflict every time that happens.
-        let bottom = label.bottomAnchor.constraint(equalTo: g.bottomAnchor)
-        bottom.priority = .defaultHigh + 1
+        actionButton.setTitleColor(UIColor.fariinAction, for: .normal)
+        actionButton.titleLabel?.font = .systemFont(ofSize: 13)
+        actionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        actionButton.setContentHuggingPriority(.required, for: .horizontal)
+        actionButton.isHidden = true
+        actionButton.addTarget(self, action: #selector(actionTapped), for: .touchUpInside)
+        // The keyboard goes down first, so the Clear question is not opened under it.
+        actionButton.addTarget(self, action: #selector(menuOpening), for: .menuActionTriggered)
+        actionButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(actionButton)
+
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: g.topAnchor),
-            label.leadingAnchor.constraint(equalTo: g.leadingAnchor),
-            bottom,
-            clearButton.leadingAnchor.constraint(greaterThanOrEqualTo: label.trailingAnchor, constant: 8),
-            clearButton.trailingAnchor.constraint(equalTo: g.trailingAnchor),
-            clearButton.lastBaselineAnchor.constraint(equalTo: label.lastBaselineAnchor),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            spinner.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 4),
+            spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+            actionButton.leadingAnchor.constraint(greaterThanOrEqualTo: spinner.trailingAnchor, constant: 8),
+            actionButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            actionButton.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    @objc private func clearTapped() { onClear?() }
+    /// The control at the right. `confirmsClear`: Recent's Clear asks first, in a menu on the
+    /// button itself (2026-12-01); the clearing runs once that menu has closed.
+    func setAction(title: String?, confirmsClear: Bool, _ action: (() -> Void)?) {
+        onAction = action
+        actionButton.isHidden = title == nil || action == nil
+        if title != actionTitle {
+            actionTitle = title
+            UIView.performWithoutAnimation {
+                actionButton.setTitle(title, for: .normal)
+                actionButton.layoutIfNeeded()
+            }
+        }
+        if confirmsClear != self.confirmsClear || (confirmsClear && actionButton.menu == nil) {
+            self.confirmsClear = confirmsClear
+            if confirmsClear {
+                let clear = UIAction(title: "Clear", attributes: .destructive) { [weak self] _ in
+                    // After the menu has gone, not under it.
+                    DispatchQueue.main.async { self?.onAction?() }
+                }
+                actionButton.menu = UIMenu(title: "Clear your search history?", children: [clear])
+                actionButton.showsMenuAsPrimaryAction = true
+            } else {
+                actionButton.menu = nil
+                actionButton.showsMenuAsPrimaryAction = false
+            }
+        }
+    }
+
+    @objc private func actionTapped() {
+        guard !confirmsClear else { return }
+        onAction?()
+    }
+
+    @objc private func menuOpening() {
+        window?.endEditing(true)
+    }
 }
 
 
