@@ -107,6 +107,7 @@ final class StickerLibrary {
     @ObservationIgnored private var importing: Set<String> = []
     @ObservationIgnored private var pendingDeletes: Set<String> = []
     @ObservationIgnored private var configObserver: NSObjectProtocol?
+    @ObservationIgnored private var restoreObserver: NSObjectProtocol?
 
     func record(for id: String) -> StickerLibRecord? { records[aliases[id] ?? id] }
 
@@ -130,6 +131,16 @@ final class StickerLibrary {
             configObserver = NotificationCenter.default.addObserver(
                 forName: StickerConfig.changed, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { StickerOutbox.shared.kick() }
+            }
+            // The account copy (StickerBackup) can bring old made stickers back after the migration
+            // ran: they get a record too, so they reach the library like every other one.
+            restoreObserver = NotificationCenter.default.addObserver(
+                forName: StickerStore.packsChanged, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    guard StickerLibrary.shared.uid != nil else { return }
+                    StickerLibrary.shared.adoptUnrecorded()
+                    StickerOutbox.shared.kick()
+                }
             }
         }
     }
@@ -432,8 +443,16 @@ final class StickerLibrary {
     private func migrateIfNeeded(uid: String) {
         let key = "stickerLib.migrated.v1.\(uid)"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
+        adoptUnrecorded()
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
+    /// Every made / kept sticker on this phone without a record (from before the library, or brought
+    /// back by the account copy) gets one, origin "legacy" when it has none.
+    func adoptUnrecorded() {
         let store = StickerStore.shared
-        for s in store.favorites where s.source == .mine && records[s.stickerId] == nil {
+        var added = false
+        for s in store.favorites where s.source == .mine && record(for: s.stickerId) == nil {
             if s.origin == nil {
                 var m = s
                 m.origin = StickerOrigin.legacy.rawValue
@@ -441,9 +460,9 @@ final class StickerLibrary {
                 store.update(m)
             }
             records[s.stickerId] = StickerLibRecord(sid: s.stickerId)
+            added = true
         }
-        save()
-        UserDefaults.standard.set(true, forKey: key)
+        if added { save() }
     }
 
     // MARK: Persistence
