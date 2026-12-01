@@ -6439,39 +6439,135 @@ enum ChatService {
     /// shown but never cached, so the same query is asked again next time.
     struct GlobalAnswer {
         var people: [UserProfile] = []
+        /// People I already have a 1:1 chat with, found by the server (its `my` list, 2026-12-01).
+        /// They belong in Chats and Contacts, never in Global Search. Always empty from an older
+        /// server, which has no `my` list.
+        var myPeople: [UserProfile] = []
         var groups: [PublicGroupHit] = []
         var failed = false
     }
 
+    /// What one `searchUsernames` call answered.
+    /// `rich`: a server that knows `names: true` (its answer has a `my` key).
+    /// `old`: an older server, its `results` rows as they came (uid + handle, groups).
+    private enum SearchReply {
+        case rich(GlobalAnswer)
+        case old([[String: Any]])
+        case failed
+    }
+
     /// People AND public groups for the chat list's search, one `searchUsernames` call with
     /// `groups: true` (the server mixes both kinds in name order; split here by `kind`). Same
-    /// limits as `searchUsers`: under 3 characters the exact handle only, 8 s on the call, 5 s
-    /// on each profile read.
+    /// limits as `searchUsers`: under 3 characters the exact handle, 8 s on the call, 5 s on each
+    /// profile read.
+    ///
+    /// ⛔ FIND PEOPLE BY NAME (2026-12-01, the reference app's global search). The call now sends
+    /// `names: true`. A server that knows it answers `{results, my}` with each person's name, photo
+    /// and badge in the row, so no profile is read per row; `my` is who I already chat with. An
+    /// older server ignores the flag and answers as before, and the old path below runs unchanged.
     static func searchGlobal(prefix: String, groups: Bool) async -> GlobalAnswer {
         var q = prefix.trimmingCharacters(in: .whitespaces).lowercased()
-        if q.hasPrefix("@") { q.removeFirst() }
+        let typedAt = q.hasPrefix("@")
+        if typedAt { q.removeFirst() }
         guard !q.isEmpty else { return GlobalAnswer() }
+        // An "@" asks for a username only: the server does name search only without it.
+        let sent = typedAt ? "@" + q : q
         guard q.count >= 3 else {
+            // Two letters can start a name. Asked at the same time as the exact handle; an older
+            // server has no answer for two letters, so then the exact handle stands alone, as before.
+            let named: Task<SearchReply, Never>? = (q.count == 2 && !typedAt)
+                ? Task { await askSearch(sent, groups: groups) } : nil
             let u = await findByHandle(q)
             var out = GlobalAnswer()
             if let u, u.id != uid { out.people = [u] }
             out.failed = u == nil && handleLookupFailed
+            if let named, case .rich(let a) = await named.value {
+                var people = a.people
+                if let u, u.id != uid, !a.myPeople.contains(where: { $0.id == u.id }) {
+                    people.removeAll { $0.id == u.id }
+                    people.insert(u, at: 0)
+                }
+                out.people = people
+                out.myPeople = a.myPeople
+                out.groups = a.groups
+            }
             return out
         }
-        let callable = Functions.functions(region: "me-central1").httpsCallable("searchUsernames")
-        callable.timeoutInterval = 8
-        var payload: [String: Any] = ["query": q]
-        if groups { payload["groups"] = true }
-        guard let res = try? await callable.call(payload),
-              let rows = (res.data as? [String: Any])?["results"] as? [[String: Any]] else {
+        switch await askSearch(sent, groups: groups) {
+        case .rich(let a):
+            return a
+        case .old(let rows):
+            let groupHits = groups ? rows.compactMap(PublicGroupHit.init) : []
+            let uids = rows.filter { ($0["kind"] as? String) != "group" }
+                .compactMap { $0["uid"] as? String }.filter { $0 != uid }
+            return GlobalAnswer(people: await profiles(uids), groups: groupHits, failed: false)
+        case .failed:
             var out = GlobalAnswer(failed: true)
             if let u = await findByHandle(q), u.id != uid { out.people = [u] }
             return out
         }
-        let groupHits = groups ? rows.compactMap(PublicGroupHit.init) : []
-        let uids = rows.filter { ($0["kind"] as? String) != "group" }
-            .compactMap { $0["uid"] as? String }.filter { $0 != uid }
-        return GlobalAnswer(people: await profiles(uids), groups: groupHits, failed: false)
+    }
+
+    /// One `searchUsernames` call with `names: true`, 8 s at most.
+    private static func askSearch(_ query: String, groups: Bool) async -> SearchReply {
+        let callable = Functions.functions(region: "me-central1").httpsCallable("searchUsernames")
+        callable.timeoutInterval = 8
+        var payload: [String: Any] = ["query": query, "names": true]
+        if groups { payload["groups"] = true }
+        guard let res = try? await callable.call(payload),
+              let dict = res.data as? [String: Any],
+              let rows = dict["results"] as? [[String: Any]] else { return .failed }
+        guard let mine = dict["my"] as? [[String: Any]] else { return .old(rows) }
+        let groupHits = groups ? (mine + rows).compactMap(PublicGroupHit.init) : []
+        let myPeople = await rowPeople(mine)
+        let myIds = Set(myPeople.map(\.id))
+        let people = await rowPeople(rows).filter { !myIds.contains($0.id) }
+        return .rich(GlobalAnswer(people: people, myPeople: myPeople, groups: groupHits, failed: false))
+    }
+
+    /// The people in a new server's rows, in its order. A row that carries what the search row
+    /// draws is used as it is; the rest (a restricted photo, a badge this phone has no record of)
+    /// are read the old way, together.
+    private static func rowPeople(_ rows: [[String: Any]]) async -> [UserProfile] {
+        var slots: [(owner: String, profile: UserProfile?)] = []
+        for row in rows where (row["kind"] as? String) != "group" {
+            guard let owner = row["uid"] as? String, !owner.isEmpty, owner != uid,
+                  !slots.contains(where: { $0.owner == owner }) else { continue }
+            slots.append((owner, rowProfile(row, owner: owner)))
+        }
+        let toRead = slots.filter { $0.profile == nil }.map(\.owner)
+        var read: [String: UserProfile] = [:]
+        if !toRead.isEmpty {
+            for p in await profiles(toRead) { read[p.id] = p }
+        }
+        return slots.compactMap { $0.profile ?? read[$0.owner] }
+    }
+
+    /// A person row as a profile, with no read. nil = read this one (an older row with no name,
+    /// a photo only the rules may hand out, or a badge this phone cannot draw yet).
+    ///
+    /// ⚠️ NOT PASSED THROUGH `ProfileStore.indexed`. This is part of a profile; indexing it would
+    /// overwrite the photo, privacy and badge records a full read left there.
+    private static func rowProfile(_ row: [String: Any], owner: String) -> UserProfile? {
+        guard let name = row["name"] as? String else { return nil }
+        if (row["photoChecked"] as? Bool) == true { return nil }
+        if (row["verified"] as? Bool) == true, VerificationIndex.of(owner)?.showsBadge != true { return nil }
+        let handle = row["handle"] as? String ?? ""
+        let photo = row["photoUrl"] as? String ?? ""
+        // A copy this run already read keeps everything else it knows; the row's fields are newer.
+        if var known = ProfileStore.shared.known(owner) {
+            if !name.isEmpty { known.name = name }
+            if !handle.isEmpty { known.handle = handle }
+            if !photo.isEmpty { known.photoUrl = photo }
+            return known
+        }
+        var data: [String: Any] = ["name": name, "handle": handle]
+        // The server sends a photo only when it is for Everyone, so the row may draw it.
+        if !photo.isEmpty {
+            data["photoUrl"] = photo
+            data["privacy"] = ["photo": "everyone"]
+        }
+        return UserProfile(id: owner, data: data)
     }
 
     /// The profiles behind a search's uids, read together and kept in the server's order.
