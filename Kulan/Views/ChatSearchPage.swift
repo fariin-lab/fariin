@@ -44,6 +44,8 @@ struct ChatSearchOverlay: View {
     var searching: Bool
     var chats: () -> [Conversation]
     var people: () -> [UserProfile]
+    /// People the server found that I already chat with (its `my` list).
+    var myPeople: () -> [UserProfile] = { [] }
     /// Public groups and channels from the same server answer as `people`.
     var groups: () -> [PublicGroupHit]
     var personRow: (UserProfile) -> AnyView
@@ -70,6 +72,7 @@ struct ChatSearchOverlay: View {
     init(query: String, me: String, dark: Bool, searching: Bool,
          chats: @escaping () -> [Conversation],
          people: @escaping () -> [UserProfile],
+         myPeople: @escaping () -> [UserProfile] = { [] },
          groups: @escaping () -> [PublicGroupHit] = { [] },
          personRow: @escaping (UserProfile) -> AnyView,
          onOpenChat: @escaping (Conversation) -> Void,
@@ -85,6 +88,7 @@ struct ChatSearchOverlay: View {
         self.searching = searching
         self.chats = chats
         self.people = people
+        self.myPeople = myPeople
         self.groups = groups
         self.personRow = personRow
         self.onOpenChat = onOpenChat
@@ -108,7 +112,7 @@ struct ChatSearchOverlay: View {
         }
         if isSearching {
             ChatSearchPage(query: query, me: me, dark: dark, searching: searching,
-                           chats: chats, people: people, groups: groups, personRow: personRow,
+                           chats: chats, people: people, myPeople: myPeople, groups: groups, personRow: personRow,
                            onOpenChat: onOpenChat, onOpenPerson: onOpenPerson,
                            onOpenPublicGroup: onOpenPublicGroup, onSuggest: onSuggest)
                 // ⛔ AFTER THE BAR HAS GONE UP (owner 2026-10-18, build 973: "the Recent heading goes
@@ -470,6 +474,9 @@ struct ChatSearchPage: View {
     /// results — which is only while the field is focused AND something has been typed.
     var chats: () -> [Conversation]
     var people: () -> [UserProfile]
+    /// People the server found that I already chat with (its `my` list, new servers only). They go
+    /// in Chats and Contacts, never in Global Search.
+    var myPeople: () -> [UserProfile] = { [] }
     /// Public groups and channels from the same server answer as `people` (one call since
     /// 2026-12-01; this page used to make its own second call).
     var groups: () -> [PublicGroupHit]
@@ -515,6 +522,7 @@ struct ChatSearchPage: View {
     init(query: String, me: String, dark: Bool, searching: Bool,
          chats: @escaping () -> [Conversation],
          people: @escaping () -> [UserProfile],
+         myPeople: @escaping () -> [UserProfile] = { [] },
          groups: @escaping () -> [PublicGroupHit] = { [] },
          personRow: @escaping (UserProfile) -> AnyView,
          onOpenChat: @escaping (Conversation) -> Void,
@@ -527,6 +535,7 @@ struct ChatSearchPage: View {
         self.searching = searching
         self.chats = chats
         self.people = people
+        self.myPeople = myPeople
         self.groups = groups
         self.personRow = personRow
         self.onOpenChat = onOpenChat
@@ -841,6 +850,24 @@ struct ChatSearchPage: View {
             m.chats[c.id] = c
             mark(c)
             localRows.append(SearchPageRow(kind: c.isGroup ? .group : .chat, key: c.id))
+        }
+        // Then the people the server found by name that I already chat with (its `my` list,
+        // 2026-12-01): a chat whose title did not match here (the name I see differs from theirs).
+        // The chat when this phone has it, as with a group found by its @name above; otherwise
+        // the person, and a tap opens that same chat.
+        for u in myPeople() where u.id != me && !seen.contains(u.id) && !BlockList.shared.contains(u.id) {
+            let cid = ChatService.convId(me, u.id)
+            guard !seen.contains(cid) else { continue }
+            if let c = repo.conversations.first(where: { $0.id == cid }) {
+                m.chats[cid] = c
+                mark(c)
+                localRows.append(SearchPageRow(kind: .chat, key: cid))
+            } else {
+                m.people[u.id] = u
+                seen.insert(u.id)
+                seen.insert(cid)
+                localRows.append(SearchPageRow(kind: .person, key: u.id))
+            }
         }
         // Then the people I named but have no chat with, A-Z, at the end of the same section (the
         // reference app lists its contacts without a chat there too).
