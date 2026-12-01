@@ -303,6 +303,9 @@ final class MessageRowCell: UICollectionViewCell {
         if case .bubble(let b) = plan.body { ReactDiag.drawn(m.id, chips: b.reactions.count) }
         // A channel post's view count, and nothing else, changed on the row this cell already shows.
         let viewsOnly = rowId == m.id && (model.map { Self.onlyViewsChanged($0, m) } ?? false)
+        // A group message's reply count, and nothing else, changed (owner 2026-12-01): the fade
+        // used when the arrow appears (0.15 s) or goes (0.2 s); a new number just lays out again.
+        let repliesFade: Double? = rowId == m.id ? model.flatMap { Self.repliesFade($0, m) } : nil
         rowId = m.id
         model = m
         self.cid = cid
@@ -329,7 +332,11 @@ final class MessageRowCell: UICollectionViewCell {
         // same move works on a recycled cell (it starts from nothing), and an X during the way in
         // turns round in place.
         let shownShift = rowView.shownSelectionShift
-        if viewsOnly {
+        if let repliesFade {
+            UIView.transition(with: rowView, duration: repliesFade, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.rowView.apply(m, plan: plan, cid: cid)
+            }
+        } else if viewsOnly {
             // ⛔ THE VIEW COUNT TICKS LIKE THE TICK DOES (owner 2026-11-21, animation pass: the eye's
             // digits and the footer's width snapped). A new count changes the footer's width, so it
             // cannot take the repaint path (`sameGeometry`), but it is the same quiet news as a read
@@ -555,6 +562,7 @@ final class MessageRowCell: UICollectionViewCell {
             }
             parts.append(Self.spokenBody(b.body))
             parts.append(b.meta.timeText)
+            if let r = b.meta.replies, r > 0 { parts.append(r == 1 ? "1 reply" : "\(r) replies") }
             if b.meta.edited { parts.append("Edited") }
             // The tick has no alternative text of its own — it is an image attachment inside an
             // attributed string — so this is the only place the send state can be spoken at all.
@@ -647,6 +655,7 @@ final class MessageRowCell: UICollectionViewCell {
                 && x.showsFailedBadge == y.showsFailedBadge
                 && x.meta.edited == y.meta.edited && x.meta.timeText == y.meta.timeText
                 && x.meta.views == y.meta.views   // a channel post's count changes the footer's width
+                && x.meta.replies == y.meta.replies   // so does a group message's reply count (2026-12-01)
                 // Whether the footer reserves a tick slot (BubbleText.meta's own rule). A channel
                 // post keeps one only while its clock spins, so its send landing narrows the footer
                 // and can unwrap it (2026-11-10). The tick's look alone stays a repaint.
@@ -672,6 +681,21 @@ final class MessageRowCell: UICollectionViewCell {
         var same = a
         same.content = .bubble(row)
         return same == b
+    }
+
+    /// When the two models differ only in a group message's reply count: the fade for the arrow
+    /// appearing (0.15 s) or going (0.2 s), nil otherwise (a new number is not faded).
+    private static func repliesFade(_ a: MessageRowModel, _ b: MessageRowModel) -> Double? {
+        guard case .bubble(let x) = a.content, case .bubble(let y) = b.content,
+              x.meta.replies != y.meta.replies else { return nil }
+        var row = x
+        row.meta.replies = y.meta.replies
+        var same = a
+        same.content = .bubble(row)
+        guard same == b else { return nil }
+        if x.meta.replies == nil { return 0.15 }
+        if y.meta.replies == nil { return 0.2 }
+        return nil
     }
 
     /// The same test `BubbleText.meta` makes before it appends the tick's slot to the footer.

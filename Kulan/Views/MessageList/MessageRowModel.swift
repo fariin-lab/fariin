@@ -83,6 +83,9 @@ struct MetaChrome: Equatable {
     var views: Int? = nil
     /// A signed channel post's admin (Sign Posts, 2026-10-28), first in the footer. Nil elsewhere.
     var signature: String? = nil
+    /// A group message's replies (owner 2026-12-01): a reply arrow and the count before the time.
+    /// Nil when there are none, in a channel, a 1:1 and inside the replies screen itself.
+    var replies: Int? = nil
     var tick: BubbleTicks.Kind
     /// When the message was created, so the sending clock can honour its 0.8s grace window. A
     /// healthy send flips to a tick inside that window and the clock is never seen.
