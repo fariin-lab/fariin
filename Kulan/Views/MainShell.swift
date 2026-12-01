@@ -2195,7 +2195,8 @@ struct ChatsView: View {
                                                  contactOfMine: PrivacyPrefs.mayViewPhotoOf(u.id))
                           ? u.photoUrl : nil,
                       uid: u.id,
-                      handle: u.handle)
+                      handle: u.handle,
+                      personName: true)
     }
 
     /// Tapping a stranger opens the chat with them, which is what creates it. Lifted out of the row

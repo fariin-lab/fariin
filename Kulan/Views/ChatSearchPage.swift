@@ -1462,14 +1462,21 @@ struct ChatSearchPage: View {
         case .recentChat, .chat, .group:
             // Recent is who, not what was said (owner 2026-10-26): a person's last seen, a group's
             // member count. A chat found by name shows its name and, for a group, its size.
+            // A chat found by name is the name only (the reference app's local rows); the
+            // count stays on Recent. Both carry my unread count, grey when muted.
             if let c = m.chats[row.key] {
+                let unread = c.unread(me)
+                let muted = c.isMuted(me, now: Date().timeIntervalSince1970 * 1000)
                 if c.isGroup {
                     SearchPeerRow(name: c.displayName(me), photo: c.displayPhoto(me),
-                                  line: c.memberCountLabel, groupBadge: c.showsGroupBadge,
-                                  groupLabel: c.groupMod.label, squircle: c.isChannel)
+                                  line: row.kind == .recentChat ? c.memberCountLabel : nil,
+                                  groupBadge: c.showsGroupBadge,
+                                  groupLabel: c.groupMod.label, squircle: c.isChannel,
+                                  unread: unread, muted: muted)
                 } else {
                     SearchPeerRow(name: c.displayName(me), photo: c.displayPhoto(me), uid: c.otherUid(me),
-                                  lastSeen: row.kind == .recentChat)
+                                  lastSeen: row.kind == .recentChat, unread: unread, muted: muted,
+                                  personName: true)
                 }
             }
         case .person:
@@ -1984,7 +1991,8 @@ private struct RecentPersonRow: View {
     let handle: String
 
     var body: some View {
-        SearchPeerRow(name: title.isEmpty ? handle : title, photo: photo, uid: uid, lastSeen: true)
+        SearchPeerRow(name: title.isEmpty ? handle : title, photo: photo, uid: uid, lastSeen: true,
+                      personName: true)
             .overlay(alignment: .trailing) {
                 if RecentOpening.shared.uid == uid { ProgressView().padding(.trailing, 16) }
             }
@@ -2026,6 +2034,11 @@ struct SearchPeerRow: View {
     var groupLabel: String
     /// A channel's photo is the channel shape, as in the chat list (owner 2026-10-29).
     var squircle: Bool
+    /// My chat's unread count, drawn at the end of the row (grey when muted), as in the chat list.
+    var unread: Int
+    var muted: Bool
+    /// A person's name: the first word medium, the rest regular (the reference app's people rows).
+    var personName: Bool
     @State private var seen: RecentLastSeen.Line?
 
     static let avatar: CGFloat = 40
@@ -2037,7 +2050,11 @@ struct SearchPeerRow: View {
     /// ⚠️ SPELLED OUT: the private `@State` above would make the synthesised one private, and
     /// the chat list (another file) builds this row for found people.
     init(name: String, photo: String?, uid: String? = nil, line: String? = nil, handle: String? = nil,
-         lastSeen: Bool = false, groupBadge: Bool = false, groupLabel: String = "", squircle: Bool = false) {
+         lastSeen: Bool = false, groupBadge: Bool = false, groupLabel: String = "", squircle: Bool = false,
+         unread: Int = 0, muted: Bool = false, personName: Bool = false) {
+        self.unread = unread
+        self.muted = muted
+        self.personName = personName
         self.name = name
         self.photo = photo
         self.uid = uid
@@ -2055,12 +2072,13 @@ struct SearchPeerRow: View {
                 .avatarSquircle(squircle)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
-                    Text(name).font(.system(size: 17, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
+                    nameText.font(.system(size: 17)).foregroundStyle(.primary).lineLimit(1)
                     if let uid { VerifiedMark(uid: uid, size: 14) } else { GroupVerifiedMark(on: groupBadge, size: 14, label: groupLabel) }
                 }
                 subtitle
             }
             Spacer(minLength: 0)
+            if unread > 0 { unreadPill }
         }
         .padding(.leading, Self.leading)
         .padding(.trailing, 10)
@@ -2072,6 +2090,26 @@ struct SearchPeerRow: View {
             seen = RecentLastSeen.cached(uid)
             if let fresh = await RecentLastSeen.load(uid) { seen = fresh }
         }
+    }
+
+    /// A person's first name medium and the rest regular; a group's or channel's name all medium.
+    private var nameText: Text {
+        guard personName, let cut = name.firstIndex(of: " ") else {
+            return Text(name).fontWeight(.medium)
+        }
+        return Text(String(name[..<cut])).fontWeight(.medium) + Text(String(name[cut...]))
+    }
+
+    /// The chat list's count: 20 pt tall, at least round, 14 pt figures, grey when muted.
+    private var unreadPill: some View {
+        Text(unread > 999 ? "999+" : "\(unread)")
+            .font(.system(size: 14, weight: .regular).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5)
+            .frame(minWidth: 20, minHeight: 20)
+            .background(Capsule().fill(muted ? Color(uiColor: .systemGray) : Color.fariinAction))
+            .padding(.leading, 8)
+            .accessibilityLabel("\(unread) unread")
     }
 
     @ViewBuilder private var subtitle: some View {
