@@ -1061,7 +1061,7 @@ struct ArticleEndCard: View {
     private var pillsRow: some View {
         HStack(spacing: 8) {
             if let n = model.comments {
-                pill(n > 0 ? "Comments (\(n.formatted()))" : "Comments", dimmed: false, action: actions.comments)
+                pill(n > 0 ? "Comments \(n.formatted())" : "Comments", dimmed: false, action: actions.comments)
             }
             pill("Share", dimmed: model.protected, action: actions.share)
             pill("Copy link", dimmed: model.protected, action: actions.copyLink)
@@ -1070,7 +1070,7 @@ struct ArticleEndCard: View {
 
     private func pill(_ title: String, dimmed: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(text)
+            Text(title).font(.system(size: 14)).foregroundStyle(text)
                 .lineLimit(1).minimumScaleFactor(0.8)
                 .padding(.horizontal, 14).frame(height: 36)
         }
@@ -1082,7 +1082,7 @@ struct ArticleEndCard: View {
 
     private var moreList: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("More from this channel").font(.system(size: 13, weight: .semibold)).foregroundStyle(secondary)
+            Text("More from this channel").font(.system(size: 13)).foregroundStyle(secondary)
             ForEach(model.more) { item in
                 Button { actions.openMore(item) } label: {
                     HStack(spacing: 12) {
