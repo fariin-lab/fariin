@@ -4786,7 +4786,7 @@ struct ThreadView: View {
         // never redrew. In the key AND in the live row's value (the rule below).
         let liveKey = liveDocs.isEmpty && !repo.items.contains(where: { $0.liveCard != nil }) ? "-"
             : "\(liveDocs.map { "\($0.key)\($0.value.ended)\($0.value.until.timeIntervalSince1970)" }.sorted().joined(separator: ",")):\(Int(liveNow.timeIntervalSince1970 / 60))"
-        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(scratchRevealTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(openingFileIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)|\(GroupReplyCounts.shared.tick)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10; group reply counts 2026-12-01
+        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(scratchRevealTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(openingFileIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)|\(GroupReplyCounts.shared.version(cid))"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10; group reply counts 2026-12-01
         if sigCache.key != key {
             var out: [String: String] = [:]
             out.reserveCapacity(repo.items.count)
@@ -5080,7 +5080,7 @@ struct ThreadView: View {
         add(searchActive ? searchTerm : "")
         add("\(repo.expiryTick)")
         add("\(scratchRevealTick)")   // a reveal: each row's probe says whether it is the one
-        add("\(GroupReplyCounts.shared.tick)")   // reply counts (2026-12-01): each row's probe says which moved
+        add("\(GroupReplyCounts.shared.version(cid))")   // reply counts (2026-12-01): each row's probe says which moved
         k += "§"
         add("\(repo.iBlocked)"); add("\(readReceiptsOn)"); add("\(dark)")
         add("\(chatHasWallpaper):\(wallpaperBlur?.id ?? 0)")

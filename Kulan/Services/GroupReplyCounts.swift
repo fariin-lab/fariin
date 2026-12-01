@@ -27,8 +27,13 @@ final class GroupReplyCounts {
     /// The replies screen reads its rows again from it.
     static let recounted = Notification.Name("GroupReplyCounts.recounted")
 
-    /// Moves whenever a watched chat's numbers change. The chat screen keys its rows on it.
+    /// Moves whenever a watched chat's numbers change. Read through `version(_:)`, which a chat
+    /// screen keys its rows on.
     private(set) var tick = 0
+    /// cid -> how many times that chat's numbers changed. A chat screen keys its rows on its own
+    /// chat's, so a reply landing in another watched group (the inbox sync files them too) does not
+    /// make every row of the open chat build its key again.
+    @ObservationIgnored private var versions: [String: Int] = [:]
 
     /// cid -> root message id -> replies.
     @ObservationIgnored private var counts: [String: [String: Int]] = [:]
@@ -60,6 +65,13 @@ final class GroupReplyCounts {
             runs[old] = nil
         }
         recount(cid)
+    }
+
+    /// How many times `cid`'s numbers have changed. Reads `tick` too, so a SwiftUI body that calls
+    /// it is drawn again when any watched chat moves; the value only moves for `cid`.
+    func version(_ cid: String) -> Int {
+        _ = tick
+        return versions[cid] ?? 0
     }
 
     /// Replies to `messageId` as this phone counts them (0 when none, or the chat is not watched).
@@ -120,6 +132,7 @@ final class GroupReplyCounts {
             self.counts[cid] = n
             self.replies[cid] = ids
             if changed {
+                self.versions[cid, default: 0] &+= 1
                 self.tick &+= 1
                 #if DEBUG
                 NSLog("REPLYCNT# %@ replies=%ld roots=%ld", cid, edges.count, n.count)

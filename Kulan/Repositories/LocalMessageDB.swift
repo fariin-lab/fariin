@@ -475,7 +475,9 @@ final class LocalMessageDB {
 
     /// Every reply of `cid` this phone holds that counts: not deleted, not run out, not a notice,
     /// not a story reply or a story react-bar item. One read, no bodies decoded. `done` runs on the
-    /// main thread.
+    /// main thread. A row with no "replyTo" key is skipped by a plain text search before any JSON is
+    /// parsed: this runs after every write to a watched chat, on the queue pages are read from, and
+    /// most rows of a big group are not replies.
     func replyEdges(cid: String, uid: String, done: @escaping ([ReplyEdge]) -> Void) {
         queue.async {
             let edges = self.replyEdgeRows(cid: cid, uid: uid)
@@ -490,7 +492,8 @@ final class LocalMessageDB {
         let sql = """
             SELECT id, json_extract(body, '$.replyTo.id'), json_extract(body, '$.replyTo.rootId')
             FROM messages
-            WHERE cid = ? AND deleted = 0 AND body IS NOT NULL AND body <> '{}' AND json_valid(body)
+            WHERE cid = ? AND deleted = 0 AND body IS NOT NULL AND instr(body, '"replyTo"') > 0
+              AND json_valid(body)
               AND (expires_at IS NULL OR expires_at > ?)
               AND coalesce(type, '') <> 'system'
               AND json_type(body, '$.replyTo.id') = 'text'
