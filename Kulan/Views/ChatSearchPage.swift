@@ -750,6 +750,14 @@ struct ChatSearchPage: View {
     /// 4. Messages: what this phone's own index finds, newest first. Until the index has been
     /// built once, six placeholder rows under the heading instead (never the whole page).
     private func messageSection(_ m: inout PageModel) -> SearchPageSection? {
+        // In the 0.2 s before the index answers a NEW query, the hits on hand belong to the old
+        // one: only those that also match what is typed now stay (typing on narrows them, a
+        // different word shows none), so a message never sits under a query it does not match.
+        var messageHits = self.messageHits
+        if messageHitsQuery != query {
+            let terms = ChatSearch.queryTerms(query)
+            messageHits = terms.isEmpty ? [] : messageHits.filter { ChatSearch.matches(tokens: $0.tokens, terms: terms) }
+        }
         if messageHits.isEmpty {
             guard SearchMessageStore.shared.loading else { return nil }
             let rows = (0..<6).map { SearchPageRow(kind: .messageLoading, key: "\($0)") }

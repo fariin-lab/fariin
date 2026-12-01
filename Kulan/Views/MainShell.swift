@@ -2292,6 +2292,9 @@ struct ChatsView: View {
         let answer = await ChatService.searchGlobal(prefix: ChatSearch.linkName(q) ?? q, groups: Flags.groupsEnabled)
         // An empty answer is an answer and is kept; a failure (timeout, offline, rate limit) is not.
         if !answer.failed { globalCache[key] = answer }
+        // A failure from a task already cancelled is the cancel itself, not the server's answer:
+        // the lookup that replaced it is still out, so its rows and its waiting stay as they are.
+        if answer.failed && Task.isCancelled { return }
         guard chatSearch.trimmingCharacters(in: .whitespaces) == q else { return }
         userHits = answer.people
         groupHits = answer.groups
