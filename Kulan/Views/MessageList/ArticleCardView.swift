@@ -1,18 +1,20 @@
 import UIKit
 
-// ===== A channel article's card in the message list (SPEC 4.4.1, owner override 11.2) =====
+// ===== A channel article's card in the message list (SPEC 4.4.1, FINAL CARD 11.5) =====
 //
-// The card is a small version of the reader's hero: the cover (or the channel colour) with the
-// title written on its lower part, a "6 min read" line and a glass "Read" button, then the summary
-// under it and the normal post footer. It has to look like something that opens (owner
-// 2026-12-01: "users don't feel that it opens").
+// Owner pick "5, cover colour bubble" (2026-12-01, wins over 11.2 and 11.4): the WHOLE bubble is the
+// cover's own average colour (`tint`, the hero colour), and the cover's lower 55% fades into it, so
+// picture and bubble read as one piece. On the cover: "ARTICLE · 6 MIN READ" and the title. Under it:
+// the summary, then a full-width white "Read article" button, then the normal post footer.
+// It has to look like something that opens (owner 2026-12-01: "users don't feel that it opens").
 //
 // Three pieces, so the list's rules hold:
 //   * `ArticleCardLook`   pure helpers (colours, words). Thread safe: the planner runs off main.
 //   * `ArticleCardLayout` the geometry, measured once into `ArticleCardPlan` with the row plan.
 //   * `ArticleCardView`   draws a plan. Reading progress is read HERE from the in-memory
 //     `ArticlePositions` (never disk, R43) and never changes the plan, so a reader closing does not
-//     re-plan the row; the button's word and the progress line are the only things that move.
+//     re-plan the row; the eyebrow's words, the button's word and the progress line are the only
+//     things that move.
 //
 // The post's `text` is the old-app fallback (title, summary, "Update Fariin ..." and a link) and is
 // never drawn by this build.
@@ -36,21 +38,32 @@ enum ArticleCardLook {
         return ArticleColor.rgb(channelHues[h % channelHues.count])
     }
 
-    /// The hero colour the cover fades into: the cover's own average tint (computed at publish),
-    /// else the channel colour. Always opaque.
+    /// The hero colour the cover fades into and the bubble is filled with: the cover's own average
+    /// tint (computed at publish), else the channel colour. Always opaque.
     static func heroColor(_ body: BubbleBody.ArticleCardBody) -> UIColor {
         if body.coverUrl != nil, let tint = ArticleColor.hex(body.card.coverTint) { return tint }
         return channelAccent(seed: body.accentSeed)
     }
 
-    /// Dark words on a light hero colour, white words otherwise (11.1: "black when the hero colour
-    /// is light").
+    /// A LIGHT hero colour (11.5 / S1: "luminance > 0.6") flips the words to near-black and the
+    /// button to a near-black fill. Read as perceptual lightness (OKLab L 0.6 = relative luminance
+    /// 0.6^3 = 0.216), which is also where white and near-black words trade places for contrast.
     static func inkIsDark(on hero: UIColor) -> Bool {
-        ArticleColor.luminance(hero) > 0.42
+        ArticleColor.luminance(hero) > 0.216
     }
 
+    static let nearBlack = UIColor(white: 0.08, alpha: 1)
+
+    /// Title and eyebrow colour on the hero: white, or near-black on a light hero.
     static func ink(on hero: UIColor) -> UIColor {
-        inkIsDark(on: hero) ? UIColor(white: 0.08, alpha: 1) : .white
+        inkIsDark(on: hero) ? nearBlack : .white
+    }
+
+    /// The button (11.5): WHITE fill with the hero colour darkened to 4.5:1 as its words; on a light
+    /// hero a near-black fill with white words.
+    static func buttonColors(on hero: UIColor) -> (fill: UIColor, text: UIColor) {
+        if inkIsDark(on: hero) { return (nearBlack, .white) }
+        return (.white, ArticleColor.ensureContrast(hero, on: .white, lighten: false))
     }
 
     /// What is read, as the card shows it.
@@ -78,11 +91,16 @@ enum ArticleCardLook {
         }
     }
 
-    /// The button's word (11.2).
+    /// The eyebrow on the cover (11.4/11.5): "ARTICLE · 6 MIN READ" or "ARTICLE · 3 MIN LEFT".
+    static func eyebrowLine(_ card: ArticleCard, _ p: Progress) -> String {
+        "Article \u{00B7} \(minutesLine(card, p))".uppercased()
+    }
+
+    /// The button's word (11.5, owner wording 2026-12-01).
     static func buttonWord(_ p: Progress) -> String {
         switch p {
-        case .unread: return "Read"
-        case .part: return "Continue"
+        case .unread: return "Read article"
+        case .part: return "Open article"
         case .finished: return "Read again"
         }
     }
@@ -106,23 +124,28 @@ enum ArticleCardLook {
 
 /// Every rect is in BUBBLE coordinates. Built off the main thread with the row plan.
 struct ArticleCardPlan {
-    /// The cover, or the channel-colour panel when there is no cover. Flush to the bubble's top and
-    /// sides (it wears the bubble's corners through the view's mask).
+    /// The cover, or the flat hero-colour block when there is no cover. Flush to the bubble's top
+    /// and sides (it wears the bubble's corners through the view's mask).
     var hero: CGRect
     var hasCover: Bool
-    /// The lower part of the hero the gradient covers (50%, 11.2).
+    /// The lower part of the cover the gradient covers (55%, 11.5).
     var fade: CGRect
+    /// The eyebrow's box; its words follow the reading progress, so the view writes them.
     var eyebrow: CGRect
-    var eyebrowAttr: NSAttributedString
     var title: CGRect
     var titleAttr: NSAttributedString
     var titleLines: Int
-    /// The "6 min read" + button row. The view splits it (the words change with progress).
-    var actionRow: CGRect
     var summary: CGRect?
     var summaryAttr: NSAttributedString?
+    /// The full-width button under the summary.
+    var button: CGRect
     var heroColor: UIColor
+    /// Title / eyebrow colour on the hero.
     var ink: UIColor
+    var buttonFill: UIColor
+    var buttonText: UIColor
+    /// The post footer's colour on the hero (white @ 60%, or near-black @ 60% on a light hero).
+    var footer: UIColor
     var rtl: Bool
     /// Text size factor (the phone's text size, clamped), for the row's own fonts.
     var scale: CGFloat
@@ -130,8 +153,10 @@ struct ArticleCardPlan {
 
 enum ArticleCardLayout {
     static let sidePad: CGFloat = 14
-    static let bottomPad: CGFloat = 14
-    static let buttonHeight: CGFloat = 34
+    /// The title block's bottom inset on the cover (11.4: 14 pt sides, 12 pt bottom).
+    static let bottomPad: CGFloat = 12
+    static let buttonHeight: CGFloat = 42
+    static let buttonInset: CGFloat = 10
     static let progressHeight: CGFloat = 3
 
     /// The text factor: the bubble's body size against its 17 pt default, kept within reason so a
@@ -140,13 +165,12 @@ enum ArticleCardLayout {
         min(1.35, max(0.85, BubbleMetrics.bodyFont.pointSize / 17))
     }
 
-    static func titleFont(_ s: CGFloat) -> UIFont { UIFont.systemFont(ofSize: 20 * s, weight: .bold) }
+    static func titleFont(_ s: CGFloat) -> UIFont { UIFont.systemFont(ofSize: 21 * s, weight: .bold) }
     static func eyebrowFont(_ s: CGFloat) -> UIFont { UIFont.systemFont(ofSize: 12 * s, weight: .semibold) }
-    static func minutesFont(_ s: CGFloat) -> UIFont { UIFont.systemFont(ofSize: 13 * s, weight: .regular) }
-    static func buttonFont(_ s: CGFloat) -> UIFont { UIFont.systemFont(ofSize: 15 * s, weight: .semibold) }
-    static func summaryFont(_ s: CGFloat) -> UIFont { UIFont.systemFont(ofSize: 15 * s, weight: .regular) }
+    static func buttonFont(_ s: CGFloat) -> UIFont { UIFont.systemFont(ofSize: 15 * s, weight: .bold) }
+    static func summaryFont(_ s: CGFloat) -> UIFont { UIFont.systemFont(ofSize: 14 * s, weight: .regular) }
 
-    private static func paragraph(lineHeight: CGFloat, rtl: Bool) -> NSMutableParagraphStyle {
+    static func paragraph(lineHeight: CGFloat, rtl: Bool) -> NSMutableParagraphStyle {
         let p = NSMutableParagraphStyle()
         p.minimumLineHeight = lineHeight
         p.maximumLineHeight = lineHeight
@@ -154,6 +178,14 @@ enum ArticleCardLayout {
         p.baseWritingDirection = rtl ? .rightToLeft : .natural
         p.lineBreakMode = .byWordWrapping
         return p
+    }
+
+    /// The eyebrow's words in the plan's colours (the view calls this when the progress changes).
+    static func eyebrowAttr(_ text: String, plan p: ArticleCardPlan) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [
+            .font: eyebrowFont(p.scale), .kern: 0.6,
+            .foregroundColor: p.ink.withAlphaComponent(0.8),
+            .paragraphStyle: paragraph(lineHeight: p.eyebrow.height, rtl: p.rtl)])
     }
 
     /// The height `lines` lines of an exact-line-height paragraph take, capped at `maxLines`.
@@ -166,7 +198,7 @@ enum ArticleCardLayout {
     }
 
     /// The card's geometry for a bubble `width` wide, starting at `top` (under a reply quote or an
-    /// in-bubble name; 0 otherwise). Returns the plan and the y where the summary block ends.
+    /// in-bubble name; 0 otherwise). Returns the plan and the y where the button ends.
     static func measure(_ body: BubbleBody.ArticleCardBody, width: CGFloat,
                         top: CGFloat) -> (plan: ArticleCardPlan, bottom: CGFloat) {
         let s = scale()
@@ -174,44 +206,39 @@ enum ArticleCardLayout {
         let rtl = body.card.dir == .rtl
         let hero = ArticleCardLook.heroColor(body)
         let ink = ArticleCardLook.ink(on: hero)
+        let dark = ArticleCardLook.inkIsDark(on: hero)
+        let button = ArticleCardLook.buttonColors(on: hero)
         let textW = max(1, w - sidePad * 2)
 
-        let eyebrowAttr = NSAttributedString(string: "ARTICLE", attributes: [
-            .font: eyebrowFont(s), .kern: 0.6,
-            .foregroundColor: ink.withAlphaComponent(0.8),
-            .paragraphStyle: paragraph(lineHeight: ceil(16 * s), rtl: rtl)])
         let eyebrowH = ceil(16 * s)
-
-        let titleLH = ceil(24 * s)
+        let titleLH = ceil(25 * s)
         let titleAttr = NSAttributedString(string: body.card.title, attributes: [
             .font: titleFont(s), .foregroundColor: ink,
             .paragraphStyle: paragraph(lineHeight: titleLH, rtl: rtl)])
         let titleBox = cappedHeight(titleAttr, width: textW, lineHeight: titleLH, maxLines: 3)
-        let rowH = ceil(buttonHeight * min(s, 1.2))
 
-        // Text block on the hero, measured from its bottom edge: 14 | row | 10 | title | 6 | eyebrow.
-        let block = bottomPad + rowH + 10 + titleBox.height + 6 + eyebrowH
+        // Text block on the hero, measured from its bottom edge: 12 | title | 6 | eyebrow.
+        let block = bottomPad + titleBox.height + 6 + eyebrowH
         let hasCover = body.coverUrl != nil
         var heroH: CGFloat
         if hasCover {
-            // 4:5 at most, 1:1 at least (11.2). Unknown size: square.
-            var ratio: CGFloat = 1
+            // 4:3.6, up to 1:1 when the picture is tall (11.4). Unknown size: 4:3.6.
+            var ratio: CGFloat = 0.9
             if let pw = body.coverWidth, let ph = body.coverHeight, pw > 0, ph > 0 {
                 ratio = CGFloat(ph / pw)
             }
-            heroH = (w * min(1.25, max(1, ratio))).rounded()
+            heroH = (w * min(1, max(0.9, ratio))).rounded()
         } else {
-            heroH = (w * 0.6).rounded()   // the channel colour, 1:1 at 60% height (11.2)
+            heroH = (w * 2 / 3).rounded()   // a flat 3:2 block of the channel colour (11.5)
         }
         // Never shorter than its words: a long title on a narrow phone keeps air above it.
         heroH = max(heroH, ceil(block + 40))
 
         let heroRect = CGRect(x: 0, y: top, width: w, height: heroH)
-        let rowRect = CGRect(x: sidePad, y: heroRect.maxY - bottomPad - rowH, width: textW, height: rowH)
-        let titleRect = CGRect(x: sidePad, y: rowRect.minY - 10 - titleBox.height,
+        let titleRect = CGRect(x: sidePad, y: heroRect.maxY - bottomPad - titleBox.height,
                                width: textW, height: titleBox.height)
         let eyebrowRect = CGRect(x: sidePad, y: titleRect.minY - 6 - eyebrowH, width: textW, height: eyebrowH)
-        let fadeH = (heroH * 0.5).rounded()
+        let fadeH = (heroH * 0.55).rounded()
         let fade = CGRect(x: 0, y: heroRect.maxY - fadeH, width: w, height: fadeH)
 
         var y = heroRect.maxY
@@ -219,9 +246,10 @@ enum ArticleCardLayout {
         var summaryAttr: NSAttributedString?
         let sum = body.card.sum.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sum.isEmpty {
-            let lh = ceil(20 * s)
+            // 14/19, white @ 75% (or text @ 70% on a light hero), 10 pt top, 14 pt sides, 2 lines.
+            let lh = ceil(19 * s)
             let attr = NSAttributedString(string: sum, attributes: [
-                .font: summaryFont(s), .foregroundColor: UIColor.secondaryLabel,
+                .font: summaryFont(s), .foregroundColor: ink.withAlphaComponent(dark ? 0.7 : 0.75),
                 .paragraphStyle: paragraph(lineHeight: lh, rtl: rtl)])
             let box = cappedHeight(attr, width: textW, lineHeight: lh, maxLines: 2)
             summaryRect = CGRect(x: sidePad, y: y + 10, width: textW, height: box.height)
@@ -229,29 +257,36 @@ enum ArticleCardLayout {
             y = summaryRect!.maxY
         }
 
+        // The full-width button: 10 pt above, 10 pt side insets, 42 tall (grows a little with the
+        // text size so its words never clip).
+        let bh = ceil(buttonHeight * min(max(s, 1), 1.2))
+        let buttonRect = CGRect(x: buttonInset, y: y + 10, width: max(1, w - buttonInset * 2), height: bh)
+        y = buttonRect.maxY
+
         let plan = ArticleCardPlan(
             hero: heroRect, hasCover: hasCover, fade: fade,
-            eyebrow: eyebrowRect, eyebrowAttr: eyebrowAttr,
+            eyebrow: eyebrowRect,
             title: titleRect, titleAttr: titleAttr, titleLines: max(1, titleBox.lines),
-            actionRow: rowRect,
             summary: summaryRect, summaryAttr: summaryAttr,
-            heroColor: hero, ink: ink, rtl: rtl, scale: s)
+            button: buttonRect,
+            heroColor: hero, ink: ink, buttonFill: button.fill, buttonText: button.text,
+            footer: ink.withAlphaComponent(0.6), rtl: rtl, scale: s)
         return (plan, y)
     }
 }
 
 // MARK: - View
 
-/// Draws an `ArticleCardPlan` inside the bubble box. Takes no touches: the cell's own tap opens the
-/// reader (one tap, no double-tap wait), as the other cards do.
+/// Draws an `ArticleCardPlan` over the whole bubble (its background IS the hero colour). Takes no
+/// touches: the cell's own tap opens the reader (one tap, no double-tap wait), as the other cards
+/// do, so the button and the rest of the card open it alike.
 final class ArticleCardView: UIView {
     private let cover = RowImageView()
     private let panel = UIView()
     private let fade = CAGradientLayer()
     private let eyebrow = UILabel()
     private let title = UILabel()
-    private let minutes = UILabel()
-    private let button = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+    private let button = UIView()
     private let buttonLabel = UILabel()
     private let chevron = UIImageView()
     private let progressTrack = UIView()
@@ -263,7 +298,7 @@ final class ArticleCardView: UIView {
     private var shownProgress: ArticleCardLook.Progress?
     private var observer: NSObjectProtocol?
 
-    /// The cover (or colour panel): where the reader's open grows from and its close shrinks to.
+    /// The cover (or colour block): where the reader's open grows from and its close shrinks to.
     var heroSourceView: UIView { plan?.hasCover == true ? cover : panel }
 
     override init(frame: CGRect) {
@@ -279,19 +314,20 @@ final class ArticleCardView: UIView {
         fade.startPoint = CGPoint(x: 0.5, y: 0)
         fade.endPoint = CGPoint(x: 0.5, y: 1)
         layer.addSublayer(fade)
-        for l in [eyebrow, title, minutes, summary] {
+        for l in [eyebrow, title, summary] {
             l.isAccessibilityElement = false
             addSubview(l)
         }
         title.numberOfLines = 3
         summary.numberOfLines = 2
-        button.cornerConfiguration = .capsule()
+        eyebrow.numberOfLines = 1
+        button.layer.cornerCurve = .continuous
         button.clipsToBounds = true
         addSubview(button)
         buttonLabel.isAccessibilityElement = false
-        button.contentView.addSubview(buttonLabel)
+        button.addSubview(buttonLabel)
         chevron.contentMode = .scaleAspectFit
-        button.contentView.addSubview(chevron)
+        button.addSubview(chevron)
         progressTrack.isUserInteractionEnabled = false
         addSubview(progressTrack)
         progressTrack.addSubview(progressFill)
@@ -333,7 +369,10 @@ final class ArticleCardView: UIView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        // Hero: the cover picture, or the channel colour.
+        // The whole bubble is the hero colour (11.5), so the picture and the bubble read as one.
+        backgroundColor = p.heroColor
+
+        // Hero: the cover picture, or a flat block of the channel colour.
         if p.hasCover {
             panel.isHidden = true
             cover.isHidden = false
@@ -352,10 +391,9 @@ final class ArticleCardView: UIView {
         fade.frame = p.fade
         fade.colors = [p.heroColor.withAlphaComponent(0).cgColor, p.heroColor.cgColor]
         fade.locations = [0, 1]
-        fade.isHidden = !p.hasCover   // the colour panel is already the hero colour
+        fade.isHidden = !p.hasCover   // the colour block is already the hero colour
 
         eyebrow.frame = p.eyebrow
-        eyebrow.attributedText = p.eyebrowAttr
         title.frame = p.title
         title.attributedText = p.titleAttr
         title.lineBreakMode = .byTruncatingTail   // after the text: it rewrites the paragraph's mode
@@ -372,65 +410,58 @@ final class ArticleCardView: UIView {
             summary.attributedText = nil
         }
 
+        button.frame = p.button
+        button.layer.cornerRadius = p.button.height / 2   // 21 at the default size
+        button.backgroundColor = p.buttonFill
+
         shownProgress = nil
         refreshProgress()
     }
 
-    /// The parts that follow the reader's saved place: the minutes words, the button's word and
-    /// width, the line along the cover's bottom. Memory only.
+    /// The parts that follow the reader's saved place: the eyebrow's words, the button's word, the
+    /// line along the cover's bottom. Memory only.
     func refreshProgress() {
         guard let b = body, let p = plan else { return }
         let progress = ArticleCardLook.progress(ArticlePositions.shared.readFraction(b.aid))
         guard progress != shownProgress else { return }
         shownProgress = progress
-        layoutActionRow(b, p, progress)
+        applyProgress(b, p, progress)
     }
 
-    private func layoutActionRow(_ b: BubbleBody.ArticleCardBody, _ p: ArticleCardPlan,
-                                 _ progress: ArticleCardLook.Progress) {
+    private func applyProgress(_ b: BubbleBody.ArticleCardBody, _ p: ArticleCardPlan,
+                               _ progress: ArticleCardLook.Progress) {
         let s = p.scale
-        let row = p.actionRow
 
-        // The button: "Read" + chevron, 14 side padding, the row's height (34 at the default size).
+        eyebrow.attributedText = ArticleCardLayout.eyebrowAttr(ArticleCardLook.eyebrowLine(b.card, progress), plan: p)
+        eyebrow.lineBreakMode = .byTruncatingTail
+
+        // The button: its word + a chevron, centred as one piece.
         let word = NSAttributedString(string: ArticleCardLook.buttonWord(progress), attributes: [
-            .font: ArticleCardLayout.buttonFont(s), .foregroundColor: p.ink])
+            .font: ArticleCardLayout.buttonFont(s), .foregroundColor: p.buttonText])
         let wordSize = BubbleText.lineSize(word)
         let chevronSide = ceil(12 * s)
-        let pad: CGFloat = 14
-        let buttonW = min(row.width * 0.6, ceil(pad + wordSize.width + 4 + chevronSide + pad))
-        let buttonX = p.rtl ? row.minX : row.maxX - buttonW
-        button.frame = CGRect(x: buttonX, y: row.minY, width: buttonW, height: row.height)
+        let gap: CGFloat = 5
+        let inner = p.button.size
+        let labelW = min(wordSize.width, max(1, inner.width - 28 - gap - chevronSide))
+        let groupW = labelW + gap + chevronSide
+        let x0 = ((inner.width - groupW) / 2).rounded()
         buttonLabel.attributedText = word
         let symbol = p.rtl ? "chevron.left" : "chevron.right"
         chevron.image = UIImage(systemName: symbol,
-                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 12 * s, weight: .semibold))
-        chevron.tintColor = p.ink
-        let inner = CGSize(width: buttonW, height: row.height)
-        let labelW = min(wordSize.width, max(1, inner.width - pad * 2 - 4 - chevronSide))
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 12 * s, weight: .bold))
+        chevron.tintColor = p.buttonText
         if p.rtl {
-            chevron.frame = CGRect(x: pad, y: (inner.height - chevronSide) / 2, width: chevronSide, height: chevronSide)
-            buttonLabel.frame = CGRect(x: chevron.frame.maxX + 4, y: (inner.height - wordSize.height) / 2,
+            chevron.frame = CGRect(x: x0, y: (inner.height - chevronSide) / 2, width: chevronSide, height: chevronSide)
+            buttonLabel.frame = CGRect(x: chevron.frame.maxX + gap, y: (inner.height - wordSize.height) / 2,
                                        width: labelW, height: wordSize.height)
         } else {
-            buttonLabel.frame = CGRect(x: pad, y: (inner.height - wordSize.height) / 2,
+            buttonLabel.frame = CGRect(x: x0, y: (inner.height - wordSize.height) / 2,
                                        width: labelW, height: wordSize.height)
-            chevron.frame = CGRect(x: buttonLabel.frame.maxX + 4, y: (inner.height - chevronSide) / 2,
+            chevron.frame = CGRect(x: buttonLabel.frame.maxX + gap, y: (inner.height - chevronSide) / 2,
                                    width: chevronSide, height: chevronSide)
         }
-        // A light hero reads better under light glass; a dark one under dark glass.
-        button.overrideUserInterfaceStyle = ArticleCardLook.inkIsDark(on: p.heroColor) ? .light : .dark
 
-        // "6 min read" in what is left of the row.
-        let minutesAttr = NSAttributedString(string: ArticleCardLook.minutesLine(b.card, progress), attributes: [
-            .font: ArticleCardLayout.minutesFont(s), .foregroundColor: p.ink.withAlphaComponent(0.8)])
-        let mSize = BubbleText.lineSize(minutesAttr)
-        let mW = max(1, min(mSize.width, row.width - buttonW - 10))
-        minutes.attributedText = minutesAttr
-        minutes.lineBreakMode = .byTruncatingTail
-        minutes.frame = CGRect(x: p.rtl ? row.maxX - mW : row.minX, y: row.midY - mSize.height / 2,
-                               width: mW, height: mSize.height)
-
-        // The 3 pt line along the hero's bottom edge while part read (11.2).
+        // The 3 pt line along the cover's bottom edge while part read (11.5: 3-97%).
         if case .part(let f) = progress {
             progressTrack.isHidden = false
             let h = ArticleCardLayout.progressHeight

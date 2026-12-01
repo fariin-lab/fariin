@@ -1840,14 +1840,20 @@ final class MessageRowView: UIView {
         v.configure(c, plan: plan, tint: b.textColor)
     }
 
-    /// A channel article's card (2026-12-01): flush to the bubble's edges, so it wears its corners.
+    /// A channel article's card (2026-12-01): flush to the bubble's edges, so it wears its corners,
+    /// and it fills the WHOLE bubble with the hero colour (final card 11.5).
     private func applyArticle(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
         guard let plan = b.articlePlan,
               case .bubble(let row) = m.content, case .article(let a) = row.body else {
             articleView?.isHidden = true
             articleView?.prepareForReuse()
+            if articleView != nil { bubbleBox.overrideUserInterfaceStyle = .unspecified }
             return
         }
+        // The reaction pills and the Replies bar sit on the hero colour too: they draw in the
+        // system's label colours, so they take the look that reads on it (light words on a dark
+        // hero, dark words on a light one), whatever the app's own appearance.
+        bubbleBox.overrideUserInterfaceStyle = ArticleCardLook.inkIsDark(on: plan.heroColor) ? .light : .dark
         let v = articleView ?? {
             let v = ArticleCardView(); bubbleBox.insertSubview(v, aboveSubview: fill); articleView = v; return v
         }()

@@ -3733,10 +3733,11 @@ enum MessageRowLayout {
         return BubbleResult(plan: out, totalHeight: bottom)
     }
 
-    // ── A channel article (owner 2026-12-01, SPEC 4.4.1 + 11.2) ──
+    // ── A channel article (owner 2026-12-01, SPEC 4.4.1 + final card 11.5) ──
 
     /// The cover (or the channel colour) flush to the bubble's top and sides with the title on it,
-    /// the summary under it, then the post's own footer on a line of its own. The reactions, the
+    /// the summary and the full-width button under it, then the post's own footer on a line of its
+    /// own. The whole bubble is the hero colour (`ArticleCardView` fills it). The reactions, the
     /// share arrow and the Replies bar come from `decorations`, as on every other card, inside the
     /// bubble (there is no `mediaPlan`, so they never hang off the picture).
     private static func article(_ a: BubbleBody.ArticleCardBody, row b: BubbleRow,
@@ -3765,10 +3766,12 @@ enum MessageRowLayout {
         let measured = ArticleCardLayout.measure(a, width: bubbleW, top: innerY)
         innerY = measured.bottom
 
-        // The footer (views, time, "edited", signature) on its own line, trailing, as a card's.
-        let metaAttr = BubbleText.meta(b.meta, isMe: b.isMe, color: metaColor)
+        // The footer (views, time, "edited", signature) on its own line, trailing, as a card's, in
+        // white @ 60% on the hero colour that fills the whole bubble (11.5).
+        let footColor = measured.plan.footer
+        let metaAttr = BubbleText.meta(b.meta, isMe: b.isMe, color: footColor)
         let metaSize = BubbleText.lineSize(metaAttr)
-        let metaTop = innerY + (measured.plan.summary == nil ? 8 : 4)
+        let metaTop = innerY + 8
         let metaRect = CGRect(x: measured.plan.rtl ? pad : bubbleW - pad - metaSize.width, y: metaTop,
                               width: metaSize.width, height: metaSize.height)
         innerY = metaRect.maxY + 8
@@ -3779,7 +3782,7 @@ enum MessageRowLayout {
             bubble: bubbleRect, radii: b.radii, isCapsule: false, fill: b.fill, rim: b.rim,
             text: .zero, meta: metaRect, metaOnOwnLine: true,
             quote: quoteRect, quoteInner: quoteInner,
-            bodyAttr: NSAttributedString(), links: [], textColor: textColor, metaColor: metaColor,
+            bodyAttr: NSAttributedString(), links: [], textColor: textColor, metaColor: footColor,
             tombstoneIcon: nil, mediaPlan: nil, albumPlan: nil, filePlan: nil,
             locationPlan: nil, contactPlan: nil, pollPlan: nil, linkPlan: nil, storyReplyPlan: nil, voicePlan: nil, pillPlan: nil,
             avatar: nil, senderName: nil, senderNameAttr: nil, verifiedMark: nil,
