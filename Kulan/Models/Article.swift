@@ -301,6 +301,32 @@ struct ArticleCard: Equatable, Codable, Hashable {
     /// A card from a newer contract is still drawn from the fields that are understood (1.8).
     var isNewerContract: Bool { v > ArticleContract.version }
 
+    private enum CodingKeys: String, CodingKey {
+        case v, rev, title, sum, mins, words, imgs, dir
+        case coverFocusX, coverFocusY, coverTint, hasCover, editedAt
+    }
+
+    /// The message caches (`ThreadMessageCache` decodes a chat's whole array at once) hold this
+    /// card inside `Message`. A strict decode would turn one changed or missing field, after an app
+    /// update, into a whole chat's cache thrown away, so every field falls back like `init(map:)`.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        v = (try? c.decodeIfPresent(Int.self, forKey: .v)) ?? 1
+        rev = (try? c.decodeIfPresent(Int.self, forKey: .rev)) ?? 1
+        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        sum = (try? c.decodeIfPresent(String.self, forKey: .sum)) ?? ""
+        mins = (try? c.decodeIfPresent(Int.self, forKey: .mins)) ?? 1
+        words = (try? c.decodeIfPresent(Int.self, forKey: .words)) ?? 0
+        imgs = (try? c.decodeIfPresent(Int.self, forKey: .imgs)) ?? 0
+        dir = (try? c.decodeIfPresent(String.self, forKey: .dir))
+            .flatMap(ArticleDirection.init(rawValue:)) ?? .ltr
+        coverFocusX = (try? c.decodeIfPresent(Double.self, forKey: .coverFocusX))
+        coverFocusY = (try? c.decodeIfPresent(Double.self, forKey: .coverFocusY))
+        coverTint = (try? c.decodeIfPresent(String.self, forKey: .coverTint))
+        hasCover = (try? c.decodeIfPresent(Bool.self, forKey: .hasCover)) ?? false
+        editedAt = (try? c.decodeIfPresent(Date.self, forKey: .editedAt))
+    }
+
     /// Total: anything malformed in a known field falls back to a safe value; only a map that has
     /// no title at all is not a card (nil).
     init?(map: [String: Any]) {
