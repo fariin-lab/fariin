@@ -2108,6 +2108,9 @@ struct ChatsView: View {
     /// So "@abdi" finds the chat with @abdi on the keystroke, with no server wait.
     private func searchMatches(_ c: Conversation) -> Bool {
         if searchTrimmed.isEmpty { return true }
+        // A "#tag" is looked for in messages only (the reference app skips its local peers for
+        // it); `normalize` drops the '#', so "#abdi" would otherwise list chats named Abdi.
+        if searchTrimmed.hasPrefix("#") { return false }
         var names = [c.displayName(me)]
         if c.isGroup {
             if !c.publicName.isEmpty { names.append(c.publicName) }
@@ -2442,7 +2445,11 @@ struct ChatsView: View {
         // type-check this expression in reasonable time", twice. Each step is annotated, so the
         // checker resolves them one at a time instead of solving the whole pipeline at once.
         var out = all + [official].compactMap { $0 }
-        out = out.filter { !$0.isCleared(me) && !$0.isArchived(me) }
+        // ⛔ A SEARCH HAS ITS OWN LIST (2026-12-01, the reference app's local search): it covers
+        // archived chats too, and it does not obey the list's Unread/Groups/Channels filter or the
+        // chosen folder, which nothing on the search page would show is still on.
+        let searching = !searchTrimmed.isEmpty
+        out = out.filter { !$0.isCleared(me) && (searching || !$0.isArchived(me)) }
         out = out.filter { Flags.groupsEnabled || !$0.isGroup }
         // A group I just left stays out of the list while its Undo bar is up (owner 2026-10-25).
         if !leaving.isEmpty { out = out.filter { !leaving.contains($0.id) } }
@@ -2470,20 +2477,22 @@ struct ChatsView: View {
         }                         //   otherwise the "Active call" row has no chat to sit on
         PinnedDropTrace.check(all: all, kept: out, me: me, leaving: leaving)
         out = out.filter { searchMatches($0) }
-        out = out.filter { (c: Conversation) -> Bool in   // Filter: 0 All, 1 Unread, 2 Groups, 3 Channels
-            switch chatFilter {
-            // Blocked-aware, like the row badge and the tab badge (audit: a silently blocked
-            // chat appeared under Unread with no badge and a zero tab count).
-            case 1: return !c.isBlockedByMe(me) && c.hasUnreadMark(me)
-            case 2: return c.isGroup && !c.isChannel   // channels have their own filter (2026-10-29)
-            case 3: return c.isChannel
-            default: return true
+        if !searching {
+            out = out.filter { (c: Conversation) -> Bool in   // Filter: 0 All, 1 Unread, 2 Groups, 3 Channels
+                switch chatFilter {
+                // Blocked-aware, like the row badge and the tab badge (audit: a silently blocked
+                // chat appeared under Unread with no badge and a zero tab count).
+                case 1: return !c.isBlockedByMe(me) && c.hasUnreadMark(me)
+                case 2: return c.isGroup && !c.isChannel   // channels have their own filter (2026-10-29)
+                case 3: return c.isChannel
+                default: return true
+                }
             }
-        }
-        // The chosen Plus chat folder (nil for everyone without folders: nothing changes for them).
-        if let folder = folderFilter {
-            let nowMs = Date().timeIntervalSince1970 * 1000
-            out = out.filter { (c: Conversation) -> Bool in folder.contains(c, me: me, nowMs: nowMs) }
+            // The chosen Plus chat folder (nil for everyone without folders: nothing changes for them).
+            if let folder = folderFilter {
+                let nowMs = Date().timeIntervalSince1970 * 1000
+                out = out.filter { (c: Conversation) -> Bool in folder.contains(c, me: me, nowMs: nowMs) }
+            }
         }
         return out.sorted { (a: Conversation, b: Conversation) -> Bool in
             // A call you are ON outranks a pin. It is the one thing in the list that is
