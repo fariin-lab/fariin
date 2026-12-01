@@ -1164,6 +1164,21 @@ struct ChatSearchPage: View {
             mark(c)
             localRows.append(SearchPageRow(kind: c.isGroup ? .group : .chat, key: c.id))
         }
+        // Then the people I named but have no chat with, A-Z, at the end of the same section (the
+        // reference app lists its contacts without a chat there too).
+        let withChat = Set(repo.conversations.filter { !$0.isGroup }.map { $0.otherUid(me) })
+        let named = ContactNames.shared.named.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+        for p in named where p.uid != me && !seen.contains(p.uid) && !withChat.contains(p.uid)
+            && !BlockList.shared.contains(p.uid) {
+            let handle = ProfileStore.shared.known(p.uid)?.handle ?? HandleIndex.handle(p.uid) ?? ""
+            guard ChatSearch.peerMatch(query: query, names: [p.name, handle]) else { continue }
+            m.contacts[p.uid] = p.name
+            seen.insert(p.uid)
+            localRows.append(SearchPageRow(kind: .contact, key: p.uid))
+        }
+
         // Then the people the server found by name that I already chat with (its `my` list,
         // 2026-12-01): a chat whose title did not match here (the name I see differs from theirs).
         // The chat when this phone has it, as with a group found by its @name above; otherwise
@@ -1182,21 +1197,6 @@ struct ChatSearchPage: View {
                 localRows.append(SearchPageRow(kind: .person, key: u.id))
             }
         }
-        // Then the people I named but have no chat with, A-Z, at the end of the same section (the
-        // reference app lists its contacts without a chat there too).
-        let withChat = Set(repo.conversations.filter { !$0.isGroup }.map { $0.otherUid(me) })
-        let named = ContactNames.shared.named.sorted {
-            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-        }
-        for p in named where p.uid != me && !seen.contains(p.uid) && !withChat.contains(p.uid)
-            && !BlockList.shared.contains(p.uid) {
-            let handle = ProfileStore.shared.known(p.uid)?.handle ?? HandleIndex.handle(p.uid) ?? ""
-            guard ChatSearch.peerMatch(query: query, names: [p.name, handle]) else { continue }
-            m.contacts[p.uid] = p.name
-            seen.insert(p.uid)
-            localRows.append(SearchPageRow(kind: .contact, key: p.uid))
-        }
-
         // 3. Global Search: the server's people, then its public groups I am not in.
         var globalRows: [SearchPageRow] = []
         for u in people() where !seen.contains(u.id) {
@@ -1239,12 +1239,6 @@ struct ChatSearchPage: View {
         var out: [SearchPageSection] = []
         // The date and person suggestions come first, above everything the query found.
         if let suggestions { out.append(suggestions) }
-        // ⛔ A PHONE NUMBER GETS ONE ROW ON TOP (the reference app's phone row). Fariin has no
-        // phone numbers (accounts are username-based), so nobody can be found by one; what the
-        // row offers is the app's own invite, the share sheet Settings and New Chat open.
-        if Self.phoneNumber(in: query) != nil, kindFilter == nil || kindFilter == .chats {
-            out.append(SearchPageSection(title: nil, rows: [SearchPageRow(kind: .invitePhone, key: query)]))
-        }
         if !recentRows.isEmpty {
             out.append(SearchPageSection(title: "Recent", isRecent: true, rows: recentRows))
         }
@@ -1262,6 +1256,14 @@ struct ChatSearchPage: View {
         // block out until its remote peers land), so the messages never jump down when people
         // arrive above them. With nothing local yet, the placeholder covers the wait.
         if !searching, let messages = messageSection(&m) { out.append(messages) }
+        // ⛔ A PHONE NUMBER GETS ONE ROW, LAST, UNDER ITS OWN HEADING (the reference app's phone
+        // row). Fariin has no phone numbers (accounts are username-based), so nobody can be found
+        // by one; what the row offers is the app's own invite, the share sheet Settings and New
+        // Chat open.
+        if Self.phoneNumber(in: query) != nil, kindFilter == nil || kindFilter == .chats {
+            out.append(SearchPageSection(title: "Phone Number",
+                                         rows: [SearchPageRow(kind: .invitePhone, key: query)]))
+        }
         m.sections = out
         return m
     }
