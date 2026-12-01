@@ -2265,8 +2265,22 @@ struct ChatsView: View {
                         try? await Task.sleep(nanoseconds: 10_000_000_000)
                         if AppRouter.shared.pendingMessageId == mid { AppRouter.shared.pendingMessageId = nil }
                     }
-                    openChat(ChatTarget(id: conv.id, name: conv.displayName(me),
-                                        photo: conv.displayPhoto(me)))
+                    let target = ChatTarget(id: conv.id, name: conv.displayName(me),
+                                            photo: conv.displayPhoto(me))
+                    // Wide, with this chat already in the right-hand pane: the pane is keyed by the
+                    // chat id, so setting the same chat again makes no new ThreadView and nobody
+                    // takes the id (it would wait 10 s for the NEXT chat opened). Empty the pane,
+                    // then put the chat back a moment later (its own update, as `openChatFromGallery`
+                    // waits), so a new one opens at the message.
+                    if wide, selectedChat?.id == conv.id {
+                        selectedChat = nil
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 100_000_000)
+                            openChat(target)
+                        }
+                    } else {
+                        openChat(target)
+                    }
                     chatSearch = ""
                 },
                 onOpenPerson: { openPerson($0) },
