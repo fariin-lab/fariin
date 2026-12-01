@@ -171,6 +171,25 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     /// The chosen tab's pill. Our own: clearing the control's track (for the glass under it) also
     /// takes away its selected thumb, so `selectedSegmentTintColor` alone draws nothing (owner 2026-10-18).
     private let tabThumb = UIView()
+    /// The switch titles' font and the room each side of a title (owner 2026-12-01: bold, and the bar
+    /// only as long as its words, as the reference panel's).
+    private static let tabFont = UIFont.systemFont(ofSize: 16, weight: .semibold)
+    private static let tabPad: CGFloat = 12
+    /// Each segment's width, set by `sizeTabSegments` (title width + `tabPad` a side).
+    private var segWidths: [CGFloat] = []
+    /// The whole switch: the segments end to end.
+    private var switchWidth: CGFloat { segWidths.isEmpty ? 200 : segWidths.reduce(0, +) }
+
+    /// Gives every segment its title's width plus padding. Run after the segments are final
+    /// (the Emoji tab is inserted before it).
+    private func sizeTabSegments() {
+        segWidths = (0..<tabs.numberOfSegments).map { i in
+            let title = (tabs.titleForSegment(at: i) ?? "") as NSString
+            let w = ceil(title.size(withAttributes: [.font: Self.tabFont]).width) + Self.tabPad * 2
+            tabs.setWidth(w, forSegmentAt: i)
+            return w
+        }
+    }
     private let strip = UIScrollView()
     /// ⛔ THE PACK STRIP IS THE BOTTOM BAR — owner 2026-10-19 (his drawing): with the GIF switch gone,
     /// the strip leaves the top and floats at the foot on a glass capsule, where the switch was.
@@ -224,10 +243,13 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         let lastTab = UserDefaults.standard.object(forKey: Self.tabKey) as? Int
         tabs.selectedSegmentIndex = AppFeatures.stickerPanelGifs
             ? (lastTab == 0 ? 0 : (lastTab == 2 && emojiTab ? 2 : 1)) : 1
-        let normal = UIFont.systemFont(ofSize: 14, weight: .regular)
-        let bold = UIFont.systemFont(ofSize: 14, weight: .semibold)
-        tabs.setTitleTextAttributes([.font: normal, .foregroundColor: UIColor.secondaryLabel], for: .normal)
-        tabs.setTitleTextAttributes([.font: bold, .foregroundColor: UIColor.label], for: .selected)
+        // ⛔ BOLD, DARK, HUGGING — owner 2026-12-01 with the reference panel's picture: "my bar looks
+        // too long ... make the font bold exactly like it". Every title is the same bold weight in the
+        // label colour (the reference does not grey the others), and each segment is its title's
+        // width plus `tabPad` a side (`sizeTabSegments`), so the glass ends where the words end.
+        tabs.setTitleTextAttributes([.font: Self.tabFont, .foregroundColor: UIColor.label], for: .normal)
+        tabs.setTitleTextAttributes([.font: Self.tabFont, .foregroundColor: UIColor.label], for: .selected)
+        sizeTabSegments()
         tabs.addTarget(self, action: #selector(tabChanged), for: .valueChanged)
         // ⛔ LIQUID GLASS UNDER THE SWITCH — owner 2026-10-17: the flat grey track read as a web control.
         // The system glass capsule is the track; the control's own track is cleared on top of it.
@@ -301,19 +323,9 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         sc.contentInsets = .zero
         sc.image = UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
         sc.baseForegroundColor = .label
-        // GIPHY's attribution (owner 2026-11-15): no footer line under the GIFs; at rest the panel
-        // shows no search field, so a tiny low-contrast "GIPHY" sits under the magnifier inside this
-        // round search button. The search field itself reads "Search GIPHY".
-        sc.title = "GIPHY"
-        sc.imagePlacement = .top
-        sc.imagePadding = 1
-        sc.titleLineBreakMode = .byClipping
-        sc.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
-            var a = a
-            a.font = .systemFont(ofSize: 7, weight: .semibold)
-            a.foregroundColor = .tertiaryLabel
-            return a
-        }
+        // ⛔ MAGNIFIER ONLY — owner 2026-12-01 (picture, circled): "search button has text, remove it".
+        // The tiny "GIPHY" under the glass is gone; GIPHY's attribution stays in the search field
+        // this button opens, which reads "Search GIPHY" (PanelGifGrid).
         searchButton.configuration = sc
         searchButton.accessibilityLabel = "Search GIPHY"
         searchButton.addAction(UIAction { [weak self] _ in
@@ -410,11 +422,11 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         editGlass.frame = editButton.bounds
         editGlass.layer.cornerRadius = editButton.bounds.height / 2
         layoutStrip()
-        // 160 wide (owner 2026-10-18: "that bar is big"), was 220.
+        // As long as its titles (owner 2026-12-01, "too long"); was a fixed 160.
         // Its foot is where the composer's pill rests (owner 2026-10-18, "use the bottom space the
         // composer uses"): 5 pt into the home-indicator strip, or 8 pt on a phone without one.
         let footGap = sb > 0 ? sb - 5 : 8
-        tabs.frame = CGRect(x: (w - 160) / 2, y: h - footGap - M.tabsH, width: 160, height: M.tabsH)
+        tabs.frame = CGRect(x: (w - switchWidth) / 2, y: h - footGap - M.tabsH, width: switchWidth, height: M.tabsH)
         tabGlass.frame = tabs.frame.insetBy(dx: -3, dy: -3)
         tabGlass.layer.cornerRadius = tabGlass.bounds.height / 2
         layoutTabThumb()
@@ -464,7 +476,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             let lift = hide ? bar.maxY : 0
             for v in [strip, editButton] as [UIView] { v.transform = CGAffineTransform(translationX: 0, y: -lift) }
             if AppFeatures.stickerPanelGifs {
-                let switchW: CGFloat = emojiTab ? 270 : 200   // three segments for @v (2026-11-28)
+                let switchW = switchWidth   // hugs its titles (owner 2026-12-01)
                 // Back to identity first: a frame set on a shifted view lands shifted the other way,
                 // which is how the switch jumped up the panel on scroll.
                 for v in [tabs, tabGlass, tabThumb] as [UIView] { v.transform = .identity }
@@ -1343,9 +1355,14 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
 
     /// The pill on the chosen half of the switch, set while the transform is identity (bounds-based).
     private func layoutTabThumb() {
-        // One segment's width: halves, or thirds with the Emoji tab (2026-11-28).
-        let seg = tabs.bounds.width / CGFloat(max(1, tabs.numberOfSegments))
-        let x = tabs.center.x - tabs.bounds.width / 2 + CGFloat(max(0, tabs.selectedSegmentIndex)) * seg
+        // Segments are their titles' widths (2026-12-01), so the pill takes the chosen one's own
+        // width and starts after the ones before it. Equal shares only if the widths are not set yet.
+        let i = max(0, tabs.selectedSegmentIndex)
+        let even = tabs.bounds.width / CGFloat(max(1, tabs.numberOfSegments))
+        let sized = segWidths.count == tabs.numberOfSegments && i < segWidths.count
+        let seg = sized ? segWidths[i] : even
+        let before = sized ? segWidths.prefix(i).reduce(0, +) : CGFloat(i) * even
+        let x = tabs.center.x - tabs.bounds.width / 2 + before
         tabThumb.bounds = CGRect(x: 0, y: 0, width: seg, height: tabs.bounds.height).insetBy(dx: 1, dy: 1)
         tabThumb.center = CGPoint(x: x + seg / 2, y: tabs.center.y)
         tabThumb.layer.cornerRadius = tabThumb.bounds.height / 2
