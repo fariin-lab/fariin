@@ -497,6 +497,9 @@ struct ChatSearchPage: View {
     @State private var messageHitsQuery = ""
     @State private var showFindChannels = false
     @State private var memo = SearchPageMemo()
+    /// The filter bar's pick (nil: everything). Lives as long as the page, so closing the search
+    /// clears it.
+    @State private var kindFilter: SearchKindFilter? = nil
     /// Global results shown before Show More (the reference collapses its global section past 3).
     static let globalCollapsed = 3
     /// Global results shown after Show More (the server's own limit).
@@ -546,6 +549,37 @@ struct ChatSearchPage: View {
             // chat list with a keyboard over it again, which is the screenshot he sent.
             Color(uiColor: .systemBackground).ignoresSafeArea()
 
+            VStack(spacing: 0) {
+                // Right under the search field from the moment the page opens.
+                SearchFilterBar(counts: model.counts, showCounts: !query.isEmpty, selected: $kindFilter)
+                results(model, shimmer: shimmer)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) { if query.isEmpty { findChannelsButton } }
+        .onAppear { recents.start() }
+        .sheet(isPresented: $showFindChannels) {
+            // A channel opens the way a public result does, behind the sheet, then the search closes.
+            DiscoverChannelsView(onOpen: { cid, handle in
+                showFindChannels = false
+                onOpenPublicGroup(PublicGroupTarget(cid: cid, name: handle))
+                dismissSearch()
+            }, opensInPlace: true)
+            // A channel left from here shows its Undo here too (owner 2026-11-20), not only on the
+            // chat list under this sheet.
+            .overlay(alignment: .bottom) { LeaveUndoBar() }
+        }
+        // The message index: asked again when the query moves or the index has news.
+        .task(id: "\(query)|\(SearchMessageStore.shared.version)") { await findMessages() }
+        .alert("Couldn't open", isPresented: $recentPersonOpenFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Check your connection and try again.")
+        }
+    }
+
+    /// The results under the filter bar: the table and the layers over it.
+    @ViewBuilder private func results(_ model: PageModel, shimmer: Bool) -> some View {
+        ZStack {
             SearchResultsTable(
                 sections: model.sections,
                 query: query,
@@ -578,26 +612,6 @@ struct ChatSearchPage: View {
                 VStack { Spacer(); ProgressView().padding(.bottom, 16) }
                     .allowsHitTesting(false)
             }
-        }
-        .overlay(alignment: .bottomTrailing) { if query.isEmpty { findChannelsButton } }
-        .onAppear { recents.start() }
-        .sheet(isPresented: $showFindChannels) {
-            // A channel opens the way a public result does, behind the sheet, then the search closes.
-            DiscoverChannelsView(onOpen: { cid, handle in
-                showFindChannels = false
-                onOpenPublicGroup(PublicGroupTarget(cid: cid, name: handle))
-                dismissSearch()
-            }, opensInPlace: true)
-            // A channel left from here shows its Undo here too (owner 2026-11-20), not only on the
-            // chat list under this sheet.
-            .overlay(alignment: .bottom) { LeaveUndoBar() }
-        }
-        // The message index: asked again when the query moves or the index has news.
-        .task(id: "\(query)|\(SearchMessageStore.shared.version)") { await findMessages() }
-        .alert("Couldn't open", isPresented: $recentPersonOpenFailed) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Check your connection and try again.")
         }
     }
 
@@ -635,6 +649,8 @@ struct ChatSearchPage: View {
         var recents: [String: RecentSearches.Entry] = [:]
         /// Found messages by row key ("cid/messageId").
         var messages: [String: SearchableMessage] = [:]
+        /// Results of each kind for the filter bar's badges, counted before the filter applies.
+        var counts: [SearchKindFilter: Int] = [:]
         /// The Find Channels door does not count: with nothing else, the empty state still shows.
         var isEmpty: Bool { sections.allSatisfy { $0.rows.allSatisfy { $0.kind == .findChannels } } }
         /// Something real to show: a placeholder row for the message index is not a result.
@@ -652,6 +668,8 @@ struct ChatSearchPage: View {
     /// of who you write to; the chat list's own order is ours. Only on an empty query.
     private var peers: [Conversation] {
         guard query.isEmpty else { return [] }
+        // The row is 1:1 chats only: gone under Channels or Groups.
+        if let f = kindFilter, f != .chats { return [] }
         let hidden = TopPeersHidden.shared.ids
         let list = repo.conversations.filter { c in
             !c.isGroup && c.id.contains("_") && !hidden.contains(c.id)
@@ -708,6 +726,10 @@ struct ChatSearchPage: View {
         }
         // ⛔ THE DOOR TO PUBLIC CHANNELS (owner 2026-10-30: "where will channels show up"): a round
         // button above the keyboard (`findChannelsButton`, owner 2026-10-31), not a row here.
+        if let f = kindFilter {
+            let model = m
+            rows = rows.filter { kind(of: $0, model) == f }
+        }
         m.sections = []
         if !rows.isEmpty {
             m.sections.append(SearchPageSection(title: "Recent", action: "clear", actionTitle: "Clear",
@@ -829,6 +851,19 @@ struct ChatSearchPage: View {
             }
             globalRows.append(SearchPageRow(kind: .publicGroup, key: g.cid))
         }
+        // The filter bar: every kind counted first, then only the picked kind kept.
+        var counts: [SearchKindFilter: Int] = [:]
+        for r in recentRows + localRows + globalRows {
+            if let k = kind(of: r, m) { counts[k, default: 0] += 1 }
+        }
+        m.counts = counts
+        if let f = kindFilter {
+            let model = m
+            recentRows = recentRows.filter { kind(of: $0, model) == f }
+            localRows = localRows.filter { kind(of: $0, model) == f }
+            globalRows = globalRows.filter { kind(of: $0, model) == f }
+        }
+
         // Folded past 3, counted after the duplicates above are gone.
         let globalFolds = globalRows.count > Self.globalCollapsed
         if globalFolds {
@@ -864,6 +899,12 @@ struct ChatSearchPage: View {
         if messageHitsQuery != query {
             let terms = ChatSearch.queryTerms(query)
             messageHits = terms.isEmpty ? [] : messageHits.filter { ChatSearch.matches(tokens: $0.tokens, terms: terms) }
+        }
+        // The filter bar: only messages from chats of the picked kind.
+        if let f = kindFilter, !messageHits.isEmpty {
+            var byId: [String: Conversation] = [:]
+            for c in repo.conversations { byId[c.id] = c }
+            messageHits = messageHits.filter { SearchKindFilter.of(cid: $0.cid, in: byId) == f }
         }
         if messageHits.isEmpty {
             guard SearchMessageStore.shared.loading else { return nil }
@@ -928,6 +969,23 @@ struct ChatSearchPage: View {
     private func loadMoreMessages() {
         guard showAllMessages, messagePage < messageHits.count else { return }
         messagePage += Self.messagesNextPage
+    }
+
+    /// Which filter-bar kind a peer row belongs to. Nil: a row that is not a peer result
+    /// (messages are filtered in `messageSection`).
+    private func kind(of r: SearchPageRow, _ m: PageModel) -> SearchKindFilter? {
+        switch r.kind {
+        case .chat, .group, .recentChat:
+            guard let c = m.chats[r.key] else { return nil }
+            return SearchKindFilter.of(c)
+        case .person, .recentPerson:
+            return .chats
+        case .publicGroup:
+            guard let g = m.groups[r.key] else { return nil }
+            return g.isChannel ? .channels : .groups
+        case .findChannels, .message, .messageLoading:
+            return nil
+        }
     }
 
     /// A heading's control.
