@@ -5735,6 +5735,10 @@ struct StickerOverlayView: View {
     @State private var insertOpacity: Double = 1
     @State private var squeezeX: CGFloat = 1
     @State private var moving: AnyView?
+    /// The emoji `moving` was made for. Drawn only while it is still the sticker's emoji: on a pick
+    /// the emoji changes a beat before `refreshMoving` runs, and the old emoji's animation must not
+    /// show (with the new id's grow-in) in that beat.
+    @State private var movingEmoji: String?
 
     /// The reference app's insert: scale keyframes [0, 1.1, 1] at [0, 0.67, 1] over 0.35s, linear
     /// (0.2345s up, 0.1155s back), and the alpha 0 -> 1 in 0.2s.
@@ -5761,13 +5765,14 @@ struct StickerOverlayView: View {
 
     /// The moving copy for the emoji now in the bubble, or nil (none named for it: the still stays).
     private func refreshMoving(animated: Bool) {
-        guard let r = sticker.reaction else { moving = nil; return }
+        guard let r = sticker.reaction else { moving = nil; movingEmoji = nil; return }
         let side = min(sticker.drawnSize.width, sticker.drawnSize.height) * StoryReactionBubble.emojiBox
         let next = StoryReactionEffectSeam.animated?(r.emoji, side)
         if animated {
-            withAnimation(.easeInOut(duration: 0.2)) { moving = next }
+            withAnimation(.easeInOut(duration: 0.2)) { moving = next; movingEmoji = r.emoji }
         } else {
             moving = next
+            movingEmoji = r.emoji
         }
     }
 
@@ -5803,7 +5808,8 @@ struct StickerOverlayView: View {
         // A dark bubble keeps the still emoji: the viewer cannot lay a moving one over a
         // see-through bake (see `StoryReactionLive`), and the two should look alike.
         storyStickerImage(sticker, emojiSqueezeX: squeezeX,
-                          moving: sticker.reaction?.dark == false ? moving : nil)
+                          moving: sticker.reaction?.dark == false
+                            && movingEmoji == sticker.reaction?.emoji ? moving : nil)
             // ⛔ THIS IS ALSO WHY PINCHING A STICKER USED TO ZOOM THE PHOTOGRAPH (owner 2026-08-22).
             // Without a content shape a SwiftUI view is touchable only where it is actually PAINTED
             // — the sticker's opaque pixels, or for a caption the glyph run itself. A pinch puts two
