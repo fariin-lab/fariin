@@ -69,6 +69,20 @@ enum ChatSearch {
         return !q2.isEmpty && all(q2)
     }
 
+    /// The @name in a pasted fariin.com/<name> link ("https://fariin.com/abdi", "fariin.com/abdi/"),
+    /// or nil when the query is not one. The search then looks up that name instead of the link's
+    /// text (2026-12-01: the reference app opens a pasted link's chat from its search).
+    static func linkName(_ query: String) -> String? {
+        var s = query.trimmingCharacters(in: .whitespaces).lowercased()
+        for p in ["https://", "http://"] where s.hasPrefix(p) { s.removeFirst(p.count) }
+        if s.hasPrefix("www.") { s.removeFirst(4) }
+        guard s.hasPrefix("fariin.com/") else { return nil }
+        s.removeFirst("fariin.com/".count)
+        if s.hasSuffix("/") { s.removeLast() }
+        guard !s.isEmpty, s.count <= 32, s.range(of: "^[a-z0-9_]+$", options: .regularExpression) != nil else { return nil }
+        return s
+    }
+
     /// The Latin spelling of text written in another script, or nil when it is Latin already.
     /// Kept per string: the chat list's search asks for the same names on every keystroke.
     private static let latinLock = NSLock()

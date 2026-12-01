@@ -2287,7 +2287,9 @@ struct ChatsView: View {
         defer { if chatSearch.trimmingCharacters(in: .whitespaces) == q { remoteLoading = false } }
         try? await Task.sleep(nanoseconds: 400_000_000)
         if Task.isCancelled { return }
-        let answer = await ChatService.searchGlobal(prefix: q, groups: Flags.groupsEnabled)
+        // A pasted fariin.com/<name> link asks for the name in it (its owner comes first: the
+        // server sorts the exact name to the top).
+        let answer = await ChatService.searchGlobal(prefix: ChatSearch.linkName(q) ?? q, groups: Flags.groupsEnabled)
         // An empty answer is an answer and is kept; a failure (timeout, offline, rate limit) is not.
         if !answer.failed { globalCache[key] = answer }
         guard chatSearch.trimmingCharacters(in: .whitespaces) == q else { return }
