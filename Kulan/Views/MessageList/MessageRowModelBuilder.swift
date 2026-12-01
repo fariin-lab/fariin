@@ -275,8 +275,7 @@ enum MessageRowModelBuilder {
     }
 
     /// A text message whose quote is of an ARTICLE post (2026-12-01, SPEC 11.7), drawn as the
-    /// article; nil for any other quote, and for an article quote with words added to a channel
-    /// quote (the compact quote card draws that).
+    /// article; nil for any other quote.
     private static func articleQuoteBody(_ msg: Message, qid: String, text: String,
                                          ctx: MessageRowContext) -> BubbleBody? {
         guard !qid.isEmpty else { return nil }
@@ -309,8 +308,9 @@ enum MessageRowModelBuilder {
             // L1: the link stays as words, the full card under it.
             card.postLink = true
             card.quotedArticle = a
-        } else if words.isEmpty, let a = ArticleQuotes.body(c, host: .quoted) {
-            // A channel quote with nothing added: the full card inside the quote card.
+        } else if let a = ArticleQuotes.body(c, host: .quoted) {
+            // A channel quote (SPEC 11.7 FINAL): my words first, then the full card inside the
+            // quote card, with or without words.
             card.quotedArticle = a
         } else {
             return nil
@@ -454,8 +454,7 @@ enum MessageRowModelBuilder {
             body = quoted
         // ⛔ AN ARTICLE OUTSIDE ITS CHANNEL (owner 2026-12-01, SPEC 11.7): forwarded (the whole
         // bubble is the card), a pasted post link (the card under the link), a quoted sentence (the
-        // white box over my words), a channel quote with nothing added (the card in the quote card).
-        // Words added to a channel quote keep the compact card (`quoteBody`).
+        // white box over my words), a channel quote (my words, then the card in the quote card).
         } else if msg.quoteMediaOnly != true, let qid = msg.quoteId,
                   let quoted = articleQuoteBody(msg, qid: qid, text: text, ctx: ctx) {
             body = quoted
@@ -1230,15 +1229,15 @@ enum MessageRowModelBuilder {
                                           imageUrls: images, quotedVideo: video, videoDuration: length)
         // The picture came from another channel (2026-11-26): its name goes under the words.
         if image != nil, let via = c.viaTitle, !via.isEmpty { card.quoteVia = via }
-        // A quoted ARTICLE with words or photos added (owner 2026-12-01, 11.7): the compact card,
-        // the article's title in place of its old-app lines, "Article · 6 min read" under it.
+        // A quoted ARTICLE (owner 2026-12-01, SPEC 11.7 FINAL): the FULL article card inside the
+        // quote card, under the words and photos added to it, as in any quote post. The title and
+        // "Article · 6 min read" stay as the card's words for anything that reads them.
         if let a = ArticleQuotes.body(c, host: .quoted) {
             card.desc = a.card.title
             card.quoteVia = nil
             card.articleLine = ArticleQuotes.compactLine(a)
-            // Drawn as the small cover-colour card (mockup steps 16-17).
             card.quotedArticle = a
-            card.articleCompact = true
+            card.articleCompact = false
         }
         if goneArticle { card.desc = "Article no longer available" }
         return card

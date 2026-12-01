@@ -278,8 +278,8 @@ struct LinkPreviewPlan {
     /// A quoted song or playlist (owner 2026-11-21, design "QA"), CARD coordinates. nil for every
     /// other card.
     var music: QuotedMusicPlan? = nil
-    /// A channel quote of an ARTICLE with nothing added (owner 2026-12-01, SPEC 11.7): the full
-    /// article card under the quote card's header, CARD coordinates, and its plan (measured with
+    /// A channel quote of an ARTICLE (owner 2026-12-01, SPEC 11.7 FINAL): the full article card
+    /// under the quote card's header, CARD coordinates, and its plan (measured with
     /// its own origin). nil for every other card.
     var article: CGRect? = nil
     var articlePlan: ArticleCardPlan? = nil
@@ -2258,6 +2258,7 @@ enum MessageRowLayout {
             avatar: nil, senderName: nil, senderNameAttr: nil, verifiedMark: nil,
             forwarded: nil, forwardedIcon: nil, reactions: [], reactionAttrs: [], reactionMine: [],
             failBadge: nil)
+        placeQuotedArticle(linkPlan, in: &out)
 
         let bottom = decorations(b, plan: &out, bubbleRect: bubbleRect, columnX: columnX,
                                  columnW: columnW, originX: originX, topSpacing: topSpacing,
@@ -2411,12 +2412,21 @@ enum MessageRowLayout {
             avatar: nil, senderName: nil, senderNameAttr: nil, verifiedMark: nil,
             forwarded: nil, forwardedIcon: nil, reactions: [], reactionAttrs: [], reactionMine: [],
             failBadge: nil)
+        placeQuotedArticle(linkPlan, in: &out)
         let bottom = decorations(b, plan: &out, bubbleRect: bubbleRect, columnX: columnX,
                                  columnW: columnW, originX: originX, topSpacing: topSpacing,
                                  senderNameAttr: senderNameAttr, senderNameSize: senderNameSize,
                                  forwardedSize: forwardedSize, forwardedIconW: forwardedIconW,
                                  y: bubbleRect.maxY)
         return BubbleResult(plan: out, totalHeight: bottom)
+    }
+
+    /// A photo or album channel quote of an ARTICLE (SPEC 11.7 FINAL): the full card the quote
+    /// card measured, placed in the bubble so the row draws it over the quote card (`articleFrame`).
+    private static func placeQuotedArticle(_ link: LinkPreviewPlan?, in out: inout BubblePlan) {
+        guard let link, let r = link.article, let plan = link.articlePlan else { return }
+        out.articleFrame = r.offsetBy(dx: link.card.minX, dy: link.card.minY)
+        out.articlePlan = plan
     }
 
     // ── A file bubble ──

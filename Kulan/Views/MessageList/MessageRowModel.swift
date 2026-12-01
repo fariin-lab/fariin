@@ -751,6 +751,9 @@ extension BubbleBody {
         switch self {
         case .article(let a): return a
         case .text(let t): return t.linkPreview?.quotedArticle
+        // A channel quote with photos (SPEC 11.7 FINAL): the full card under the photos.
+        case .media(let m): return m.quoteCard?.quotedArticle
+        case .album(let a): return a.quoteCard?.quotedArticle
         default: return nil
         }
     }
