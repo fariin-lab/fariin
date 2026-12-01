@@ -819,9 +819,9 @@ enum ArticleDraftStore {
                     }
                     // The draft may have moved to another aid meanwhile (keep mine / restore): this
                     // file belongs to the old one; the picture goes up again under the new aid.
+                    // A new Task, so it runs after this one's `defer` has freed the key.
                     guard self.local.aid == aid, let i = self.local.pictures.firstIndex(where: { $0.key == key }) else {
-                        self.uploading.remove(key)
-                        self.pumpUploads()
+                        Task { [weak self] in self?.pumpUploads() }
                         return
                     }
                     self.local.pictures[i].ref = r.ref
