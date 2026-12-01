@@ -204,9 +204,13 @@ final class ScheduledMessages {
     /// One photo (sealed and uploaded now, exactly as a photo send).
     @discardableResult
     func schedulePhoto(cid: String, data: Data, caption: String, quality: PhotoQuality = .default,
+                       scratch: ScratchCover? = nil,
                        at: Date?, whenOnline: Bool, silent: Bool) async throws -> String {
         let cap = ScheduleCapture()
-        try await ChatService.sendImage(cid: cid, data: data, caption: caption, quality: quality, capture: cap)
+        // `scratch`: a Scratch Card photo (owner 2026-12-01); needs the server's scheduleMessage
+        // that knows the `scratch` field (functions-groups schedmsg KEYS).
+        try await ChatService.sendImage(cid: cid, data: data, caption: caption, quality: quality, capture: cap,
+                                        scratch: scratch)
         return try await submit(cid: cid, cap, at: at, whenOnline: whenOnline, silent: silent)
     }
 

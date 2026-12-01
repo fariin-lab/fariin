@@ -81,8 +81,12 @@ enum PlusOfferWords {
     }
 }
 
-/// The offer card above the plans: the offer in the store's prices and "Offer ends in HH:MM:SS",
-/// counting to the real end the owner set. It hides itself once that moment passes.
+/// The offer card above the plans. ⛔ LOOK — owner 2026-12-01 with a picture ("offer design, make it
+/// like this"): the offer as one big centred line, and under it a soft grey rounded box counting
+/// down DAYS : HR : MIN : SEC, bold numbers over small grey words. It counts to the real end the
+/// owner set and hides itself once that moment passes. The "then $4.99/month" line stays (small,
+/// under the box): the subscribe button shows only the offer price, and the full terms must be
+/// readable before buying.
 struct PlusOfferBanner: View {
     let endsAt: Date
     /// The store's terms and the plan they are on; nil for an offer code (no price in the app).
@@ -95,38 +99,69 @@ struct PlusOfferBanner: View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let left = endsAt.timeIntervalSince(ctx.date)
             if left > 0 {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(spacing: 14) {
+                    Text(terms.map(PlusOfferWords.headline) ?? "You have a Fariin Plus offer")
+                        .font(.system(size: 26, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    OfferClock(left: left)
                     if let terms, let plan {
-                        Text(PlusOfferWords.headline(terms))
-                            .font(.headline)
                         Text(PlusOfferWords.after(terms, plan: plan))
-                            .font(.subheadline)
+                            .font(.footnote)
                             .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
                     } else {
-                        Text("You have a Fariin Plus offer")
-                            .font(.headline)
                         Text("Redeem your offer code in the App Store.")
-                            .font(.subheadline)
+                            .font(.footnote)
                             .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
                     }
-                    HStack(spacing: 6) {
-                        Image(systemName: "clock")
-                        Text("Offer ends in \(PlusOfferWords.countdown(left))")
-                            .monospacedDigit()
-                            .contentTransition(.numericText(countsDown: true))
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(PlusBadgeStyle.color)
                     if let onRedeem {
                         Button("Redeem Offer Code", action: onRedeem)
                             .font(.subheadline.weight(.semibold))
-                            .padding(.top, 2)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
                 .accessibilityElement(children: .contain)
             }
         }
+    }
+}
+
+/// DAYS : HR : MIN : SEC in a grey rounded box (owner 2026-12-01): two-digit bold numbers, the unit
+/// in small grey capitals under each, light colons between.
+private struct OfferClock: View {
+    let left: TimeInterval
+
+    var body: some View {
+        let s = max(0, Int(left.rounded(.down)))
+        let parts: [(Int, String)] = [(s / 86400, "DAYS"), ((s % 86400) / 3600, "HR"),
+                                      ((s % 3600) / 60, "MIN"), (s % 60, "SEC")]
+        HStack(spacing: 0) {
+            ForEach(Array(parts.enumerated()), id: \.offset) { i, part in
+                if i > 0 {
+                    Text(":")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 22)
+                }
+                VStack(spacing: 1) {
+                    Text(String(format: "%02d", part.0))
+                        .font(.system(size: 22, weight: .bold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText(countsDown: true))
+                    Text(part.1)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minWidth: 40)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Offer ends in \(PlusOfferWords.countdown(left))")
     }
 }

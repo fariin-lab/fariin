@@ -49,6 +49,12 @@ final class ChatHeaderBlurView: UIView {
     var showsTint = true {
         didSet { content.isHidden = !showsTint }
     }
+    /// The page colour's alpha over the blur when there is no wallpaper; nil = `colorAlpha` (the
+    /// chat). The chat list's band sets its own (owner 2026-12-01, `ChatListTableController.headerBand`).
+    var plainAlpha: CGFloat? {
+        didSet { if plainAlpha != oldValue, picture.isHidden, content.backgroundColor == .systemBackground {
+            content.alpha = plainAlpha ?? Self.colorAlpha } }
+    }
     /// Alpha by background kind: photo, single colour (and the plain page), gradient.
     static let photoAlpha: CGFloat = 0.7
     static let colorAlpha: CGFloat = 0.85
@@ -190,7 +196,7 @@ final class ChatHeaderBlurView: UIView {
             picture.image = nil
             picture.isHidden = true
             content.backgroundColor = .systemBackground
-            content.alpha = Self.colorAlpha
+            content.alpha = plainAlpha ?? Self.colorAlpha
         }
     }
 
