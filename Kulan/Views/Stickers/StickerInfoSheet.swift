@@ -11,8 +11,9 @@ import UIKit
 // ⛔ VIDEO AND PUBLIC STICKERS (2026-12-01, vsticker SPEC 7.4): the big sticker plays (a preview
 // `VideoStickerView`, which always plays). A public one: Add to Favorites, Send, Report, Hide stickers
 // from this maker (the maker is never named). A video one somebody sent: Add to Favorites keeps it as
-// a sticker of my own (new key, my upload). My own made one: Share to Popular (never in one tap: an
-// alert with the rule line first) or Stop sharing.
+// a sticker of my own (new key, my upload). My own made one: "Don't show in Popular" / "Allow in
+// Popular" (SPEC 17, owner 2026-12-01: there is no user "Share to Popular"; the owner approves what
+// shows there).
 
 /// What a tapped sticker opens: the sticker, and the message it came in (a custom sticker's
 /// picture and its Favorites copy both come from the message).
@@ -86,9 +87,6 @@ struct StickerInfoSheet: View {
     // 2026-12-01 public / video stickers.
     @State private var askReport = false
     @State private var askHide = false
-    @State private var askMadeIt = false
-    @State private var askShare = false
-    @State private var askStopSharing = false
     @State private var notice: String?          // a short result line (report sent, share refused...)
 
     private var pack: StickerPack? { StickerStore.shared.packs.first { $0.id == sticker.packId } }
@@ -102,24 +100,19 @@ struct StickerInfoSheet: View {
     /// The pack line and the pack button: built-in pack stickers only.
     private var showsPackLine: Bool { !isMine && !isPublic }
 
-    /// 2026-12-01: this sticker as one of MY made stickers (in Favorites under its current id), when it
-    /// may be shared to Popular at all (origin made or legacy, SPEC 6). nil hides both share rows.
-    @MainActor private var myShareable: Sticker? {
-        guard isMine, StickerFeatures.publish else { return nil }
+    /// This sticker as one I MADE (Saved or a set), uploaded, with Popular on: it may carry the
+    /// "Don't show in Popular" row (SPEC 17). nil hides the row.
+    @MainActor private var myMade: Sticker? {
+        guard isMine, StickerFeatures.popular else { return nil }
         let id = StickerLibrary.shared.currentId(sticker.stickerId)
-        guard let mine = StickerStore.shared.favorites.first(where: { $0.source == .mine && $0.stickerId == id }),
-              mine.mayPublish else { return nil }
+        guard let mine = StickerStore.shared.mineSticker(id), mine.originValue == .made,
+              mine.uploadState == .done else { return nil }
         return mine
     }
-    /// Shown as shared now (waiting for the check, live, or under review): offers Stop sharing.
-    @MainActor private var isShared: Bool {
-        guard let s = myShareable, let st = s.pubState else { return false }
-        return st == "pending" || st == "live" || st == "review"
-    }
-    /// May be offered Share to Popular (never shared, or sharing stopped by me).
-    @MainActor private var canShare: Bool {
-        guard let s = myShareable else { return false }
-        return s.pubState == nil || s.pubState == "unlisted"
+    /// The maker said "Don't show in Popular".
+    @MainActor private var keptOutOfPopular: Bool {
+        guard let s = myMade else { return false }
+        return StickerLibrary.shared.record(for: s.stickerId)?.noPopular == true
     }
 
     /// Rows on the sticker page, for the sheet's height (each row 54 pt).
@@ -128,7 +121,7 @@ struct StickerInfoSheet: View {
         if canAddToSet { n += 1 }                   // Add to Set (2026-12-01)
         if showsPackLine, pack != nil { n += 1 }    // View sticker pack
         if isPublic { n += 3 }                      // Send, Report, Hide
-        if canShare || isShared { n += 1 }          // Share to Popular / Stop sharing
+        if myMade != nil { n += 1 }                 // Don't show in Popular / Allow in Popular
         return n
     }
     /// 390 for one row and 470 for the pack sticker's two rows plus its pack line, as before.
@@ -168,22 +161,6 @@ struct StickerInfoSheet: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("You won't see their stickers in Popular or search.")
-        }
-        .alert("Only share stickers you made yourself.", isPresented: $askMadeIt) {
-            Button("I made it") { askShare = true }
-            Button("Cancel", role: .cancel) {}
-        }
-        .alert("Share to Popular?", isPresented: $askShare) {
-            Button("Share") { share() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Anyone on Fariin can find, save and send it. If you stop sharing, copies already sent stay where they are. Share only stickers you made yourself. No people without their permission, no nudity or violence.")
-        }
-        .alert("Stop sharing this sticker?", isPresented: $askStopSharing) {
-            Button("Stop sharing", role: .destructive) { stopSharing() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("It leaves Popular and search. Copies already sent stay where they are.")
         }
     }
 
@@ -247,14 +224,15 @@ struct StickerInfoSheet: View {
         row("Hide stickers from this maker", "eye.slash") { askHide = true }
     }
 
-    /// Share to Popular / Stop sharing on my own made sticker (2026-12-01). Nothing otherwise.
+    /// "Don't show in Popular" / "Allow in Popular" on my own made sticker (SPEC 17). Nothing otherwise.
     @ViewBuilder private var shareRow: some View {
-        if canShare {
+        if myMade != nil {
             Divider().padding(.leading, 56)
-            row("Share to Popular", "person.2") { askToShare() }
-        } else if isShared {
-            Divider().padding(.leading, 56)
-            row("Stop sharing", "person.2.slash") { askStopSharing = true }
+            if keptOutOfPopular {
+                row("Allow in Popular", "eye") { setNoPopular(false) }
+            } else {
+                row("Don't show in Popular", "eye.slash") { setNoPopular(true) }
+            }
         }
     }
 
@@ -317,41 +295,16 @@ struct StickerInfoSheet: View {
     }
 
     /// A migrated sticker ("legacy": made or kept, the phone cannot tell) asks "I made it" first.
-    private func askToShare() {
-        Task { @MainActor in
-            if myShareable?.originValue == .legacy { askMadeIt = true } else { askShare = true }
-        }
-    }
-
-    /// Share to Popular, after the alert. The server checks it before anyone else can see it.
-    private func share() {
+    /// The maker keeps this sticker out of Popular (or lets the owner consider it again).
+    private func setNoPopular(_ off: Bool) {
         guard !working else { return }
         working = true
         Task { @MainActor in
             defer { working = false }
-            guard let mine = myShareable else { return }
-            let lang = Locale.current.language.languageCode?.identifier ?? "en"
-            let emojis = mine.emojis ?? [mine.emoji]
-            let tags = mine.keywords ?? []
+            guard let mine = myMade else { return }
             do {
-                try await StickerLibrary.shared.publish(mine, emojis: emojis, tags: tags, caption: "", lang: lang)
-                notice = "Your sticker is being checked. It shows in Popular after that."
-            } catch {
-                notice = StickerService.words(for: StickerService.reason(of: error))
-            }
-        }
-    }
-
-    /// Stop sharing: out of Popular and search at once; it stays in my stickers and in chats.
-    private func stopSharing() {
-        guard !working else { return }
-        working = true
-        Task { @MainActor in
-            defer { working = false }
-            guard let mine = myShareable else { return }
-            do {
-                try await StickerLibrary.shared.unpublish(mine)
-                notice = "Stopped sharing. It's still in your stickers."
+                try await StickerLibrary.shared.setNoPopular(mine, off: off)
+                notice = off ? "It won't show in Popular." : "It may show in Popular if approved."
             } catch {
                 notice = StickerService.words(for: StickerService.reason(of: error))
             }

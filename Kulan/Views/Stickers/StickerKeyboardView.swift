@@ -1927,7 +1927,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     /// Long press (owner 2026-10-17): Add to / Remove from Favorites on a pack sticker; Delete only on one
     /// I made — the packs are everyone's and cannot be deleted. Since 2026-12-01 the one shared sticker
     /// menu (`StickerTileActions`): Send first; on a public sticker Save, Report and Hide maker; on mine
-    /// Share to Popular / Stop sharing and Try upload again. The card above it plays.
+    /// Don't show in Popular and Try upload again. The card above it plays.
     func collectionView(_ cv: UICollectionView, contextMenuConfigurationForItemsAt ips: [IndexPath],
                         point: CGPoint) -> UIContextMenuConfiguration? {
         guard !editing, let ip = ips.first, !isCreate(ip), !isHint(ip), let s = sticker(at: ip) else { return nil }

@@ -8,8 +8,9 @@ import FirebaseFirestore
 // Every flag is OFF until the panel turns it on, and each one can be turned off again without an app
 // update (SPEC 10 #25):
 //   • createVideo off: the maker offers photos only;
-//   • publish off: the "Share to Popular" switch shows disabled with the `gate-off` words;
-//   • popular off: no Popular tab;
+//   • publish off: a sticker the server picked for the owner's Popular queue is not sent (SPEC 17:
+//     there is no user "Share to Popular"; only owner-approved stickers show in Popular);
+//   • popular off: no Popular icon tab and no "Don't show in Popular" item;
 //   • search off: the sticker search field searches my own stickers only;
 //   • strips off: grids play through the stream engine (cap 8), not the strip engine (step 2b).
 // Applied LIVE (they only open or close doors), and kept on disk so the first frame after a launch
@@ -114,7 +115,7 @@ final class StickerConfig {
 enum StickerFeatures {
     /// The maker may pick a video.
     static var createVideo: Bool { StickerConfig.shared.flags.createVideo }
-    /// The "Share to Popular" switch may be turned on (the server's `stkGate` still decides per account).
+    /// A picked sticker's copy may go to the owner's approval queue (SPEC 17; the server still decides).
     static var publish: Bool { StickerConfig.shared.flags.publish }
     /// The Popular tab in the sticker keyboard.
     static var popular: Bool { StickerConfig.shared.flags.popular }

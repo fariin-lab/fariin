@@ -65,8 +65,8 @@ extension Sticker {
     /// Made or kept by me (it has a file of its own on this phone).
     var isMine: Bool { source == .mine }
     var originValue: StickerOrigin? { origin.flatMap(StickerOrigin.init(rawValue:)) }
-    /// May show the "Share to Popular" switch at all (SPEC 6: chat / saved / popular never do;
-    /// legacy only after the "I made it" alert).
+    /// Origin that may ever reach Popular (SPEC 6: chat / saved / popular never do). Since SPEC 17
+    /// the phone sends only `.made` copies, and only when the server picked one.
     var mayPublish: Bool {
         guard isMine else { return false }
         switch originValue {

@@ -9,8 +9,9 @@ import UIKit
 // • `StickerTileActions.menu` is the one long-press menu everywhere (keyboard, Popular, search):
 //     someone else's public sticker: Send, Save / Remove from Saved, Add to Set, Report, Hide
 //       stickers from this maker;
-//     mine: Send, Save / Remove from Saved, Add to Set, Share to Popular / Stop sharing (only with
-//       the `publish` switch on and a sticker I made), Try upload again (failed upload), Delete;
+//     mine: Send, Save / Remove from Saved, Add to Set, Don't show in Popular / Allow in Popular
+//       (a sticker I made, Popular on; SPEC 17: no user "Share to Popular"), Try upload again
+//       (failed upload), Delete;
 //     a pack sticker: Send, Save / Remove from Saved, Add to Set, View Pack.
 //   (2026-12-01 sticker sets: the full order is on `menu` below.)
 // • `StickerPreviewController`: the long-press card, 220 x 220 with the sticker at 200 pt, playing.
@@ -229,7 +230,7 @@ enum StickerTileActions {
     // ⛔ 2026-12-01 STICKER SETS (vsticker SETS-SPEC 3.1, SEAM V4; owner: "when long press sticker show
     // new feature add to set"). One order everywhere, each item only where it applies:
     //   Send, Save / Remove from Saved, Add to Set, Remove from "<set>" (on a set's shelf), then the
-    //   video sticker items (Share to Popular / Stop sharing, Try upload again, Edit, Report, Hide
+    //   video sticker items (Don't show in Popular, Try upload again, Edit, Report, Hide
     //   maker), View Pack, Remove from Recents, and Delete last (red, a sticker I made).
     // "Favorites" is shown as "Saved" for stickers (the GIF menu keeps "Favorites"). A made sticker
     // that no set holds has no "Remove from Saved": that would delete it, so Delete (which asks) is
@@ -292,16 +293,13 @@ enum StickerTileActions {
         if let removeFromSet { items.append(removeFromSet) }
 
         if s.isMine {
-            let state = s.pubState
-            let shared = state == "live" || state == "pending" || state == "review"
-            if StickerFeatures.publish, s.mayPublish, !shared {
-                items.append(UIAction(title: "Share to Popular", image: UIImage(systemName: "square.and.arrow.up")) { _ in
-                    DispatchQueue.main.async { sharePopular(s, hooks: hooks) }
-                })
-            }
-            if shared {
-                items.append(UIAction(title: "Stop sharing", image: UIImage(systemName: "eye.slash")) { _ in
-                    DispatchQueue.main.async { stopSharing(s, hooks: hooks) }
+            // SPEC 17 (owner 2026-12-01): no "Share to Popular". The owner approves what shows in
+            // Popular; the maker may keep a sticker of their own out of it at any time.
+            if StickerFeatures.popular, s.originValue == .made, s.uploadState == .done {
+                let off = StickerLibrary.shared.record(for: s.stickerId)?.noPopular == true
+                items.append(UIAction(title: off ? "Allow in Popular" : "Don't show in Popular",
+                                      image: UIImage(systemName: off ? "eye" : "eye.slash")) { _ in
+                    DispatchQueue.main.async { setNoPopular(s, off: !off, hooks: hooks) }
                 })
             }
             if s.uploadState == .failed {
@@ -366,34 +364,16 @@ enum StickerTileActions {
         present(a)
     }
 
-    /// The confirm sheet before sharing (SPEC D5, R7a, 6): the gate first, then the short rules.
-    static func sharePopular(_ s: Sticker, hooks: StickerMenuHooks) {
+    /// "Don't show in Popular" / "Allow in Popular" on a sticker I made (SPEC 17).
+    static func setNoPopular(_ s: Sticker, off: Bool, hooks: StickerMenuHooks) {
         Task { @MainActor in
-            let gate = await StickerService.gate()
-            guard gate.canPublish else {
-                tell("Can't share right now", StickerService.words(for: gate.reason ?? "gate-off"))
-                return
+            do {
+                try await StickerLibrary.shared.setNoPopular(s, off: off)
+                hooks.flash(off ? "It won't show in Popular" : "It may show in Popular if approved")
+                hooks.changed()
+            } catch {
+                tell("Couldn't change this", StickerService.words(for: StickerService.reason(of: error)))
             }
-            let legacy = s.originValue == .legacy
-            let a = UIAlertController(
-                title: "Share to Popular?",
-                message: "Anyone on Fariin can find it in Popular and search. Share only stickers you made yourself. No people without their permission, no nudity or violence.",
-                preferredStyle: .alert)
-            a.addAction(UIAlertAction(title: "Not now", style: .cancel))
-            a.addAction(UIAlertAction(title: legacy ? "I made it. Share" : "Share", style: .default) { _ in
-                Task { @MainActor in
-                    do {
-                        let lang = Locale.current.language.languageCode?.identifier ?? "en"
-                        try await StickerLibrary.shared.publish(s, emojis: s.emojis ?? [s.emoji],
-                                                                tags: s.keywords ?? [], caption: "", lang: lang)
-                        hooks.flash("Sharing. We check it before it shows in Popular.")
-                        hooks.changed()
-                    } catch {
-                        tell("Couldn't share", StickerService.words(for: StickerService.reason(of: error)))
-                    }
-                }
-            })
-            present(a)
         }
     }
 
@@ -405,18 +385,6 @@ enum StickerTileActions {
                               confirm: "Delete") {
             StickerStore.shared.deleteEverywhere(s)
             hooks.changed()
-        }
-    }
-
-    static func stopSharing(_ s: Sticker, hooks: StickerMenuHooks) {
-        Task { @MainActor in
-            do {
-                try await StickerLibrary.shared.unpublish(s)
-                hooks.flash("No longer shared")
-                hooks.changed()
-            } catch {
-                tell("Couldn't stop sharing", StickerService.words(for: StickerService.reason(of: error)))
-            }
         }
     }
 

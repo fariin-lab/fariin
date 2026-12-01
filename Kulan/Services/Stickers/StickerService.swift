@@ -242,6 +242,11 @@ enum StickerService {
         _ = try await call("stkUnpublish", ["sid": sid])
     }
 
+    /// The maker's "Don't show in Popular" (`off` true) on a sticker of their own, or back (SPEC 17).
+    static func noPopular(sid: String, off: Bool) async throws {
+        _ = try await call("stkNoPopular", ["sid": sid, "off": off])
+    }
+
     /// Adds a public sticker to my stickers (no file copy).
     static func save(sha: String) async throws -> PublicSticker? {
         let d = try await call("stkSave", ["sha": sha])

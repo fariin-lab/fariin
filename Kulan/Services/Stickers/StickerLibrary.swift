@@ -67,10 +67,15 @@ struct StickerLibRecord: Codable, Equatable {
     // Committed.
     var lib: StickerLibFiles? = nil
     var wrappedKey: String? = nil
-    // Share to Popular.
+    // Popular (SPEC 17): the server picks a sticker from real use (`askedAt`); the phone then sends
+    // one copy for the owner's approval queue, unless the maker said "Don't show in Popular".
     var pubState: String? = nil      // pending | live | review | unlisted | removed
     var pubSha: String? = nil
     var ticket: String? = nil
+    var askedAt: Double? = nil       // server: picked for the owner's queue
+    var askSent: Double? = nil       // server: a copy is on its way
+    var noPopular: Bool? = nil       // the maker's "Don't show in Popular"
+    var askTriedAt: Double? = nil    // this phone: last try to send the picked copy
     var sentOnce = false
 }
 
@@ -270,39 +275,62 @@ final class StickerLibrary {
         save()
     }
 
-    // MARK: Share to Popular (SPEC 3.1, 6)
+    // MARK: Popular (SPEC 17: owner-approved only, picked by real use)
 
-    /// Shares a sticker I made to Popular. Throws `StickerServiceError` with the words to show.
-    func publish(_ s: Sticker, emojis: [String], tags: [String], caption: String, lang: String) async throws {
-        let id = currentId(s.stickerId)
-        guard let cur = StickerStore.shared.favorites.first(where: { $0.source == .mine && $0.stickerId == id }),
-              cur.mayPublish else { throw StickerService.StickerServiceError(reason: "not-own") }
-        let gate = await StickerService.gate()
-        guard gate.canPublish else { throw StickerService.StickerServiceError(reason: gate.reason ?? "gate-off") }
-        guard let r = records[id], r.upload == .done else {
-            throw StickerService.StickerServiceError(reason: "offline")
+    // ⛔ NO USER PUBLISH PATH (owner 2026-12-01). There is no "Share to Popular" switch or menu item.
+    // The server's rank job marks a sticker that many different people sent (`askedAt`); only then
+    // does this phone send one copy, with no screen, into the owner's approval queue. Nothing shows
+    // in Popular or public search until the owner approves it. The maker can say "Don't show in
+    // Popular" at any time (`setNoPopular`).
+
+    @ObservationIgnored private var askInFlight: Set<String> = []
+
+    /// Sends the picked copy when the server asked for one and nothing stops it. Quiet: a failure is
+    /// tried again after 6 hours (the server keeps asking until a copy arrived).
+    func sendPickedCopyIfAsked(_ id: String) {
+        guard StickerFeatures.publish, let r = records[id], r.upload == .done, r.lib != nil,
+              r.askedAt != nil, r.askSent == nil, r.noPopular != true, r.pubSha == nil,
+              r.ticket == nil, !askInFlight.contains(id) else { return }
+        let now = Date().timeIntervalSince1970
+        if let t = r.askTriedAt, now - t < 6 * 3600 { return }
+        guard let cur = StickerStore.shared.mineSticker(id), cur.originValue == .made else { return }
+        askInFlight.insert(id)
+        update(id) { $0.askTriedAt = now }
+        Task { @MainActor in
+            defer { self.askInFlight.remove(id) }
+            let kind: StickerKind = cur.isVideo ? .video : .image
+            let file = kind == .video ? StickerStore.mp4File(id) : StickerStore.pngFile(id)
+            guard let bytes = try? Data(contentsOf: file) else { return }
+            let lang = Locale.current.language.languageCode?.identifier ?? "en"
+            do {
+                let signed = try await StickerService.publishSign(sid: id, kind: kind, bytes: bytes.count)
+                try await StickerService.put(bytes, to: signed.put,
+                                             contentType: kind == .video ? "video/mp4" : "image/png",
+                                             headers: signed.headers)
+                // The on-device words go only with a picked copy (they help the owner's search).
+                let ticket = try await StickerService.publish(uploadId: signed.uploadId, sid: id,
+                                                              emojis: cur.emojis ?? [cur.emoji],
+                                                              tags: cur.keywords ?? [], caption: "", lang: lang)
+                self.update(id) { $0.pubState = "pending"; $0.ticket = ticket; $0.askSent = now }
+                self.watchTicket(ticket, stickerId: id)
+            } catch {
+                // Kept for the next try (askTriedAt).
+            }
         }
-        // Every share path shows the rules before it gets here (the switch's "Agree" alert, the
-        // long-press confirm), and a migrated sticker has passed "I made it". Tell the server both.
-        if gate.termsAt == nil { try await StickerService.confirmTerms() }
-        if cur.originValue == .legacy { try await StickerService.confirmMade(sid: id) }
-        let kind: StickerKind = cur.isVideo ? .video : .image
-        let file = kind == .video ? StickerStore.mp4File(id) : StickerStore.pngFile(id)
-        guard let bytes = try? Data(contentsOf: file) else { throw StickerService.StickerServiceError(reason: "bad-file") }
-        let signed = try await StickerService.publishSign(sid: id, kind: kind, bytes: bytes.count)
-        try await StickerService.put(bytes, to: signed.put, contentType: kind == .video ? "video/mp4" : "image/png",
-                                     headers: signed.headers)
-        let ticket = try await StickerService.publish(uploadId: signed.uploadId, sid: id, emojis: emojis,
-                                                      tags: tags, caption: caption, lang: lang)
-        update(id) { $0.pubState = "pending"; $0.ticket = ticket }
-        watchTicket(ticket, stickerId: id)
     }
 
-    /// Stop sharing: unlisted at once, stays in my stickers as private.
-    func unpublish(_ s: Sticker) async throws {
+    /// "Don't show in Popular" (off = true) or back (off = false) on a sticker I made. A copy already
+    /// in Popular leaves it at once (the server unlists it).
+    func setNoPopular(_ s: Sticker, off: Bool) async throws {
         let id = currentId(s.stickerId)
-        try await StickerService.unpublish(sid: id)
-        update(id) { $0.pubState = "unlisted"; $0.ticket = nil }
+        try await StickerService.noPopular(sid: id, off: off)
+        update(id) {
+            $0.noPopular = off ? true : nil
+            if off, $0.pubState == "live" || $0.pubState == "pending" || $0.pubState == "review" {
+                $0.pubState = "unlisted"
+                $0.ticket = nil
+            }
+        }
     }
 
     private func watchTicket(_ ticket: String, stickerId: String) {
@@ -371,10 +399,24 @@ final class StickerLibrary {
             r.upload = .done
             if let w = data["wrappedKey"] as? String { r.wrappedKey = w }
             if let sha = data["pubSha"] as? String, PublicSticker.isSha(sha) { r.pubSha = sha }
+            Self.readPopular(data, into: &r)
             if r != records[sid] { records[sid] = r; save() }
+            sendPickedCopyIfAsked(sid)
             return
         }
         importSticker(sid: sid, lib: lib, data: data)
+    }
+
+    /// The server's Popular fields on a `stickerLib` doc (SPEC 17).
+    private static func readPopular(_ data: [String: Any], into r: inout StickerLibRecord) {
+        func ms(_ v: Any?) -> Double? {
+            if let n = v as? NSNumber { return n.doubleValue }
+            if let t = v as? Timestamp { return t.dateValue().timeIntervalSince1970 * 1000 }
+            return nil
+        }
+        r.askedAt = ms(data["askedAt"])
+        r.askSent = ms(data["askSent"])
+        r.noPopular = (data["noPopular"] as? Bool) == true ? true : nil
     }
 
     static func parseLib(_ raw: Any?) -> StickerLibFiles? {
@@ -433,6 +475,7 @@ final class StickerLibrary {
             r.lib = lib
             r.wrappedKey = wrapped
             if let sha = data["pubSha"] as? String, PublicSticker.isSha(sha) { r.pubSha = sha }
+            Self.readPopular(data, into: &r)
             self.records[sid] = r
             self.save()
             let s = Sticker(source: .mine, packId: StickerPackIds.mine, stickerId: sid, emoji: emoji0, animated: false)

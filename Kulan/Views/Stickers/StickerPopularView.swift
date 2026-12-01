@@ -305,7 +305,7 @@ final class StickerPopularView: UIView, UICollectionViewDataSource, UICollection
                 emptyLabel.text = "You're offline. Popular stickers show here when you're back online."
                 emptyButton.configuration?.title = "Try again"
             } else {
-                emptyLabel.text = "No shared stickers yet. Make one and turn on Share to Popular."
+                emptyLabel.text = "No popular stickers yet. Make your own meanwhile."
                 emptyButton.configuration?.title = "Make a sticker"
             }
         }
