@@ -490,7 +490,9 @@ struct ArticleHeroModel: Equatable {
     static let bottomPad: CGFloat = 24
     static let side: CGFloat = 20
 
-    var isLight: Bool { ArticleColor.luminance(heroColor) > 0.5 }
+    /// Same light/dark line as the card (11.5 / S1), so the title keeps its colour while the card
+    /// grows into the hero, and white never sits on a mid-light colour at under 3:1.
+    var isLight: Bool { ArticleCardLook.inkIsDark(on: heroColor) }
     var titleColor: UIColor { isLight ? .black : .white }
     var eyebrowColor: UIColor {
         let c = ArticleColor.ensureContrast(heroColor, on: heroColor, lighten: !isLight)
