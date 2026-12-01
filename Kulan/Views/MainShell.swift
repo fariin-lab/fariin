@@ -4011,6 +4011,17 @@ struct ChatsView: View {
             //     environment (nothing above the chat list overrides it) and changes in the same
             //     pass as everything else on screen.
             .toolbarColorScheme(path.count <= 1 ? scheme : nil, for: .navigationBar)
+    }
+
+    /// SLICE ONE AND A HALF: the search field and what hangs off it. See homeStackA.
+    ///
+    /// ⛔ THIS CUT IS ALSO FOR THE PHONE, NOT ONLY THE COMPILER (2026-12-01, build 1290 closed itself
+    /// two seconds after opening, "Thread stack size exceeded"). Each modifier wraps the type in one
+    /// more layer, and the phone reads that whole nested type name back one layer per call when the
+    /// list first draws. Four search modifiers made slice one too deep for the main thread's stack.
+    /// An `AnyView` ends the nesting, so keep every slice short: add a new slice, never a long tail.
+    private var homeStackA2: some View {
+        AnyView(homeStackA)
             // ⛔ THE BAR IS STOCK — owner, 2026-09-24: the header is the reference app's on iOS 26,
             // and theirs sets nothing on the bar. No `toolbarBackground`, no
             // `UINavigationBarAppearance` on this page's item (see `ChatListTableController
@@ -4195,7 +4206,7 @@ struct ChatsView: View {
 
     /// SLICE TWO: the presentations and the two navigation destinations. See homeStackA.
     private var homeStackB: some View {
-        AnyView(homeStackA)
+        AnyView(homeStackA2)
             // Plus chat folders (owner 2026-11-19): this account's folders, once Plus says the
             // feature exists for it (cached on the phone, asked again at most every 5 minutes).
             // owner 2026-11-28: keyed on what the server may do for this account (the tabs no longer
