@@ -244,10 +244,19 @@ enum StickerTileActions {
                     hooks.changed()
                 })
             }
+            // Edit (SPEC 7.2, 7.3): the maker again with this sticker's trim, square, zoom and text,
+            // when its video is still in the photo library. Create then replaces this tile.
+            if s.isVideo, !StickerRemovedWatch.isRemoved(s) {
+                items.append(UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { _ in
+                    DispatchQueue.main.async {
+                        if !StickerCreatorDoor.editVideo(s) {
+                            hooks.flash("The video for this sticker isn't on your phone anymore.")
+                        }
+                    }
+                })
+            }
             items.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
-                store.removeFavorites([s.id])
-                store.removeFromRecents([s.id])
-                hooks.changed()
+                DispatchQueue.main.async { confirmDelete(s, hooks: hooks) }
             })
         } else if s.isPublic {
             if store.isFavorite(s) {
@@ -333,6 +342,21 @@ enum StickerTileActions {
             })
             present(a)
         }
+    }
+
+    /// Delete asks first (SPEC 7.2): the sticker leaves my stickers and my account's copy; copies
+    /// already sent stay in their chats.
+    static func confirmDelete(_ s: Sticker, hooks: StickerMenuHooks) {
+        let a = UIAlertController(title: "Delete sticker?", message: "It stays in chats where you sent it.",
+                                  preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        a.addAction(UIAlertAction(title: "Delete", style: .destructive) { _ in
+            let store = StickerStore.shared
+            store.removeFavorites([s.id])
+            store.removeFromRecents([s.id])
+            hooks.changed()
+        })
+        present(a)
     }
 
     static func stopSharing(_ s: Sticker, hooks: StickerMenuHooks) {
