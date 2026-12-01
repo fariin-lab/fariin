@@ -74,8 +74,22 @@ enum StickerService {
         let sid: String
         /// Signed create-only PUT links, by part ("m" main, "p" poster, "t" thumb).
         let puts: [String: URL]
+        /// The headers each link was signed with, by part. The PUT must send exactly these
+        /// (Content-Type, Cache-Control, If-None-Match), or storage refuses the signature.
+        let headers: [String: [String: String]]
         /// The R2 keys those links write, by part.
         let keys: [String: String]
+    }
+
+    /// One signed PUT from the server: `{url, headers}` (or a bare https string from an older server).
+    static func signedPut(_ v: Any?) -> (url: URL, headers: [String: String])? {
+        if let s = v as? String, let u = URL(string: s), u.scheme == "https" { return (u, [:]) }
+        guard let m = v as? [String: Any], let s = m["url"] as? String, let u = URL(string: s), u.scheme == "https" else {
+            return nil
+        }
+        var h: [String: String] = [:]
+        for (k, x) in (m["headers"] as? [String: Any]) ?? [:] { if let x = x as? String { h[k] = x } }
+        return (u, h)
     }
 
     /// Quota check + signed PUT links for one new library sticker. Sizes = sealed byte counts.
@@ -91,19 +105,24 @@ enum StickerService {
         let d = try await call("stkLibSign", a)
         guard let sid = d["sid"] as? String, !sid.isEmpty,
               let putsRaw = d["puts"] as? [String: Any], let keysRaw = d["keys"] as? [String: Any] else { throw badReply }
-        var puts: [String: URL] = [:], keys: [String: String] = [:]
-        for (k, v) in putsRaw { if let s = v as? String, let u = URL(string: s), u.scheme == "https" { puts[k] = u } }
+        var puts: [String: URL] = [:], headers: [String: [String: String]] = [:], keys: [String: String] = [:]
+        for (k, v) in putsRaw { if let p = signedPut(v) { puts[k] = p.url; headers[k] = p.headers } }
         for (k, v) in keysRaw { if let s = v as? String, StickerURLs.isSafeKey(s) { keys[k] = s } }
         guard puts["m"] != nil, keys["m"] != nil else { throw badReply }
-        return LibSign(sid: sid, puts: puts, keys: keys)
+        return LibSign(sid: sid, puts: puts, headers: headers, keys: keys)
     }
 
     /// One sealed file to its signed link. Create-only: a retry after a put that landed answers 412 /
     /// 409, which counts as done only when the stored length matches (the server HEADs it at commit).
-    static func put(_ bytes: Data, to url: URL, contentType: String = "application/octet-stream") async throws {
+    /// `headers` = the ones the link was signed with; they win over `contentType`.
+    static func put(_ bytes: Data, to url: URL, contentType: String = "application/octet-stream",
+                    headers: [String: String] = [:]) async throws {
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
         req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        for (k, v) in headers where k.lowercased() != "content-length" && k.lowercased() != "host" {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
         req.timeoutInterval = 60
         let (_, response) = try await URLSession.shared.upload(for: req, from: bytes)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -181,11 +200,12 @@ enum StickerService {
     }
 
     /// Signed PUT into the quarantine for the public copy (plain bytes; the server re-encodes).
-    static func publishSign(sid: String, kind: StickerKind, bytes: Int) async throws -> (put: URL, uploadId: String) {
+    static func publishSign(sid: String, kind: StickerKind, bytes: Int) async throws
+        -> (put: URL, headers: [String: String], uploadId: String) {
         let d = try await call("stkPublishSign", ["sid": sid, "kind": kind.rawValue, "bytes": bytes])
-        guard let s = d["put"] as? String, let u = URL(string: s), u.scheme == "https",
+        guard let p = signedPut(d["put"]),
               let id = d["uploadId"] as? String, !id.isEmpty else { throw badReply }
-        return (u, id)
+        return (p.url, p.headers, id)
     }
 
     /// Starts the server check; the answer arrives on `stickerTickets/{ticket}`.

@@ -62,6 +62,7 @@ struct StickerLibRecord: Codable, Equatable {
     var signedSid: String? = nil
     var signedAt: Double? = nil
     var puts: [String: String]? = nil
+    var putHeaders: [String: [String: String]]? = nil
     var keys: [String: String]? = nil
     // Committed.
     var lib: StickerLibFiles? = nil
@@ -285,7 +286,8 @@ final class StickerLibrary {
         let file = kind == .video ? StickerStore.mp4File(id) : StickerStore.pngFile(id)
         guard let bytes = try? Data(contentsOf: file) else { throw StickerService.StickerServiceError(reason: "bad-file") }
         let signed = try await StickerService.publishSign(sid: id, kind: kind, bytes: bytes.count)
-        try await StickerService.put(bytes, to: signed.put, contentType: kind == .video ? "video/mp4" : "image/png")
+        try await StickerService.put(bytes, to: signed.put, contentType: kind == .video ? "video/mp4" : "image/png",
+                                     headers: signed.headers)
         let ticket = try await StickerService.publish(uploadId: signed.uploadId, sid: id, emojis: emojis,
                                                       tags: tags, caption: caption, lang: lang)
         update(id) { $0.pubState = "pending"; $0.ticket = ticket }

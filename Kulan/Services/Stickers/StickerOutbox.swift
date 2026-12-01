@@ -104,7 +104,7 @@ final class StickerOutbox {
                 r.tries += 1
                 r.lastReason = reason
                 // A sign link that may have been spent goes; the staged bytes stay.
-                if reason.hasPrefix("put-") { r.signedSid = nil; r.signedAt = nil; r.puts = nil; r.keys = nil }
+                if reason.hasPrefix("put-") { r.signedSid = nil; r.signedAt = nil; r.puts = nil; r.putHeaders = nil; r.keys = nil }
                 if final || r.tries >= Self.maxTries {
                     r.upload = .failed
                     r.nextTry = nil
@@ -139,7 +139,7 @@ final class StickerOutbox {
                 x.staged = true
                 x.n = staged.n; x.npos = staged.npos; x.nthumb = staged.nthumb
                 x.meta = staged.meta; x.nmeta = staged.nmeta; x.sha = staged.sha
-                x.signedSid = nil; x.signedAt = nil; x.puts = nil; x.keys = nil
+                x.signedSid = nil; x.signedAt = nil; x.puts = nil; x.putHeaders = nil; x.keys = nil
             }
             r = lib.record(for: id) ?? r
         }
@@ -156,8 +156,8 @@ final class StickerOutbox {
 
         // 2. Sign (reused while fresh).
         let now = Date().timeIntervalSince1970
-        var sid = r.signedSid, puts = r.puts, keys = r.keys
-        if sid == nil || puts == nil || keys == nil || now - (r.signedAt ?? 0) > Self.signReuse {
+        var sid = r.signedSid, puts = r.puts, putHeaders = r.putHeaders ?? [:], keys = r.keys
+        if sid == nil || puts == nil || r.putHeaders == nil || keys == nil || now - (r.signedAt ?? 0) > Self.signReuse {
             let signed = try await StickerService.libSign(kind: kind, mainBytes: mainCipher.count,
                                                           posterBytes: posterCipher?.count,
                                                           thumbBytes: thumbCipher?.count,
@@ -166,23 +166,24 @@ final class StickerOutbox {
             guard gen == generation else { return }
             sid = signed.sid
             puts = signed.puts.mapValues(\.absoluteString)
+            putHeaders = signed.headers
             keys = signed.keys
-            let fixedPuts = puts, fixedKeys = keys
+            let fixedPuts = puts, fixedHeaders = putHeaders, fixedKeys = keys
             lib.update(id) { x in
-                x.signedSid = signed.sid; x.signedAt = now; x.puts = fixedPuts; x.keys = fixedKeys
+                x.signedSid = signed.sid; x.signedAt = now; x.puts = fixedPuts; x.putHeaders = fixedHeaders; x.keys = fixedKeys
             }
         }
         guard let sid, let puts, let keys, let mainPut = puts["m"].flatMap(URL.init(string:)),
               let mainKey = keys["m"] else { throw StickerService.StickerServiceError(reason: "bad-reply") }
 
         // 3. PUT the parts.
-        try await StickerService.put(mainCipher, to: mainPut)
+        try await StickerService.put(mainCipher, to: mainPut, headers: putHeaders["m"] ?? [:])
         if let posterCipher {
             guard let u = puts["p"].flatMap(URL.init(string:)) else { throw StickerService.StickerServiceError(reason: "bad-reply") }
-            try await StickerService.put(posterCipher, to: u)
+            try await StickerService.put(posterCipher, to: u, headers: putHeaders["p"] ?? [:])
         }
         if let thumbCipher, let u = puts["t"].flatMap(URL.init(string:)) {
-            try await StickerService.put(thumbCipher, to: u)
+            try await StickerService.put(thumbCipher, to: u, headers: putHeaders["t"] ?? [:])
         }
         guard gen == generation else { return }
 
@@ -202,7 +203,7 @@ final class StickerOutbox {
         lib.update(id) { x in
             x.lib = files; x.wrappedKey = wrapped; x.upload = .done
             x.tries = 0; x.nextTry = nil; x.lastReason = nil
-            x.signedSid = nil; x.signedAt = nil; x.puts = nil; x.keys = nil; x.staged = false
+            x.signedSid = nil; x.signedAt = nil; x.puts = nil; x.putHeaders = nil; x.keys = nil; x.staged = false
         }
         Self.removeStaged(id)
         if var updated = StickerStore.shared.favorites.first(where: { $0.id == s.id }), updated.sha != sha {
