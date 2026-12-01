@@ -64,7 +64,7 @@ final class StickerPopularView: UIView, UICollectionViewDataSource, UICollection
         layout.minimumInteritemSpacing = M.spacing
         layout.minimumLineSpacing = M.spacing
         grid = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        let saved = UserDefaults.standard.string(forKey: Self.listKey)
+        let saved = UserDefaults.standard.string(forKey: StickerPopularView.listKey)
         list = saved.flatMap(StickerService.PopularList.init(rawValue:)) ?? .top
         listChosen = saved != nil
         super.init(frame: frame)

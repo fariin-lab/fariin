@@ -248,7 +248,7 @@ final class StickerSearchController: UIViewController, UITextFieldDelegate,
             if Task.isCancelled { return }
             var result: StickerService.SearchResult?
             var reason: String?
-            do { result = try await StickerService.search(sent, lang: Self.lang) } catch { reason = StickerService.reason(of: error) }
+            do { result = try await StickerService.search(sent, lang: StickerSearchController.lang) } catch { reason = StickerService.reason(of: error) }
             if Task.isCancelled { return }
             guard let self else { return }
             self.serverLoading = false
@@ -274,7 +274,7 @@ final class StickerSearchController: UIViewController, UITextFieldDelegate,
         let sent = text
         let key = query.key
         moreTask = Task { @MainActor [weak self] in
-            let r = try? await StickerService.search(sent, lang: Self.lang, cursor: cursor)
+            let r = try? await StickerService.search(sent, lang: StickerSearchController.lang, cursor: cursor)
             guard let self, !Task.isCancelled else { return }
             self.moreTask = nil
             guard let r, self.query.key == key else { return }

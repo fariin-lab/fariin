@@ -183,19 +183,27 @@ enum StickerTileActions {
     private static var hiddenKey: String { "stickerHidden.shas." + ChatService.uid }
     private static var reportedKey: String { "stickerReported.shas." + ChatService.uid }
 
-    static var hiddenShas: Set<String> { Set(UserDefaults.standard.stringArray(forKey: hiddenKey) ?? []) }
-    static var reportedShas: Set<String> { Set(UserDefaults.standard.stringArray(forKey: reportedKey) ?? []) }
+    /// Read once per account, not per tile (a Popular page filters 300).
+    private static var dropCache: (uid: String, shas: Set<String>)?
 
     private static func remember(_ sha: String, in key: String) {
         var list = UserDefaults.standard.stringArray(forKey: key) ?? []
         guard !list.contains(sha) else { return }
         list.insert(sha, at: 0)
         UserDefaults.standard.set(Array(list.prefix(500)), forKey: key)
+        dropCache = nil
     }
 
-    /// Popular / search leave these out (SPEC 4 "phone touches").
+    /// Popular / search leave these out (SPEC 4 "phone touches"): makers I hid, stickers I reported,
+    /// removed ones.
     static func isDropped(_ sha: String) -> Bool {
-        hiddenShas.contains(sha) || reportedShas.contains(sha) || StickerRemovedWatch.removed.contains(sha)
+        let uid = ChatService.uid
+        if dropCache?.uid != uid {
+            let d = UserDefaults.standard
+            let shas = Set((d.stringArray(forKey: hiddenKey) ?? []) + (d.stringArray(forKey: reportedKey) ?? []))
+            dropCache = (uid, shas)
+        }
+        return dropCache?.shas.contains(sha) == true || StickerRemovedWatch.removed.contains(sha)
     }
 
     static func sha(of s: Sticker) -> String { s.sha ?? s.stickerId }
