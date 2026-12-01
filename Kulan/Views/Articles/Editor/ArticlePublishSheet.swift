@@ -226,37 +226,60 @@ struct ArticlePublishSheet: View {
     }
 }
 
-/// The card as it will sit in the channel (11.2): cover with the gradient into its own colour,
-/// "ARTICLE", the title, read time and a glass "Read" capsule on it, the summary below.
+/// The card as it will sit in the channel (FINAL CARD 11.5, the same look as `ArticleCardView`): the
+/// whole card in the cover's own colour, the cover's lower 55% fading into it, "ARTICLE · 6 MIN READ"
+/// and the title on the cover, the summary under it, then the full-width "Read article" button.
 struct ArticleCardPreview: View {
     let model: ArticlePublishModel
 
-    private var heroColor: Color {
-        Color(model.coverTint ?? model.accent)
+    private var hero: UIColor {
+        model.coverImage == nil ? model.accent : (model.coverTint ?? model.accent)
     }
 
     var body: some View {
+        let ink = ArticleCardLook.ink(on: hero)
+        let dark = ArticleCardLook.inkIsDark(on: hero)
+        let button = ArticleCardLook.buttonColors(on: hero)
         VStack(alignment: .leading, spacing: 0) {
-            cover
+            cover(ink: ink)
             if !model.shownSummary.isEmpty {
                 Text(model.shownSummary)
-                    .font(.system(size: 15))
+                    .font(.system(size: 14))
                     .lineSpacing(2)
-                    .foregroundStyle(.secondary)
-                    .opacity(model.summaryEdited ? 1 : 0.5)
+                    .foregroundStyle(Color(ink).opacity(dark ? 0.7 : 0.75))
+                    .opacity(model.summaryEdited ? 1 : 0.6)
                     .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .padding(.top, 10)
             }
+            HStack(spacing: 4) {
+                Text("Read article").font(.system(size: 15, weight: .bold))
+                Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold))
+            }
+            .foregroundStyle(Color(button.text))
+            .frame(maxWidth: .infinity)
+            .frame(height: 42)
+            .background(Capsule().fill(Color(button.fill)))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
         }
-        .background(Color(uiColor: .secondarySystemBackground))
+        .background(Color(hero))
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Card preview. \(model.title)")
     }
 
-    private var cover: some View {
-        GeometryReader { geo in
+    /// 4:3.6, up to 1:1 for a tall picture; no cover: a flat 3:2 block of the channel colour.
+    private var coverRatio: CGFloat {
+        guard let img = model.coverImage, img.size.width > 0 else { return 3.0 / 2.0 }
+        let r = img.size.height / img.size.width
+        return 1 / min(1, max(0.9, r))
+    }
+
+    private func cover(ink: UIColor) -> some View {
+        let heroColor = Color(hero)
+        return GeometryReader { geo in
             ZStack(alignment: .bottomLeading) {
                 heroColor
                 if let img = model.coverImage {
@@ -265,36 +288,26 @@ struct ArticleCardPreview: View {
                         .scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
-                }
-                LinearGradient(colors: [heroColor.opacity(0), heroColor], startPoint: .center, endPoint: .bottom)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("ARTICLE")
-                        .font(.system(size: 12, weight: .semibold))
-                        .tracking(0.6)
-                        .foregroundStyle(.white.opacity(0.8))
-                    Text(model.title.isEmpty ? "Title" : model.title)
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(3)
-                    HStack {
-                        Text("\(model.mins) min read")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.white.opacity(0.8))
-                        Spacer()
-                        HStack(spacing: 4) {
-                            Text("Read").font(.system(size: 15, weight: .semibold))
-                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .frame(height: 34)
-                        .liquidGlass(Capsule())
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        LinearGradient(colors: [heroColor.opacity(0), heroColor], startPoint: .top, endPoint: .bottom)
+                            .frame(height: geo.size.height * 0.55)
                     }
                 }
-                .padding(14)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Article \u{00B7} \(model.mins) min read".uppercased())
+                        .font(.system(size: 12, weight: .semibold))
+                        .tracking(0.6)
+                        .foregroundStyle(Color(ink).opacity(0.8))
+                    Text(model.title.isEmpty ? "Title" : model.title)
+                        .font(.system(size: 21, weight: .bold))
+                        .foregroundStyle(Color(ink))
+                        .lineLimit(3)
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
             }
         }
-        .aspectRatio(model.coverImage == nil ? 5.0 / 3.0 : 4.0 / 5.0, contentMode: .fit)
-        .frame(maxHeight: 340)
+        .aspectRatio(coverRatio, contentMode: .fit)
     }
 }
