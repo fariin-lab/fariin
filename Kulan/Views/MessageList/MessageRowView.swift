@@ -3083,6 +3083,16 @@ final class MessageRowView: UIView {
         return b.bubble.contains(point)
     }
 
+    /// The card itself (cover, title, summary, button), without the reactions and the Replies bar
+    /// under it: where the press tint answers a finger.
+    func hitsArticleCard(_ point: CGPoint) -> Bool {
+        guard let p = plan, case .bubble(let b) = p.body, let a = b.articlePlan else { return false }
+        let card = CGRect(x: b.bubble.minX, y: b.bubble.minY, width: b.bubble.width, height: a.button.maxY + 4)
+        return card.contains(point)
+    }
+
+    func setArticlePressed(_ on: Bool) { articleView?.setPressed(on) }
+
     /// The view the reader grows out of and shrinks back into (the card's cover or colour panel).
     var articleSourceView: UIView? {
         guard let v = articleView, !v.isHidden else { return nil }
@@ -3338,6 +3348,7 @@ final class MessageRowView: UIView {
         // bubble, so they are put back too (a recycled row must not start shifted).
         [senderLabel, verifiedView, roleChipView, forwardedLabel, forwardedIcon, forwardFromView, avatarView].forEach { $0?.transform = .identity }
         forwardFromView?.setPressed(false)
+        articleView?.setPressed(false)
         // Owner audit 2026-10-06 chat #78: the reset above covers the box, not its children. A
         // reaction's animations on the fill, chips, body and the chrome above the box kept running
         // for up to 0.4s on the next row drawn here, morphing it from the old row's geometry.

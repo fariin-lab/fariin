@@ -292,6 +292,8 @@ final class ArticleCardView: UIView {
     private let progressTrack = UIView()
     private let progressFill = UIView()
     private let summary = UILabel()
+    /// The press dim (8%, 11.2), on as the finger lands so the card reads as something that opens.
+    private let press = UIView()
 
     private var body: BubbleBody.ArticleCardBody?
     private var plan: ArticleCardPlan?
@@ -331,6 +333,10 @@ final class ArticleCardView: UIView {
         progressTrack.isUserInteractionEnabled = false
         addSubview(progressTrack)
         progressTrack.addSubview(progressFill)
+        press.backgroundColor = .black
+        press.alpha = 0
+        press.isUserInteractionEnabled = false
+        addSubview(press)
         // A reader closing saves where it stopped; only this card's words and line follow it.
         observer = NotificationCenter.default.addObserver(forName: .articlePositionChanged, object: nil,
                                                           queue: .main) { [weak self] note in
@@ -347,7 +353,26 @@ final class ArticleCardView: UIView {
         if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        press.frame = bounds
+    }
+
+    /// The press tint: on at once as the finger lands, off with a short fade.
+    func setPressed(_ on: Bool) {
+        if on {
+            press.layer.removeAllAnimations()
+            press.alpha = 0.08
+        } else {
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.press.alpha = 0
+            }
+        }
+    }
+
     func prepareForReuse() {
+        press.layer.removeAllAnimations()
+        press.alpha = 0
         cover.reset()
         body = nil
         plan = nil

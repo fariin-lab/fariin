@@ -759,25 +759,42 @@ final class MessageRowCell: UICollectionViewCell {
         fwdPressed = false
         rowView.setForwardSourcePressed(false)
     }
+    // A channel article's card (SPEC 4.4.1 / 11.2): the same raw-touch press tint, so it reads as
+    // something that opens. Not on a reply quote inside it, which jumps instead.
+    private var articlePressed = false
+    private func articlePress(_ touches: Set<UITouch>) -> Bool {
+        guard let m = model, !m.selecting, touches.count == 1, let t = touches.first else { return false }
+        let p = t.location(in: rowView)
+        return rowView.hitsArticleCard(p) && !rowView.hitsQuote(p)
+    }
+    private func liftArticlePress() {
+        guard articlePressed else { return }
+        articlePressed = false
+        rowView.setArticlePressed(false)
+    }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         if linkPress(touches) { linkPressed = true; rowView.setLinkCardPressed(true) }
         else if fwdPress(touches) { fwdPressed = true; rowView.setForwardSourcePressed(true) }
+        else if articlePress(touches) { articlePressed = true; rowView.setArticlePressed(true) }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
         if linkPressed, !linkPress(touches) { liftLinkPress() }   // slid off the card
         if fwdPressed, !fwdPress(touches) { liftFwdPress() }
+        if articlePressed, !articlePress(touches) { liftArticlePress() }
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
         liftLinkPress(tapped: true)   // a finger lifted on the card: the tap's press plays
         liftFwdPress()
+        liftArticlePress()
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
         liftLinkPress()
         liftFwdPress()
+        liftArticlePress()
     }
 
     @objc private func handleTap(_ g: UITapGestureRecognizer) {
