@@ -57,9 +57,6 @@ struct ChatSearchOverlay: View {
 
     @Environment(\.isSearching) private var isSearching
     @Environment(\.dismissSearch) private var dismissSearch
-    /// When the search last opened or closed. A close asked for from outside within 0.6 s of that
-    /// waits out the rest (the reference app ignores a toggle while its own fade is running).
-    @State private var lastToggle = Date.distantPast
 
     /// Posted by the Chats tab to close its search from outside (a notification, a link). The search
     /// is closed from INSIDE it, with `dismissSearch`, rather than through an `isPresented` binding
@@ -128,18 +125,12 @@ struct ChatSearchOverlay: View {
         }
         Color.clear.frame(width: 0, height: 0)
             .allowsHitTesting(false)
-            .onChange(of: isSearching, initial: true) { _, on in
-                lastToggle = Date()
-                onSearchingChange(on)
-            }
+            .onChange(of: isSearching, initial: true) { _, on in onSearchingChange(on) }
+            // ⚠️ AT ONCE, NEVER DEFERRED: `MainShell.clearCovers` posts this and moves `path` 0.35 s
+            // later. A close held back past that left the search up under a pushed chat, the
+            // half-pushed stack of the 10-23 reports.
             .onReceive(NotificationCenter.default.publisher(for: Self.closeRequest)) { _ in
-                guard isSearching else { return }
-                let wait = 0.6 - Date().timeIntervalSince(lastToggle)
-                if wait > 0 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + wait) { dismissSearch() }
-                } else {
-                    dismissSearch()
-                }
+                if isSearching { dismissSearch() }
             }
     }
 }
