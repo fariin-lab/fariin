@@ -6503,7 +6503,11 @@ enum ChatService {
             var out = GlobalAnswer()
             if let u, u.id != uid { out.people = [u] }
             out.failed = u == nil && handleLookupFailed
-            if let named, case .rich(let a) = await named.value {
+            let reply = await named?.value
+            // The name half did not answer (timeout, offline, rate limit): not an empty answer, so
+            // the page must not keep it for this query and show no names for the rest of the search.
+            if case .failed? = reply { out.failed = true }
+            if case .rich(let a)? = reply {
                 var people = a.people
                 if let u, u.id != uid, !a.myPeople.contains(where: { $0.id == u.id }) {
                     people.removeAll { $0.id == u.id }
