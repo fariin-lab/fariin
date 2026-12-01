@@ -5469,7 +5469,7 @@ struct ThreadView: View {
         let delivered = m.sendState == nil
         // A CHANNEL ARTICLE (2026-12-01, SPEC 4.4.1): "Open article" first, for everyone who sees it.
         if let card = channelArticle(m), delivered {
-            out.append(CMAction(title: "Open article", icon: "doc.richtext") {
+            out.append(CMAction(title: "Open article", icon: "ic_article") {
                 ArticleEntry.openReader(cid: cid, aid: m.id, card: card, from: nil)
             })
         }
