@@ -1190,7 +1190,7 @@ struct ChatSearchPage: View {
         }
         for p in named where p.uid != me && !seen.contains(p.uid) && !withChat.contains(p.uid)
             && !BlockList.shared.contains(p.uid) {
-            let handle = ProfileStore.shared.known(p.uid)?.handle ?? ""
+            let handle = ProfileStore.shared.known(p.uid)?.handle ?? HandleIndex.handle(p.uid) ?? ""
             guard ChatSearch.peerMatch(query: query, names: [p.name, handle]) else { continue }
             m.contacts[p.uid] = p.name
             seen.insert(p.uid)
@@ -1383,7 +1383,7 @@ struct ChatSearchPage: View {
                 let uid = c.otherUid(me)
                 guard !uid.isEmpty, uid != me, m.suggestPeople[uid] == nil,
                       !BlockList.shared.contains(uid) else { continue }
-                let handle = ProfileStore.shared.known(uid)?.handle ?? ""
+                let handle = ProfileStore.shared.known(uid)?.handle ?? HandleIndex.handle(uid) ?? ""
                 guard ChatSearch.peerMatch(query: query, names: [c.displayName(me), handle]) else { continue }
                 m.suggestPeople[uid] = SearchPersonPick(uid: uid, name: c.displayName(me), photo: c.displayPhoto(me))
                 rows.append(SearchPageRow(kind: .personSuggest, key: uid))

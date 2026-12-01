@@ -431,6 +431,9 @@ final class ProfileStore {
         VerificationIndex.record(uid: p.id, verification: p.verification, fresh: fresh)
         // Fariin Plus animatedAvatar: which big views may play a video for this person.
         AvatarVideoIndex.record(uid: p.id, video: p.avatarVideo)
+        // And the @username, kept on disk, so the chat list's search finds "@name" in a chat this
+        // run has not opened yet (the reference app indexes every username locally).
+        HandleIndex.record(uid: p.id, handle: p.handle)
         return p
     }
 
@@ -1369,5 +1372,53 @@ enum PendingProfilePhoto {
 
     static func clear() {
         try? FileManager.default.removeItem(at: dir)
+    }
+}
+
+/// uid -> @username for every profile this phone has read, on disk, so the chat list's search can
+/// match "@name" on the keystroke even after a relaunch (`ProfileStore.known` is memory only).
+/// Public information; still cleared with the session. A lock, not an actor, for the same reason
+/// as `CallPrivacyIndex`: it is read during a synchronous filter and written from async fetches.
+enum HandleIndex {
+    private static let key = "handleIndex.v1"
+    private static let cap = 5000
+    private static let lock = NSLock()
+    private static var map: [String: String] =
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: String]) ?? [:]
+    private static var saveQueued = false
+
+    static func record(uid: String, handle: String) {
+        guard !uid.isEmpty, !handle.isEmpty else { return }
+        lock.lock()
+        if map[uid] == handle { lock.unlock(); return }
+        if map.count >= cap { map.removeAll() }
+        map[uid] = handle
+        let schedule = !saveQueued
+        saveQueued = true
+        lock.unlock()
+        // Many profiles arrive together (a member list, a search answer): one write for all of them.
+        if schedule { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { save() } }
+    }
+
+    static func handle(_ uid: String) -> String? {
+        guard !uid.isEmpty else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        return map[uid]
+    }
+
+    private static func save() {
+        lock.lock()
+        let copy = map
+        saveQueued = false
+        lock.unlock()
+        UserDefaults.standard.set(copy, forKey: key)
+    }
+
+    static func wipe() {
+        lock.lock()
+        map = [:]
+        saveQueued = false
+        lock.unlock()
+        UserDefaults.standard.removeObject(forKey: key)
     }
 }

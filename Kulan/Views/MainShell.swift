@@ -2117,7 +2117,9 @@ struct ChatsView: View {
         } else {
             let other = c.otherUid(me)
             if let own = c.names[other], !own.isEmpty { names.append(own) }
-            if let handle = ProfileStore.shared.known(other)?.handle, !handle.isEmpty { names.append(handle) }
+            // This run's copy first, then the on-disk map of every @username ever read here.
+            if let handle = ProfileStore.shared.known(other)?.handle ?? HandleIndex.handle(other),
+               !handle.isEmpty { names.append(handle) }
         }
         return ChatSearch.peerMatch(query: chatSearch, names: names)
     }
