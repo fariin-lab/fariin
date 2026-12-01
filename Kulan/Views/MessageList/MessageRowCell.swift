@@ -117,6 +117,10 @@ final class MessageRowCell: UICollectionViewCell {
             if rowView.hitsFile(p) || rowView.hitsLocation(p) { return true }
             if rowView.hitsContactButton(p) || rowView.hitsContactCard(p) { return true }
             if rowView.hitsQuote(p), b.quote != nil { return true }
+            // The forwarded-from block and the rest of a bubble forwarded from a group or channel
+            // open the source at once (owner 2026-12-01: "opens a bit late", the double-tap wait).
+            // A double tap there opens it too instead of reacting, as on Android.
+            if rowView.hitsForwardSource(p) || rowView.hitsForwardedBubble(p) { return true }
             guard let url = rowView.link(at: p) else { return false }
             return !TagPosts.isTagURL(url) || TagPosts.tapsOpen
         }

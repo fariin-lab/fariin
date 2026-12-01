@@ -5971,6 +5971,13 @@ struct ThreadView: View {
             showJumpToast(f.isChannel ? "This channel is private" : "This group is private")
             return
         }
+        // The source's saved posts start loading AT the tap, off main, so they are in memory by the
+        // time the push lands (owner 2026-12-01: "opens a bit late"). A quote card does the same.
+        if mine {
+            if !me.isEmpty { ChannelHistoryStore.shared.prewarm(uid: me, cid: f.cid, maxInFlight: 3) }
+        } else if Flags.groupsEnabled, GroupDirectory.safeId(f.cid) {
+            GroupDirectory.warm(cid: f.cid)
+        }
         // One turn after the tap, as a group link waits (`openGroupLink`): the keyboard goes first.
         DispatchQueue.main.async { [self] in
             inputFocused = false
