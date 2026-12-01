@@ -1102,7 +1102,9 @@ struct ArticleEndCard: View {
     }
 }
 
-/// The post's reactions: chips with counts (mine in the accent) and a + to pick one.
+/// The post's reactions (SPEC 4.2.6): the SAME pills a channel post draws under its bubble
+/// (`ReactionChipView`, the row layout's emoji size, count, height and inset), mine on the solid
+/// accent, and the post's "add a reaction" pill (a smiling face and a small plus) to pick one.
 struct ArticleEndReactions: View {
     let model: ArticleEndModel
     let react: (String) -> Void
@@ -1114,17 +1116,12 @@ struct ArticleEndReactions: View {
         let shown = counts.filter { $0.value > 0 && !CustomReaction.isCustom($0.key) }
             .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: BubbleMetrics.reactionChipGap) {
                 ForEach(shown, id: \.key) { e in
+                    let pill = ArticlePostPill.text(emoji: e.key, count: e.value, mine: e.key == mine)
                     Button { react(e.key) } label: {
-                        HStack(spacing: 4) {
-                            Text(e.key).font(.system(size: 16))
-                            Text(e.value.formatted()).font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(e.key == mine ? Color(uiColor: model.accent) : Color(uiColor: model.text))
-                        }
-                        .padding(.horizontal, 10).frame(height: 32)
-                        .background(Capsule().fill(e.key == mine ? Color(uiColor: model.accent).opacity(0.16)
-                                                    : Color(uiColor: model.text).opacity(0.06)))
+                        ArticlePostPill(attr: pill, mine: e.key == mine)
+                            .frame(width: ArticlePostPill.width(pill), height: BubbleMetrics.reactionChipHeight)
                     }
                     .buttonStyle(.plain)
                     .disabled(!model.canReact)
@@ -1137,17 +1134,65 @@ struct ArticleEndReactions: View {
                             Button(emoji) { react(emoji) }
                         }
                     } label: {
-                        Image(systemName: "face.smiling")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Color(uiColor: model.secondary))
-                            .frame(width: 40, height: 32)
-                            .background(Capsule().fill(Color(uiColor: model.text).opacity(0.06)))
+                        let add = ArticlePostPill.addText()
+                        ArticlePostPill(attr: add, mine: false)
+                            .frame(width: ArticlePostPill.width(add), height: BubbleMetrics.reactionChipHeight)
                     }
                     .accessibilityLabel("Add a reaction")
                 }
             }
         }
-        .frame(height: 32)
+        .frame(height: BubbleMetrics.reactionChipHeight)
+    }
+}
+
+/// One post reaction pill in SwiftUI: the chat row's own `ReactionChipView`, built the way
+/// `MessageRowLayout` builds a channel post's pill (inside the bubble, count from 1 up, no faces).
+struct ArticlePostPill: UIViewRepresentable {
+    let attr: NSAttributedString
+    let mine: Bool
+
+    func makeUIView(context: Context) -> ReactionChipView {
+        let v = ReactionChipView()
+        v.layer.cornerRadius = BubbleMetrics.reactionChipHeight / 2
+        v.layer.cornerCurve = .continuous
+        v.clipsToBounds = true
+        v.isUserInteractionEnabled = false
+        return v
+    }
+
+    func updateUIView(_ v: ReactionChipView, context: Context) {
+        v.configure(attr, mine: mine, onMyBubble: false, faces: [])
+    }
+
+    /// The emoji at the post pill's size, then its count; on my solid accent pill the count takes
+    /// the page colour (the row's rule for a received bubble).
+    static func text(emoji: String, count: Int, mine: Bool) -> NSAttributedString {
+        let s = NSMutableAttributedString(string: emoji, attributes: [
+            .font: UIFont.systemFont(ofSize: BubbleMetrics.reactionEmojiFont)])
+        s.append(NSAttributedString(string: " \(count)", attributes: [
+            .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
+            .foregroundColor: mine ? UIColor.systemBackground : UIColor.secondaryLabel]))
+        return s
+    }
+
+    /// The post's "add a reaction" pill: a smiling face and a small plus.
+    static func addText() -> NSAttributedString {
+        let s = NSMutableAttributedString()
+        for (name, size, weight, dy) in [("face.smiling", CGFloat(15), UIImage.SymbolWeight.regular, CGFloat(-3)),
+                                         ("plus", CGFloat(9), UIImage.SymbolWeight.bold, CGFloat(5))] {
+            guard let img = UIImage(systemName: name,
+                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: weight))?
+                .withTintColor(.secondaryLabel, renderingMode: .alwaysOriginal) else { continue }
+            let a = NSTextAttachment(image: img)
+            a.bounds = CGRect(x: 0, y: dy, width: img.size.width, height: img.size.height)
+            s.append(NSAttributedString(attachment: a))
+        }
+        return s
+    }
+
+    static func width(_ attr: NSAttributedString) -> CGFloat {
+        ceil(BubbleText.size(attr, width: .greatestFiniteMagnitude).width + BubbleMetrics.reactionChipInset * 2)
     }
 }
 
