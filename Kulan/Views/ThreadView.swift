@@ -12954,8 +12954,12 @@ struct ThreadView: View {
             // ⛔ A CHANNEL'S POSTS ARE THE CHANNEL'S (owner 2026-10-30): the list showed the admin who
             // posted, name and face. The channel's name and photo, in its shape, and no read ticks.
             if let c = conversation, c.isChannel {
+                // An article shows its title and summary, never its old-app lines (2026-12-01).
+                let words = live?.article.map { a in
+                    a.sum.isEmpty ? ArticleCardLook.previewLine(a) : ArticleCardLook.previewLine(a) + " \u{00B7} " + a.sum
+                } ?? m.text
                 return InChatSearchRow(id: m.id, name: c.title, photoUrl: c.avatarUrl, date: m.date,
-                                       text: m.text, outgoing: false, read: false, thumb: media, squircle: true)
+                                       text: words, outgoing: false, read: false, thumb: media, squircle: true)
             }
             return InChatSearchRow(id: m.id, name: personName(m.authorId), photoUrl: photo, date: m.date,
                                    text: m.text, outgoing: mine,
