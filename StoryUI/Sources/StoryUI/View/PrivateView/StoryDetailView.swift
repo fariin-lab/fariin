@@ -296,8 +296,9 @@ struct StoryDetailView: View {
     /// The link area waiting for its second tap, or nil. See `armTapArea` — the first tap on a link
     /// asks, it does not leave the app.
     @State private var armedTapID: String?
-    /// Reaction stickers tapped in the last second: each plays its burst once. See `tapReaction`.
-    @State private var reactionBursts: [ReactionBurstItem] = []
+    /// Taps per reaction sticker (tap area id), counted up: each new one plays that sticker's press
+    /// once in its `StoryReactionLive`. See `tapReaction`.
+    @State private var reactionTaps: [String: Int] = [:]
     @State private var isHolding: Bool = false  // TRUE only after the long-press engages → drives the
                                                 // chrome fade, so a quick tap doesn't flicker the header/bars
     /// A hero open or close is in the air (host posts `storyFlightActive`).
@@ -1499,17 +1500,15 @@ private extension StoryDetailView {
         if !story.taps.isEmpty {
             GeometryReader { geo in
                 ZStack {
-                    // ⛔ THE OWNER'S COUNT ON A REACTION STICKER: a live bubble laid exactly over the
-                    // baked one (same rectangle, turn and flip), only when the host handed a count.
-                    ForEach(story.taps.filter { ($0.reaction?.count ?? 0) > 0 }) { t in
+                    // ⛔ EVERY REACTION STICKER'S LIVE COPY (2026-12-01): laid exactly over the baked
+                    // one (same rectangle, turn and flip). It carries the owner's count, the moving
+                    // emoji inside the bubble and the press. See `StoryReactionLive`.
+                    ForEach(story.taps.filter { $0.reaction != nil }) { t in
                         if let r = t.reaction {
                             let rect = tapRect(t, in: geo.size)
-                            StoryReactionBubble(emoji: r.emoji, dark: r.dark, flipped: r.flipped,
-                                                count: r.count, opaqueDark: true)
-                                .frame(width: rect.width, height: rect.height)
-                                .rotationEffect(.radians(t.rotation))
+                            StoryReactionLive(reaction: r, size: rect.size, rotation: t.rotation,
+                                              taps: reactionTaps[t.id] ?? 0)
                                 .position(x: rect.midX, y: rect.midY)
-                                .allowsHitTesting(false)
                         }
                     }
                     ForEach(story.taps) { t in
@@ -1522,13 +1521,8 @@ private extension StoryDetailView {
                             // A reaction area that cannot react takes no touch: the tap advances.
                             .allowsHitTesting(t.reaction?.canReact ?? true)
                             .onTapGesture {
-                                // The live copy sits on the sticker's own rectangle, not the touch one.
-                                if t.reaction != nil { tapReaction(t, story: story, rect: tapRect(t, in: geo.size)) } else { armTapArea(t) }
+                                if t.reaction != nil { tapReaction(t, story: story) } else { armTapArea(t) }
                             }
-                    }
-                    ForEach(reactionBursts) { b in
-                        StoryReactionBurst(item: b)
-                            .position(b.point)
                     }
                     // ⛔ A POST CARD'S "View post" AND "Shared from", DRAWN LIVE (owner 2026-11-15:
                     // baked into the story they came out soft). Under the card's own rectangle, crisp
@@ -1724,26 +1718,15 @@ private extension StoryDetailView {
     /// ⛔ A REACTION STICKER ANSWERS ON THE FIRST TAP (2026-11-30, the reference app's behaviour):
     /// no "are you sure" bubble, because nothing leaves the app. The host sends the emoji as this
     /// viewer's reaction (`.storyReactionStickerTap`; it sends nothing on the viewer's own story and
-    /// always SETS, never toggles off); the squash and the animated emoji play here either way.
+    /// always SETS, never toggles off); the press plays here either way.
     ///
-    /// The squash moves only the EMOJI of a live bubble laid over the baked one; the bubble itself
-    /// never shrinks, because a smaller live bubble would show the baked one behind it.
-    /// `rect` is the sticker's full rectangle (`tapRect`), the same one the count bubble uses.
-    private func tapReaction(_ t: StoryTapArea, story: Story, rect: CGRect) {
+    /// The press itself is the sticker's live copy (`StoryReactionLive`, owner 2026-12-01): its emoji
+    /// dips and springs back and the moving emoji restarts, all inside the bubble. The bubble never
+    /// shrinks, because a smaller live bubble would show the baked one behind it.
+    private func tapReaction(_ t: StoryTapArea, story: Story) {
         guard let r = t.reaction, r.canReact else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let side = min(rect.width, rect.height)
-        let item = ReactionBurstItem(tapID: t.id, emoji: r.emoji, dark: r.dark, flipped: r.flipped,
-                                     count: r.count, rotation: t.rotation,
-                                     point: CGPoint(x: rect.midX, y: rect.midY), size: rect.size,
-                                     animated: StoryReactionEffectSeam.animated?(r.emoji, side * StoryReactionBurst.animatedSide))
-        // A second tap while one plays starts it again from the top: the old one goes now (its own
-        // timer later removes nothing, it looks for its own id).
-        reactionBursts.removeAll { $0.tapID == t.id }
-        reactionBursts.append(item)
-        DispatchQueue.main.asyncAfter(deadline: .now() + StoryReactionBurst.duration(for: item)) {
-            reactionBursts.removeAll { $0.id == item.id }
-        }
+        reactionTaps[t.id, default: 0] += 1
         NotificationCenter.default.post(name: .storyReactionStickerTap, object: story.id,
                                         userInfo: ["emoji": r.emoji])
     }
