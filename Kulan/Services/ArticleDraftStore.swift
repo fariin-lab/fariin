@@ -64,6 +64,12 @@ struct ArticleLocalDraft: Codable, Equatable {
     var updatedAt: Date
     /// When the server said I am no longer an admin; the copy is deleted 7 days later.
     var notAdminAt: Date?
+
+    /// Changes the server copy does not hold: unsaved words, or a picture the text still shows that
+    /// is only on this phone (a save leaves such pictures out, so `dirty` alone can be false).
+    var hasChangesOnlyHere: Bool {
+        dirty || pictures.contains { $0.ref == nil && doc.contains(ArticleImage.localPrefix + $0.key) }
+    }
 }
 
 /// What changed on the server under this draft (ART_STALE), for the conflict alert.
@@ -312,9 +318,10 @@ enum ArticleDraftStore {
             }
             if let mine {
                 let s = resume(mine)
-                if mine.dirty, let base = mine.drev, draft.drev > base {
+                let changed = mine.hasChangesOnlyHere
+                if changed, let base = mine.drev, draft.drev > base {
                     s.raiseConflict(ArticleConflict(savedAt: draft.savedAt, savedByName: nil, dev: draft.dev))
-                } else if !mine.dirty, draft.drev >= (mine.drev ?? 0) {
+                } else if !changed, draft.drev >= (mine.drev ?? 0) {
                     s.adoptServer(draft)
                 }
                 return s
@@ -342,7 +349,7 @@ enum ArticleDraftStore {
         case .editingBy(let who, let name, let at):
             return .editingBy(uid: who, name: name, savedAt: at)
         case .draft(_, let draft):
-            if let mine, mine.dirty, let base = mine.drev {
+            if let mine, mine.hasChangesOnlyHere, let base = mine.drev {
                 let s = resume(mine)
                 if draft.drev > base { s.raiseConflict(ArticleConflict(savedAt: draft.savedAt, savedByName: nil, dev: draft.dev)) }
                 return .session(s)
