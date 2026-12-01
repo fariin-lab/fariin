@@ -6,23 +6,19 @@ import UIKit
 // ⛔ SCREEN B: CREATE STICKER — owner 2026-12-01, his screenshot: a "Create sticker" screen with Trim
 // and Add text. The square shows the trimmed part looping; a pinch and a drag move the VIDEO under
 // the fixed square (that is "set the area he wants" and "zoom in or zoom out"), a double tap goes
-// between the whole picture and 2x. Zoom: Still / In / Out makes the sticker itself move: In goes
-// 1.6x into the square over the loop, Out the reverse. Text: up to 3. Next starts the encode and
-// opens the finish sheet (StickerFinishSheet), so the file is usually ready before Create.
+// between the whole picture and 2x. Text: up to 3. Next starts the encode and opens the finish
+// sheet (StickerFinishSheet), so the file is usually ready before Create.
+//
+// ⛔ NO ZOOM CONTROL (owner 2026-12-01, SPEC 17.2): no "Zoom: Still | In | Out" and no moving zoom.
+// The fingers choose the square, and the sticker always holds that one square (cropStart == cropEnd).
 //
 // Every number lives in the clip's DISPLAY space (upright, mirrored as shown, pixels, top-left), the
 // same space VideoStickerEncoder crops in, so what the square shows is what the sticker holds.
 
-enum StickerZoomMode: String, Codable, CaseIterable {
+/// Kept only so a recipe saved by an older build still decodes; the maker always writes `.still`
+/// and ignores the rest.
+enum StickerZoomMode: String, Codable {
     case still, zoomIn = "in", zoomOut = "out"
-
-    var label: String {
-        switch self {
-        case .still: return "Still"
-        case .zoomIn: return "In"
-        case .zoomOut: return "Out"
-        }
-    }
 }
 
 /// The words the maker shows when a video cannot become a sticker (SPEC 7.2).
@@ -133,7 +129,6 @@ final class StickerVideoMakerModel: ObservableObject, Identifiable {
     @Published var trimStart: Double { didSet { if trimStart != oldValue { changed() } } }
     @Published var trimEnd: Double { didSet { if trimEnd != oldValue { changed() } } }
     @Published var crop: CGRect { didSet { if crop != oldValue { changed() } } }
-    @Published var zoom: StickerZoomMode { didSet { if zoom != oldValue { changed() } } }
     @Published var texts: [StickerTextItem] { didSet { if texts != oldValue { changed() } } }
     /// Bumped by every edit. An encode carries the number it was started for; a result for an older
     /// number is thrown away and Create waits for the newest (SPEC R32).
@@ -170,7 +165,6 @@ final class StickerVideoMakerModel: ObservableObject, Identifiable {
         let canZoom = min(source.display.width, source.display.height) >= 160
         let startCrop = (canZoom ? recipe.map { StickerVideoGeometry.clamp($0.crop, in: source.display) } : nil) ?? fit
         _crop = Published(initialValue: startCrop)
-        _zoom = Published(initialValue: canZoom ? (recipe?.zoom ?? .still) : .still)
         _texts = Published(initialValue: Array((recipe?.texts ?? []).prefix(StickerTextRender.maxItems)))
         _screen = Published(initialValue: recipe == nil ? .trim : .edit)
         _confirmedOnce = Published(initialValue: recipe != nil)
@@ -186,23 +180,18 @@ final class StickerVideoMakerModel: ObservableObject, Identifiable {
     /// A clip whose short side is under 160 px has no zoom: the square is the whole short side (R30).
     var canZoom: Bool { min(source.display.width, source.display.height) >= 160 }
 
-    /// The square at the start and at the end of the loop.
+    /// The square at the start and at the end of the loop: always the same one (Still, SPEC 17.2).
     var cropPair: (start: CGRect, end: CGRect) {
         guard canZoom else {
             let f = StickerVideoGeometry.fit(source.display)
             return (f, f)
         }
-        let z = StickerVideoGeometry.zoomed(crop, by: 1.6, in: source.display)
-        switch zoom {
-        case .still: return (crop, crop)
-        case .zoomIn: return (crop, z)
-        case .zoomOut: return (z, crop)
-        }
+        return (crop, crop)
     }
 
     var recipe: StickerVideoRecipe {
         StickerVideoRecipe(assetId: source.assetId, trimStart: trimStart, trimEnd: trimEnd,
-                           crop: crop, zoom: zoom, texts: texts)
+                           crop: crop, zoom: .still, texts: texts)
     }
 
     // MARK: Screens
@@ -230,10 +219,9 @@ final class StickerVideoMakerModel: ObservableObject, Identifiable {
         player.loop(trimRange)
     }
 
-    /// Reset: the whole picture, Still. Trim and text stay.
+    /// Reset: the whole picture. Trim and text stay.
     func reset() {
         crop = StickerVideoGeometry.fit(source.display)
-        zoom = .still
     }
 
     // MARK: Encoding
@@ -604,17 +592,6 @@ struct StickerEditorView: View {
             chip("Aa  Text") { addText() }
                 .disabled(model.texts.count >= StickerTextRender.maxItems)
                 .opacity(model.texts.count >= StickerTextRender.maxItems ? 0.45 : 1)
-            if model.canZoom {
-                Menu {
-                    Picker("Zoom", selection: $model.zoom) {
-                        ForEach(StickerZoomMode.allCases, id: \.self) { z in
-                            Text(z.label).tag(z)
-                        }
-                    }
-                } label: {
-                    chipLabel("Zoom: \(model.zoom.label)")
-                }
-            }
             chip("Reset") {
                 withAnimation(Self.settle) { model.reset() }
             }
@@ -642,24 +619,22 @@ struct StickerEditorView: View {
     private func canvas(_ side: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: side * VideoStickerSpec.cornerFraction, style: .continuous)
         return ZStack(alignment: .topLeading) {
-            TimelineView(.animation(minimumInterval: nil, paused: !zoomPlaying)) { _ in
-                let r = shownCrop()
-                let k = side / max(1, r.width)
-                let w = model.source.display.width * k, h = model.source.display.height * k
-                ZStack(alignment: .topLeading) {
-                    // The rest of the frame, dimmed, so the square reads as a choice.
-                    StickerPlayerLayerView(player: model.player.player, gravity: .resize)
-                        .frame(width: w, height: h)
-                        .offset(x: -r.minX * k, y: -r.minY * k)
-                        .opacity(0.35)
-                    StickerPlayerLayerView(player: model.player.player, gravity: .resize)
-                        .frame(width: w, height: h)
-                        .offset(x: -r.minX * k, y: -r.minY * k)
-                        .frame(width: side, height: side, alignment: .topLeading)
-                        .clipShape(shape)
-                }
-                .frame(width: side, height: side, alignment: .topLeading)
+            let r = model.crop
+            let k = side / max(1, r.width)
+            let w = model.source.display.width * k, h = model.source.display.height * k
+            ZStack(alignment: .topLeading) {
+                // The rest of the frame, dimmed, so the square reads as a choice.
+                StickerPlayerLayerView(player: model.player.player, gravity: .resize)
+                    .frame(width: w, height: h)
+                    .offset(x: -r.minX * k, y: -r.minY * k)
+                    .opacity(0.35)
+                StickerPlayerLayerView(player: model.player.player, gravity: .resize)
+                    .frame(width: w, height: h)
+                    .offset(x: -r.minX * k, y: -r.minY * k)
+                    .frame(width: side, height: side, alignment: .topLeading)
+                    .clipShape(shape)
             }
+            .frame(width: side, height: side, alignment: .topLeading)
             if let textImage {
                 Image(uiImage: textImage)
                     .resizable()
@@ -683,19 +658,7 @@ struct StickerEditorView: View {
         .overlay(shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 1).allowsHitTesting(false))
     }
 
-    /// The zoom plays in the preview while nothing is being moved.
-    private var zoomPlaying: Bool { model.canZoom && model.zoom != .still && gestureStart == nil }
-
-    /// The square shown now: the one being moved, or the zoom's square at the player's time.
-    private func shownCrop() -> CGRect {
-        guard zoomPlaying else { return model.crop }
-        let pair = model.cropPair
-        let t = model.player.player.currentTime().seconds
-        let p = (t - model.trimStart) / max(0.001, model.trimEnd - model.trimStart)
-        return StickerVideoGeometry.lerp(pair.start, pair.end, StickerVideoGeometry.eased(p.isFinite ? p : 0))
-    }
-
-    // MARK: Area and zoom (one gesture)
+    // MARK: Area (pinch and pan, one gesture)
 
     private func areaGesture(side: CGFloat, origin: CGPoint) -> some Gesture {
         let drag = DragGesture(minimumDistance: 4)
