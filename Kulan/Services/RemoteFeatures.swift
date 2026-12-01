@@ -81,6 +81,10 @@ final class RemoteFeatures {
                 // (owner 2026-11-18, admin panel). Channel ids only; anything else is dropped.
                 let trusted = Set(((snap.data()?["trustedLinkChannels"] as? [Any]) ?? []).compactMap { $0 as? String })
                 UserDefaults.standard.set(Array(trusted), forKey: "remoteFeatures.trustedLinkChannels.v1")
+                // Channels that get the article writer before `articles` is on for everyone (owner
+                // 2026-12-01, SPEC.md 0.1-12): channel ids only; anything else is dropped.
+                let artChannels = Set(((snap.data()?["articlesChannels"] as? [Any]) ?? []).compactMap { $0 as? String })
+                UserDefaults.standard.set(Array(artChannels), forKey: "remoteFeatures.articlesChannels.v1")
                 DispatchQueue.main.async {
                     LiveFeatures.shared.values = out
                     LiveFeatures.shared.memberCloud = cloud
@@ -92,6 +96,7 @@ final class RemoteFeatures {
                     if LiveFeatures.shared.bubblesHidden != bsHidden { LiveFeatures.shared.bubblesHidden = bsHidden }
                     if LiveFeatures.shared.chatCards != cards { LiveFeatures.shared.chatCards = cards }
                     if LiveFeatures.shared.trustedLinkChannels != trusted { LiveFeatures.shared.trustedLinkChannels = trusted }
+                    if LiveFeatures.shared.articlesChannels != artChannels { LiveFeatures.shared.articlesChannels = artChannels }
                 }
             }
     }
@@ -142,6 +147,9 @@ final class RemoteFeatures {
     /// Channels the panel trusts (owner 2026-11-18): a hidden-address link in a post of one of these
     /// opens without the "Open This Link?" question. Every other chat keeps the question.
     var trustedLinkChannels: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "remoteFeatures.trustedLinkChannels.v1") ?? [])
+    /// Channels the panel lets write articles while `articles` is off for everyone (owner
+    /// 2026-12-01, `config/features.articlesChannels`); see `ArticleFeature.writerOn`.
+    var articlesChannels: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "remoteFeatures.articlesChannels.v1") ?? [])
     /// The live switches as getAppConfig resolved them for this account (2026-11-13 flags); set by
     /// ConfigClient. Read through `bool(_:)`, which falls back to `values` (config/features).
     var config: [String: Bool] = ConfigClient.shared.liveBools()

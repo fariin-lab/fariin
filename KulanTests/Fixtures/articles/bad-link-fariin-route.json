@@ -1,0 +1,38 @@
+{
+ "name": "bad-link-fariin-route",
+ "about": "a fariin: path the apps do not route",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001115",
+    "x": "abc",
+    "s": [
+     [
+      0,
+      3,
+      "l",
+      "fariin://settings/x"
+     ]
+    ]
+   }
+  ]
+ },
+ "expect": "ART_BAD_LINK"
+}

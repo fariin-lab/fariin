@@ -1,0 +1,44 @@
+{
+ "name": "bad-links-overlap",
+ "about": "two links overlap",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001097",
+    "x": "abcdef",
+    "s": [
+     [
+      0,
+      3,
+      "l",
+      "https://a.com"
+     ],
+     [
+      2,
+      3,
+      "l",
+      "https://b.com"
+     ]
+    ]
+   }
+  ]
+ },
+ "expect": "ART_BAD_SPAN"
+}

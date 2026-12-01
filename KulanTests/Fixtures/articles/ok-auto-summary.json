@@ -1,0 +1,62 @@
+{
+ "name": "ok-auto-summary",
+ "about": "empty summary at publish: built from the first paragraph, cut at a word",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "h1",
+    "id": "b0000042",
+    "x": "Heading first"
+   },
+   {
+    "t": "p",
+    "id": "b0000043",
+    "x": "First line\nsecond line. word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "A title",
+  "sum": "First line second line. word word word word word word word word word word word word word word word word word word word word word word word word word word word...",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "h1",
+    "id": "b0000042",
+    "x": "Heading first"
+   },
+   {
+    "t": "p",
+    "id": "b0000043",
+    "x": "First line\nsecond line. word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 244,
+   "words": 46,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

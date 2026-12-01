@@ -48,6 +48,9 @@ protocol MessageRowCellDelegate: AnyObject {
     func rowCellDidTapPinNotice(_ cell: MessageRowCell, jumpTo id: String)
     /// A button under a notice (`NoticeRow.actions`), by its action id.
     func rowCell(_ cell: MessageRowCell, didTapNoticeAction id: String)
+    /// A channel article's card (2026-12-01): open the reader. `cell.articleSourceView` is where it
+    /// grows from.
+    func rowCellDidTapArticle(_ cell: MessageRowCell)
 }
 
 final class MessageRowCell: UICollectionViewCell {
@@ -84,6 +87,10 @@ final class MessageRowCell: UICollectionViewCell {
         rowView.hitsMediaCaption(view.convert(point, to: rowView))
     }
 
+    /// The cover (or colour panel) of the article card this cell draws, for the reader's open and
+    /// close (nil for every other row).
+    var articleSourceView: UIView? { rowView.articleSourceView }
+
     /// A call card's Join button — the list keeps its double-tap reaction off it.
     func hitsCallJoin(_ point: CGPoint, in view: UIView) -> Bool {
         rowView.hitsCallJoin(view.convert(point, to: rowView))
@@ -117,6 +124,7 @@ final class MessageRowCell: UICollectionViewCell {
             if rowView.hitsFile(p) || rowView.hitsLocation(p) { return true }
             if rowView.hitsContactButton(p) || rowView.hitsContactCard(p) { return true }
             if rowView.hitsQuote(p), b.quote != nil { return true }
+            if rowView.hitsArticle(p) { return true }   // opens on touch-up, never waits (R45)
             // The forwarded-from block and the rest of a bubble forwarded from a group or channel
             // open the source at once (owner 2026-12-01: "opens a bit late", the double-tap wait).
             // A double tap there opens it too instead of reacting, as on Android.
@@ -398,6 +406,12 @@ final class MessageRowCell: UICollectionViewCell {
         // The whole row is the target in selection mode, and toggling it is the action.
         accessibilityTraits = m.selecting ? [.button] : []
         accessibilityValue = m.selecting ? (m.selected ? "Selected" : "Not selected") : nil
+        // An article card says what a double tap does (SPEC 4.4.1).
+        if case .bubble(let b) = m.content, case .article = b.body, !m.selecting {
+            accessibilityHint = "Double tap to read."
+        } else {
+            accessibilityHint = nil
+        }
         // A channel post's share button is drawn, not a control, so VoiceOver could not reach it
         // (owner 2026-10-29 audit U7). The same rule as the button: sent, not selecting.
         var actions: [UIAccessibilityCustomAction] = []
@@ -529,6 +543,7 @@ final class MessageRowCell: UICollectionViewCell {
             case .file: if !rowView.fileIsMusic { delegate?.rowCellDidTapFile(self) }
             case .location: delegate?.rowCellDidTapLocation(self)
             case .contact: delegate?.rowCellDidTapContactCard(self)
+            case .article: delegate?.rowCellDidTapArticle(self)
             case .poll: delegate?.rowCellDidTapPollResults(self)
             case .pill(let pill): if pill.opens { delegate?.rowCellDidTapPill(self) }
             case .text(let t):
@@ -615,6 +630,7 @@ final class MessageRowCell: UICollectionViewCell {
             return "Poll, \(p.question). Options: \(p.options.joined(separator: ", "))"
         case .voice(let v): return "Voice message, \(v.durationText)"
         case .pill(let p): return p.label
+        case .article(let a): return ArticleCardLook.spoken(a.card)
         }
     }
 
@@ -767,25 +783,42 @@ final class MessageRowCell: UICollectionViewCell {
         fwdPressed = false
         rowView.setForwardSourcePressed(false)
     }
+    // A channel article's card (SPEC 4.4.1 / 11.2): the same raw-touch press tint, so it reads as
+    // something that opens. Not on a reply quote inside it, which jumps instead.
+    private var articlePressed = false
+    private func articlePress(_ touches: Set<UITouch>) -> Bool {
+        guard let m = model, !m.selecting, touches.count == 1, let t = touches.first else { return false }
+        let p = t.location(in: rowView)
+        return rowView.hitsArticleCard(p) && !rowView.hitsQuote(p)
+    }
+    private func liftArticlePress() {
+        guard articlePressed else { return }
+        articlePressed = false
+        rowView.setArticlePressed(false)
+    }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         if linkPress(touches) { linkPressed = true; rowView.setLinkCardPressed(true) }
         else if fwdPress(touches) { fwdPressed = true; rowView.setForwardSourcePressed(true) }
+        else if articlePress(touches) { articlePressed = true; rowView.setArticlePressed(true) }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
         if linkPressed, !linkPress(touches) { liftLinkPress() }   // slid off the card
         if fwdPressed, !fwdPress(touches) { liftFwdPress() }
+        if articlePressed, !articlePress(touches) { liftArticlePress() }
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
         liftLinkPress(tapped: true)   // a finger lifted on the card: the tap's press plays
         liftFwdPress()
+        liftArticlePress()
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
         liftLinkPress()
         liftFwdPress()
+        liftArticlePress()
     }
 
     @objc private func handleTap(_ g: UITapGestureRecognizer) {
@@ -949,6 +982,12 @@ final class MessageRowCell: UICollectionViewCell {
                 delegate?.rowCellDidTapLinkProfile(self)
                 return
             }
+            // An article inside a chat bubble (owner 2026-12-01, SPEC 11.7): its card or its quote
+            // box opens the reader, before the quote card it may sit in.
+            if case .text = b.body, rowView.hitsArticle(p) {
+                delegate?.rowCellDidTapArticle(self)
+                return
+            }
             if rowView.hitsLinkCard(p) {
                 // A quote card's tap is felt as well as seen (owner 2026-11-29), with its press look.
                 if rowView.linkCardIsQuote { Haptics.impact(.light) }
@@ -973,6 +1012,12 @@ final class MessageRowCell: UICollectionViewCell {
             }
             if rowView.hitsLocation(p) {
                 delegate?.rowCellDidTapLocation(self)
+                return
+            }
+            // A channel article: a reply quote inside it still jumps (tested just below), the rest
+            // of the card opens the reader.
+            if rowView.hitsArticle(p), !(rowView.hitsQuote(p) && b.quote != nil) {
+                delegate?.rowCellDidTapArticle(self)
                 return
             }
             // The BUTTON before the card: it sits inside the card's own rect, so testing the card

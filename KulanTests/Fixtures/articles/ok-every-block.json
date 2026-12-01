@@ -1,0 +1,263 @@
+{
+ "name": "ok-every-block",
+ "about": "one block of every type, every span kind",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "Three stations, one river.",
+  "cover": {
+   "k": "r2:chat/C1/A1-c1.enc",
+   "w": 2400,
+   "h": 1500,
+   "bh": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+   "fx": 0.5,
+   "fy": 0.4,
+   "tint": "#5B6E7A",
+   "cap": "The river",
+   "cr": "Ayaan",
+   "alt": "Brown water"
+  },
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000001",
+    "x": "The river rose 2 m in a week.",
+    "s": [
+     [
+      4,
+      5,
+      "b"
+     ],
+     [
+      10,
+      4,
+      "i"
+     ],
+     [
+      15,
+      3,
+      "u"
+     ],
+     [
+      19,
+      1,
+      "st"
+     ],
+     [
+      21,
+      1,
+      "c"
+     ],
+     [
+      24,
+      4,
+      "l",
+      "https://example.org/data"
+     ]
+    ]
+   },
+   {
+    "t": "h1",
+    "id": "b0000002",
+    "x": "The stations"
+   },
+   {
+    "t": "h2",
+    "id": "b0000003",
+    "x": "Upstream"
+   },
+   {
+    "t": "quote",
+    "id": "b0000004",
+    "x": "We measure twice a day.\nIn the rains, four times.",
+    "by": "Station keeper",
+    "s": [
+     [
+      0,
+      2,
+      "b"
+     ]
+    ]
+   },
+   {
+    "t": "pull",
+    "id": "b0000005",
+    "x": "Three stations, one river."
+   },
+   {
+    "t": "ul",
+    "id": "b0000006",
+    "x": "Beledweyne"
+   },
+   {
+    "t": "ol",
+    "id": "b0000007",
+    "x": "Jowhar",
+    "n": 3
+   },
+   {
+    "t": "code",
+    "id": "b0000008",
+    "x": "06:00\t4.10 m\n18:00\t4.35 m"
+   },
+   {
+    "t": "img",
+    "id": "b0000009",
+    "k": "r2:chat/C1/A1-a1.enc",
+    "w": 2048,
+    "h": 1365,
+    "bh": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+    "cap": "Jowhar gauge",
+    "cr": "Photo: Ayaan",
+    "alt": "A gauge in water",
+    "wide": true
+   },
+   {
+    "t": "hr",
+    "id": "b0000010"
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "A title",
+  "sum": "Three stations, one river.",
+  "sumAuto": false,
+  "cover": {
+   "k": "r2:chat/C1/A1-c1.enc",
+   "w": 2400,
+   "h": 1500,
+   "bh": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+   "fx": 0.5,
+   "fy": 0.4,
+   "tint": "#5B6E7A",
+   "cap": "The river",
+   "cr": "Ayaan",
+   "alt": "Brown water"
+  },
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000001",
+    "x": "The river rose 2 m in a week.",
+    "s": [
+     [
+      4,
+      5,
+      "b"
+     ],
+     [
+      10,
+      4,
+      "i"
+     ],
+     [
+      15,
+      3,
+      "u"
+     ],
+     [
+      19,
+      1,
+      "st"
+     ],
+     [
+      21,
+      1,
+      "c"
+     ],
+     [
+      24,
+      4,
+      "l",
+      "https://example.org/data"
+     ]
+    ]
+   },
+   {
+    "t": "h1",
+    "id": "b0000002",
+    "x": "The stations"
+   },
+   {
+    "t": "h2",
+    "id": "b0000003",
+    "x": "Upstream"
+   },
+   {
+    "t": "quote",
+    "id": "b0000004",
+    "x": "We measure twice a day.\nIn the rains, four times.",
+    "by": "Station keeper",
+    "s": [
+     [
+      0,
+      2,
+      "b"
+     ]
+    ]
+   },
+   {
+    "t": "pull",
+    "id": "b0000005",
+    "x": "Three stations, one river."
+   },
+   {
+    "t": "ul",
+    "id": "b0000006",
+    "x": "Beledweyne"
+   },
+   {
+    "t": "ol",
+    "id": "b0000007",
+    "x": "Jowhar",
+    "n": 3
+   },
+   {
+    "t": "code",
+    "id": "b0000008",
+    "x": "06:00\t4.10 m\n18:00\t4.35 m"
+   },
+   {
+    "t": "img",
+    "id": "b0000009",
+    "k": "r2:chat/C1/A1-a1.enc",
+    "w": 2048,
+    "h": 1365,
+    "bh": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+    "cap": "Jowhar gauge",
+    "cr": "Photo: Ayaan",
+    "alt": "A gauge in water",
+    "wide": true
+   },
+   {
+    "t": "hr",
+    "id": "b0000010"
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 277,
+   "words": 37,
+   "imgs": 1,
+   "mins": 1
+  },
+  "files": [
+   "A1-c1.enc",
+   "A1-a1.enc"
+  ]
+ }
+}

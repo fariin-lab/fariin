@@ -101,6 +101,7 @@ enum NewBadgeSpots {
         "attach.files": Spot(title: "Files", place: "Chat > attach menu"),
         "attach.location": Spot(title: "Location", place: "Chat > attach menu"),
         "attach.poll": Spot(title: "Poll", place: "Chat > attach menu"),
+        "attach.article": Spot(title: "Article", place: "Channel > attach menu (admins)"),
         "storyEditor.text": Spot(title: "Text (Aa)", place: "Story editor > tools"),
         "storyEditor.trim": Spot(title: "Trim video", place: "Story editor > tools"),
         "storyEditor.crop": Spot(title: "Crop", place: "Story editor > tools"),

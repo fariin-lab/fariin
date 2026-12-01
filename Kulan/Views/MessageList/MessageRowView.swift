@@ -882,6 +882,11 @@ final class MessageRowView: UIView {
     private var musicView: MusicBubbleView?
     private var locationView: LocationBubbleView?
     private var contactView: ContactBubbleView?
+    private var articleView: ArticleCardView?
+    /// A quoted sentence's white box in a chat (owner 2026-12-01, SPEC 11.7).
+    private var articleBoxView: ArticleQuoteBoxView?
+    /// The Forwarded tag's arrow is F1's bigger one (a forwarded article, 2026-12-01).
+    private var forwardedIconIsArticle = false
     private var pollView: PollBubbleView?
     private var linkView: LinkPreviewBubbleView?
     private var storyReplyView: StoryReplyCardView?
@@ -1603,11 +1608,13 @@ final class MessageRowView: UIView {
         applyFile(b, model: m, cid: cid)
         applyLocation(b, model: m, dark: dark)
         applyContact(b, model: m)
+        applyArticle(b, model: m, cid: cid)
         applyPoll(b, model: m, cid: cid)
         applyLinkPreview(b, model: m, cid: cid)
         applyStoryReply(b, model: m, cid: cid)
         applyVoice(b, model: m, cid: cid)
         applyPill(b)
+        liftArticle(b)
         applyTombstone(b)
         applyQuote(b, model: m, cid: cid)
         applySender(b, model: m)
@@ -1836,6 +1843,75 @@ final class MessageRowView: UIView {
         v.isHidden = false
         v.frame = CGRect(origin: .zero, size: b.bubble.size)
         v.configure(c, plan: plan, tint: b.textColor)
+    }
+
+    /// A channel article's card (2026-12-01): flush to the bubble's edges, so it wears its corners,
+    /// and it fills the WHOLE bubble with the hero colour (final card 11.5).
+    private func applyArticle(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
+        applyArticleBox(b, model: m, cid: cid)
+        guard let plan = b.articlePlan,
+              case .bubble(let row) = m.content, let a = row.body.shownArticle else {
+            articleView?.isHidden = true
+            articleView?.prepareForReuse()
+            if articleView != nil { bubbleBox.overrideUserInterfaceStyle = .unspecified }
+            return
+        }
+        // ⛔ AN ARTICLE INSIDE A CHAT BUBBLE (owner 2026-12-01, SPEC 11.7): a pasted link's card or a
+        // channel quote's card sits at its own frame with its own corners; the bubble keeps its
+        // fill and its look.
+        if let frame = b.articleFrame {
+            bubbleBox.overrideUserInterfaceStyle = .unspecified
+            let v = articleView ?? {
+                let v = ArticleCardView(); bubbleBox.insertSubview(v, aboveSubview: fill); articleView = v; return v
+            }()
+            v.isHidden = false
+            bubbleBox.insertSubview(v, aboveSubview: fill)   // `liftArticle` puts it over a quote card
+            v.frame = frame
+            v.layer.mask = nil
+            v.layer.cornerRadius = 14
+            v.layer.cornerCurve = .continuous
+            v.configure(a, plan: plan, cid: cid)
+            return
+        }
+        articleView?.layer.cornerRadius = 0
+        // The reaction pills and the Replies bar sit on the hero colour too: they draw in the
+        // system's label colours, so they take the look that reads on it (light words on a dark
+        // hero, dark words on a light one), whatever the app's own appearance.
+        bubbleBox.overrideUserInterfaceStyle = ArticleCardLook.inkIsDark(on: plan.heroColor) ? .light : .dark
+        let v = articleView ?? {
+            let v = ArticleCardView(); bubbleBox.insertSubview(v, aboveSubview: fill); articleView = v; return v
+        }()
+        v.isHidden = false
+        // Back just over the fill, where it was made: an earlier row may have lifted it (`liftArticle`).
+        bubbleBox.insertSubview(v, aboveSubview: fill)
+        v.frame = CGRect(origin: .zero, size: b.bubble.size)
+        v.layer.mask = bubbleMask(b, reusing: v.layer.mask)
+        v.configure(a, plan: plan, cid: cid)
+    }
+
+    /// A quoted sentence's white box (owner 2026-12-01, SPEC 11.7), at its frame in the bubble.
+    private func applyArticleBox(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
+        guard let plan = b.articleBox, let frame = b.articleFrame,
+              case .bubble(let row) = m.content, let a = row.body.shownArticle else {
+            articleBoxView?.isHidden = true
+            articleBoxView?.prepareForReuse()
+            return
+        }
+        let v = articleBoxView ?? {
+            let v = ArticleQuoteBoxView(); bubbleBox.insertSubview(v, aboveSubview: fill); articleBoxView = v; return v
+        }()
+        v.isHidden = false
+        v.frame = frame
+        v.configure(a, plan: plan, cid: cid)
+    }
+
+    /// An article drawn inside a quote card sits over that card's own view, which is laid out
+    /// after it (2026-12-01). ⛔ Only just over it, never to the front: a reused cell kept the
+    /// card above the time, the reactions, the rim and the jump flash of the next row it drew.
+    private func liftArticle(_ b: BubblePlan) {
+        guard b.articleFrame != nil, let link = linkView, !link.isHidden, link.superview === bubbleBox else { return }
+        if let v = articleView, !v.isHidden { bubbleBox.insertSubview(v, aboveSubview: link) }
+        if let v = articleBoxView, !v.isHidden { bubbleBox.insertSubview(v, aboveSubview: link) }
     }
 
     private func applyPoll(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
@@ -2233,11 +2309,29 @@ final class MessageRowView: UIView {
         // "Forwarded from <group or channel>" (owner 2026-11-10), cut short at the line's end.
         var line = "Forwarded"
         if case .bubble(let row) = m.content { line = row.forwardedLine }
+        // A forwarded ARTICLE (owner 2026-12-01, F1): the line above its card is in the accent and
+        // semibold, so it reads as part of the card.
+        var tint = UIColor.secondaryLabel
+        var font = BubbleMetrics.forwardedFont
+        var article = false
+        if case .bubble(let row) = m.content, MessageRowLayout.forwardsArticle(row) {
+            article = true
+            tint = ArticleColor.fariinAccent
+            font = MessageRowLayout.forwardedLineFont(row)
+            icon.image = UIImage(systemName: "arrowshape.turn.up.right.fill",
+                                 withConfiguration: MessageRowLayout.forwardedIconConfig(row))
+        }
+        if !article, forwardedIconIsArticle {
+            // A reused row that last drew a forwarded article gets the small arrow back.
+            icon.image = UIImage(systemName: "arrowshape.turn.up.right.fill",
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 9))
+        }
+        forwardedIconIsArticle = article
         label.lineBreakMode = .byTruncatingTail
         label.attributedText = NSAttributedString(string: line, attributes: [
-            .font: BubbleMetrics.forwardedFont, .foregroundColor: UIColor.secondaryLabel])
+            .font: font, .foregroundColor: tint])
         label.frame = rect
-        icon.tintColor = .secondaryLabel
+        icon.tintColor = tint
         icon.frame = iconRect
     }
 
@@ -3051,6 +3145,39 @@ final class MessageRowView: UIView {
         return c.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).contains(point)
     }
 
+    /// A channel article's card: the whole bubble opens the reader, except the parts below it that
+    /// have their own taps (reactions, the Replies bar, the share arrow), which the cell asks first.
+    func hitsArticle(_ point: CGPoint) -> Bool {
+        guard let p = plan, case .bubble(let b) = p.body,
+              b.articlePlan != nil || b.articleBox != nil || b.articleFrame != nil else { return false }
+        // In a chat bubble (2026-12-01, 11.7) only the card or the quote box opens the reader.
+        if let f = b.articleFrame { return f.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).contains(point) }
+        return b.bubble.contains(point)
+    }
+
+    /// The card itself (cover, title, summary, button), without the reactions and the Replies bar
+    /// under it: where the press tint answers a finger.
+    func hitsArticleCard(_ point: CGPoint) -> Bool {
+        guard let p = plan, case .bubble(let b) = p.body else { return false }
+        if let f = b.articleFrame, b.articleBox != nil {
+            return f.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).contains(point)
+        }
+        guard let a = b.articlePlan else { return false }
+        if let f = b.articleFrame {
+            return f.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).contains(point)
+        }
+        let card = CGRect(x: b.bubble.minX, y: b.bubble.minY, width: b.bubble.width, height: a.button.maxY + 4)
+        return card.contains(point)
+    }
+
+    func setArticlePressed(_ on: Bool) { articleView?.setPressed(on) }
+
+    /// The view the reader grows out of and shrinks back into (the card's cover or colour panel).
+    var articleSourceView: UIView? {
+        guard let v = articleView, !v.isHidden else { return nil }
+        return v.heroSourceView
+    }
+
     /// The map or its label — the whole card opens Maps.
     func hitsLocation(_ point: CGPoint) -> Bool {
         guard let p = plan, case .bubble(let b) = p.body, b.locationPlan != nil else { return false }
@@ -3300,6 +3427,7 @@ final class MessageRowView: UIView {
         // bubble, so they are put back too (a recycled row must not start shifted).
         [senderLabel, verifiedView, roleChipView, forwardedLabel, forwardedIcon, forwardFromView, avatarView].forEach { $0?.transform = .identity }
         forwardFromView?.setPressed(false)
+        articleView?.setPressed(false)
         // Owner audit 2026-10-06 chat #78: the reset above covers the box, not its children. A
         // reaction's animations on the fill, chips, body and the chrome above the box kept running
         // for up to 0.4s on the next row drawn here, morphing it from the old row's geometry.

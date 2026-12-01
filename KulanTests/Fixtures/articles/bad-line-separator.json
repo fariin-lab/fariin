@@ -1,0 +1,30 @@
+{
+ "name": "bad-line-separator",
+ "about": "U+2028 on the wire",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001094",
+    "x": "abc def"
+   }
+  ]
+ },
+ "expect": "ART_BAD_TEXT"
+}

@@ -1,0 +1,62 @@
+{
+ "name": "ok-draft-empty-blocks-kept",
+ "about": "a draft keeps empty text blocks",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "draft",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000040",
+    "x": ""
+   },
+   {
+    "t": "p",
+    "id": "b0000041",
+    "x": "  "
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "",
+  "sum": "",
+  "sumAuto": false,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000040",
+    "x": ""
+   },
+   {
+    "t": "p",
+    "id": "b0000041",
+    "x": "  "
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 2,
+   "words": 0,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

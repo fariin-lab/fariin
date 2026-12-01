@@ -62,4 +62,32 @@ enum AppFeatures {
     /// left, voter faces and the percent on the right, a public/anonymous + time-left footer. On by
     /// default; the server can only switch it off, which brings back the `pollRows` choice above.
     static var pollCard: Bool { RemoteFeatures.offOnly("pollCard", default: true) }
+    /// Channel ARTICLES, the writer's doors (owner 2026-12-01; SPEC.md 0.1-12): the attach sheet's
+    /// Article tile, "Drafts" in channel info, "Edit article". Reading published articles is NEVER
+    /// switched off, so a kill switch never strands what is already out.
+    /// `config/features.articles` ships false on the server, so until the owner turns it on only the
+    /// channels in `config/features.articlesChannels` get the doors (`ArticleFeature.canWrite`).
+    /// Read live (LiveFeatures): a door closes or opens without a relaunch.
+    /// A MISSING key reads as OFF (not the usual offOnly "on"): a build that reaches people before
+    /// the server is seeded must not offer a writer the callables would refuse.
+    @MainActor static var articles: Bool { LiveFeatures.shared.bool("articles") ?? false }
+}
+
+/// Who may see the article WRITER doors in a channel (SPEC.md 0.1-12, R7). Every door asks here.
+enum ArticleFeature {
+    /// `articles` on for everyone, or this channel on the owner's test list. Live.
+    @MainActor static func writerOn(cid: String) -> Bool {
+        AppFeatures.articles || LiveFeatures.shared.articlesChannels.contains(cid)
+    }
+
+    /// The writer doors for me in this conversation: a channel, I am one of its admins (channel
+    /// `users` = owner + admins), and the switch is on for it. Free for every channel (never Plus).
+    @MainActor static func canWrite(_ conv: Conversation, me: String?) -> Bool {
+        guard conv.isChannel, let me, conv.users.contains(me) else { return false }
+        return writerOn(cid: conv.id)
+    }
+
+    /// Edits after publish (`config/features.articleEdits`, default on): a remote stop for an Update
+    /// bug (R50). Hides "Edit article" / "Continue editing".
+    @MainActor static var editsOn: Bool { LiveFeatures.shared.bool("articleEdits") ?? true }
 }

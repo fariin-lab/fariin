@@ -1,0 +1,37 @@
+{
+ "name": "bad-span-kind",
+ "about": "an unknown span kind",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001102",
+    "x": "abc",
+    "s": [
+     [
+      0,
+      1,
+      "e"
+     ]
+    ]
+   }
+  ]
+ },
+ "expect": "ART_BAD_SPAN"
+}

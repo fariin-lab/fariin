@@ -1,0 +1,52 @@
+{
+ "name": "ok-emoji-zwj-title",
+ "about": "a profession emoji (ZWJ sequence) in the title",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "👩‍💻 Code",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000017",
+    "x": "Body text."
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "👩‍💻 Code",
+  "sum": "Body text.",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000017",
+    "x": "Body text."
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 18,
+   "words": 2,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

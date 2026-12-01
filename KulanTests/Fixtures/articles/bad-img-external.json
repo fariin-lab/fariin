@@ -1,0 +1,37 @@
+{
+ "name": "bad-img-external",
+ "about": "a picture from the open web",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001118",
+    "x": "Body."
+   },
+   {
+    "t": "img",
+    "id": "b0001119",
+    "k": "https://example.com/a.jpg",
+    "w": 10,
+    "h": 10
+   }
+  ]
+ },
+ "expect": "ART_BAD_FILE"
+}

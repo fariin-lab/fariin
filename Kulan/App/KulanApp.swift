@@ -194,6 +194,8 @@ struct KulanApp: App {
                 // L-48: signed out, kept for the main screen (RootView) instead of dropped.
                 guard AuthService.shared.uid != nil else { AppRouter.shared.pendingPostLink = target; return }
                 guard !DemoMode.active else { return }
+                // A link to an article opens its reader once the channel lands on the post.
+                ArticleEntry.openReaderOnLanding()
                 _ = await ChannelPostLink.open(target, push: false)
             }
         }

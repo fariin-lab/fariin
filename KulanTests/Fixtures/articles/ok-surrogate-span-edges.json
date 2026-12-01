@@ -1,0 +1,76 @@
+{
+ "name": "ok-surrogate-span-edges",
+ "about": "spans start and end around an emoji, never inside it",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000021",
+    "x": "Go 🌊 now",
+    "s": [
+     [
+      3,
+      2,
+      "b"
+     ],
+     [
+      0,
+      2,
+      "i"
+     ]
+    ]
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "A title",
+  "sum": "Go 🌊 now",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000021",
+    "x": "Go 🌊 now",
+    "s": [
+     [
+      0,
+      2,
+      "i"
+     ],
+     [
+      3,
+      2,
+      "b"
+     ]
+    ]
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 15,
+   "words": 2,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

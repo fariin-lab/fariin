@@ -1,0 +1,30 @@
+{
+ "name": "bad-title-zwsp",
+ "about": "a zero-width space in a title",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "Ti​tle",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000061",
+    "x": "Body."
+   }
+  ]
+ },
+ "expect": "ART_BAD_TEXT"
+}

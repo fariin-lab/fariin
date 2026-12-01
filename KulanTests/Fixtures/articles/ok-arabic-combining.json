@@ -1,0 +1,66 @@
+{
+ "name": "ok-arabic-combining",
+ "about": "Arabic NFC text with a span edge right before a combining mark (after whole-block NFC)",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "Bismi",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000022",
+    "x": "بِسْم",
+    "s": [
+     [
+      0,
+      1,
+      "b"
+     ]
+    ]
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "Bismi",
+  "sum": "بِسْم",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000022",
+    "x": "بِسْم",
+    "s": [
+     [
+      0,
+      1,
+      "b"
+     ]
+    ]
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 10,
+   "words": 1,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

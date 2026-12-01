@@ -2811,8 +2811,12 @@ struct ThreadView: View {
             guard !Task.isCancelled else { return }
             // Not in this chat at all, or too far back to reach: leave the chat where it opened rather
             // than scrolling somewhere arbitrary.
+            let landsOnArticle = ArticleEntry.takeReaderOnLanding()
             guard repo.items.contains(where: { $0.id == target }) else { return }
             flashAndScroll(target)
+            // A post link that named an article (opened from outside the app or from another chat):
+            // the reader opens on top of the post (SPEC 4.4 deep links).
+            if landsOnArticle { openArticleIfLanded(target) }
         }
         // ⛔ PAGE THE SAVED READING POSITION BACK IN BEFORE THE FIRST REVEAL. The bug is described at
         // `savedRowNeedsPaging`. While this runs the list's first land is held (`holdFirstLand`), so
@@ -3808,7 +3812,12 @@ struct ThreadView: View {
                 await repo.ensureLoaded(messageId)
                 await MainActor.run {
                     guard seq == jumpSeq else { return }
-                    if repo.items.contains(where: { $0.id == messageId }) { flashAndScroll(messageId) }
+                    // A post link to an article in the channel already on screen (2026-12-01).
+                    let landsOnArticle = ArticleEntry.takeReaderOnLanding()
+                    if repo.items.contains(where: { $0.id == messageId }) {
+                        flashAndScroll(messageId)
+                        if landsOnArticle { openArticleIfLanded(messageId) }
+                    }
                     else { showJumpToast("That message isn't available") }
                 }
             }
@@ -4220,10 +4229,7 @@ struct ThreadView: View {
                                 .contentTransition(.numericText())
                         }
                     }
-                    Text(msg.map { m in
-                        m.isAlbum ? (m.text.isEmpty ? "\(m.album.count) Photos" : m.text)
-                        : (m.isGif ? "GIF" : (m.isImage ? (m.viewOnce ? "View-once photo" : "Photo") : (m.isVideo ? (m.viewOnce ? "View-once video" : "Video") : (m.isAudio ? "Voice message" : (m.isFile ? (m.fileName ?? "File") : m.safeText)))))
-                    } ?? "Tap to view")
+                    Text(msg.map { m in Self.pinnedBarLine(m) } ?? "Tap to view")
                         .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 }
@@ -4950,6 +4956,12 @@ struct ThreadView: View {
                 // A quoted channel post draws the server's answer (QuoteStore), so that is its token.
                 // Before that answer, the copy the message carries (2026-11-19) draws it.
                 if let q = m.quoteId { linkTok += ":Q" + QuoteStore.shared.token(q) + (m.quoteSnap != nil ? "s" : "") + (m.quoteMediaOnly == true ? "m" : "") }
+                // A quoted article's card map landing (`ArticleSourceCards`, 2026-12-01) changes its
+                // card's height and eyebrow, so it moves the row too.
+                if let q = m.quoteId, let qc = QuoteStore.shared.peek(q) ?? m.quoteSnap,
+                   ArticleSourceCards.shared.has(cid: qc.cid, mid: qc.mid) {
+                    linkTok += ":AS"
+                }
                 // A quoted original found deleted turns the quote's words into "This message was
                 // deleted" (audit H5), and nothing else on this row moves when that happens.
                 if let r = m.replyTo, !r.isStatus, repo.quoteOriginalDeleted(r.id) { linkTok += ":QD" }
@@ -5378,7 +5390,7 @@ struct ThreadView: View {
                 togglePin(m)
             })
         }
-        if savingAllowed {
+        if savingAllowed, channelArticle(m) == nil {   // never an article's old-app lines
             items.append(UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
                 guard savingAllowed else { return }   // switched on while the menu was open
                 TextFormat.copy(m.text, bold: m.boldRanges, links: m.textLinks)   // bold goes too (owner 2026-11-11)
@@ -5611,6 +5623,12 @@ struct ThreadView: View {
         // resolves, and Reply sealed a quote pointing at an id the other device has never seen.
         // Edit and Info already had this guard; Reply, Forward and Pin now share it.
         let delivered = m.sendState == nil
+        // A CHANNEL ARTICLE (2026-12-01, SPEC 4.4.1): "Open article" first, for everyone who sees it.
+        if let card = channelArticle(m), delivered {
+            out.append(CMAction(title: "Open article", icon: "ic_article") {
+                ArticleEntry.openReader(cid: cid, aid: m.id, card: card, from: nil)
+            })
+        }
         // A channel visitor has no composer, so a staged reply would have nowhere to show.
         if delivered, guest == nil, !m.isStoryReaction, mayReplyHere {   // a story react-bar emoji takes no reply
             out.append(CMAction(title: "Reply", icon: "arrowshape.turn.up.left", badge: "chatMenu.reply") { beginReply(to: m) })
@@ -5630,6 +5648,18 @@ struct ThreadView: View {
             if canForwardCopy(m) {
                 out.append(CMAction(title: "Forward", icon: "arrowshape.turn.up.right", badge: "chatMenu.forward") {
                     guard let live = repo.items.first(where: { $0.id == m.id }), canForwardCopy(live) else {
+                        showJumpToast("That message is no longer available")
+                        return
+                    }
+                    forwardIsQuote = false
+                    forwardTarget = live
+                })
+            } else if channelArticle(m) != nil {
+                // An article is never copied (SPEC 4.4.2): Forward picks the chats as for any
+                // post, and each gets the post's link with its quote, drawn as the full card under
+                // "Forwarded from <channel>" (owner 2026-12-01, F1, `ChatService.forwardArticle`).
+                out.append(CMAction(title: "Forward", icon: "arrowshape.turn.up.right", badge: "chatMenu.forward") {
+                    guard let live = repo.items.first(where: { $0.id == m.id }), !live.deleted, canForward(live) else {
                         showJumpToast("That message is no longer available")
                         return
                     }
@@ -5669,7 +5699,7 @@ struct ThreadView: View {
                 copyPostLink(link)
             })
         }
-        if !m.text.isEmpty && !m.isFeatureMarker && !m.viewOnce && savingAllowed {
+        if !m.text.isEmpty && !m.isFeatureMarker && !m.viewOnce && savingAllowed && channelArticle(m) == nil {
             out.append(CMAction(title: "Copy", icon: "doc.on.doc", badge: "chatMenu.copy") {
                 // The words as they are NOW: an edit or a delete arriving while the menu is open
                 // must not be copied around it. Same for No Saving switched on meanwhile.
@@ -5713,8 +5743,17 @@ struct ThreadView: View {
                 inputFocused = true
             })
         }
-        if m.edited && !m.deleted && canSeeEditHistory {   // 2026-09-24 feature-audit: earlier versions, either side
+        if m.edited && !m.deleted && canSeeEditHistory && channelArticle(m) == nil {   // 2026-09-24 feature-audit: earlier versions, either side
             out.append(CMAction(title: "Edit History", icon: "clock.arrow.circlepath", badge: "chatMenu.editHistory") { editHistoryTarget = MessageRef(id: m.id) })
+        }
+        // A CHANNEL ARTICLE is edited in the article editor, by its author or the channel owner
+        // (SPEC 0.2, 4.4.1); plain Edit is never offered for it (`canEdit`).
+        if canEditArticle(m) {
+            let resume = ArticleDraftStore.hasWorkingCopy(uid: me, cid: cid, aid: m.id)
+            out.append(CMAction(title: resume ? "Continue editing" : "Edit article", icon: "pencil") {
+                ArticleEntry.openWriter(.init(cid: cid, kind: .edit(aid: m.id), source: nil),
+                                        say: { showJumpToast($0) })
+            })
         }
         // A Scratch Card photo saves only once it is revealed here (2026-11-29); my own always.
         if m.isImage && !m.viewOnce && savingAllowed && !ScratchCard.hidesPhoto(m, cid: cid, me: me) {
@@ -6231,6 +6270,17 @@ struct ThreadView: View {
         showJumpToast("Link copied")
     }
 
+    /// After a post link landed on `mid`: the reader on top when that post is a live article, a beat
+    /// after the scroll so it grows from a card that is on screen.
+    private func openArticleIfLanded(_ mid: String) {
+        guard let m = repo.items.first(where: { $0.id == mid }), !m.deleted, let card = m.article else { return }
+        let c = cid
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            ArticleEntry.openReader(cid: c, aid: mid, card: card, from: nil)
+        }
+    }
+
     /// A channel post's link tapped in this chat: the post in its channel. In THIS channel it scrolls
     /// to the post and flashes it, as a quote of it does.
     private func openPostLink(_ t: ChannelPostLink.Target) {
@@ -6249,8 +6299,11 @@ struct ThreadView: View {
                     return
                 }
                 flashAndScroll(mid)
+                // A link to an article opens the reader on top of the post (SPEC 4.4 deep links).
+                openArticleIfLanded(mid)
                 return
             }
+            ArticleEntry.openReaderOnLanding()   // spent by the chat that lands on the post
             if !(await ChannelPostLink.open(t, push: true)) { showJumpToast("Content unavailable") }
         }
     }
@@ -6325,7 +6378,7 @@ struct ThreadView: View {
         return page
     }
 
-    private func openQuote(_ qid: String) {
+    private func openQuote(_ qid: String, words: String? = nil) {
         // No server answer yet (offline, or getQuotes slow or failing), or a "private" still being
         // asked again: the copy the message carries, the same card the row draws
         // (`MessageRowModelBuilder.quoteBody`). It only says where to go; the chat it opens still
@@ -6340,6 +6393,10 @@ struct ThreadView: View {
         }
         // A private channel's post I see only through this chat: no way into the channel.
         if c.locked == true { showJumpToast("This channel is private"); return }
+        // A quoted article: the reader that opens on the post looks for these words and opens there.
+        if c.state == .ok, ArticleQuotes.isArticle(c), let words, !words.isEmpty {
+            ArticleEntry.noteLandingQuote(mid: c.mid, text: words)
+        }
         switch c.state {
         case .ok where c.cid == cid:
             // The quoted post is in THIS chat (owner 2026-11-06: his own post quoted in his own
@@ -6352,6 +6409,7 @@ struct ThreadView: View {
                     return
                 }
                 flashAndScroll(target)
+                if ArticleQuotes.isArticle(c) { openArticleIfLanded(target) }   // a quoted article (2026-12-01; the server's kind is the old-app one)
             }
         case .ok:
             // Leaving for the other channel closes my keyboard, so it is not still up when I swipe
@@ -6363,6 +6421,8 @@ struct ThreadView: View {
                 || ChannelFollows.shared.conversations.contains { $0.id == c.cid }
             let r = AppRouter.shared
             r.pendingMessageId = c.mid
+            // A quoted article opens its reader once its channel lands on it (SPEC 4.4.2).
+            if ArticleQuotes.isArticle(c) { ArticleEntry.openReaderOnLanding() }
             // ⛔ BY CID, NOT BY ITS fariin.com/<name> LINK (owner 2026-11-30: seconds of a frozen
             // screen). The link path awaited a `resolveUsername` call before any push, though the
             // card already holds the cid; it also returned before the post above was handed over,
@@ -6808,7 +6868,8 @@ struct ThreadView: View {
                 guard let m = repo.items.first(where: { $0.rowId == id }) else { return }
                 // A quoted channel post opens the post in its channel, when this reader may see it.
                 if let q = m.quoteId {
-                    openQuote(q)
+                    // A quote of an article opens the reader at the quoted words (SPEC 11.7).
+                    openQuote(q, words: m.text)
                     return
                 }
                 guard let lp = m.linkPreview, let u = URL(string: lp.url) else { return }
@@ -7317,7 +7378,23 @@ struct ThreadView: View {
 
     // The notice's label, composed by the PINNER (who has the plaintext): a short quoted snippet for
     // text, a friendly noun for media — mirrors the reference app exactly.
+    /// The pinned bar's second line for a pinned message (moved out of `pinnedBarContent` unchanged,
+    /// plus the article case, so the view's expression stays light for the type checker).
+    static func pinnedBarLine(_ m: Message) -> String {
+        // A channel article: its title, never the old-app lines (2026-12-01).
+        if let a = m.article { return ArticleCardLook.previewLine(a) }
+        if m.isAlbum { return m.text.isEmpty ? "\(m.album.count) Photos" : m.text }
+        if m.isGif { return "GIF" }
+        if m.isImage { return m.viewOnce ? "View-once photo" : "Photo" }
+        if m.isVideo { return m.viewOnce ? "View-once video" : "Video" }
+        if m.isAudio { return "Voice message" }
+        if m.isFile { return m.fileName ?? "File" }
+        return m.safeText
+    }
+
     static func pinLabel(_ m: Message) -> String {
+        // A channel article (2026-12-01): named as one, before its cover makes it "a photo".
+        if m.isArticle { return "an article" }
         if m.isImage || m.isAlbum { return "a photo" }
         if m.isVideo { return "a video" }
         if m.isAudio { return "a voice message" }
@@ -7723,6 +7800,9 @@ struct ThreadView: View {
     /// on the copy, so those stay without Forward, as before (audit Q3).
     private func canForwardCopy(_ m: Message) -> Bool {
         guard canForward(m) else { return false }
+        // A channel article is never copied (SPEC 4.4.2): a copy would be the old-app photo and its
+        // fallback lines. Its Forward shares the post instead (`customMenuActions`).
+        if channelArticle(m) != nil { return false }
         guard let q = m.quoteId else { return true }
         return QuoteStore.isQid(q)
     }
@@ -7874,12 +7954,29 @@ struct ThreadView: View {
     /// A GIF too (2026-11-21, "Add Caption"): its caption can be edited, added or removed like a photo's.
     static func captionOptional(_ m: Message) -> Bool { m.isImage || m.isVideo || m.isAlbum || m.isFile || m.isGif }
 
+    /// The article card of `m` when this chat is a channel. `Message.article` is read in any chat
+    /// whose id has no "_", groups included, and a group message is written by its member's phone,
+    /// so a modified app could put the key there. In a group it stays a plain message: Copy,
+    /// Forward and the normal delete keep working (articleDelete would refuse a group message).
+    private func channelArticle(_ m: Message) -> ArticleCard? {
+        conversation?.isChannel == false ? nil : m.article
+    }
+
+    /// "Edit article" on a published channel article: its author or the channel's owner, while I am
+    /// one of the channel's admins and the writer and the edit switch are on (SPEC 0.1 #12, R50).
+    private func canEditArticle(_ m: Message) -> Bool {
+        guard m.isArticle, !m.deleted, m.sendState == nil, let conv = conversation,
+              ArticleFeature.canWrite(conv, me: me), ArticleFeature.editsOn else { return false }
+        return m.authorId == me || conv.isOwner(me)
+    }
+
     private func canEdit(_ m: Message) -> Bool {
         // ⛔ NEVER A FORWARDED MESSAGE — owner, 2026-09-29, Edit offered on a forwarded Fariin post:
         // "never edit a forwarded message". Its words are somebody else's; the copy is mine to
         // send or delete, not to rewrite. (A forward back into its own chat is a plain message,
         // `ChatService.isForward`, and stays editable like any other of mine.)
         m.authorId == me && !m.forwarded && !iAmMuted && !m.deleted && !m.isAudio && !m.isCall && !m.isSystem
+            && channelArticle(m) == nil   // an article is edited in its own editor ("Edit article"), never as text
             && !m.isFeatureMarker && !m.viewOnce && m.sendState == nil
             // A photo, video, album or file with NO caption is editable too (owner 2026-11-15: a
             // channel video sent without words had no Edit, so adding text meant uploading again).
@@ -8961,7 +9058,24 @@ struct ThreadView: View {
     /// `maxWidth` inflates this capsule rather than capping it, and that was paid for once already;
     /// a `ViewThatFits` inside an `HStack` that also holds a `Spacer` is the same argument with more
     /// moving parts. The tile count is known at build time, so the width can be too.
-    private var attachTileWidth: CGFloat { isGroup ? 58 : 72 }
+    private var attachTileWidth: CGFloat {
+        // A channel admin's bar holds a fifth tile, Article (2026-12-01): narrower tiles so the bar
+        // and the Album button still fit a 375 pt phone (SPEC 4.3.2, V-6).
+        if showsArticleTile { return ArticleEntry.fiveTileWidth() }
+        return isGroup ? 58 : 72
+    }
+
+    /// The attach bar's "Article" tile: a channel, I am one of its admins, the writer is on for it.
+    /// Free for every channel, never behind Plus (owner 2026-12-01).
+    private var showsArticleTile: Bool {
+        guard let conv = conversation else { return false }
+        return ArticleFeature.canWrite(conv, me: me)
+    }
+
+    /// Our own tile drawing when this build has it (icon lane), else a system glyph of the same idea.
+    private var articleTileIcon: String {
+        UIImage(named: "ic_article_tile") != nil ? "ic_article_tile" : "doc.richtext"
+    }
 
     @ViewBuilder private var sourceBar: some View {
         if !recentsHasSelection {
@@ -8996,6 +9110,14 @@ struct ThreadView: View {
                     }
                     attachTile("ic_location", "Location", badge: "attach.location") { if !sendHeldBack(nil, .location) { attachLocation = true } }
                     if isGroup { attachTile("ic_poll_tile", "Poll", badge: "attach.poll") { if !sendHeldBack(.sendPolls, .polls) { showPollComposer = true } } }
+                    // Write an article (2026-12-01, SPEC 4.3.2): channel admins only. Opens once the
+                    // sheet is down, like the other tiles.
+                    if showsArticleTile {
+                        attachTile(articleTileIcon, "Article", badge: "attach.article") {
+                            ArticleEntry.openWriter(.init(cid: cid, kind: .start, source: nil),
+                                                    say: { showJumpToast($0) })
+                        }
+                    }
                 }
                 .padding(.horizontal, 6)
                 .frame(height: Self.attachBarHeight)
@@ -13056,6 +13178,7 @@ struct ThreadView: View {
         if let f = items.first, let l = items.last, f.createdAt > l.createdAt { items.reverse() }
         var out: [Message] = []
         for m in items where !m.deleted && !m.viewOnce && m.sendState == nil
+            && !m.isArticle   // an article's cover is the card's, not a chat photo (2026-12-01)
             && !ScratchCard.hidesPhoto(m, cid: cid, me: me) {   // nor an unrevealed Scratch Card (2026-11-29)
             if !m.album.isEmpty {
                 for (idx, im) in m.album.enumerated() where !im.isVideo {
@@ -13122,8 +13245,12 @@ struct ThreadView: View {
             // ⛔ A CHANNEL'S POSTS ARE THE CHANNEL'S (owner 2026-10-30): the list showed the admin who
             // posted, name and face. The channel's name and photo, in its shape, and no read ticks.
             if let c = conversation, c.isChannel {
+                // An article shows its title and summary, never its old-app lines (2026-12-01).
+                let words = live?.article.map { a in
+                    a.sum.isEmpty ? ArticleCardLook.previewLine(a) : ArticleCardLook.previewLine(a) + " \u{00B7} " + a.sum
+                } ?? m.text
                 return InChatSearchRow(id: m.id, name: c.title, photoUrl: c.avatarUrl, date: m.date,
-                                       text: m.text, outgoing: false, read: false, thumb: media, squircle: true)
+                                       text: words, outgoing: false, read: false, thumb: media, squircle: true)
             }
             return InChatSearchRow(id: m.id, name: personName(m.authorId), photoUrl: photo, date: m.date,
                                    text: m.text, outgoing: mine,
@@ -17799,6 +17926,23 @@ private struct MessageActionDialogs: ViewModifier {
         // so waiting for it meant a whole network round trip with nothing moving
         // on screen — the owner read that as the delete not working at all.
         let undoable = onMarkDeleted(m)
+        // A channel article goes through the server's articleDelete (SPEC 3.2, 4.4): it removes the
+        // body, the drafts and the files with the post. One op id for this delete, reused on retry.
+        // Channels only: a group message carrying the key (a modified app) takes the normal delete,
+        // which articleDelete would refuse, so it could never be removed.
+        if m.isArticle, conversation?.isChannel != false {
+            let opId = ArticleService.newOpId()
+            let c = cid
+            Task {
+                do {
+                    try await ArticleService.delete(cid: c, aid: m.id, opId: opId)
+                } catch {
+                    if undoable { onRestoreDeleted(m) }
+                    deleteFailed = true
+                }
+            }
+            return
+        }
         Task {
             // Say so when the server refuses, and put the message back. An
             // optimistic tombstone left standing over a message that still exists
@@ -17819,7 +17963,8 @@ private struct MessageActionDialogs: ViewModifier {
                 // owner 2026-11-11: a channel post I may delete gets the centred glass confirm.
                 if channelConfirm(m) {
                     pendingDelete = nil
-                    GlassConfirmDoor.show(title: "Delete this post?",
+                    let article = m.isArticle && conversation?.isChannel != false
+                    GlassConfirmDoor.show(title: article ? "Delete this article?" : "Delete this post?",
                                           message: "It will be removed for all followers.",
                                           confirm: "Delete") { deleteForEveryone(m) }
                     return

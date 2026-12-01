@@ -676,6 +676,16 @@ extension Notification.Name {
                     || Conversation.Right.isChannel(cid) { p.scratch = nil }
                 if p.localImageData == nil { p.localImageData = posters[m.id] }
                 if p.localAlbum.isEmpty, let tiles = albumPosters[m.id] { p.localAlbum = tiles }
+                // An article goes as its post link with its card (2026-12-01, F1,
+                // `ChatService.forwardArticle`): its bubble waits as that, never as the old-app photo.
+                if m.article != nil, !isShare, !src.contains("_") {
+                    var link = Message(localText: ChatService.articleLink(cid: src, aid: m.id), authorId: me,
+                                       clientId: clientId, replyTo: nil, sendState: .sending)
+                    link.quoteId = ""
+                    link.forwarded = p.forwarded
+                    link.forwardSource = p.forwardSource
+                    p = link
+                }
                 // In flight until the loop below is done with it, and never retried as a plain
                 // photo from its poster (`MediaSend.noteForwardQueued`, bug 9). Before the bubble
                 // exists, so no sweep or retry can see it unclaimed. Shares go through sendText

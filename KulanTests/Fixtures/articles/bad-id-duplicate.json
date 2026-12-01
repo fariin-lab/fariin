@@ -1,0 +1,35 @@
+{
+ "name": "bad-id-duplicate",
+ "about": "two blocks with one id",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "same1234",
+    "x": "One"
+   },
+   {
+    "t": "p",
+    "id": "same1234",
+    "x": "Two"
+   }
+  ]
+ },
+ "expect": "ART_BAD_BLOCK"
+}

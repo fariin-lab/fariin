@@ -80,6 +80,17 @@ final class ConfigClient {
         static let channelDescChars = IntKey(name: "channelDescChars", def: 255, min: 50, max: 2000)
         // Calls
         static let groupRingSeconds = IntKey(name: "groupRingSeconds", def: 60, min: 15, max: 60)
+        // Channel articles (2026-12-01, SPEC.md 1.7): the editor's limits, same names as the server's
+        // `config/limits`. A server may lower one; `max` is the contract, which readers enforce.
+        static let artCharsMax = IntKey(name: "art_chars_max", def: 50_000, min: 1_000, max: 50_000)
+        static let artBlocksMax = IntKey(name: "art_blocks_max", def: 1_000, min: 50, max: 1_000)
+        static let artImgsMax = IntKey(name: "art_imgs_max", def: 30, min: 0, max: 30)
+        static let artBytesMax = IntKey(name: "art_bytes_max", def: 524_288, min: 65_536, max: 524_288)
+        static let artTitleMax = IntKey(name: "art_title_max", def: 120, min: 20, max: 120)
+        static let artSumMax = IntKey(name: "art_sum_max", def: 280, min: 40, max: 280)
+        static let artSpansMax = IntKey(name: "art_spans_max", def: 5_000, min: 200, max: 5_000)
+        static let artImgBytesMax = IntKey(name: "art_img_bytes_max", def: 15_728_640, min: 1_048_576, max: 15_728_640)
+        static let artDraftsChannel = IntKey(name: "art_drafts_channel", def: 20, min: 1, max: 20)
         // Server hand-offs (cross-stack plan 2026-11-22): off until the server side is live.
         /// H-6: the server counts group unread for messages marked `sc: 1`, so the phone stops.
         static let serverUnread = BoolKey(name: "serverUnread", def: false)

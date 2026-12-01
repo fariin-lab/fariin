@@ -1,0 +1,44 @@
+{
+ "name": "bad-links-touch-same",
+ "about": "two touching links to the same place",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001098",
+    "x": "abcd",
+    "s": [
+     [
+      0,
+      2,
+      "l",
+      "https://a.com"
+     ],
+     [
+      2,
+      2,
+      "l",
+      "https://a.com"
+     ]
+    ]
+   }
+  ]
+ },
+ "expect": "ART_BAD_SPAN"
+}

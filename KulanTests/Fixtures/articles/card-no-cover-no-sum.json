@@ -1,0 +1,48 @@
+{
+ "name": "card-no-cover-no-sum",
+ "kind": "card",
+ "about": "the card post written at publish (contract 2.2); `ed` is the edit time in ms here",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "rev": 2,
+  "ed": 1764590000000
+ },
+ "body": {
+  "v": 1,
+  "title": "👩‍💻 Code",
+  "sum": "",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "h1",
+    "id": "b0001236",
+    "x": "Only a heading"
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 22,
+   "words": 3,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ },
+ "card": {
+  "text": "👩‍💻 Code\n\nUpdate Fariin to read the full article:\nhttps://fariin.com/c/C1/A1",
+  "fmt": "[[0,10,\"b\"],[52,26,\"l\",\"https://fariin.com/c/C1/A1\"]]",
+  "article": {
+   "v": 1,
+   "rev": 2,
+   "title": "👩‍💻 Code",
+   "sum": "",
+   "mins": 1,
+   "words": 3,
+   "imgs": 0,
+   "dir": "ltr",
+   "ed": 1764590000000
+  }
+ }
+}

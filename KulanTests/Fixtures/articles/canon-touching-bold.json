@@ -1,0 +1,71 @@
+{
+ "name": "canon-touching-bold",
+ "about": "touching bold spans merge",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000046",
+    "x": "abcdef",
+    "s": [
+     [
+      0,
+      2,
+      "b"
+     ],
+     [
+      2,
+      2,
+      "b"
+     ]
+    ]
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "A title",
+  "sum": "abcdef",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000046",
+    "x": "abcdef",
+    "s": [
+     [
+      0,
+      4,
+      "b"
+     ]
+    ]
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 13,
+   "words": 1,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}
