@@ -201,8 +201,9 @@ struct SearchShimmer: View {
             let span = slice.map { CGFloat($0.count) * Self.rowHeight } ?? geo.size.height
             let top = slice.map { CGFloat($0.index) * Self.rowHeight } ?? 0
             ZStack(alignment: .top) {
-                // A slice sits in a table cell, which draws its own hairline.
-                rows(count, separators: slice == nil)
+                // A slice sits in a table cell, which hides its own hairline for a placeholder:
+                // drawn here under every slice but the last.
+                rows(count, separators: slice.map { $0.index < $0.count - 1 } ?? true)
                 // A timeline drives the sweep, never repeatForever (iOS 26 deadlock, build 959).
                 TimelineView(.animation) { ctx in
                     let t = ctx.date.timeIntervalSinceReferenceDate

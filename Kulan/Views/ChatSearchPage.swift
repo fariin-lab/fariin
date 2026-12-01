@@ -315,6 +315,8 @@ struct SearchPageRow: Identifiable, Equatable {
         /// `dateSuggest`: "Messages in March 2025", key = the range's `key`.
         /// `personSuggest`: "Messages from Abdi", key = their uid.
         case dateSuggest, personSuggest
+        /// `postLink`: a pasted channel post link, resolved to its post. key = "cid/messageId".
+        case postLink
     }
     let kind: Kind
     /// Conversation id for a chat or a group (a public group too), uid for a person.
@@ -793,6 +795,15 @@ struct ChatSearchPage: View {
     @State private var animateSeq = 0
     /// The full-page placeholder has gone once on this page: later hides fade.
     @State private var shimmerHidOnce = false
+    /// A pasted channel post link, resolved to its channel and post (`resolvePostLink`).
+    @State private var linkedPost: LinkedPost? = nil
+    struct LinkedPost: Equatable {
+        let query: String
+        let cid: String
+        let mid: String
+        let title: String
+        let photo: String?
+    }
     /// How many messages are drawn: 50, then 80 more each time the list nears its end.
     @State private var messagePage = ChatSearchPage.messagesFirstPage
     /// The messages matching `messageHitsQuery`, newest first.
@@ -910,6 +921,8 @@ struct ChatSearchPage: View {
             // chat list under this sheet.
             .overlay(alignment: .bottom) { LeaveUndoBar() }
         }
+        // A pasted post link: its channel and post, looked up once per query.
+        .task(id: query) { await resolvePostLink() }
         // The message index: asked again when the query moves or the index has news.
         .task(id: "\(messageKey)|\(SearchMessageStore.shared.version)") { await findMessages() }
         .alert("Couldn't open", isPresented: $recentPersonOpenFailed) {
@@ -1331,6 +1344,12 @@ struct ChatSearchPage: View {
         // block out until its remote peers land), so the messages never jump down when people
         // arrive above them. With nothing local yet, the placeholder covers the wait.
         if !searching, let messages = messageSection(&m) { out.append(messages) }
+        // A pasted post link: the post itself, after Global Search (the reference app resolves
+        // a pasted message link to that one message).
+        if !searching, let p = linkedPost, p.query == query {
+            out.append(SearchPageSection(title: "Post",
+                                         rows: [SearchPageRow(kind: .postLink, key: p.cid + "/" + p.mid)]))
+        }
         // ⛔ A PHONE NUMBER GETS ONE ROW, LAST, UNDER ITS OWN HEADING (the reference app's phone
         // row). Fariin has no phone numbers (accounts are username-based), so nobody can be found
         // by one; what the row offers is the app's own invite, the share sheet Settings and New
@@ -1509,7 +1528,7 @@ struct ChatSearchPage: View {
         case .publicGroup:
             guard let g = m.groups[r.key] else { return nil }
             return g.isChannel ? .channels : .groups
-        case .findChannels, .message, .messageLoading, .invitePhone, .dateSuggest, .personSuggest:
+        case .findChannels, .message, .messageLoading, .invitePhone, .dateSuggest, .personSuggest, .postLink:
             return nil
         }
     }
@@ -1571,6 +1590,10 @@ struct ChatSearchPage: View {
         case .contact:
             if let name = m.contacts[row.key] {
                 RecentPersonRow(uid: row.key, title: name, handle: "")
+            }
+        case .postLink:
+            if let p = linkedPost {
+                SearchPeerRow(name: p.title, photo: p.photo, line: "Open post", squircle: true)
             }
         case .invitePhone:
             HStack(spacing: SearchPeerRow.textInset - SearchPeerRow.leading - SearchPeerRow.avatar) {
@@ -1746,7 +1769,49 @@ struct ChatSearchPage: View {
         case .dateSuggest, .personSuggest:
             // Becomes a chip; the search stays up.
             pick(row, m)
+        case .postLink:
+            guard let p = linkedPost else { return }
+            openPost(p)
         }
+    }
+
+    /// A pasted post link's row: my channel opens at the post, as a found message does; any other
+    /// channel opens its page, which lands on the post from `pendingMessageId` too.
+    private func openPost(_ p: LinkedPost) {
+        let mine = repo.conversations.first { $0.id == p.cid && ($0.users.contains(me) || $0.isFollower(me)) }
+            ?? ChannelFollows.shared.conversations.first { $0.id == p.cid }
+        if let mine {
+            if p.mid.isEmpty { onOpenChat(mine) } else { onOpenMessage(mine, p.mid) }
+        } else {
+            if !p.mid.isEmpty {
+                AppRouter.shared.pendingMessageId = p.mid
+                let mid = p.mid
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 10_000_000_000)
+                    if AppRouter.shared.pendingMessageId == mid { AppRouter.shared.pendingMessageId = nil }
+                }
+            }
+            onOpenPublicGroup(PublicGroupTarget(cid: p.cid, name: nil))
+        }
+        dismissSearch()
+    }
+
+    /// The query as a channel post link (fariin.com/<name>/<post> or /c/<cid>/<post>): its channel
+    /// and the post's id, read the way a tapped link reads them. Nil for anything else.
+    private func resolvePostLink() async {
+        let q = query
+        guard q.range(of: "fariin.com/", options: .caseInsensitive) != nil,
+              let t = ChannelPostLink.first(in: q) else {
+            if linkedPost != nil { linkedPost = nil }
+            return
+        }
+        guard let cid = await ChannelPostLink.cid(for: t), !Task.isCancelled else { return }
+        let mid = await ChannelPostLink.mid(for: t, cid: cid) ?? ""
+        guard !Task.isCancelled, q == query else { return }
+        let conv = repo.conversations.first { $0.id == cid }
+            ?? ChannelFollows.shared.conversations.first { $0.id == cid }
+        let title = conv?.displayName(me) ?? t.name.map { "@" + $0 } ?? "Channel"
+        linkedPost = LinkedPost(query: q, cid: cid, mid: mid, title: title, photo: conv?.displayPhoto(me))
     }
 
     /// A person who may have no chat with me yet (a Recent person, a named contact): the chat
