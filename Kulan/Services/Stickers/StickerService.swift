@@ -254,7 +254,10 @@ enum StickerService {
 
     /// A report on a public sticker through the one report callable (kind "sticker", SPEC 3.1).
     static func report(sha: String, category: String, note: String?) async throws {
+        // The report callable has no "no_permission" category: "Shows me or someone without permission"
+        // rides bullying + sub "me", which the server counts as without-permission (R9).
         var a: [String: Any] = ["kind": "sticker", "id": sha, "category": category, "platform": "ios"]
+        if category == "no_permission" { a["category"] = "bullying"; a["sub"] = "me" }
         if let note, !note.isEmpty { a["note"] = String(note.prefix(500)) }
         _ = try await call("reportContent", a)
     }
