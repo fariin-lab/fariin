@@ -56,10 +56,7 @@ enum ChatSearch {
         guard !plain.isEmpty else { return true }
         var words: [String] = []
         for n in names where !n.isEmpty {
-            words.append(contentsOf: normalize(n).split(separator: " ").map(String.init))
-            if let latin = latin(n) {
-                words.append(contentsOf: normalize(latin).split(separator: " ").map(String.init))
-            }
+            words.append(contentsOf: nameWords(n))
         }
         guard !words.isEmpty else { return false }
         func all(_ q: [String]) -> Bool { q.allSatisfy { part in words.contains { $0.hasPrefix(part) } } }
@@ -81,6 +78,27 @@ enum ChatSearch {
         if s.hasSuffix("/") { s.removeLast() }
         guard !s.isEmpty, s.count <= 32, s.range(of: "^[a-z0-9_]+$", options: .regularExpression) != nil else { return nil }
         return s
+    }
+
+    /// A name's searchable words (its own, then its Latin spelling's), kept per name: the chat list's
+    /// search folds every chat's three names on every keystroke and every pass of the search page,
+    /// which with 2000 chats is thousands of folds each time.
+    private static let wordsLock = NSLock()
+    nonisolated(unsafe) private static var wordsMemo: [String: [String]] = [:]
+
+    private static func nameWords(_ name: String) -> [String] {
+        wordsLock.lock()
+        if let hit = wordsMemo[name] { wordsLock.unlock(); return hit }
+        wordsLock.unlock()
+        var out = normalize(name).split(separator: " ").map(String.init)
+        if let latin = latin(name) {
+            out.append(contentsOf: normalize(latin).split(separator: " ").map(String.init))
+        }
+        wordsLock.lock()
+        if wordsMemo.count > 8000 { wordsMemo.removeAll() }
+        wordsMemo[name] = out
+        wordsLock.unlock()
+        return out
     }
 
     /// The Latin spelling of text written in another script, or nil when it is Latin already.
