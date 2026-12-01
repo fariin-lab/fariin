@@ -724,20 +724,25 @@ private struct StickerSaveView: View {
             return
         }
         saving = true
-        let made: Sticker
-        do {
-            made = try StickerStore.shared.addMine(png: png, emoji: "🙂")
-        } catch {
-            saving = false
-            saveError = "The sticker couldn't be saved. Check your free space and try again."
-            return
-        }
-        // ⛔ SEND, NOT SAVE — owner 2026-10-19: the button sends the new sticker into the chat it was
-        // made from (it is still kept among his own), and the keys stay down after it. It replaces
-        // the 2026-10-18 return to the panel with the new one in it.
-        StickerCreatorDoor.sent = true
-        StickerCreatorDoor.close {
-            NotificationCenter.default.post(name: StickerCreatorDoor.created, object: made)
+        let picture = image.cgImage
+        Task { @MainActor in
+            // The hidden search words, read from the sticker on this phone (SPEC 17.4).
+            let words = await StickerAutoTerms.forImage(picture)
+            let made: Sticker
+            do {
+                made = try StickerStore.shared.addMine(png: png, emoji: "🙂", keywords: words)
+            } catch {
+                saving = false
+                saveError = "The sticker couldn't be saved. Check your free space and try again."
+                return
+            }
+            // ⛔ SEND, NOT SAVE — owner 2026-10-19: the button sends the new sticker into the chat it
+            // was made from (it is still kept among his own), and the keys stay down after it. It
+            // replaces the 2026-10-18 return to the panel with the new one in it.
+            StickerCreatorDoor.sent = true
+            StickerCreatorDoor.close {
+                NotificationCenter.default.post(name: StickerCreatorDoor.created, object: made)
+            }
         }
     }
 }

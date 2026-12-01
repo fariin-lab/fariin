@@ -135,9 +135,6 @@ final class StickerVideoMakerModel: ObservableObject, Identifiable {
     @Published private(set) var recipeVersion = 0
     @Published private(set) var encoded: Encoded?
     @Published private(set) var encodeFailed = false
-    /// The finish sheet's emoji and words, kept across Back (they are not part of the picture).
-    @Published var finishEmoji = ""
-    @Published var finishWords: [String] = []
 
     private var encodeTask: Task<VideoStickerEncoder.Output, Error>?
     private var encodeVersion = -1
@@ -306,7 +303,11 @@ final class StickerVideoMakerModel: ObservableObject, Identifiable {
     /// Create: the sheet and the editor close at once; a toast says "Making sticker..." while the
     /// encode still runs, then "Sticker ready". The sticker is first in my stickers and plays from
     /// the local file at once; the upload to our server runs behind it (StickerOutbox).
-    func create(emojis: [String], keywords: [String], share: Bool, send: Bool) {
+    ///
+    /// No emoji or words are asked for (SPEC 17.3): the emoji is the first one typed on the sticker
+    /// (the default otherwise), and the hidden search words are made on this phone from the finished
+    /// file (StickerAutoTerms, SPEC 17.4). Nothing is shared anywhere (SPEC 17.6).
+    func create(send: Bool) {
         guard !finished else { return }
         finished = true
         let ready = encoded?.version == recipeVersion
@@ -322,6 +323,9 @@ final class StickerVideoMakerModel: ObservableObject, Identifiable {
                 self.failedCreate(toast, StickerMakerError.encode.message)
                 return
             }
+            let typed = self.texts.map(\.text)
+            let keywords = await StickerAutoTerms.forVideo(out.mp4, typed: typed)
+            let emojis = StickerTextRender.firstEmoji(self.texts).map { [$0] } ?? []
             let made: Sticker
             do {
                 let mp4 = try Data(contentsOf: out.mp4)
@@ -345,10 +349,8 @@ final class StickerVideoMakerModel: ObservableObject, Identifiable {
             }
             Self.saveRecipe(self.recipe, for: made)
             StickerMakerRecovery.clear()
-            if let e = emojis.first { StickerMakerMemory.lastEmoji = e }
             toast.ready(poster: out.posterImage)
             if send { NotificationCenter.default.post(name: StickerCreatorDoor.created, object: made) }
-            if share { Self.shareWhenSaved(made, emojis: emojis, keywords: keywords) }
         }
     }
 
@@ -380,24 +382,6 @@ final class StickerVideoMakerModel: ObservableObject, Identifiable {
         guard let d = try? JSONEncoder().encode(r) else { return }
         try? d.write(to: StickerStore.recipeFile(s.stickerId), options: .atomic)
     }
-
-    /// "Share to Popular" was on: shared once the sticker is in my server library (publish needs the
-    /// uploaded copy). A refusal is told in the server's own words (SPEC 3.2); the sticker stays mine.
-    private static func shareWhenSaved(_ s: Sticker, emojis: [String], keywords: [String]) {
-        Task { @MainActor in
-            let r = await StickerLibrary.shared.settled(s, timeout: 600)
-            guard r?.upload == .done else {
-                StickerMakingToast.note("Couldn't share to Popular yet. Your sticker is saved. You can share it from your stickers.")
-                return
-            }
-            let lang = Locale.current.language.languageCode?.identifier ?? "en"
-            do {
-                try await StickerLibrary.shared.publish(s, emojis: emojis, tags: keywords, caption: "", lang: lang)
-            } catch {
-                StickerMakingToast.note(StickerService.words(for: StickerService.reason(of: error)))
-            }
-        }
-    }
 }
 
 /// One `beginBackgroundTask` per encode, ended when the encode ends or time runs out.
@@ -416,15 +400,6 @@ final class StickerBackgroundTask: @unchecked Sendable {
         guard id != .invalid else { return }
         UIApplication.shared.endBackgroundTask(id)
         id = .invalid
-    }
-}
-
-/// The last emoji used in the maker: preselected next time (never one fixed emoji for everyone).
-enum StickerMakerMemory {
-    private static let key = "stickerMaker.lastEmoji"
-    static var lastEmoji: String? {
-        get { UserDefaults.standard.string(forKey: key) }
-        set { UserDefaults.standard.set(newValue, forKey: key) }
     }
 }
 

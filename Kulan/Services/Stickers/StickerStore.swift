@@ -352,7 +352,8 @@ final class StickerStore {
     /// the copy answer to that message; and a picture already kept, byte for byte, is moved to the
     /// front (taking that id) instead of being written a second time.
     @discardableResult
-    func addMine(png: Data, emoji: String, keepingId: String? = nil) throws -> Sticker {
+    /// `keywords`: the hidden search words the phone made from the picture (StickerAutoTerms).
+    func addMine(png: Data, emoji: String, keepingId: String? = nil, keywords: [String] = []) throws -> Sticker {
         if let keepingId, let i = favorites.firstIndex(where: { $0.packId == "mine" && $0.stickerId == keepingId }) {
             let s = favorites.remove(at: i)
             favorites.insert(s, at: 0)
@@ -378,7 +379,9 @@ final class StickerStore {
         try FileManager.default.createDirectory(at: Self.mineDir, withIntermediateDirectories: true)
         try png.write(to: Self.mineDir.appendingPathComponent("\(id).png"), options: .atomic)
         let s = Sticker(source: .mine, packId: "mine", stickerId: id, emoji: emoji, animated: false)
-            .with(kind: .image, bytes: png.count, emojis: [emoji], origin: keepingId == nil ? StickerOrigin.made : StickerOrigin.chat,
+            .with(kind: .image, bytes: png.count, emojis: [emoji],
+                  keywords: keywords.isEmpty ? nil : Array(keywords.prefix(VideoStickerSpec.maxKeywords)),
+                  origin: keepingId == nil ? StickerOrigin.made : StickerOrigin.chat,
                   createdAt: Date().timeIntervalSince1970)
         favorites.insert(s, at: 0)
         save()

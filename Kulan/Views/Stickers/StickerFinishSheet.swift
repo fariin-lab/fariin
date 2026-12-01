@@ -2,25 +2,16 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-// ⛔ SCREEN C: FINISH — the last step before Create (SPEC 7.2). The made sticker loops in a small
-// preview as soon as the encode is done; an emoji (1 to 3, the first is required), up to 10 words to
-// find it by, and the "Share to Popular" switch.
+// ⛔ SCREEN C: FINISH — the last step before Create. The made sticker loops in a small preview as
+// soon as the encode is done; under it Create (and "Create and send" when the maker was opened from
+// a chat). That is all.
 //
-// PRIVATE BY DEFAULT (manager decision, owner's order 2026-12-01): the switch is created OFF every
-// time this sheet opens and is never remembered. On, it says plainly what sharing means. The server
-// decides who may share (`stkGate`); a "no" is shown in its own words and the switch stays off.
+// OWNER 2026-12-01 (SPEC 17.3): no "Emoji for this sticker", no "Words to find it", no "Share to
+// Popular" switch. The search words are made by the phone at create time (StickerAutoTerms), and
+// nothing a user makes is ever public unless the owner approved it (SPEC 17.6).
 
 struct StickerFinishSheet: View {
     @ObservedObject var model: StickerVideoMakerModel
-
-    @State private var wordDraft = ""
-    @State private var wordNote: String?
-    @State private var share = false              // ALWAYS starts off (R7d)
-    @State private var askRules = false           // first time on: the short rules, Agree / Not now (SPEC 6)
-    @State private var gate: StickerService.Gate?
-    @State private var gateAt: Date?
-
-    private var emojis: [String] { Self.cleanEmojis(model.finishEmoji).map { String($0) } }
 
     var body: some View {
         ScrollView {
@@ -29,187 +20,14 @@ struct StickerFinishSheet: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 8)
                 if model.encodeFailed { encodeFailedRow }
-                emojiSection
-                wordsSection
-                if showsShareSwitch { shareSection }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
         }
-        .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) { buttons }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium])
         .presentationDragIndicator(.visible)
         .storyAlwaysDark()
-        .onAppear {
-            share = false
-            if model.finishEmoji.isEmpty {
-                model.finishEmoji = StickerTextRender.firstEmoji(model.texts) ?? StickerMakerMemory.lastEmoji ?? ""
-            }
-        }
-        .task {
-            guard showsShareSwitch, model.source.origin == .made else { return }
-            gate = await StickerService.gate()
-            gateAt = Date()
-        }
-    }
-
-    // MARK: Emoji
-
-    private var emojiSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Emoji for this sticker")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.8))
-            StickerEmojiField(text: $model.finishEmoji)
-                .frame(height: 48)
-                .padding(.horizontal, 12)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            if emojis.isEmpty {
-                Text("Pick at least one emoji. People find stickers by it.")
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.55))
-            }
-        }
-    }
-
-    /// Emoji only, each once, at most 3, in the order typed.
-    static func cleanEmojis(_ s: String) -> [Character] {
-        var out: [Character] = []
-        for c in s where c.isStickerEmoji && !out.contains(c) {
-            out.append(c)
-            if out.count == VideoStickerSpec.maxEmojis { break }
-        }
-        return out
-    }
-
-    // MARK: Words
-
-    private var wordsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Words to find it")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.8))
-            if !model.finishWords.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(model.finishWords, id: \.self) { w in
-                            Button {
-                                model.finishWords.removeAll { $0 == w }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(w).font(.subheadline)
-                                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .frame(height: 32)
-                                .background(Color.white.opacity(0.14), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Remove \(w)")
-                        }
-                    }
-                }
-            }
-            if model.finishWords.count < VideoStickerSpec.maxKeywords {
-                TextField("", text: $wordDraft, prompt: Text("Add a word").foregroundStyle(.white.opacity(0.4)))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .frame(height: 44)
-                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .onSubmit { addWord() }
-                    .onChange(of: wordDraft) { _, t in
-                        wordNote = nil
-                        if t.contains(",") { addWord() }
-                    }
-            }
-            if let wordNote {
-                Text(wordNote).font(.footnote).foregroundStyle(.white.opacity(0.55))
-            }
-        }
-    }
-
-    private func addWord() {
-        let parts = wordDraft.split(separator: ",").map(String.init)
-        wordDraft = ""
-        for raw in parts {
-            let w = raw.lowercased()
-                .split(whereSeparator: { $0.isWhitespace })
-                .joined(separator: " ")
-            guard !w.isEmpty else { continue }
-            guard (2...24).contains(w.count) else {
-                wordNote = "A word needs 2 to 24 letters."
-                continue
-            }
-            guard !model.finishWords.contains(w) else { continue }
-            guard model.finishWords.count < VideoStickerSpec.maxKeywords else {
-                wordNote = "Up to \(VideoStickerSpec.maxKeywords) words."
-                return
-            }
-            model.finishWords.append(w)
-        }
-    }
-
-    // MARK: Share to Popular
-
-    /// The switch is there once sharing is switched on for the app (`config/stickers`).
-    private var showsShareSwitch: Bool { StickerFeatures.publish }
-
-    private var canShare: Bool {
-        guard model.source.origin == .made, let gate, gate.canPublish, let gateAt else { return false }
-        return Date().timeIntervalSince(gateAt) < 3600
-    }
-
-    /// Why the switch is off, in the server's words (SPEC 3.2).
-    private var shareNote: String? {
-        if model.source.origin != .made { return StickerService.words(for: "not-own") }
-        guard let gate else { return nil }
-        if gate.canPublish { return nil }
-        let reason = gate.reason ?? "gate-off"
-        if reason == "offline" { return "Connect to share to Popular" }
-        return StickerService.words(for: reason)
-    }
-
-    private var shareSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle(isOn: Binding(get: { share && canShare }, set: { on in
-                if on, canShare, gate?.termsAt == nil { askRules = true } else { share = on && canShare }
-            })) {
-                Text("Share to Popular")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-            }
-            .disabled(!canShare)
-            Text("Anyone on Fariin can find, save and send it. If you stop sharing, copies already sent stay where they are.")
-                .font(.footnote)
-                .foregroundStyle(.white.opacity(0.6))
-                .fixedSize(horizontal: false, vertical: true)
-            if let shareNote {
-                Text(shareNote)
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if gate == nil, model.source.origin == .made {
-                ProgressView().controlSize(.small).tint(.white)
-            }
-        }
-        .padding(14)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .alert("Sharing rules", isPresented: $askRules) {
-            Button("Agree") {
-                share = canShare
-                Task { @MainActor in
-                    if (try? await StickerService.confirmTerms()) != nil { gate = await StickerService.gate() }
-                }
-            }
-            Button("Not now", role: .cancel) {}
-        } message: {
-            Text("Share only stickers you made yourself. No people without their permission, no nudity or violence.")
-        }
     }
 
     // MARK: Buttons
@@ -227,12 +45,12 @@ struct StickerFinishSheet: View {
         }
     }
 
-    private var canCreate: Bool { !emojis.isEmpty && !model.encodeFailed }
+    private var canCreate: Bool { !model.encodeFailed }
 
     private var buttons: some View {
         VStack(spacing: 10) {
-            Button { create(send: false) } label: {
-                Text(share && canShare ? "Create and share" : "Create")
+            Button { model.create(send: false) } label: {
+                Text("Create")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.black)
                     .frame(maxWidth: .infinity)
@@ -242,7 +60,7 @@ struct StickerFinishSheet: View {
             }
             .buttonStyle(.plain)
             if model.fromChat {
-                Button { create(send: true) } label: {
+                Button { model.create(send: true) } label: {
                     Text("Create and send")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.white)
@@ -259,12 +77,6 @@ struct StickerFinishSheet: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 8)
-    }
-
-    private func create(send: Bool) {
-        guard canCreate else { return }
-        if !wordDraft.trimmingCharacters(in: .whitespaces).isEmpty { addWord() }
-        model.create(emojis: emojis, keywords: model.finishWords, share: share && canShare, send: send)
     }
 }
 
@@ -311,60 +123,6 @@ private struct StickerFinishPreview: View {
         let p = StickerLoopPlayer(asset: AVURLAsset(url: url))
         p.loopWhole()
         loop = p
-    }
-}
-
-// MARK: - Emoji field (opens on the emoji keyboard)
-
-struct StickerEmojiField: UIViewRepresentable {
-    @Binding var text: String
-
-    final class Field: UITextField {
-        /// The emoji keyboard when the phone has it; the usual keyboard otherwise.
-        override var textInputMode: UITextInputMode? {
-            UITextInputMode.activeInputModes.first(where: { $0.primaryLanguage == "emoji" }) ?? super.textInputMode
-        }
-    }
-
-    final class Coordinator: NSObject, UITextFieldDelegate {
-        var parent: StickerEmojiField
-        init(_ parent: StickerEmojiField) { self.parent = parent }
-
-        @objc func changed(_ field: UITextField) {
-            let cleaned = String(StickerFinishSheet.cleanEmojis(field.text ?? ""))
-            if field.text != cleaned { field.text = cleaned }
-            parent.text = cleaned
-        }
-
-        func textFieldShouldReturn(_ field: UITextField) -> Bool {
-            field.resignFirstResponder()
-            return true
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeUIView(context: Context) -> Field {
-        let f = Field()
-        f.font = .systemFont(ofSize: 30)
-        f.textColor = .white
-        f.tintColor = .white
-        f.returnKeyType = .done
-        f.delegate = context.coordinator
-        f.attributedPlaceholder = NSAttributedString(
-            string: "Tap to pick",
-            attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.4),
-                         .font: UIFont.systemFont(ofSize: 17)])
-        f.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
-        f.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        f.accessibilityLabel = "Emoji for this sticker"
-        f.text = text
-        return f
-    }
-
-    func updateUIView(_ f: Field, context: Context) {
-        context.coordinator.parent = self
-        if f.text != text { f.text = text }
     }
 }
 
