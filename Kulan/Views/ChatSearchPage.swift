@@ -692,7 +692,7 @@ struct ChatSearchPage: View {
                 && !c.otherUid(me).isEmpty && c.otherUid(me) != me
                 && MessageRequests.stance(c, myUid: me) != .incoming && !c.isCleared(me) && !c.isArchived(me)
         }
-        let score = TopPeersRating.shared.scores(for: me)
+        let score = TopPeersRating.shared.rating(for: me)
         let sorted = list.sorted { a, b in
             let sa = score[a.id] ?? 0, sb = score[b.id] ?? 0
             return sa != sb ? sa > sb : a.updatedAtMillis > b.updatedAtMillis
@@ -1751,7 +1751,9 @@ struct SearchPeerRow: View {
     private init() {}
 
     /// The scores for whoever asks, empty when they belong to someone else.
-    func scores(for me: String) -> [String: Double] { me == account ? scores : [:] }
+    /// Named apart from `scores` on purpose: a method and an observed property sharing one base
+    /// name leaves the `\.scores` key path the Observation macro writes open to two readings.
+    func rating(for me: String) -> [String: Double] { me == account ? self.scores : [:] }
 
     /// Work the scores out again, unless that was done less than a minute ago.
     func refresh(me: String) {
