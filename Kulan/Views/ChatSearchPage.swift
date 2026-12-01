@@ -1100,7 +1100,7 @@ struct ChatSearchPage: View {
         guard query.isEmpty, !hasChips else { return [] }
         // The row is 1:1 chats only: gone under Channels or Groups.
         if let f = kindFilter, f != .chats { return [] }
-        let hidden = TopPeersHidden.shared.ids
+        let hidden = TopPeersHidden.shared.hidden(for: me)
         let list = repo.conversations.filter { c in
             !c.isGroup && c.id.contains("_") && !hidden.contains(c.id)
                 && !c.otherUid(me).isEmpty && c.otherUid(me) != me
@@ -2432,6 +2432,14 @@ struct SearchPeerRow: View {
         guard uid != account else { return }
         account = uid
         ids = Set(UserDefaults.standard.stringArray(forKey: Self.key(uid)) ?? [])
+    }
+
+    /// The ids hidden by `uid`. `ids` is loaded for the account signed in when it was last synced
+    /// (the first use, or a hide), so after switching accounts it can still be the previous one's:
+    /// a 1:1 id names both people, and B would lose A's chat from the row because A hid it.
+    func hidden(for uid: String) -> Set<String> {
+        if uid == account { return ids }
+        return Set(UserDefaults.standard.stringArray(forKey: Self.key(uid)) ?? [])
     }
 
     func hide(_ cid: String) {
