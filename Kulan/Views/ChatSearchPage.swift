@@ -795,6 +795,11 @@ struct ChatSearchPage: View {
     @State private var animateSeq = 0
     /// The full-page placeholder has gone once on this page: later hides fade.
     @State private var shimmerHidOnce = false
+    /// The query whose Messages stopped waiting for Global Search (`messagesHeldMax` after it was
+    /// typed). Offline or on a slow line the server call runs up to 8 s and its fallback longer;
+    /// this phone's own messages must not wait that long behind it.
+    @State private var messagesHoldOver = ""
+    static let messagesHeldMax: UInt64 = 1_200_000_000
     /// A pasted channel post link, resolved to its channel and post (`resolvePostLink`).
     @State private var linkedPost: LinkedPost? = nil
     struct LinkedPost: Equatable {
@@ -923,6 +928,11 @@ struct ChatSearchPage: View {
         }
         // A pasted post link: its channel and post, looked up once per query.
         .task(id: query) { await resolvePostLink() }
+        // The Messages hold has an end: past it they show whether or not the server answered.
+        .task(id: "hold|\(query)") {
+            try? await Task.sleep(nanoseconds: Self.messagesHeldMax)
+            if !Task.isCancelled { messagesHoldOver = query }
+        }
         // The message index: asked again when the query moves or the index has news.
         .task(id: "\(messageKey)|\(SearchMessageStore.shared.version)") { await findMessages() }
         .alert("Couldn't open", isPresented: $recentPersonOpenFailed) {
@@ -1342,11 +1352,13 @@ struct ChatSearchPage: View {
         }
         // ⛔ NOT WHILE GLOBAL SEARCH IS STILL OUT (the reference app leaves the whole Messages
         // block out until its remote peers land), so the messages never jump down when people
-        // arrive above them. With nothing local yet, the placeholder covers the wait.
-        if !searching, let messages = messageSection(&m) { out.append(messages) }
+        // arrive above them. With nothing local yet, the placeholder covers the wait. Held
+        // `messagesHeldMax` at most: a server that is slow or out of reach does not hide them.
+        let held = searching && messagesHoldOver != query
+        if !held, let messages = messageSection(&m) { out.append(messages) }
         // A pasted post link: the post itself, after Global Search (the reference app resolves
         // a pasted message link to that one message).
-        if !searching, let p = linkedPost, p.query == query {
+        if !held, let p = linkedPost, p.query == query {
             out.append(SearchPageSection(title: "Post",
                                          rows: [SearchPageRow(kind: .postLink, key: p.cid + "/" + p.mid)]))
         }
