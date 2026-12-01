@@ -18,13 +18,18 @@ import UIKit
     }
 
     /// The reader's actions when its caller passed none and no host actions are set. Only what
-    /// needs no channel screen: Edit (through the writer door). Comments, report and quote need the
-    /// channel's own sheets, so their rows stay hidden (nil) until the thread passes them.
+    /// needs no channel screen: Edit (through the writer door), and Share and Quote in chat
+    /// through the article's own sheets (owner 2026-12-01, SPEC 11.7, `ArticleShare`). Comments
+    /// and report need the channel's own sheets, so their rows stay hidden (nil) until the thread
+    /// passes them.
     static func defaultReaderActions(cid: String) -> ArticleReaderActions {
-        ArticleReaderActions(edit: { cid, aid in
-            ArticleEntry.openWriter(.init(cid: cid, kind: .edit(aid: aid), source: nil),
-                                    say: { ToastNotice.show($0) })
-        })
+        ArticleReaderActions(
+            edit: { cid, aid in
+                ArticleEntry.openWriter(.init(cid: cid, kind: .edit(aid: aid), source: nil),
+                                        say: { ToastNotice.show($0) })
+            },
+            share: { cid, aid in ArticleShare.share(cid: cid, aid: aid) },
+            quoteInChat: { cid, aid, text in ArticleShare.quoteInChat(cid: cid, aid: aid, sentence: text) })
     }
 
     /// The channel's tint, the same one the reader uses, so the editor's links, bullets and the

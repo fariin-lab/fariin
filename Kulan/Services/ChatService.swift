@@ -3944,6 +3944,13 @@ enum ChatService {
     private static func forwardMessageBody(_ m: Message, from sourceCid: String, to targetCid: String,
                                            clientId: String?) async throws {
         guard let liveText = await liveForwardText(m, in: sourceCid) else { throw ForwardGoneError() }
+        // ⛔ AN ARTICLE IS NEVER COPIED (owner 2026-12-01, SPEC 4.4.2 and 11.7 F1): it goes as its
+        // post link with a quote of the post, so the chat draws the full card under "Forwarded from
+        // <channel>" and the body stays in its channel, read by those who may read it.
+        if m.article != nil, !sourceCid.contains("_") {
+            try await forwardArticle(m, from: sourceCid, to: targetCid, clientId: clientId)
+            return
+        }
         // The bold goes along (owner 2026-11-11) while the words are the ones it was made for.
         let bold = liveText == m.text ? m.boldRanges : []
         let links = liveText == m.text ? m.textLinks : []
@@ -4149,6 +4156,25 @@ enum ChatService {
             try await sendText(cid: targetCid, text: text, clientId: clientId, forwarded: forwarded,
                                quote: quoteKept, bold: bold, links: links)
         }
+    }
+
+    /// The post link of an article post, as its card post carries it (`ArticleCodec.fallbackText`).
+    static func articleLink(cid: String, aid: String) -> String {
+        "https://fariin.com/c/\(cid)/\(aid)"
+    }
+
+    /// A forwarded article (2026-12-01, F1): the link and a quote of its post, marked forwarded.
+    /// A post that cannot be quoted (its channel turned Quotes off, no network) goes as the link
+    /// alone, which a new app still opens on the article.
+    private static func forwardArticle(_ m: Message, from sourceCid: String, to targetCid: String,
+                                       clientId: String?) async throws {
+        let mid = m.id
+        let qid: String? = await Task { @MainActor in
+            let token = QuoteStore.shared.start(cid: sourceCid, mid: mid) { nil }
+            return (try? await QuoteStore.shared.made(token))?.qid
+        }.value
+        try await sendText(cid: targetCid, text: articleLink(cid: sourceCid, aid: mid), clientId: clientId,
+                           forwarded: isForward(m, from: sourceCid, to: targetCid), quote: qid)
     }
 
     // MARK: - Instant forward (owner 2026-11-13: "Forwarding must be instant")

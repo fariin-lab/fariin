@@ -8404,8 +8404,10 @@ extension MessageListController: MessageRowCellDelegate {
     /// A channel article's card (2026-12-01): the reader, grown from the card's cover. Everything it
     /// needs is in the row model, so the chat screen is not asked.
     func rowCellDidTapArticle(_ cell: MessageRowCell) {
+        // Also an article forwarded, linked or quoted into a chat (2026-12-01, SPEC 11.7): it
+        // opens on its own channel's post.
         guard let id = cell.rowId, case .bubble(let row)? = rowModels[id]?.content,
-              case .article(let a) = row.body else { return }
+              let a = row.body.shownArticle else { return }
         ArticleEntry.openReader(cid: a.cid, aid: a.aid, card: a.card, from: cell.articleSourceView)
     }
 

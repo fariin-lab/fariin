@@ -958,6 +958,12 @@ final class MessageRowCell: UICollectionViewCell {
                 delegate?.rowCellDidTapLinkProfile(self)
                 return
             }
+            // An article inside a chat bubble (owner 2026-12-01, SPEC 11.7): its card or its quote
+            // box opens the reader, before the quote card it may sit in.
+            if case .text = b.body, rowView.hitsArticle(p) {
+                delegate?.rowCellDidTapArticle(self)
+                return
+            }
             if rowView.hitsLinkCard(p) {
                 // A quote card's tap is felt as well as seen (owner 2026-11-29), with its press look.
                 if rowView.linkCardIsQuote { Haptics.impact(.light) }
