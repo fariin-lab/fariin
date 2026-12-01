@@ -278,6 +278,8 @@ final class StickerStore {
     nonisolated static func mp4File(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).mp4") }
     nonisolated static func posterFile(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).p.jpg") }
     nonisolated static func thumbFile(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).t.jpg") }
+    /// How a video sticker was made (trim, square, zoom, text), for Edit. Never uploaded.
+    nonisolated static func recipeFile(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).recipe.json") }
 
     /// Some file of this made sticker is on this phone (a PNG, or a video's MP4 / poster).
     nonisolated static func hasMineFile(_ id: String) -> Bool {
@@ -439,7 +441,7 @@ final class StickerStore {
         guard old != new, Self.safeStem(new),
               let i = favorites.firstIndex(where: { $0.source == .mine && $0.stickerId == old }) else { return nil }
         let fm = FileManager.default
-        let files: [(String) -> URL] = [Self.pngFile, Self.mp4File, Self.posterFile, Self.thumbFile]
+        let files: [(String) -> URL] = [Self.pngFile, Self.mp4File, Self.posterFile, Self.thumbFile, Self.recipeFile]
         for f in files {
             let from = f(old), to = f(new)
             if fm.fileExists(atPath: from.path) {
@@ -470,7 +472,7 @@ final class StickerStore {
     /// Files and Recents go; nothing is sent back to the server.
     func dropDeletedElsewhere(_ stickerId: String) {
         guard let s = favorites.first(where: { $0.source == .mine && $0.stickerId == stickerId }) else { return }
-        let files: [(String) -> URL] = [Self.pngFile, Self.mp4File, Self.posterFile, Self.thumbFile]
+        let files: [(String) -> URL] = [Self.pngFile, Self.mp4File, Self.posterFile, Self.thumbFile, Self.recipeFile]
         for f in files { try? FileManager.default.removeItem(at: f(stickerId)) }
         favorites.removeAll { $0.id == s.id }
         recents.removeAll { $0.id == s.id }
@@ -508,7 +510,7 @@ final class StickerStore {
         for s in favorites where ids.contains(s.id) && s.source == .mine {
             try? FileManager.default.removeItem(at: Self.mineDir.appendingPathComponent("\(s.stickerId).png"))
             // A video sticker's files too, and the server library copy (2026-12-01).
-            let videoFiles: [(String) -> URL] = [Self.mp4File, Self.posterFile, Self.thumbFile]
+            let videoFiles: [(String) -> URL] = [Self.mp4File, Self.posterFile, Self.thumbFile, Self.recipeFile]
             for f in videoFiles { try? FileManager.default.removeItem(at: f(s.stickerId)) }
             StickerLibrary.shared.didDelete(s)
             // Deleting is the one way a sticker I made goes away (owner 2026-10-27), so it goes from
