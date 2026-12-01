@@ -374,6 +374,9 @@ struct QuoteCard: Equatable, Codable {
             // A playlist says so ("Playlist · 2 songs"), a song its name (2026-11-21: it read "Album").
             if kind == "music" { return isPlaylist ? musicLine : musicName }
             if text.range(of: Message.featureMarkerPattern, options: .regularExpression) != nil { return "Post" }
+            // An article's card post carries its old-app lines ("Update Fariin to read the full
+            // article:" and a link); the quote bar above the composer showed them (mockup step 14).
+            if let a = ArticleQuoteLines.parse(text, mid: mid) { return "Article: \(a.title)" }
             if !text.isEmpty { return text }
             switch kind {
             case "photo": return "Photo"
