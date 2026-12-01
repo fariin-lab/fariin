@@ -194,6 +194,29 @@ final class StickerSets {
 
     func holdsMine(_ stickerId: String) -> Bool { holds("m:" + stickerId) }
 
+    /// A made sticker a set holds, as this phone knows it (nil when no set holds it).
+    func mineSticker(_ stickerId: String) -> Sticker? {
+        ensureLoaded()
+        let ref = "m:" + stickerId
+        for st in sets {
+            if let item = st.items.first(where: { $0.r == ref }) { return sticker(for: item) }
+        }
+        return nil
+    }
+
+    /// Every made sticker id a set holds, set order then item order.
+    func mineIds() -> [String] {
+        ensureLoaded()
+        var seen = Set<String>()
+        var out: [String] = []
+        for st in sets {
+            for item in st.items {
+                if let id = StickerRef.mineId(item.r), seen.insert(id).inserted { out.append(id) }
+            }
+        }
+        return out
+    }
+
     /// The sticker to draw / send for one item; nil for a kind this build does not know.
     func sticker(for item: StickerSetItem) -> Sticker? {
         StickerRef.sticker(for: item, known: known[item.r])

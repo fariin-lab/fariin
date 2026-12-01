@@ -61,8 +61,12 @@ final class StickerOutbox {
             guard StickerFeatures.library, !ChatService.uid.isEmpty else { return }
             let now = Date().timeIntervalSince1970
             let lib = StickerLibrary.shared
-            // Oldest made first (Favorites is newest first).
-            let order = StickerStore.shared.favorites.reversed().map(\.stickerId)
+            // Oldest made first (Favorites is newest first), then made stickers that only a set
+            // holds (removed from Saved, kept in a set): they upload too, or each send of one would
+            // wait for an upload that never starts.
+            var order = StickerStore.shared.favorites.reversed().filter { $0.source == .mine }.map(\.stickerId)
+            let inSaved = Set(order)
+            order += StickerSets.shared.mineIds().filter { !inSaved.contains($0) }
             let waiting = order.compactMap { id -> StickerLibRecord? in
                 guard let r = lib.record(for: id), r.upload == .local || r.upload == .uploading else { return nil }
                 return r
@@ -88,7 +92,7 @@ final class StickerOutbox {
 
     private func process(_ id: String, gen: Int) async {
         let lib = StickerLibrary.shared
-        guard let sticker = StickerStore.shared.favorites.first(where: { $0.source == .mine && $0.stickerId == id }) else {
+        guard let sticker = StickerStore.shared.mineSticker(id) else {
             // Gone from my stickers: nothing to upload.
             lib.update(id) { $0.upload = .failed; $0.lastReason = "gone" }
             return

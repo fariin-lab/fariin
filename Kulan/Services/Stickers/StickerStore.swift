@@ -504,6 +504,12 @@ final class StickerStore {
         save()
     }
 
+    /// A sticker I made, by id: from Saved, or from a set that holds it while Saved does not.
+    func mineSticker(_ stickerId: String) -> Sticker? {
+        favorites.first(where: { $0.source == .mine && $0.stickerId == stickerId })
+            ?? StickerSets.shared.mineSticker(stickerId)
+    }
+
     /// Taken out because it was deleted on another phone of this account (the library said so).
     /// Files and Recents go; nothing is sent back to the server.
     func dropDeletedElsewhere(_ stickerId: String) {
