@@ -78,7 +78,7 @@ final class StickerSearchController: UIViewController, UITextFieldDelegate,
     private var text = ""
     private var local: [Sticker] = []
     private var server: [PublicSticker] = []
-    private var next: String?
+    private var nextCursor: String?
     private var pages = 0
     private var correctedTo: String?
     private var offline = false
@@ -224,7 +224,7 @@ final class StickerSearchController: UIViewController, UITextFieldDelegate,
         let changed = q != query
         query = q
         guard !q.isEmpty else {
-            local = []; server = []; next = nil; correctedTo = nil; offline = false
+            local = []; server = []; nextCursor = nil; correctedTo = nil; offline = false
             rebuild()
             return
         }
@@ -233,9 +233,9 @@ final class StickerSearchController: UIViewController, UITextFieldDelegate,
         local = ready ? StickerLocalSearch.search(q) : []
         if changed {
             if let hit = StickerSearchCache.get(q.key) {
-                server = hit.items; next = hit.next; correctedTo = hit.correctedTo; pages = 1
+                server = hit.items; nextCursor = hit.next; correctedTo = hit.correctedTo; pages = 1
             } else {
-                server = []; next = nil; correctedTo = nil; pages = 0
+                server = []; nextCursor = nil; correctedTo = nil; pages = 0
             }
         }
         guard ready, StickerFeatures.search else { rebuild(); return }
@@ -256,7 +256,7 @@ final class StickerSearchController: UIViewController, UITextFieldDelegate,
                 StickerSearchCache.put(key, StickerSearchCache.Entry(items: result.items, next: result.next,
                                                                      correctedTo: result.correctedTo, at: Date()))
                 self.server = result.items
-                self.next = result.next
+                self.nextCursor = result.next
                 self.correctedTo = result.correctedTo
                 self.pages = 1
                 self.offline = false
@@ -270,7 +270,7 @@ final class StickerSearchController: UIViewController, UITextFieldDelegate,
     private static var lang: String { Locale.current.language.languageCode?.identifier ?? "en" }
 
     private func loadMore() {
-        guard let cursor = next, pages < 3, moreTask == nil, serverTask == nil || !serverLoading else { return }
+        guard let cursor = nextCursor, pages < 3, moreTask == nil, serverTask == nil || !serverLoading else { return }
         let sent = text
         let key = query.key
         moreTask = Task { @MainActor [weak self] in
@@ -280,7 +280,7 @@ final class StickerSearchController: UIViewController, UITextFieldDelegate,
             guard let r, self.query.key == key else { return }
             let seen = Set(self.server.map(\.sha))
             self.server += r.items.filter { !seen.contains($0.sha) }
-            self.next = r.next
+            self.nextCursor = r.next
             self.pages += 1
             self.rebuild()
         }
