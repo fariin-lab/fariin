@@ -282,6 +282,10 @@ final class StickerLibrary {
         guard let r = records[id], r.upload == .done else {
             throw StickerService.StickerServiceError(reason: "offline")
         }
+        // Every share path shows the rules before it gets here (the switch's "Agree" alert, the
+        // long-press confirm), and a migrated sticker has passed "I made it". Tell the server both.
+        if gate.termsAt == nil { try await StickerService.confirmTerms() }
+        if cur.originValue == .legacy { try await StickerService.confirmMade(sid: id) }
         let kind: StickerKind = cur.isVideo ? .video : .image
         let file = kind == .video ? StickerStore.mp4File(id) : StickerStore.pngFile(id)
         guard let bytes = try? Data(contentsOf: file) else { throw StickerService.StickerServiceError(reason: "bad-file") }

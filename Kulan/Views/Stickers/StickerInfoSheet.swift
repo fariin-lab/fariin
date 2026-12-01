@@ -176,7 +176,7 @@ struct StickerInfoSheet: View {
             Button("Share") { share() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Anyone on Fariin can find, save and send it. If you stop sharing, copies already sent stay where they are.")
+            Text("Anyone on Fariin can find, save and send it. If you stop sharing, copies already sent stay where they are. Share only stickers you made yourself. No people without their permission, no nudity or violence.")
         }
         .alert("Stop sharing this sticker?", isPresented: $askStopSharing) {
             Button("Stop sharing", role: .destructive) { stopSharing() }

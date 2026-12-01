@@ -16,6 +16,7 @@ struct StickerFinishSheet: View {
     @State private var wordDraft = ""
     @State private var wordNote: String?
     @State private var share = false              // ALWAYS starts off (R7d)
+    @State private var askRules = false           // first time on: the short rules, Agree / Not now (SPEC 6)
     @State private var gate: StickerService.Gate?
     @State private var gateAt: Date?
 
@@ -175,7 +176,9 @@ struct StickerFinishSheet: View {
 
     private var shareSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle(isOn: Binding(get: { share && canShare }, set: { share = $0 && canShare })) {
+            Toggle(isOn: Binding(get: { share && canShare }, set: { on in
+                if on, canShare, gate?.termsAt == nil { askRules = true } else { share = on && canShare }
+            })) {
                 Text("Share to Popular")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.white)
@@ -196,6 +199,17 @@ struct StickerFinishSheet: View {
         }
         .padding(14)
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .alert("Sharing rules", isPresented: $askRules) {
+            Button("Agree") {
+                share = canShare
+                Task { @MainActor in
+                    if (try? await StickerService.confirmTerms()) != nil { gate = await StickerService.gate() }
+                }
+            }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text("Share only stickers you made yourself. No people without their permission, no nudity or violence.")
+        }
     }
 
     // MARK: Buttons
