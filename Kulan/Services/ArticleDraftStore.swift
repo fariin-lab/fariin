@@ -523,9 +523,11 @@ enum ArticleDraftStore {
         guard let aid = local.aid else { return }
         var mine = doc
         mine.title = copyTitle(mine.title)
-        _ = try await ArticleService.draftDuplicate(cid: cid, fromAid: aid, localId: ArticleService.newOpId(),
-                                                    opId: ArticleService.newOpId(),
-                                                    doc: ArticleCodec.wireDoc(mine, forPublish: false))
+        let copyLocalId = ArticleService.newOpId()
+        let r = try await ArticleService.draftDuplicate(cid: cid, fromAid: aid, localId: copyLocalId,
+                                                        opId: ArticleService.newOpId(),
+                                                        doc: ArticleCodec.wireDoc(mine, forPublish: false))
+        keepPhonePictures(of: mine, copyAid: r.aid, copyDrev: r.drev, copyDoc: r.doc, missing: r.missing, localId: copyLocalId)
         let (draft, _) = try await ArticleService.draftGet(cid: cid, aid: aid)
         conflict = nil
         adoptServer(draft)
@@ -577,6 +579,44 @@ enum ArticleDraftStore {
         scheduleServerSave()
         pumpUploads()
         onEvent?(.reloaded)
+    }
+
+    /// The server copy made by "Open the newer one" leaves out pictures that are only on this phone
+    /// (and ones the server could not copy). The copy also gets a phone file that holds them, with their
+    /// kept files, so opening it from Drafts uploads them and nothing is lost.
+    private func keepPhonePictures(of mine: ArticleDoc, copyAid: String, copyDrev: Int, copyDoc: ArticleDoc,
+                                   missing: [String], localId: String) {
+        var next = mine
+        var newKeys: [String: String] = [:]
+        for b in copyDoc.blocks { if let k = b.image?.k { newKeys[b.id] = k } }
+        var carry = local.pictures.filter { $0.ref == nil && isReferenced($0) }
+        for i in next.blocks.indices {
+            guard case .image(var img) = next.blocks[i].kind, !img.isLocal else { continue }
+            if let k = newKeys[next.blocks[i].id] {
+                img.k = k
+            } else if missing.contains(next.blocks[i].id), let p = local.pictures.first(where: { $0.ref == img.k }) {
+                img.k = ArticleImage.localPrefix + p.key
+                var q = p
+                q.ref = nil
+                carry.append(q)
+            } else { continue }
+            next.blocks[i].kind = .image(img)
+        }
+        guard !carry.isEmpty, let to = ArticleDraftStore.pictureFolder(uid: uid, cid: cid, localId: localId) else { return }
+        if let c = copyDoc.cover, next.cover != nil, !(next.cover?.isLocal ?? true) { next.cover?.k = c.k }
+        var copy = ArticleLocalDraft(localId: localId, uid: uid, cid: cid, aid: copyAid, mode: .new, baseRev: nil,
+                                     drev: copyDrev, doc: "", dirty: true, pictures: [], title: next.title, updatedAt: Date())
+        ArticleDraftStore.ensureFolder(to)
+        for p in carry {
+            guard let from = ArticleDraftStore.pictureURL(local, p),
+                  (try? FileManager.default.copyItem(at: from, to: to.appendingPathComponent(p.file))) != nil else { continue }
+            var q = p
+            q.failed = false
+            copy.pictures.append(q)
+        }
+        guard let data = ArticleCodec.localJSON(next) else { return }
+        copy.doc = String(data: data, encoding: .utf8) ?? ""
+        ArticleDraftStore.write(copy)
     }
 
     private func copyTitle(_ t: String) -> String {
