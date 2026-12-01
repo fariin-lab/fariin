@@ -928,7 +928,8 @@ struct ChatSearchPage: View {
                 onSelect: { row in select(row, model) },
                 onAction: { id in headerAction(id) },
                 onNearBottom: { loadMoreMessages() },
-                header: peers.isEmpty ? nil : AnyView(TopPeersRow(peers: peers, me: me, onOpen: openPeer)),
+                header: peers.isEmpty ? nil : AnyView(TopPeersRow(peers: peers, me: me, onOpen: openPeer,
+                                                                        chatMenu: chatMenu, chatPeek: chatPeek)),
                 animateSeq: animateSeq,
                 chatFor: { row in
                     switch row.kind {
@@ -2355,23 +2356,21 @@ struct TopPeersRow: View {
     let peers: [Conversation]
     let me: String
     var onOpen: (Conversation) -> Void
+    /// The chat list's own long-press menu and peek (the reference app's top row long press:
+    /// the chat's preview, its red Clear from Recents first, then the chat menu).
+    var chatMenu: (Conversation) -> [UIMenuElement] = { _ in [] }
+    var chatPeek: ((Conversation) -> UIViewController)? = nil
 
+    /// ⛔ A UIKIT STRIP, NOT A SWIFTUI `ScrollView` (2026-12-01): iOS scrolls to the top on a
+    /// status-bar tap only when exactly ONE visible scroll view has `scrollsToTop`, and a SwiftUI
+    /// `ScrollView` cannot switch it off. This strip turns it off, so the tap reaches the results.
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 0) {
-                ForEach(peers) { c in
-                    Button { onOpen(c) } label: { item(c) }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button(role: .destructive) {
-                                withAnimation(.easeInOut(duration: 0.2)) { TopPeersHidden.shared.hide(c.id) }
-                            } label: { Label("Remove", systemImage: "trash") }
-                        }
-                }
-            }
-            .padding(.horizontal, 6)
-        }
-        .frame(height: Self.height)
+        TopPeersStrip(peers: peers, cell: { c in AnyView(item(c)) }, onOpen: onOpen,
+                      onHide: { c in
+                          withAnimation(.easeInOut(duration: 0.2)) { TopPeersHidden.shared.hide(c.id) }
+                      },
+                      menu: chatMenu, peek: chatPeek)
+            .frame(height: Self.height)
     }
 
     private func item(_ c: Conversation) -> some View {
@@ -2393,7 +2392,7 @@ struct TopPeersRow: View {
                 .offset(x: 4, y: 68)
             // Online: a green dot on the face's lower right, its left edge 14 past the middle.
             TopPeerOnlineDot(uid: c.otherUid(me))
-                .offset(x: Self.cellWidth / 2 + 14, y: 4 + Self.face - TopPeerOnlineDot.size)
+                .offset(x: Self.cellWidth / 2 + 14, y: Self.cellWidth - TopPeerOnlineDot.size - 30)
             if unread > 0 {
                 Text(count)
                     .font(.system(size: 14))
@@ -2440,6 +2439,107 @@ struct TopPeerOnlineDot: View {
             guard !uid.isEmpty else { return }
             online = RecentLastSeen.cached(uid)?.online == true
             if let fresh = await RecentLastSeen.loadIfStale(uid) { online = fresh.online }
+        }
+    }
+}
+
+/// The top people row's horizontal list: a collection view with `scrollsToTop` off, each cell
+/// the SwiftUI face, and the chat list's long press on each (peek, Remove first, chat menu).
+struct TopPeersStrip: UIViewRepresentable {
+    let peers: [Conversation]
+    var cell: (Conversation) -> AnyView
+    var onOpen: (Conversation) -> Void
+    var onHide: (Conversation) -> Void
+    var menu: (Conversation) -> [UIMenuElement]
+    var peek: ((Conversation) -> UIViewController)?
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UICollectionView {
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .horizontal
+        layout.itemSize = CGSize(width: TopPeersRow.cellWidth, height: TopPeersRow.height)
+        layout.minimumLineSpacing = 0
+        layout.minimumInteritemSpacing = 0
+        layout.sectionInset = UIEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        cv.backgroundColor = .clear
+        cv.showsHorizontalScrollIndicator = false
+        cv.alwaysBounceHorizontal = true
+        cv.scrollsToTop = false
+        cv.register(UICollectionViewCell.self, forCellWithReuseIdentifier: Coordinator.reuse)
+        cv.dataSource = context.coordinator
+        cv.delegate = context.coordinator
+        context.coordinator.peers = peers
+        return cv
+    }
+
+    func updateUIView(_ cv: UICollectionView, context: Context) {
+        let c = context.coordinator
+        c.parent = self
+        // Only when what the faces show changed: this runs on every pass of the page.
+        guard c.peers != peers else { return }
+        let sameIds = c.peers.map(\.id) == peers.map(\.id)
+        c.peers = peers
+        if sameIds {
+            cv.reconfigureItems(at: cv.indexPathsForVisibleItems)
+        } else {
+            cv.reloadData()
+        }
+    }
+
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
+        static let reuse = "peer"
+        var parent: TopPeersStrip
+        var peers: [Conversation] = []
+        init(_ parent: TopPeersStrip) { self.parent = parent }
+
+        func collectionView(_ cv: UICollectionView, numberOfItemsInSection section: Int) -> Int { peers.count }
+
+        func collectionView(_ cv: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
+            let cell = cv.dequeueReusableCell(withReuseIdentifier: Self.reuse, for: ip)
+            guard let c = peers[safe: ip.item] else { return cell }
+            let view = parent.cell(c)
+            cell.contentConfiguration = UIHostingConfiguration { view }.margins(.all, 0)
+            cell.backgroundColor = .clear
+            return cell
+        }
+
+        func collectionView(_ cv: UICollectionView, didSelectItemAt ip: IndexPath) {
+            cv.deselectItem(at: ip, animated: true)
+            guard let c = peers[safe: ip.item] else { return }
+            parent.onOpen(c)
+        }
+
+        func collectionView(_ cv: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+                            point: CGPoint) -> UIContextMenuConfiguration? {
+            guard indexPaths.count == 1, let c = peers[safe: indexPaths[0].item] else { return nil }
+            let parent = self.parent
+            var preview: UIContextMenuContentPreviewProvider? = nil
+            if let peek = parent.peek { preview = { peek(c) } }
+            return UIContextMenuConfiguration(identifier: c.id as NSString, previewProvider: preview) { _ in
+                let remove = UIAction(title: "Remove", image: UIImage(systemName: "trash"),
+                                      attributes: .destructive) { _ in parent.onHide(c) }
+                var children: [UIMenuElement] = [UIMenu(options: .displayInline, children: [remove])]
+                let items = parent.menu(c)
+                if !items.isEmpty { children.append(UIMenu(options: .displayInline, children: items)) }
+                return UIMenu(children: children)
+            }
+        }
+
+        /// A tap on the peek opens the chat, as on the chat list.
+        func collectionView(_ cv: UICollectionView,
+                            willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
+                            animator: UIContextMenuInteractionCommitAnimating) {
+            guard let id = configuration.identifier as? String,
+                  let c = peers.first(where: { $0.id == id }) else { return }
+            let open = parent.onOpen
+            animator.preferredCommitStyle = .dismiss
+            animator.addAnimations {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { open(c) }
+            }
         }
     }
 }

@@ -1106,6 +1106,9 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
     }
 
     func setSearching(_ on: Bool) {
+        // A status-bar tap scrolls only when ONE visible scroll view has `scrollsToTop`: while the
+        // search page is over this list, that one is the results table (2026-12-01).
+        if tableView.scrollsToTop == on { tableView.scrollsToTop = !on }
         searchReleaseWork?.cancel()
         if on {
             searchHold = true
