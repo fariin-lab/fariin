@@ -7,11 +7,12 @@ import UIKit
 //   any other sticker through `StickerPlayerView` (WebP / .tgs packs, my PNGs), exactly as the
 //   keyboard draws them. Press scale 0.92, none under Reduce Motion.
 // • `StickerTileActions.menu` is the one long-press menu everywhere (keyboard, Popular, search):
-//     someone else's public sticker: Send, Save to my stickers / Remove from my stickers, Report,
-//       Hide stickers from this maker;
-//     mine: Send, Share to Popular / Stop sharing (only with the `publish` switch on and a sticker I
-//       made), Try upload again (failed upload), Delete;
-//     a pack sticker: Send, Add to / Remove from Favorites.
+//     someone else's public sticker: Send, Save / Remove from Saved, Add to Set, Report, Hide
+//       stickers from this maker;
+//     mine: Send, Save / Remove from Saved, Add to Set, Share to Popular / Stop sharing (only with
+//       the `publish` switch on and a sticker I made), Try upload again (failed upload), Delete;
+//     a pack sticker: Send, Save / Remove from Saved, Add to Set, View Pack.
+//   (2026-12-01 sticker sets: the full order is on `menu` below.)
 // • `StickerPreviewController`: the long-press card, 220 x 220 with the sticker at 200 pt, playing.
 // • `StickerRemovedWatch`: public stickers in my keyboard that staff removed (SPEC R21): read
 //   `removed.json` when its `gen` changed, ask `stkState` only for the shas it names that I hold.
@@ -174,6 +175,12 @@ struct StickerMenuHooks {
     var changed: () -> Void
     /// A short line on the owner's own surface (the panel sits above the app window's toasts).
     var flash: (String) -> Void
+    /// 2026-12-01 sticker sets: the set whose shelf the tile sits in ("Remove from <set>").
+    var inSet: StickerSetModel? = nil
+    /// The pack sticker's own pack, opened from the menu ("View Pack"). nil hides it.
+    var viewPack: (() -> Void)? = nil
+    /// A tile in Recently Used: "Remove from Recents".
+    var removeFromRecents: (() -> Void)? = nil
 }
 
 @MainActor
@@ -219,12 +226,71 @@ enum StickerTileActions {
 
     // MARK: The menu
 
+    // ⛔ 2026-12-01 STICKER SETS (vsticker SETS-SPEC 3.1, SEAM V4; owner: "when long press sticker show
+    // new feature add to set"). One order everywhere, each item only where it applies:
+    //   Send, Save / Remove from Saved, Add to Set, Remove from "<set>" (on a set's shelf), then the
+    //   video sticker items (Share to Popular / Stop sharing, Try upload again, Edit, Report, Hide
+    //   maker), View Pack, Remove from Recents, and Delete last (red, a sticker I made).
+    // "Favorites" is shown as "Saved" for stickers (the GIF menu keeps "Favorites"). A made sticker
+    // that no set holds has no "Remove from Saved": that would delete it, so Delete (which asks) is
+    // the way. Our own line icons on the set items.
     static func menu(for s: Sticker, hooks: StickerMenuHooks) -> UIMenu {
         let store = StickerStore.shared
+        let sets = StickerSets.shared
+        let setsOn = AppFeatures.stickerSets
+        let ref = StickerRef.ref(for: s)
         var items: [UIMenuElement] = []
+
+        let removeFromSet: UIAction? = {
+            guard let st = hooks.inSet, let ref, st.contains(ref) else { return nil }
+            return UIAction(title: "Remove from \u{201C}\(st.name)\u{201D}", image: UIImage(named: "ic_list_minus")) { _ in
+                let kept = sets.remove(ref, from: st.id)
+                hooks.changed()
+                hooks.flash(kept ? "Kept in Saved" : "Removed from \(st.name)")
+            }
+        }()
+
+        // A made sticker whose picture is not on this phone (deleted on another phone, not restored
+        // yet): only taking it out of the set is offered (SETS-SPEC 3.7).
+        if s.isMine, !StickerStore.hasMineFile(s.stickerId), let removeFromSet {
+            return UIMenu(children: [removeFromSet])
+        }
+
         if !StickerRemovedWatch.isRemoved(s) {
             items.append(UIAction(title: "Send", image: UIImage(systemName: "paperplane")) { _ in hooks.send() })
         }
+
+        // Save / Remove from Saved.
+        let saved = store.isFavorite(s)
+        if saved, !s.isMine || sets.holdsMine(s.stickerId) {
+            items.append(UIAction(title: "Remove from Saved", image: UIImage(named: "ic_star_slash")) { _ in
+                store.removeFavorites([s.id])
+                hooks.changed()
+                hooks.flash("Removed from Saved")
+            })
+        } else if !saved, !StickerRemovedWatch.isRemoved(s) {
+            items.append(UIAction(title: "Save", image: UIImage(named: "ic_star_outline")) { _ in
+                guard !store.savedFull || s.isMine else {
+                    hooks.flash("Saved is full. Remove some to save more.")
+                    return
+                }
+                if s.isMine { store.keepInSaved(s) } else { store.addFavorite(s) }
+                hooks.changed()
+                hooks.flash("Saved")
+                if s.isPublic {
+                    let hash = Self.sha(of: s)
+                    Task { _ = try? await StickerService.save(sha: hash) }   // counts toward Popular (SEAM V3)
+                }
+            })
+        }
+
+        if setsOn, ref != nil, !StickerRemovedWatch.isRemoved(s) {
+            items.append(UIAction(title: "Add to Set", image: UIImage(named: "ic_list_plus")) { _ in
+                DispatchQueue.main.async { AddToSetDoor.present([s], flash: hooks.flash) }
+            })
+        }
+        if let removeFromSet { items.append(removeFromSet) }
+
         if s.isMine {
             let state = s.pubState
             let shared = state == "live" || state == "pending" || state == "review"
@@ -247,7 +313,7 @@ enum StickerTileActions {
             // Edit (SPEC 7.2, 7.3): the maker again with this sticker's trim, square, zoom and text,
             // when its video is still in the photo library. Create then replaces this tile.
             if s.isVideo, !StickerRemovedWatch.isRemoved(s) {
-                items.append(UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { _ in
+                items.append(UIAction(title: "Edit", image: UIImage(named: "ic_pen")) { _ in
                     DispatchQueue.main.async {
                         if !StickerCreatorDoor.editVideo(s) {
                             hooks.flash("The video for this sticker isn't on your phone anymore.")
@@ -255,42 +321,29 @@ enum StickerTileActions {
                     }
                 })
             }
-            items.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
-                DispatchQueue.main.async { confirmDelete(s, hooks: hooks) }
-            })
         } else if s.isPublic {
-            if store.isFavorite(s) {
-                items.append(UIAction(title: "Remove from my stickers", image: UIImage(systemName: "star.slash")) { _ in
-                    store.removeFavorites([s.id])
-                    hooks.changed()
-                })
-            } else if !StickerRemovedWatch.isRemoved(s) {
-                items.append(UIAction(title: "Save to my stickers", image: UIImage(systemName: "star")) { _ in
-                    store.addFavorite(s)
-                    hooks.changed()
-                    hooks.flash("Saved to your stickers")
-                    let hash = Self.sha(of: s)
-                    Task { _ = try? await StickerService.save(sha: hash) }   // counts toward Popular
-                })
-            }
             items.append(UIAction(title: "Report", image: UIImage(systemName: "flag")) { _ in
                 DispatchQueue.main.async { report(s, hooks: hooks) }
             })
             items.append(UIAction(title: "Hide stickers from this maker", image: UIImage(systemName: "eye.slash")) { _ in
                 DispatchQueue.main.async { hideMaker(s, hooks: hooks) }
             })
-        } else {
-            if store.isFavorite(s) {
-                items.append(UIAction(title: "Remove from Favorites", image: UIImage(systemName: "star.slash")) { _ in
-                    store.removeFavorites([s.id])
-                    hooks.changed()
-                })
-            } else {
-                items.append(UIAction(title: "Add to Favorites", image: UIImage(systemName: "star")) { _ in
-                    store.addFavorite(s)
-                    hooks.changed()
-                })
-            }
+        } else if let viewPack = hooks.viewPack {
+            items.append(UIAction(title: "View Pack", image: UIImage(named: "ic_sticker")) { _ in
+                DispatchQueue.main.async { viewPack() }
+            })
+        }
+
+        if let removeFromRecents = hooks.removeFromRecents {
+            items.append(UIAction(title: "Remove from Recents", image: UIImage(named: "ic_clock_slash")) { _ in
+                removeFromRecents()
+            })
+        }
+
+        if s.isMine {
+            items.append(UIAction(title: "Delete", image: UIImage(named: "ic_trash"), attributes: .destructive) { _ in
+                DispatchQueue.main.async { confirmDelete(s, hooks: hooks) }
+            })
         }
         return UIMenu(children: items)
     }
@@ -344,19 +397,15 @@ enum StickerTileActions {
         }
     }
 
-    /// Delete asks first (SPEC 7.2): the sticker leaves my stickers and my account's copy; copies
-    /// already sent stay in their chats.
+    /// Delete asks first (SPEC 7.2), on the glass card (SETS-SPEC 3.6): the sticker leaves Saved,
+    /// every set, Recents and my account's copy; copies already sent stay in their chats.
     static func confirmDelete(_ s: Sticker, hooks: StickerMenuHooks) {
-        let a = UIAlertController(title: "Delete sticker?", message: "It stays in chats where you sent it.",
-                                  preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        a.addAction(UIAlertAction(title: "Delete", style: .destructive) { _ in
-            let store = StickerStore.shared
-            store.removeFavorites([s.id])
-            store.removeFromRecents([s.id])
+        GlassConfirmDoor.show(title: "Delete Sticker?",
+                              message: "It leaves Saved and all your sets. Chats you sent it to keep it.",
+                              confirm: "Delete") {
+            StickerStore.shared.deleteEverywhere(s)
             hooks.changed()
-        })
-        present(a)
+        }
     }
 
     static func stopSharing(_ s: Sticker, hooks: StickerMenuHooks) {

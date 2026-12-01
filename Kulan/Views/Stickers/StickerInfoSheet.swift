@@ -124,7 +124,8 @@ struct StickerInfoSheet: View {
 
     /// Rows on the sticker page, for the sheet's height (each row 54 pt).
     @MainActor private var rowCount: Int {
-        var n = 1                                   // Favorites
+        var n = 1                                   // Save / Remove from Saved
+        if canAddToSet { n += 1 }                   // Add to Set (2026-12-01)
         if showsPackLine, pack != nil { n += 1 }    // View sticker pack
         if isPublic { n += 3 }                      // Send, Report, Hide
         if canShare || isShared { n += 1 }          // Share to Popular / Stop sharing
@@ -210,8 +211,13 @@ struct StickerInfoSheet: View {
                     .padding(.horizontal, 24).padding(.top, 12)
             }
             VStack(spacing: 0) {
-                row(favorite ? "Remove from Favorites" : "Add to Favorites", favorite ? "star.slash" : "star") {
+                // 2026-12-01 sticker sets: Favorites is shown as "Saved"; Add to Set under it.
+                assetRow(favorite ? "Remove from Saved" : "Save", favorite ? "ic_star_slash" : "ic_star_outline") {
                     toggleFavorite()
+                }
+                if canAddToSet {
+                    Divider().padding(.leading, 56)
+                    assetRow("Add to Set", "ic_list_plus") { addToSet() }
                 }
                 if isPublic {
                     publicRows
@@ -365,6 +371,46 @@ struct StickerInfoSheet: View {
             // After the sheet's own slide, so the page is raised from the chat, not from the sheet.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { StickerCreatorDoor.edit(image: image) }
         }
+    }
+
+    // MARK: Add to Set (owner 2026-12-01, vsticker SETS-SPEC 3.1)
+
+    /// The switch is on and this sticker can be named in a set.
+    @MainActor private var canAddToSet: Bool {
+        AppFeatures.stickerSets && StickerRef.ref(for: sticker) != nil
+    }
+
+    /// Somebody's custom sticker is copied first, without going into Saved (`stickerForSet`); then
+    /// this sheet goes and the Add to Set sheet comes up from the chat.
+    private func addToSet() {
+        guard !working else { return }
+        working = true
+        Task { @MainActor in
+            let s = await StickerSend.stickerForSet(message, cid: cid)
+            working = false
+            guard let s else {
+                notice = "Couldn't keep this sticker. Your phone may be low on storage; free some space and try again."
+                return
+            }
+            dismiss()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { AddToSetDoor.present([s]) }
+        }
+    }
+
+    /// A row with one of our own line icons (the set rows; never the system symbols).
+    private func assetRow(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                Image(icon).renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 22, height: 22).frame(width: 24)
+                Text(title).font(.system(size: 17))
+                Spacer()
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 18).frame(height: 54)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func row(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {

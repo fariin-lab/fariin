@@ -497,7 +497,8 @@ enum StickerSend {
     /// yet (one of mine still sending has no server copy to keep, but its file is already mine).
     @MainActor static func favoriteTitle(_ m: Message) -> String? {
         guard let s = m.sticker, !m.deleted else { return nil }
-        return StickerStore.shared.isFavorite(s) ? "Remove from Favorites" : "Save to Favorites"
+        // 2026-12-01: Favorites is shown as "Saved" for stickers (sticker sets manager decision).
+        return StickerStore.shared.isFavorite(s) ? "Remove from Saved" : "Save"
     }
 
     /// Saves or removes, and returns the confirmation to show. A built-in sticker is kept by name;
@@ -508,8 +509,10 @@ enum StickerSend {
         let store = StickerStore.shared
         if store.isFavorite(s) {
             store.removeFavorites([s.id])
-            return "Removed from Favorites"
+            return "Removed from Saved"
         }
+        // 2026-12-01: Saved holds 200 new saves at most; a longer list from before is never trimmed.
+        if store.savedFull { return "Saved is full. Remove some to save more." }
         switch s.source {
         case .bundled:
             store.addFavorite(s)
@@ -519,7 +522,7 @@ enum StickerSend {
                 let sha = s.stickerId
                 Task { _ = try? await StickerService.save(sha: sha) }
             }
-            return "Saved to Favorites"
+            return "Saved"
         case .mine:
             // A VIDEO sticker (2026-12-01, SPEC R10): kept as a sticker of my own, never as its poster.
             if m.stickerWire?.isVideo == true { return await keepVideoCopy(m, sticker: s, cid: cid) }
@@ -529,10 +532,32 @@ enum StickerSend {
             do {
                 // Under the message's own id, so this menu then reads "Remove" (owner 2026-10-19).
                 _ = try store.addMine(png: png, emoji: s.emoji.isEmpty ? "🙂" : s.emoji, keepingId: s.stickerId)
-                return "Saved to Favorites"
+                return "Saved"
             } catch {
                 return "Couldn't save this sticker. Your phone may be low on storage; free some space and try again."
             }
+        }
+    }
+
+    /// ⛔ 2026-12-01 STICKER SETS (SETS-SPEC 1.5): "Add to Set" on a sticker in a chat. A pack or public
+    /// sticker is its own reference. Somebody's custom sticker is copied the way Save copies it, but
+    /// NOT put in Saved: a PNG through `importMine`, a video one through the same copy as Save with
+    /// `intoSaved` false. Already kept here: that copy. nil when it cannot be kept.
+    @MainActor static func stickerForSet(_ m: Message, cid: String) async -> Sticker? {
+        guard let s = m.sticker else { return nil }
+        let store = StickerStore.shared
+        switch s.source {
+        case .bundled:
+            return s
+        case .mine:
+            if let kept = store.favorites.first(where: { $0.source == .mine && $0.stickerId == s.stickerId }) { return kept }
+            if m.stickerWire?.isVideo == true { return await keptVideoSticker(m, sticker: s, cid: cid, intoSaved: false) }
+            if StickerStore.hasMineFile(s.stickerId) {
+                return Sticker(source: .mine, packId: StickerPackIds.mine, stickerId: s.stickerId,
+                               emoji: s.emoji, animated: false).with(kind: .image)
+            }
+            guard let png = await minePNG(m, cid: cid), UIImage(data: png) != nil else { return nil }
+            return try? store.importMine(png: png, emoji: s.emoji.isEmpty ? "🙂" : s.emoji, keepingId: s.stickerId)
         }
     }
 
@@ -554,7 +579,7 @@ enum StickerSend {
         }
         if let same {
             store.addFavorite(same)
-            return "Saved to Favorites"
+            return "Saved"
         }
         let thumb = scaledJPEG(poster, side: 160, quality: 0.8)
         var mini = scaledJPEG(poster, side: 24, quality: 0.6)?.base64EncodedString()
@@ -564,10 +589,34 @@ enum StickerSend {
                                   thumb: thumb.flatMap { $0.count <= VideoStickerSpec.maxThumbBytes ? $0 : nil },
                                   mini: mini, durMs: m.stickerWire?.durMs ?? s.durMs,
                                   emojis: [s.emoji.isEmpty ? "🙂" : s.emoji], keywords: [], origin: .saved)
-            return "Saved to Favorites"
+            return "Saved"
         } catch {
             return fail
         }
+    }
+
+    /// 2026-12-01 sticker sets: the same copy as `keepVideoCopy`, for a set only (`intoSaved`
+    /// false), so it does not show in Saved. The same MP4 already kept in Saved is used as it is.
+    @MainActor private static func keptVideoSticker(_ m: Message, sticker s: Sticker, cid: String,
+                                                    intoSaved: Bool) async -> Sticker? {
+        guard let poster = await minePNG(m, cid: cid), UIImage(data: poster) != nil,
+              let file = await StickerMediaCache.shared.videoFile(for: m, cid: cid),
+              let mp4 = try? Data(contentsOf: file), mp4.count > 0, mp4.count <= VideoStickerSpec.maxBytes
+        else { return nil }
+        let store = StickerStore.shared
+        if let same = store.favorites.first(where: { f in
+            guard f.source == .mine, f.isVideo, f.bytes == mp4.count,
+                  let u = store.videoFileURL(for: f), let d = try? Data(contentsOf: u) else { return false }
+            return d == mp4
+        }) { return same }
+        let thumb = scaledJPEG(poster, side: 160, quality: 0.8)
+        var mini = scaledJPEG(poster, side: 24, quality: 0.6)?.base64EncodedString()
+        if let b64 = mini, b64.count > VideoStickerSpec.maxMiniChars { mini = nil }
+        return try? store.addMade(kind: .video, main: mp4, poster: poster,
+                                  thumb: thumb.flatMap { $0.count <= VideoStickerSpec.maxThumbBytes ? $0 : nil },
+                                  mini: mini, durMs: m.stickerWire?.durMs ?? s.durMs,
+                                  emojis: [s.emoji.isEmpty ? "🙂" : s.emoji], keywords: [], origin: .saved,
+                                  intoSaved: intoSaved)
     }
 
     /// A square picture scaled down to `side` px and saved as JPEG (thumb and mini of a kept sticker).
