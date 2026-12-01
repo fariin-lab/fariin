@@ -210,6 +210,7 @@ final class LocalMessageDB {
             // D5 (owner 2026-11-12): the chat list's row for this chat follows what was just filed.
             self.refreshSummary(db, cid: cid, uid: uid)
             Self.announceSummaries()
+            Self.announceFiled([cid])
             finish(ok)
         }
     }
@@ -248,6 +249,7 @@ final class LocalMessageDB {
             sqlite3_exec(db, "DELETE FROM file_keys WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.cid = file_keys.cid AND m.id = file_keys.id)", nil, nil, nil)
             for cid in touched { self.refreshSummary(db, cid: cid, uid: uid) }
             Self.announceSummaries()
+            Self.announceFiled(touched)
             if !gone.isEmpty {
                 Task { @MainActor in for g in gone { ChatService.forgetLocalCopies(of: g.m, cid: g.cid) } }
             }
@@ -273,6 +275,7 @@ final class LocalMessageDB {
             // D5 (owner 2026-11-12): nothing left, so no local preview; the read mark stays.
             self.refreshSummary(db, cid: cid, uid: uid)
             Self.announceSummaries()
+            Self.announceFiled([cid])
         }
     }
 
@@ -446,6 +449,103 @@ final class LocalMessageDB {
             out.append(m)
         }
         return Array(out.reversed())
+    }
+
+    // MARK: - Group replies (owner 2026-12-01: the reply count on a group message, "View N Replies")
+
+    /// Posted on the main thread after rows of a chat were written or removed; `object` is the cid.
+    /// `GroupReplyCounts` counts again from it.
+    static let messagesFiled = Notification.Name("LocalMessageDB.messagesFiled")
+
+    static func announceFiled<S: Sequence>(_ cids: S) where S.Element == String {
+        let list = Array(cids)
+        guard !list.isEmpty else { return }
+        DispatchQueue.main.async {
+            for cid in list { NotificationCenter.default.post(name: messagesFiled, object: cid) }
+        }
+    }
+
+    /// One stored reply: its id, the message it quotes, and the chain's first message when the
+    /// sender knew it (`ReplyRef.rootId`).
+    struct ReplyEdge {
+        let id: String
+        let parent: String
+        let root: String?
+    }
+
+    /// Every reply of `cid` this phone holds that counts: not deleted, not run out, not a notice,
+    /// not a story reply or a story react-bar item. One read, no bodies decoded. `done` runs on the
+    /// main thread.
+    func replyEdges(cid: String, uid: String, done: @escaping ([ReplyEdge]) -> Void) {
+        queue.async {
+            let edges = self.replyEdgeRows(cid: cid, uid: uid)
+            DispatchQueue.main.async { done(edges) }
+        }
+    }
+
+    /// On `queue` only.
+    private func replyEdgeRows(cid: String, uid: String) -> [ReplyEdge] {
+        var out: [ReplyEdge] = []
+        guard let db = handle(uid) else { return out }
+        let sql = """
+            SELECT id, json_extract(body, '$.replyTo.id'), json_extract(body, '$.replyTo.rootId')
+            FROM messages
+            WHERE cid = ? AND deleted = 0 AND body IS NOT NULL AND body <> '{}' AND json_valid(body)
+              AND (expires_at IS NULL OR expires_at > ?)
+              AND coalesce(type, '') <> 'system'
+              AND json_type(body, '$.replyTo.id') = 'text'
+              AND coalesce(json_extract(body, '$.replyTo.isStatus'), 0) = 0
+              AND coalesce(json_extract(body, '$.replyTo.isReaction'), 0) = 0
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return out }
+        defer { sqlite3_finalize(stmt) }
+        Self.bind(stmt, 1, cid)
+        sqlite3_bind_int64(stmt, 2, Self.ms(ServerClock.now))   // server time, as `expiresAt` is
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let id = Self.column(stmt, 0), let parent = Self.column(stmt, 1),
+                  !parent.isEmpty, parent != id else { continue }
+            let root = Self.column(stmt, 2).flatMap { $0.isEmpty || $0 == id ? nil : $0 }
+            out.append(ReplyEdge(id: id, parent: parent, root: root))
+        }
+        return out
+    }
+
+    /// These messages of `cid`, oldest first, read the way `page` reads them (open file keys put
+    /// back, deleted and run-out rows left out). The reply thread screen's rows. `done` runs on the
+    /// main thread.
+    func messages(cid: String, uid: String, ids: [String], done: @escaping ([Message]) -> Void) {
+        queue.async {
+            let rows = self.messageRows(cid: cid, uid: uid, ids: ids)
+            DispatchQueue.main.async { done(rows) }
+        }
+    }
+
+    /// On `queue` only.
+    private func messageRows(cid: String, uid: String, ids: [String]) -> [Message] {
+        var out: [Message] = []
+        guard !ids.isEmpty, let db = handle(uid),
+              let idData = try? JSONSerialization.data(withJSONObject: ids),
+              let idJSON = String(data: idData, encoding: .utf8) else { return out }
+        let sql = """
+            SELECT m.body, k.keys FROM messages m LEFT JOIN file_keys k ON k.cid = m.cid AND k.id = m.id
+            WHERE m.cid = ? AND m.deleted = 0 AND m.id IN (SELECT value FROM json_each(?))
+            ORDER BY m.created_at ASC
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return out }
+        defer { sqlite3_finalize(stmt) }
+        Self.bind(stmt, 1, cid)
+        Self.bind(stmt, 2, idJSON)
+        let now = ServerClock.now
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let s = Self.column(stmt, 0), s != "{}", let data = s.data(using: .utf8),
+                  var m = try? Self.decoder.decode(Message.self, from: data) else { continue }
+            if let e = m.expiresAt, e <= now { continue }
+            m.applyFileKeys(Self.keysMap(Self.column(stmt, 1)))
+            out.append(m)
+        }
+        return out
     }
 
     // MARK: - Looking for words (owner 2026-11-28: the tag sheet's My Chats tab)
