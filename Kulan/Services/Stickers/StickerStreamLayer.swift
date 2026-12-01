@@ -141,6 +141,13 @@ final class StickerStreamPlayer: @unchecked Sendable {
     private var running = false
     private var token = 0
     private var paused = false
+    /// The layer's "ready for more" callback is armed. It must be DISARMED whenever the feed stops
+    /// short while the layer is still ready (far enough ahead, paused, a play-once clip at its end):
+    /// the layer calls a ready callback again and again while it stays ready, a busy loop that
+    /// burns a core per sticker (perf check 2026-12-01).
+    private var requesting = false
+    /// A look-again is scheduled (far enough ahead).
+    private var retryPending = false
 
     init() {
         layer.videoGravity = .resizeAspectFill
@@ -163,7 +170,8 @@ final class StickerStreamPlayer: @unchecked Sendable {
             loopIndex = 0
             running = true
             paused = false
-            layer.stopRequestingMediaData()
+            retryPending = false
+            disarm()
             layer.flush()
             if let tb = timebase {
                 CMTimebaseSetRate(tb, rate: 0)
@@ -172,10 +180,7 @@ final class StickerStreamPlayer: @unchecked Sendable {
             // A few frames queued before the clock runs, so the first one shows on time.
             feed(limit: 4)
             if let tb = timebase { CMTimebaseSetRate(tb, rate: 1) }
-            layer.requestMediaDataWhenReady(on: Self.feedQueue) { [weak self] in
-                guard let self, self.token == myToken else { return }
-                self.feed(limit: nil)
-            }
+            arm()
             if !loops {
                 let after = clip.duration.seconds + 0.05
                 Self.feedQueue.asyncAfter(deadline: .now() + after) { [weak self] in
@@ -192,6 +197,7 @@ final class StickerStreamPlayer: @unchecked Sendable {
             guard running, !paused, let tb = timebase else { return }
             paused = true
             CMTimebaseSetRate(tb, rate: 0)
+            disarm()   // the clock is still: nothing to feed until resume
         }
     }
 
@@ -201,27 +207,52 @@ final class StickerStreamPlayer: @unchecked Sendable {
             paused = false
             CMTimebaseSetRate(tb, rate: 1)
             feed(limit: nil)
+            if !retryPending { arm() }
         }
     }
 
     /// Stops and clears the picture (the poster under it shows). The layer can be reused.
-    func stop() {
-        Self.feedQueue.async { [self] in stopOnQueue() }
+    /// `then` runs on the feed queue once the picture is gone (the pool takes it back only then, so a
+    /// tile never shows another sticker's last frame for a beat).
+    func stop(then: (@Sendable () -> Void)? = nil) {
+        Self.feedQueue.async { [self] in
+            stopOnQueue()
+            then?()
+        }
     }
 
     private func stopOnQueue() {
         token += 1
         running = false
         paused = false
+        retryPending = false
         clip = nil
-        layer.stopRequestingMediaData()
+        disarm()
         if let tb = timebase { CMTimebaseSetRate(tb, rate: 0) }
         layer.flushAndRemoveImage()
     }
 
+    private func arm() {
+        guard running, !paused, !requesting else { return }
+        requesting = true
+        let myToken = token
+        layer.requestMediaDataWhenReady(on: Self.feedQueue) { [weak self] in
+            guard let self else { return }
+            guard self.token == myToken else { self.disarm(); return }
+            self.feed(limit: nil)
+        }
+    }
+
+    private func disarm() {
+        guard requesting else { return }
+        requesting = false
+        layer.stopRequestingMediaData()
+    }
+
     /// Queues retimed copies while the layer takes them, at most ~1.5 s ahead of the clock.
+    /// Called from the ready callback: every early return while the layer is still ready disarms it.
     private func feed(limit: Int?) {
-        guard running, let clip, let tb = timebase else { return }
+        guard running, !paused, let clip, let tb = timebase else { disarm(); return }
         if layer.status == .failed || layer.requiresFlushToResumeDecoding {
             // Decoder lost (background, media services reset): restart cleanly from frame 0 of the
             // current loop; the key frame at 0 makes that always decodable.
@@ -234,7 +265,7 @@ final class StickerStreamPlayer: @unchecked Sendable {
         while layer.isReadyForMoreMediaData {
             if let limit, queued >= limit { return }
             if index >= clip.samples.count {
-                guard loops else { return }
+                guard loops else { disarm(); return }   // played once: the stop timer takes it down
                 index = 0
                 loopIndex += 1
             }
@@ -242,11 +273,18 @@ final class StickerStreamPlayer: @unchecked Sendable {
                                 clip.times[index])
             let ahead = CMTimeSubtract(pts, CMTimebaseGetTime(tb)).seconds
             if ahead > 1.5 {
-                // Far enough ahead: look again shortly (the layer would take seconds of copies).
+                // Far enough ahead: stop the ready callback and look again shortly (ONE timer, not
+                // one per callback), then arm it again if that look filled the layer.
+                disarm()
+                guard !retryPending else { return }
+                retryPending = true
                 let myToken = token
                 Self.feedQueue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     guard let self, self.token == myToken else { return }
+                    self.retryPending = false
+                    guard self.running, !self.paused else { return }
                     self.feed(limit: nil)
+                    if !self.retryPending { self.arm() }
                 }
                 return
             }
