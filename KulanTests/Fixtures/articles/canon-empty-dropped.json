@@ -1,0 +1,67 @@
+{
+ "name": "canon-empty-dropped",
+ "about": "empty text blocks are dropped at publish",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000052",
+    "x": "Text."
+   },
+   {
+    "t": "p",
+    "id": "b0000053",
+    "x": ""
+   },
+   {
+    "t": "p",
+    "id": "b0000054",
+    "x": "   "
+   },
+   {
+    "t": "h1",
+    "id": "b0000055",
+    "x": ""
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "A title",
+  "sum": "Text.",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000052",
+    "x": "Text."
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 12,
+   "words": 1,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

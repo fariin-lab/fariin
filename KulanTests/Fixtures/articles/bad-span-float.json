@@ -1,0 +1,37 @@
+{
+ "name": "bad-span-float",
+ "about": "a span position that is not a whole number",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001103",
+    "x": "abc",
+    "s": [
+     [
+      0.5,
+      1,
+      "b"
+     ]
+    ]
+   }
+  ]
+ },
+ "expect": "ART_BAD_SPAN"
+}

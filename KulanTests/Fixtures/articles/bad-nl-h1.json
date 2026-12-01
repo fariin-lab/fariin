@@ -1,0 +1,35 @@
+{
+ "name": "bad-nl-h1",
+ "about": "a line break in a heading",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001087",
+    "x": "Body."
+   },
+   {
+    "t": "h1",
+    "id": "b0001088",
+    "x": "A\nB"
+   }
+  ]
+ },
+ "expect": "ART_BAD_TEXT"
+}

@@ -1,0 +1,52 @@
+{
+ "name": "ok-rtl",
+ "about": "an Arabic-script article reads right to left",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "عنوان المقال",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000016",
+    "x": "هذا نص عربي قصير."
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "عنوان المقال",
+  "sum": "هذا نص عربي قصير.",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000016",
+    "x": "هذا نص عربي قصير."
+   }
+  ],
+  "dir": "rtl",
+  "stats": {
+   "chars": 29,
+   "words": 4,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

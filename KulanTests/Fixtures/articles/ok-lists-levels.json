@@ -1,0 +1,100 @@
+{
+ "name": "ok-lists-levels",
+ "about": "lists at lvl 0-2 with a starting number",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "ol",
+    "id": "b0000011",
+    "x": "One",
+    "n": 5
+   },
+   {
+    "t": "ol",
+    "id": "b0000012",
+    "x": "Two"
+   },
+   {
+    "t": "ul",
+    "id": "b0000013",
+    "x": "Sub",
+    "lvl": 1
+   },
+   {
+    "t": "ol",
+    "id": "b0000014",
+    "x": "Deep",
+    "lvl": 2,
+    "n": 2
+   },
+   {
+    "t": "ol",
+    "id": "b0000015",
+    "x": "Three"
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "A title",
+  "sum": "",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "ol",
+    "id": "b0000011",
+    "x": "One",
+    "n": 5
+   },
+   {
+    "t": "ol",
+    "id": "b0000012",
+    "x": "Two"
+   },
+   {
+    "t": "ul",
+    "id": "b0000013",
+    "x": "Sub",
+    "lvl": 1
+   },
+   {
+    "t": "ol",
+    "id": "b0000014",
+    "x": "Deep",
+    "lvl": 2,
+    "n": 2
+   },
+   {
+    "t": "ol",
+    "id": "b0000015",
+    "x": "Three"
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 25,
+   "words": 5,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

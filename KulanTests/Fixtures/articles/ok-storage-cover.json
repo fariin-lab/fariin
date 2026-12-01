@@ -1,0 +1,64 @@
+{
+ "name": "ok-storage-cover",
+ "about": "a cover on Firebase Storage (R2 switch off)",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": {
+   "k": "https://firebasestorage.googleapis.com/v0/b/kulan-2ef85.firebasestorage.app/o/chat%2FC1%2FA1-c2.enc?alt=media&token=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab",
+   "w": 2400,
+   "h": 1500,
+   "bh": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH"
+  },
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000039",
+    "x": "Text."
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "A title",
+  "sum": "Text.",
+  "sumAuto": true,
+  "cover": {
+   "k": "https://firebasestorage.googleapis.com/v0/b/kulan-2ef85.firebasestorage.app/o/chat%2FC1%2FA1-c2.enc?alt=media&token=0b1c2d3e-aaaa-bbbb-cccc-1234567890ab",
+   "w": 2400,
+   "h": 1500,
+   "bh": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH"
+  },
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000039",
+    "x": "Text."
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 12,
+   "words": 1,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": [
+   "A1-c2.enc"
+  ]
+ }
+}

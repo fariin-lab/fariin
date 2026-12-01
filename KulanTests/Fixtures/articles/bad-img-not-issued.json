@@ -1,0 +1,38 @@
+{
+ "name": "bad-img-not-issued",
+ "about": "a picture name the server never issued",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001124",
+    "x": "Body."
+   },
+   {
+    "t": "img",
+    "id": "b0001125",
+    "k": "r2:chat/C1/A1-a9.enc",
+    "w": 2048,
+    "h": 1365,
+    "bh": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH"
+   }
+  ]
+ },
+ "expect": "ART_BAD_FILE"
+}

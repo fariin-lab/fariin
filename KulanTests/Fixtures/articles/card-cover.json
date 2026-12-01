@@ -1,0 +1,74 @@
+{
+ "name": "card-cover",
+ "kind": "card",
+ "about": "the card post written at publish (contract 2.2); `ed` is the edit time in ms here",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "rev": 1,
+  "ed": null
+ },
+ "body": {
+  "v": 1,
+  "title": "Floods 🌊 measured",
+  "sum": "Three stations, one river.",
+  "sumAuto": false,
+  "cover": {
+   "k": "r2:chat/C1/A1-c1.enc",
+   "w": 2400,
+   "h": 1500,
+   "bh": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+   "fx": 0.5,
+   "fy": 0.4,
+   "tint": "#5B6E7A"
+  },
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001235",
+    "x": "First paragraph of the story."
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 72,
+   "words": 5,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": [
+   "A1-c1.enc"
+  ]
+ },
+ "card": {
+  "text": "Floods 🌊 measured\n\nThree stations, one river.\n\nUpdate Fariin to read the full article:\nhttps://fariin.com/c/C1/A1",
+  "fmt": "[[0,18,\"b\"],[88,26,\"l\",\"https://fariin.com/c/C1/A1\"]]",
+  "article": {
+   "v": 1,
+   "rev": 1,
+   "title": "Floods 🌊 measured",
+   "sum": "Three stations, one river.",
+   "mins": 1,
+   "words": 5,
+   "imgs": 0,
+   "dir": "ltr",
+   "ed": null,
+   "cv": {
+    "fx": 0.5,
+    "fy": 0.4,
+    "tint": "#5B6E7A"
+   }
+  },
+  "type": "image",
+  "imageUrl": "r2:chat/C1/A1-c1.enc",
+  "width": 2400,
+  "height": 1500,
+  "blurhash": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+  "enc": {
+   "v": 0,
+   "n": "",
+   "k": "",
+   "kn": ""
+  }
+ }
+}

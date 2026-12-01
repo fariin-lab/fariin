@@ -1,0 +1,38 @@
+{
+ "name": "bad-img-size",
+ "about": "a picture wider than 10,000",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001129",
+    "x": "Body."
+   },
+   {
+    "t": "img",
+    "id": "b0001130",
+    "k": "r2:chat/C1/A1-a1.enc",
+    "w": 10001,
+    "h": 1365,
+    "bh": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH"
+   }
+  ]
+ },
+ "expect": "ART_BAD_BLOCK"
+}

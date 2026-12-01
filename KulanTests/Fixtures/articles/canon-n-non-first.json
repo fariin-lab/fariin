@@ -1,0 +1,87 @@
+{
+ "name": "canon-n-non-first",
+ "about": "`n` on an ol that is not the first of its run is dropped",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "ol",
+    "id": "b0000048",
+    "x": "One",
+    "n": 4
+   },
+   {
+    "t": "ol",
+    "id": "b0000049",
+    "x": "Two",
+    "n": 9
+   },
+   {
+    "t": "p",
+    "id": "b0000050",
+    "x": "Break"
+   },
+   {
+    "t": "ol",
+    "id": "b0000051",
+    "x": "New",
+    "n": 7
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "A title",
+  "sum": "Break",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "ol",
+    "id": "b0000048",
+    "x": "One",
+    "n": 4
+   },
+   {
+    "t": "ol",
+    "id": "b0000049",
+    "x": "Two"
+   },
+   {
+    "t": "p",
+    "id": "b0000050",
+    "x": "Break"
+   },
+   {
+    "t": "ol",
+    "id": "b0000051",
+    "x": "New",
+    "n": 7
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 21,
+   "words": 4,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

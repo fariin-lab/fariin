@@ -1,0 +1,2 @@
+# Shared with iOS and Android byte for byte: never turn LF into CRLF on checkout.
+*.json text eol=lf

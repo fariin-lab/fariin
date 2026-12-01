@@ -1,0 +1,128 @@
+{
+ "name": "ok-links",
+ "about": "every allowed link scheme",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000036",
+    "x": "a b c d e f",
+    "s": [
+     [
+      0,
+      1,
+      "l",
+      "https://fariin.com/x"
+     ],
+     [
+      2,
+      1,
+      "l",
+      "http://example.com:80/p?q=1#f"
+     ],
+     [
+      4,
+      1,
+      "l",
+      "mailto:hi@fariin.com"
+     ],
+     [
+      6,
+      1,
+      "l",
+      "tel:+252-61-000"
+     ],
+     [
+      8,
+      1,
+      "l",
+      "fariin://u/somename"
+     ],
+     [
+      10,
+      1,
+      "l",
+      "fariin://g/AbC123"
+     ]
+    ]
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "A title",
+  "sum": "a b c d e f",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000036",
+    "x": "a b c d e f",
+    "s": [
+     [
+      0,
+      1,
+      "l",
+      "https://fariin.com/x"
+     ],
+     [
+      2,
+      1,
+      "l",
+      "http://example.com:80/p?q=1#f"
+     ],
+     [
+      4,
+      1,
+      "l",
+      "mailto:hi@fariin.com"
+     ],
+     [
+      6,
+      1,
+      "l",
+      "tel:+252-61-000"
+     ],
+     [
+      8,
+      1,
+      "l",
+      "fariin://u/somename"
+     ],
+     [
+      10,
+      1,
+      "l",
+      "fariin://g/AbC123"
+     ]
+    ]
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 18,
+   "words": 6,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

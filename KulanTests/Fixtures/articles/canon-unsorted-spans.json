@@ -1,0 +1,86 @@
+{
+ "name": "canon-unsorted-spans",
+ "about": "spans are sorted by start, then b i u st c l",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000045",
+    "x": "abcdef",
+    "s": [
+     [
+      3,
+      1,
+      "i"
+     ],
+     [
+      0,
+      2,
+      "u"
+     ],
+     [
+      0,
+      2,
+      "b"
+     ]
+    ]
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "A title",
+  "sum": "abcdef",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000045",
+    "x": "abcdef",
+    "s": [
+     [
+      0,
+      2,
+      "b"
+     ],
+     [
+      0,
+      2,
+      "u"
+     ],
+     [
+      3,
+      1,
+      "i"
+     ]
+    ]
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 13,
+   "words": 1,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

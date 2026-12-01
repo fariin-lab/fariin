@@ -1,0 +1,36 @@
+{
+ "name": "bad-cover-focus",
+ "about": "a focus point outside 0-1",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": {
+   "k": "r2:chat/C1/A1-c1.enc",
+   "w": 2400,
+   "h": 1500,
+   "bh": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+   "fx": 1.5
+  },
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001165",
+    "x": "Body."
+   }
+  ]
+ },
+ "expect": "ART_BAD_DOC"
+}

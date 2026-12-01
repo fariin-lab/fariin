@@ -1,0 +1,30 @@
+{
+ "name": "bad-not-nfc",
+ "about": "text not in NFC (e + combining acute)",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001092",
+    "x": "café"
+   }
+  ]
+ },
+ "expect": "ART_BAD_TEXT"
+}

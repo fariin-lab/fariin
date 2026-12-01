@@ -1,0 +1,40 @@
+{
+ "name": "ok-draft-empty",
+ "about": "a draft may be empty",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "draft",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "",
+  "sum": "",
+  "cover": null,
+  "blocks": []
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "",
+  "sum": "",
+  "sumAuto": false,
+  "cover": null,
+  "blocks": [],
+  "dir": "ltr",
+  "stats": {
+   "chars": 0,
+   "words": 0,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

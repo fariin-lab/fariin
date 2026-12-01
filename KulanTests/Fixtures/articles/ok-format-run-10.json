@@ -1,0 +1,52 @@
+{
+ "name": "ok-format-run-10",
+ "about": "ten format characters in a row in body text",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000023",
+    "x": "a‌‌‌‌‌‌‌‌‌‌b"
+   }
+  ]
+ },
+ "expect": "ok",
+ "out": {
+  "v": 1,
+  "title": "A title",
+  "sum": "a‌‌‌‌‌‌‌‌‌‌b",
+  "sumAuto": true,
+  "cover": null,
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0000023",
+    "x": "a‌‌‌‌‌‌‌‌‌‌b"
+   }
+  ],
+  "dir": "ltr",
+  "stats": {
+   "chars": 19,
+   "words": 1,
+   "imgs": 0,
+   "mins": 1
+  },
+  "files": []
+ }
+}

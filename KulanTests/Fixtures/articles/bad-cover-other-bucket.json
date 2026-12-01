@@ -1,0 +1,35 @@
+{
+ "name": "bad-cover-other-bucket",
+ "about": "a cover in another Storage bucket",
+ "ctx": {
+  "cid": "C1",
+  "aid": "A1",
+  "mode": "publish",
+  "issued": [
+   "A1-c1.enc",
+   "A1-c2.enc",
+   "A1-a1.enc",
+   "A1-a2.enc",
+   "A1-a3.enc",
+   "A1-a4.enc"
+  ]
+ },
+ "doc": {
+  "title": "A title",
+  "sum": "",
+  "cover": {
+   "k": "https://firebasestorage.googleapis.com/v0/b/evil.appspot.com/o/chat%2FC1%2FA1-c1.enc?alt=media",
+   "w": 2400,
+   "h": 1500,
+   "bh": "LKO2?U%2Tw=w]~RBVZRi};RPxuwH"
+  },
+  "blocks": [
+   {
+    "t": "p",
+    "id": "b0001163",
+    "x": "Body."
+   }
+  ]
+ },
+ "expect": "ART_BAD_FILE"
+}
