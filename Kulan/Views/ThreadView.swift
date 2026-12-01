@@ -9998,9 +9998,48 @@ struct ThreadView: View {
         return ref
     }
 
-    @MainActor private func takeQuoteForMedia() async -> String? {
+    /// ⛔ A MEDIA BUBBLE NEVER WAITS FOR THE QUOTE TO BE MADE (2026-12-01, as `sendQuote`). The bar is
+    /// taken and closed at the tap (`takeQuoteDraftForMedia`), the bubble goes up with the bar's card
+    /// (`applyQuoteDraft`), and the quote's id is awaited only after that (`resolveMediaQuote`), then
+    /// put on the bubble (`landMediaQuote`) before the media is written. It used to await the
+    /// server's `createQuote` answer first, so a photo, video, album or GIF sent right after Quote
+    /// showed nothing until that answer came.
+    @MainActor private func takeQuoteDraftForMedia() -> QuoteDraft? {
         guard let q = quoting, editingMessage == nil, !DemoMode.isDemoConversation(cid) else { return nil }
         withAnimation(.easeInOut(duration: 0.2)) { quoting = nil }
+        return q
+    }
+
+    /// What a pending bubble carries for the bar's draft at the tap: its id (empty while the server
+    /// is still making it), the bar's card as its copy until then (`shownQuote` draws it), and the
+    /// hidden-text choice. An older sealed post's picture is only the bar's image: kept under this
+    /// bubble's own key, so the card has it too.
+    @MainActor private func pendingQuoteFields(_ q: QuoteDraft, clientId: String) -> (qid: String, snap: QuoteCard?, hidden: Bool?) {
+        let hidden: Bool? = q.hidesText ? true : nil
+        guard q.qid.isEmpty else { return (q.qid, nil, hidden) }
+        QuoteWait.begin(clientId)   // `landMediaQuote` ends it (deep check QS1)
+        var snap = q.card
+        if snap.image.isEmpty, snap.kind != "text", let pic = q.picture {
+            let key = "quote-draft-\(clientId)"
+            DiskImageCache.shared.store(pic, for: key)
+            snap.image = key
+        }
+        return ("", snap, hidden)
+    }
+
+    @MainActor private func applyQuoteDraft(_ q: QuoteDraft?, to m: inout Message, clientId: String) {
+        guard let q else { return }
+        let f = pendingQuoteFields(q, clientId: clientId)
+        m.quoteId = f.qid
+        m.quoteSnap = f.snap
+        m.quoteMediaOnly = f.hidden
+    }
+
+    /// The draft's quote id, waiting for the server only when it has not answered yet. nil when there
+    /// is no draft, or when the quote could not be made (a toast says so and the media goes without it).
+    /// The hidden-text choice is stored by the id, so the media send writes `quote.mediaOnly`.
+    @MainActor private func resolveMediaQuote(_ q: QuoteDraft?) async -> String? {
+        guard let q else { return nil }
         if !q.qid.isEmpty {
             QuoteStore.shared.setMediaOnly(q.qid, q.hidesText)
             return q.qid
@@ -10010,7 +10049,27 @@ struct ThreadView: View {
             return nil
         }
         QuoteStore.shared.setMediaOnly(made.qid, q.hidesText)
+        // The picture this phone made, under the card's address (as `resolveQuote` does).
+        if let pic = made.picture.flatMap({ UIImage(data: $0) }), !made.card.image.isEmpty {
+            DiskImageCache.shared.store(pic, for: made.card.image)
+        }
         return made.qid
+    }
+
+    /// The resolved id onto the pending bubble (nil: it goes without the quote, as before). False
+    /// when the bubble was cancelled while the quote was being made: it is taken down and nothing
+    /// is sent (no send was registered yet, so Cancel had nothing else to stop).
+    @MainActor private func landMediaQuote(_ q: QuoteDraft?, qid: String?, clientId: String) -> Bool {
+        guard let q else { return true }
+        QuoteWait.end(clientId)
+        if q.qid.isEmpty, SendCancel.isCancelled(clientId) || MediaSend.shared.wasCancelled(clientId) {
+            MediaSend.shared.finish(clientId)
+            repo.removePending(clientId: clientId)
+            return false
+        }
+        repo.setPendingQuoteMade(clientId: clientId, qid: qid)
+        repo.setPendingQuoteHidden(clientId: clientId, quoteHiddenFlag(qid))
+        return true
     }
 
     /// A bubble's `quoteMediaOnly` for a quote this phone is sending: the choice stored by its id.
@@ -10531,21 +10590,75 @@ struct ThreadView: View {
     }
 
     /// ⛔ MY WORDS WITH A QUOTED CHANNEL POST (owner 2026-11-06). The bubble shows at once with the
-    /// card (the quote was seeded when it was made), then the message goes out carrying only the
-    /// quote's id. A send that fails takes the bubble back and puts the quote and the words back in
-    /// the composer, rather than leaving a Resend that would go without its quote.
-    private func sendQuote(_ q: QuoteDraft, text: String, composerCleared: Bool = false,
-                           format: (bold: [NSRange], links: [TextLink])? = nil) {
+    /// card, then the message goes out carrying the quote's id. A send that fails takes the bubble
+    /// back and puts the quote and the words back in the composer, rather than leaving a Resend that
+    /// would go without its quote.
+    /// ⛔ THE BUBBLE NEVER WAITS FOR THE QUOTE TO BE MADE (owner 2026-12-01: "sometimes when I quote
+    /// a post then I send, it appears late"). A Send tapped before `createQuote` had answered (a cold
+    /// function, the first quote after a while, an older post's picture made and uploaded, a slow
+    /// network) waited for that answer before anything appeared. Now the bubble goes up at the tap
+    /// with the composer's own card (`quoteSnap` under an empty id, `shownQuote`), its send turn is
+    /// taken at the tap, and the message is written the moment the id exists, as `sendPostLink` does.
+    private func sendQuote(_ q: QuoteDraft, text: String) {
         QuotePreviewOverlay.current?.dismiss(animated: false)
         // The words' bold and links, read before the field clears (2026-11-19 review: dropped here).
-        let format: (bold: [NSRange], links: [TextLink]) = format ?? (bold: ComposerFormat.bold(for: input), links: ComposerFormat.links(for: input))
-        if q.qid.isEmpty, !q.token.isEmpty {
-            // The composer clears NOW (2026-11-06 audit: a second tap while the quote was still being
-            // made sent it twice, and words typed meanwhile were wiped); a refusal puts both back.
-            input = ""
-            withAnimation(.easeInOut(duration: 0.2)) { quoting = nil; replyingTo = nil }
-            Task { @MainActor in
-                guard let made = try? await QuoteStore.shared.made(q.token) else {
+        let format: (bold: [NSRange], links: [TextLink]) = (bold: ComposerFormat.bold(for: input), links: ComposerFormat.links(for: input))
+        sendTick &+= 1
+        lastSendAt = Date()
+        let mentions = resolveMentions(in: text).filter { groupMembers.contains($0) }
+        // Put back with the words if the quote can't be made (deep check QS3), so Send again
+        // still carries the @mentions.
+        let keptMentions = mentionMap
+        // The composer clears NOW, quote bar included (2026-11-06 audit: a second tap while the quote
+        // was still being made sent it twice); a refusal puts both back.
+        mentionMap = [:]
+        input = ""
+        withAnimation(.easeInOut(duration: 0.2)) { quoting = nil; replyingTo = nil }
+        typingSent = false
+        let clientId = UUID().uuidString
+        let tapTs = Date().timeIntervalSince1970 * 1000
+        let turn = ChatService.SendTurn.take(cid)
+        var bubble = Message(localText: text, authorId: me, clientId: clientId, replyTo: nil, sendState: .sending)
+        bubble.quoteId = q.qid
+        if q.qid.isEmpty {
+            QuoteWait.begin(clientId)   // the task below ends it (deep check QS1)
+            // The card as the composer's bar shows it. An older sealed post's picture is only the
+            // bar's image: kept under this bubble's own key, so the card has it too.
+            var snap = q.card
+            if snap.image.isEmpty, snap.kind != "text", let pic = q.picture {
+                let key = "quote-draft-\(clientId)"
+                DiskImageCache.shared.store(pic, for: key)
+                snap.image = key
+            }
+            bubble.quoteSnap = snap
+        } else {
+            // The quoted text hidden (2026-11-21): known by the quote's id from here, so the send
+            // (and a resend after a relaunch) writes `quote.mediaOnly` (`QuoteStore.wire`).
+            // The choice is written every time, on or off (2026-11-21 audit): a draft put back after
+            // a failed send and then shown with its text must not go out hidden on the stored flag.
+            QuoteStore.shared.setMediaOnly(q.qid, q.hidesText)
+        }
+        bubble.quoteMediaOnly = q.hidesText ? true : nil
+        let style = BubbleStyles.snapshotForSending(cid: cid)   // taken once, the send carries the same
+        bubble.bubbleStyle = style.id
+        bubble.bubbleDecor = style.decor
+        bubble.boldSpans = TextFormat.spans(format.bold)
+        bubble.linkSpans = format.links.isEmpty ? nil : format.links
+        repo.addPending(bubble)
+        broadcastTyping(false)
+        typingBox.typingRefresh?.invalidate(); typingBox.typingRefresh = nil
+        let members = isGroup ? groupMembers : nil
+        Task { @MainActor in
+            var ready = q
+            if q.qid.isEmpty {
+                var quoteMade: QuoteStore.Made?
+                if !q.token.isEmpty { quoteMade = try? await QuoteStore.shared.made(q.token) }
+                QuoteWait.end(clientId)
+                guard let made = quoteMade else {
+                    turn.finish()   // the sends tapped after this one go on without it
+                    repo.removePending(clientId: clientId)
+                    // Deleted while the quote was being made (deep check QS2): nothing comes back.
+                    if SendCancel.isCancelled(clientId) || MediaSend.shared.wasCancelled(clientId) { return }
                     // The failed attempt is dropped; Send again starts a fresh one (2026-11-06 audit:
                     // the same failed token was reused and every retry failed at once).
                     var again = q
@@ -10558,60 +10671,28 @@ struct ThreadView: View {
                         return shown
                     }
                     if quoting == nil { quoting = again; resolveQuote(again.token) }
-                    if input.isEmpty { input = text }
+                    if input.isEmpty { input = text; mentionMap = keptMentions }
                     showJumpToast("Couldn't quote this post. Try again.")
                     return
                 }
-                var ready = q
                 ready.qid = made.qid
                 ready.card = made.card
-                sendQuote(ready, text: text, composerCleared: true, format: format)
+                QuoteStore.shared.setMediaOnly(made.qid, q.hidesText)
+                // The picture this phone made, under the card's address (as `resolveQuote` does).
+                if let pic = made.picture.flatMap({ UIImage(data: $0) }), !made.card.image.isEmpty {
+                    DiskImageCache.shared.store(pic, for: made.card.image)
+                }
+                repo.setPendingQuoteMade(clientId: clientId, qid: made.qid)
             }
-            return
-        }
-        sendTick &+= 1
-        lastSendAt = Date()
-        let mentions = resolveMentions(in: text).filter { groupMembers.contains($0) }
-        // The deferred pass (the quote was still being made) already cleared the composer; whatever was
-        // typed or started since then is left alone (2026-11-06 audit).
-        if !composerCleared {
-            mentionMap = [:]
-            input = ""
-            withAnimation(.easeInOut(duration: 0.2)) { quoting = nil; replyingTo = nil }
-        }
-        typingSent = false
-        let clientId = UUID().uuidString
-        let tapTs = Date().timeIntervalSince1970 * 1000
-        let turn = ChatService.SendTurn.take(cid)
-        var bubble = Message(localText: text, authorId: me, clientId: clientId, replyTo: nil, sendState: .sending)
-        bubble.quoteId = q.qid
-        // The quoted text hidden (2026-11-21): known by the quote's id from here, so the send (and a
-        // resend after a relaunch) writes `quote.mediaOnly` (`QuoteStore.wire`).
-        // The choice is written every time, on or off (2026-11-21 audit): a draft put back after a
-        // failed send and then shown with its text must not go out hidden on the stored flag.
-        QuoteStore.shared.setMediaOnly(q.qid, q.hidesText)
-        bubble.quoteMediaOnly = q.hidesText ? true : nil
-        let style = BubbleStyles.snapshotForSending(cid: cid)   // taken once, the send carries the same
-        bubble.bubbleStyle = style.id
-        bubble.bubbleDecor = style.decor
-        bubble.boldSpans = TextFormat.spans(format.bold)
-        bubble.linkSpans = format.links.isEmpty ? nil : format.links
-        repo.addPending(bubble)
-        broadcastTyping(false)
-        typingBox.typingRefresh?.invalidate(); typingBox.typingRefresh = nil
-        let members = isGroup ? groupMembers : nil
-        Task {
             do {
                 try await ChatService.sendText(cid: cid, text: text, clientId: clientId, group: members,
-                                               mentions: mentions, tapTs: tapTs, turn: turn, quote: q.qid,
+                                               mentions: mentions, tapTs: tapTs, turn: turn, quote: ready.qid,
                                                style: style, bold: format.bold, links: format.links)
             } catch {
-                await MainActor.run {
-                    repo.removePending(clientId: clientId)
-                    quoting = q
-                    if input.isEmpty { input = text }
-                    showJumpToast("Couldn't send the quote. Try again.")
-                }
+                repo.removePending(clientId: clientId)
+                quoting = ready
+                if input.isEmpty { input = text; mentionMap = keptMentions }   // as the quote failure above
+                showJumpToast("Couldn't send the quote. Try again.")
             }
         }
     }
@@ -10780,6 +10861,8 @@ struct ThreadView: View {
     // single-branch retry re-sent that thumbnail as a photo, and audio/file/album retries sent nothing).
     private func resend(_ m: Message) {
         let clientId = m.clientId ?? UUID().uuidString
+        // Its quote is still being made (deep check QS1): the send that put it up goes on by itself.
+        if QuoteWait.isWaiting(clientId) { return }
         // The original send may have actually SUCCEEDED after the failure flip (slow network): if its
         // echo is already in the window, just drop the stale failed pending — never send a duplicate.
         if repo.messages.contains(where: { $0.clientId == clientId }) {
@@ -11068,7 +11151,7 @@ struct ThreadView: View {
         await takeAttachDraft(caption: caption)
         let datas = await Self.jpegsOffMain(images, quality: hd ? 0.95 : 0.85).compactMap { $0 }
         guard !datas.isEmpty else { return }
-        let quote = await takeQuoteForMedia()   // rides the first album, like the caption
+        let quote = await takeQuoteDraftForMedia()   // rides the first album, like the caption
         let reply = await takeReplyForMedia()   // and so does the reply
         for (i, chunk) in stride(from: 0, to: datas.count, by: Limits.albumMaxItems)
             .map({ Array(datas[$0 ..< min($0 + Limits.albumMaxItems, datas.count)]) })
@@ -11078,7 +11161,9 @@ struct ThreadView: View {
         }
     }
 
-    private func sendOneAlbum(_ datas: [Data], caption: String, quality: PhotoQuality, quote: String? = nil,
+    /// `quote`: the bar's draft (`takeQuoteDraftForMedia`); the bubble shows its card at once and the
+    /// id is awaited after (2026-12-01).
+    private func sendOneAlbum(_ datas: [Data], caption: String, quality: PhotoQuality, quote draft: QuoteDraft? = nil,
                               reply: ReplyRef? = nil) async {
         // Demo: as sendPhoto — no local representation for media, so no-op (audit).
         if DemoMode.isDemoConversation(cid) { return }
@@ -11090,11 +11175,12 @@ struct ThreadView: View {
         await MainActor.run {
             var pending = Message(localAlbum: previews, caption: caption, authorId: me,
                                   clientId: clientId, sendState: .sending)
-            pending.quoteId = quote
-            pending.quoteMediaOnly = quoteHiddenFlag(quote)
+            applyQuoteDraft(draft, to: &pending, clientId: clientId)
             pending.replyTo = reply
             repo.addPending(pending)
         }
+        let quote = await resolveMediaQuote(draft)
+        guard await landMediaQuote(draft, qid: quote, clientId: clientId) else { return }
         await runRegisteredSend(clientId) {
             try await ChatService.sendAlbum(cid: cid, images: datas, caption: caption,
                                             clientId: clientId, group: isGroup ? groupMembers : nil,
@@ -11215,7 +11301,7 @@ struct ThreadView: View {
             }
             return
         }
-        let quote = await takeQuoteForMedia()
+        let draft = await takeQuoteDraftForMedia()
         let reply = await takeReplyForMedia()
 
         // Optimistic grouped bubble: thumbnails in order + which are videos (play badge). Build BOTH
@@ -11249,11 +11335,17 @@ struct ThreadView: View {
         }
 
         if let reply { await MainActor.run { repo.setPendingReply(clientId: clientId, reply) } }
-        if let quote {
+        // The bar's card on the bubble now; its id once the server has made it (2026-12-01).
+        if let draft {
             await MainActor.run {
-                repo.setPendingQuote(clientId: clientId, qid: quote)
-                repo.setPendingQuoteHidden(clientId: clientId, quoteHiddenFlag(quote))
+                let f = pendingQuoteFields(draft, clientId: clientId)
+                repo.setPendingQuoteDraft(clientId: clientId, qid: f.qid, snap: f.snap, hidden: f.hidden)
             }
+        }
+        let quote = await resolveMediaQuote(draft)
+        guard await landMediaQuote(draft, qid: quote, clientId: clientId) else {
+            for case .video(let url, _, _) in ordered { try? FileManager.default.removeItem(at: url) }
+            return
         }
 
         // Build the send items: images as-is, videos transcoded (HD toggle) to the delivery codec. If
@@ -11500,8 +11592,8 @@ struct ThreadView: View {
         }
         await takeAttachDraft(caption: caption)
         // A view-once photo never carries a quote; the bar stays for the next send.
-        let quote: String?
-        if viewOnce { quote = nil } else { quote = await takeQuoteForMedia() }
+        let draft: QuoteDraft?
+        if viewOnce { draft = nil } else { draft = await takeQuoteDraftForMedia() }
         // ONE ENCODE, OFF THE MAIN THREAD (2026-10-23). The bubble's picture and the upload used to
         // be two separate decode-resize-encode passes over the full 12 MP photo, one for each. Now
         // the photo is made once at the send size and the bubble shows those same bytes, so the
@@ -11524,11 +11616,13 @@ struct ThreadView: View {
             pending.scratch = viewOnce ? nil : scratch?.rawValue   // Scratch Card (2026-11-29)
             pending.text = caption   // caption rides inside the image bubble
             pending.replyTo = reply
-            pending.quoteId = quote
-            pending.quoteMediaOnly = quoteHiddenFlag(quote)
+            applyQuoteDraft(draft, to: &pending, clientId: clientId)
             repo.addPending(pending)
             withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
         }
+        // The quote's id after the bubble is up (2026-12-01): the server may still be making it.
+        let quote = await resolveMediaQuote(draft)
+        guard await landMediaQuote(draft, qid: quote, clientId: clientId) else { return }
         // Registered like sendOneAlbum, so Cancel Sending can actually stop this upload instead of
         // letting it run to completion in the background (audit).
         await runRegisteredSend(clientId) {
@@ -12502,8 +12596,8 @@ struct ThreadView: View {
         }
         await takeAttachDraft(caption: caption)
         // A view-once clip never carries a quote; the bar stays for the next send (photo parity).
-        let quote: String?
-        if viewOnce { quote = nil } else { quote = await takeQuoteForMedia() }
+        let draft: QuoteDraft?
+        if viewOnce { draft = nil } else { draft = await takeQuoteDraftForMedia() }
         // THE BUBBLE COMES FIRST, BEFORE THE TRANSCODE. It used to come after: this function awaited
         // `VideoTranscoder.prepare` and only then had a thumbnail to draw with, so tapping send on a
         // video did nothing visible for as long as the compression took — the owner timed it at 3.88
@@ -12524,11 +12618,16 @@ struct ThreadView: View {
                                   width: poster.width, height: poster.height,
                                   authorId: me, clientId: clientId, sendState: .sending)
             pending.text = caption
-            pending.quoteId = quote
-            pending.quoteMediaOnly = quoteHiddenFlag(quote)
+            applyQuoteDraft(draft, to: &pending, clientId: clientId)
             pending.replyTo = reply
             pending.viewOnce = viewOnce   // the optimistic bubble draws the pill, as for a photo
             repo.addPending(pending)
+        }
+        // The quote's id after the bubble is up (2026-12-01): the server may still be making it.
+        let quote = await resolveMediaQuote(draft)
+        guard await landMediaQuote(draft, qid: quote, clientId: clientId) else {
+            try? FileManager.default.removeItem(at: url)
+            return
         }
 
         // ⛔ AND THE OTHER PERSON'S BUBBLE COMES NEXT, STILL BEFORE THE TRANSCODE (owner, 2026-08-25).
@@ -14444,14 +14543,16 @@ struct ThreadView: View {
             // A quoted channel post leaves with the GIF as it does with a photo (2026-11-21): the
             // bar closes, the GIF carries the quote's id and its hidden-text choice. It used to go
             // as a plain GIF and leave the quote sitting in the composer.
-            let quote = await takeQuoteForMedia()
+            // The bubble first with the bar's card, the quote's id after it (2026-12-01).
+            let draft = takeQuoteDraftForMedia()
             var pending = Message(localGifUrl: gif.url, width: gif.width, height: gif.height,
                                   authorId: me, clientId: clientId, sendState: .sending, text: caption)
             pending.replyTo = reply
-            pending.quoteId = quote
-            pending.quoteMediaOnly = quoteHiddenFlag(quote)
+            applyQuoteDraft(draft, to: &pending, clientId: clientId)
             repo.addPending(pending)
             withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
+            let quote = await resolveMediaQuote(draft)
+            guard landMediaQuote(draft, qid: quote, clientId: clientId) else { return }
             // Surface failures — the old try? made a failed send look like a dead tap.
             do { try await ChatService.sendGif(cid: cid, url: gif.url, width: gif.width, height: gif.height, replyTo: reply, clientId: clientId, group: isGroup ? groupMembers : nil,
                                                caption: caption, quote: quote) }

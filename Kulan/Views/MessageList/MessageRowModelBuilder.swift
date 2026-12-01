@@ -998,7 +998,10 @@ enum MessageRowModelBuilder {
     /// taken as it is. Also what the chat opens a hidden-text quote's media from (`openQuotedMedia`).
     static func shownQuote(_ qid: String, snap: QuoteCard?, fixed: QuoteCard?) -> QuoteCard? {
         if let fixed { return fixed }
-        guard !qid.isEmpty else { return nil }
+        // No id yet: my own quote sent before the server had made it (2026-12-01, `sendQuote`)
+        // draws the composer's card it carries; a post link's bubble (`sendPostLink`) has none and
+        // draws the loading bars. A message from the server always has an id.
+        guard !qid.isEmpty else { return snap }
         // No server answer yet: the copy the message carries (2026-11-19, `QuoteCard.wire`) draws the
         // card at once instead of the bars. `card(_:)` still asks the server, whose answer wins.
         // A "private" answer still being asked again (`isProvisionalPrivate`) does not replace the

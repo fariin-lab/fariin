@@ -241,6 +241,24 @@ enum HistoryCut {
     }
 }
 
+/// Bubbles that went up at the tap while the server was still making their quote (2026-12-01
+/// deep check QS1). The send task that put each one up always ends its wait by landing the quote's
+/// id on it or taking it down, so until then it is not stuck: the stuck-send sweep leaves it
+/// `.sending`, and Retry does nothing (a Retry here sent it once with no quote, then the task sent
+/// it again). Memory only: after a relaunch no task is left waiting, and the sweep treats the bubble
+/// like any other. Process wide, so a chat closed and opened again still sees the wait.
+enum QuoteWait {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var ids = Set<String>()   // guarded by `lock`
+
+    static func begin(_ clientId: String) { lock.withLock { _ = ids.insert(clientId) } }
+    static func end(_ clientId: String) { lock.withLock { _ = ids.remove(clientId) } }
+    static func isWaiting(_ clientId: String?) -> Bool {
+        guard let clientId else { return false }
+        return lock.withLock { ids.contains(clientId) }
+    }
+}
+
 /// Live messages for one conversation. Loads a bounded WINDOW (most-recent page)
 /// with a live listener, pages OLDER messages in on scroll-to-top, and reuses
 /// already-decrypted messages so each snapshot only decrypts new/changed docs.
@@ -1300,6 +1318,27 @@ final class ThreadRepository {
     func setPendingQuote(clientId: String, qid: String) {
         guard let i = pending.firstIndex(where: { $0.clientId == clientId }) else { return }
         pending[i].quoteId = qid
+        refreshItems()
+    }
+
+    /// A quote sent before the server had made it (2026-12-01, `ThreadView.sendQuote` and the media
+    /// sends): the bubble went up at the tap with the composer's card as its copy (`quoteSnap`, under
+    /// an empty id). Now the id is here, the card is the store's, as on a quote that was ready at the
+    /// tap. nil: the quote could not be made and the media goes without it.
+    func setPendingQuoteMade(clientId: String, qid: String?) {
+        guard let i = pending.firstIndex(where: { $0.clientId == clientId }) else { return }
+        pending[i].quoteId = qid
+        pending[i].quoteSnap = nil
+        refreshItems()
+    }
+
+    /// The quote bar's card on a media bubble the attach sheet already posted (2026-12-01): drawn at
+    /// once, its id (`setPendingQuoteMade`) follows when the server has made the quote.
+    func setPendingQuoteDraft(clientId: String, qid: String, snap: QuoteCard?, hidden: Bool?) {
+        guard let i = pending.firstIndex(where: { $0.clientId == clientId }) else { return }
+        pending[i].quoteId = qid
+        pending[i].quoteSnap = snap
+        pending[i].quoteMediaOnly = hidden
         refreshItems()
     }
 
@@ -2629,7 +2668,7 @@ final class ThreadRepository {
             return MainActor.assumeIsolated { MediaSend.shared.isInFlight(id) }
         }
         for i in pending.indices where pending[i].sendState == .sending && pending[i].createdAt < cutoff
-            && !uploading(pending[i].clientId) {
+            && !uploading(pending[i].clientId) && !QuoteWait.isWaiting(pending[i].clientId) {
             pending[i].sendState = .failed
             changed = true
         }
