@@ -893,6 +893,8 @@ struct ChatSearchPage: View {
     var body: some View {
         let model = buildModel()
         let shimmer = showsShimmer(model)
+        // Worked out once a pass: it filters and sorts every chat, and three places below read it.
+        let topPeers = peers
         ZStack {
             // ⚠️ OPAQUE, AND THAT IS THE WHOLE POINT OF THE PAGE. A translucent overlay would be the
             // chat list with a keyboard over it again, which is the screenshot he sent.
@@ -907,7 +909,7 @@ struct ChatSearchPage: View {
                                    onRemoveDate: { withAnimation(Self.chipSpring) { dateChip = nil } })
                         .transition(.opacity)
                 }
-                results(model, shimmer: shimmer)
+                results(model, shimmer: shimmer, peers: topPeers)
                     .onChange(of: shimmer) { _, on in if !on && !shimmerHidOnce { shimmerHidOnce = true } }
             }
         }
@@ -943,7 +945,7 @@ struct ChatSearchPage: View {
     }
 
     /// The results under the filter bar: the table and the layers over it.
-    @ViewBuilder private func results(_ model: PageModel, shimmer: Bool) -> some View {
+    @ViewBuilder private func results(_ model: PageModel, shimmer: Bool, peers: [Conversation]) -> some View {
         ZStack {
             SearchResultsTable(
                 sections: model.sections,
