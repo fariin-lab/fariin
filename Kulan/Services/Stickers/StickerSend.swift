@@ -36,6 +36,14 @@ import FirebaseFirestore
 // seals its poster and MP4 under one fresh key and uploads both, then writes the message).
 // `imageUrl` is ALWAYS a still picture (old builds draw it); a video sticker is `animated: false`.
 //
+// ⛔ ANDROID RELEASE GATE (SPEC 17, android session 2026-12-01): every shipped Android build reads a
+// sticker's `imageUrl` only as an `r2:chat/...` key or a Firebase Storage link; a private still on the
+// sticker host draws as a blank box there. So a PRIVATE sticker's still is never named on the sticker
+// host: each send seals the still with the sticker's own key and puts it as this message's own chat
+// file (`chat/{cid}/{mid}.enc`, which goes to R2 or Storage exactly like a photo), and `enc` wraps that
+// same key. Only the MP4 (`stkVideoUrl`) stays the shared library file. Public stickers keep their
+// plain host still, which old builds draw fine.
+//
 // OLDER BUILDS do not know the type. They fall through to drawing `text`, so `text` carries what
 // they should show: the sealed emoji for a built-in sticker (they draw it big, which is the same
 // picture), and for one I made the reserved "fariin-sticker:" marker, which they turn into the
@@ -180,8 +188,9 @@ enum StickerSend {
         case library(StickerLibRecord)
         /// A public sticker: its sha and plain host links.
         case publicSticker
-        /// A forward that keeps the same files: the key re-wrapped for the target (no upload).
-        case rewrap(imageUrl: String, enc: EncMeta, wire: StickerWire?, sourceCid: String)
+        /// A forward that keeps the same key and MP4: the key re-wrapped for the target, the still's
+        /// ciphertext copied into the target chat as its own file (the release gate above).
+        case rewrap(imageUrl: String, enc: EncMeta, wire: StickerWire?, sourceCid: String, sourceMid: String)
         /// A forward of a public sticker message: its fields as they are.
         case copy(imageUrl: String, wire: StickerWire?)
         /// The per-message fallback of a video sticker: poster + MP4 under one fresh key, both uploaded.
@@ -218,9 +227,16 @@ enum StickerSend {
         case .legacy, .videoUpload:
             break
         case .library(let rec):
-            if let files = rec.lib, let still = StickerURLs.url(forKey: files.stillKey),
-               let enc = try await StickerSeal.encMeta(sid: rec.sid, posterNonce: files.stillNonce,
+            // The still, sealed again under the sticker's key (a fresh nonce), as this message's own
+            // chat file; `enc` wraps the same key with that nonce (the release gate at the top).
+            if let files = rec.lib, let png, let key = StickerSeal.key(sid: rec.sid),
+               let sealedStill = StickerSeal.seal(png, key: key),
+               let enc = try await StickerSeal.encMeta(sid: rec.sid, posterNonce: sealedStill.nonce,
                                                        cid: cid, members: members) {
+                let still = try await ChatService.uploadEncrypted(sealedStill.cipher,
+                                                                 to: "chat/\(cid)/\(msgRef.documentID).enc",
+                                                                 progressId: clientId)
+                if let ui = UIImage(data: png) { DiskImageCache.shared.store(ui, data: png, for: still, owned: true) }
                 var wire: StickerWire?
                 if s.isVideo, let main = StickerURLs.url(forKey: files.main) {
                     wire = StickerWire(kind: StickerKind.video.rawValue, videoUrl: main, videoNonce: files.n,
@@ -249,12 +265,18 @@ enum StickerSend {
                 wire.durMs = s.durMs
             }
             ready = (poster, nil, wire.isEmpty ? nil : wire, s.stickerId)
-        case .rewrap(let imageUrl, let enc, let wire, let sourceCid):
+        case .rewrap(let imageUrl, let enc, let wire, let sourceCid, let sourceMid):
             var targetPlain = false
             if members != nil, !GroupCrypto.sealNewMessages { targetPlain = await ChatService.groupIsPlain(cid) }
             if let newEnc = try await Crypto.shared.rewrapFileKey(enc, fromCid: sourceCid, toCid: cid,
                                                                   members: members, targetPlain: targetPlain) {
-                ready = (imageUrl, newEnc, wire, s.stickerId)
+                // The same sealed still (same key, same nonce) as the target message's own chat file.
+                guard let cipher = try? await MediaSession.fieldData(imageUrl, via: (cid: sourceCid, mid: sourceMid)) else {
+                    throw ChatService.ForwardError.sourceUnavailable
+                }
+                let still = try await ChatService.uploadEncrypted(cipher, to: "chat/\(cid)/\(msgRef.documentID).enc",
+                                                                 progressId: clientId)
+                ready = (still, newEnc, wire, s.stickerId)
             } else {
                 throw ChatService.ForwardError.sourceUnavailable   // the caller sends it the old way
             }
@@ -445,15 +467,16 @@ enum StickerSend {
             let wire = m.stickerWire
             let size = CGSize(width: m.width ?? 512, height: m.height ?? 512)
             let fwdClientId = clientId ?? UUID().uuidString
-            // Only files on the sticker host are shared between chats; a per-message upload belongs to
-            // its own chat (its readers and its delete), so those are opened and sent again.
-            let shared = StickerURLs.isLibraryStickerUrl(u)
-                && (wire?.videoUrl == nil || StickerURLs.isLibraryStickerUrl(wire?.videoUrl))
+            // Only the MP4 on the sticker host is shared between chats. The still always becomes the
+            // target message's own chat file (the release gate at the top); a per-message MP4 belongs to
+            // its own chat (its readers and its delete), so that one is opened and sent again.
+            let shared = wire?.videoUrl == nil || StickerURLs.isLibraryStickerUrl(wire?.videoUrl)
             if shared, let enc = m.enc, !enc.isPlain {
                 do {
                     try await write(s, png: nil, size: size, cid: targetCid, reply: nil, clientId: fwdClientId,
                                     group: nil, forwarded: forwarded,
-                                    file: .rewrap(imageUrl: u, enc: enc, wire: wire, sourceCid: sourceCid))
+                                    file: .rewrap(imageUrl: u, enc: enc, wire: wire, sourceCid: sourceCid,
+                                                  sourceMid: m.id))
                     return
                 } catch ChatService.ForwardError.sourceUnavailable {
                     // The key cannot go there as it is (a clear group, or not openable here): below.
