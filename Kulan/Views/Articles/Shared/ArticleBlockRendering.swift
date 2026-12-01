@@ -31,7 +31,8 @@ enum ArticleMetrics {
     static let pullInset: CGFloat = 32
     static let pullLineSize = CGSize(width: 24, height: 2)
     static let pullLineGap: CGFloat = 14
-    static let imageCorner: CGFloat = 16
+    /// 20 pt continuous (owner override 2026-12-01, SPEC 11.1; was 16).
+    static let imageCorner: CGFloat = 20
     static let imageMaxRatio: CGFloat = 1.25
     static let captionGap: CGFloat = 8
     static let dotSize: CGFloat = 4

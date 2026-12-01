@@ -212,7 +212,8 @@ struct ArticleTheme {
         case .title: return Metric(size: 30, line: 36, tracking: -0.3, weight: .bold, serif: true, italic: false, mono: false)
         case .dek: return Metric(size: 19, line: 27, tracking: 0, weight: .regular, serif: false, italic: false, mono: false)
         case .byline: return Metric(size: 14, line: 18, tracking: 0, weight: .regular, serif: false, italic: false, mono: false)
-        case .h1: return Metric(size: 23, line: 29, tracking: -0.2, weight: .semibold, serif: true, italic: false, mono: false)
+        // Owner override 2026-12-01 (SPEC 11.1): section headings in SF Pro Display Bold 24/29, not New York.
+        case .h1: return Metric(size: 24, line: 29, tracking: -0.2, weight: .bold, serif: false, italic: false, mono: false)
         case .h2: return Metric(size: 18, line: 24, tracking: 0, weight: .semibold, serif: false, italic: false, mono: false)
         case .body:
             if bodyFont == .serif {
