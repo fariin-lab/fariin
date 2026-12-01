@@ -3170,12 +3170,12 @@ struct ThreadView: View {
             // A preview is a glance, not an open: none of what follows (the call listener, banner
             // suppression, clearing notifications, the unread reset and the read receipt) may happen
             // from it.
-            if !quiet { memberOpenPass() } else if repliesOwnScreen { claimActiveChat() }
+            if !quiet { memberOpenPass() } else if repliesOwnScreen { claimRepliesScreen() }
         }
         .onDisappear {
             // A preview only stops what it started listening to; it never opened anything else.
             if quiet {
-                if repliesOwnScreen { releaseActiveChat() }
+                if repliesOwnScreen { releaseRepliesScreen() }
                 repo.stop()
                 groupCallListener?.remove(); groupCallListener = nil
                 dropOwnGroupDoc()
@@ -3559,7 +3559,10 @@ struct ThreadView: View {
     private var replyRootId: String? { repo.threadRoot }
     /// The replies screen a member opened (not a long-press preview or a visitor's). It is quiet,
     /// but it is still this group on screen: its own banners and notifications stay away while it
-    /// is open (deep check 2026-12-01; the chat under it had given `activeChatId` up).
+    /// is open (deep check 2026-12-01; the chat under it had given `activeChatId` up). Through
+    /// `AppRouter.repliesChatId`, not `activeChatId`: that one hides the voice note bar, keeps a
+    /// forward or quote into this group from opening the chat, and lets the chat under this screen
+    /// mark the group read.
     private var repliesOwnScreen: Bool { inReplyThread && !preview && guest == nil }
 
     /// Make `cid` the chat on screen, under a fresh claim (`AppRouter.activeChatClaim`).
@@ -3570,11 +3573,26 @@ struct ThreadView: View {
         repo.activeClaim = r.activeChatClaim
     }
 
-    /// Give `activeChatId` up, only while this screen's claim is still the latest: the chat or the
-    /// replies screen appearing next may already have claimed it, in either order.
+    /// Give `activeChatId` up, only while this screen's claim is still the latest: the chat
+    /// appearing next may already have claimed it, in either order.
     private func releaseActiveChat() {
         let r = AppRouter.shared
         if r.activeChatId == cid, r.activeChatClaim == repo.activeClaim { r.activeChatId = nil }
+        repo.activeClaim = 0
+    }
+
+    /// The replies screen keeps this group's banners away (`AppRouter.repliesChatId`).
+    private func claimRepliesScreen() {
+        let r = AppRouter.shared
+        r.repliesChatClaim &+= 1
+        r.repliesChatId = cid
+        repo.activeClaim = r.repliesChatClaim
+    }
+
+    /// Give `repliesChatId` up, only while this replies screen's claim is still the latest.
+    private func releaseRepliesScreen() {
+        let r = AppRouter.shared
+        if r.repliesChatId == cid, r.repliesChatClaim == repo.activeClaim { r.repliesChatId = nil }
         repo.activeClaim = 0
     }
 

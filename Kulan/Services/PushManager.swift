@@ -387,7 +387,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
             return opts
         }
         let cid = content.userInfo["cid"] as? String
-        if let cid, cid == AppRouter.shared.activeChatId { return [] }
+        if let cid, cid == AppRouter.shared.activeChatId || cid == AppRouter.shared.repliesChatId { return [] }
         // A CHAT notification gets OUR banner, not the system one. The iOS drop-down reads as
         // "something outside the app happened" while you are looking at the app; every messenger
         // draws its own instead. Anything that is not a chat keeps the system banner — there is
@@ -766,11 +766,17 @@ extension Notification.Name {
     /// 2026-10-19 groups v2: the public group join page to show (GroupDirectory.open → `PublicGroupSheet` on the Chats tab).
     var pendingPublicGroup: PublicGroupTarget?
     var activeChatId: String?     // the chat currently on screen (suppresses its own banners)
-    /// Moves each time a chat screen sets `activeChatId`. Two screens of one chat can be stacked
-    /// (a group's replies screen over the chat, 2026-12-01), and SwiftUI does not promise the old
-    /// one's disappear before the new one's appear: a screen clears `activeChatId` only while it
-    /// still holds the latest claim.
+    /// Moves each time a chat screen sets `activeChatId`. SwiftUI does not promise the old screen's
+    /// disappear before the new one's appear: a screen clears `activeChatId` only while it still
+    /// holds the latest claim.
     @ObservationIgnored var activeChatClaim = 0
+    /// The group whose replies screen a member has on screen (2026-12-01). Only banner and alert
+    /// suppression reads it, beside `activeChatId`. It is NOT `activeChatId`: everything else that
+    /// reads that one means the whole chat on screen (the voice note bar, forward and quote into
+    /// "this chat", a push tap for "this chat", read marks), and the replies screen is not it.
+    @ObservationIgnored var repliesChatId: String?
+    /// Moves each time a replies screen sets `repliesChatId` (same rule as `activeChatClaim`).
+    @ObservationIgnored var repliesChatClaim = 0
     /// A specific message to land on once that chat is open, rather than opening wherever the chat
     /// normally opens. Set beside `pendingChatId`, consumed once by ThreadView.
     ///
