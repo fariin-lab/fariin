@@ -998,6 +998,13 @@ final class MessageRowCell: UICollectionViewCell {
                 top.present(ask, animated: true)
                 return
             }
+            // The rest of a bubble forwarded from a group or channel opens that source at the post,
+            // as its "Forwarded from" block does (owner 2026-12-01). Last, so nothing above loses
+            // its tap.
+            if rowView.hitsForwardedBubble(p) {
+                delegate?.rowCellDidTapForwardSource(self)
+                return
+            }
         }
     }
 }

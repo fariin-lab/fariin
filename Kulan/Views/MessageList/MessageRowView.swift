@@ -3193,6 +3193,15 @@ final class MessageRowView: UIView {
         return line.insetBy(dx: -4, dy: -6).contains(point)
     }
 
+    /// Anywhere on a bubble forwarded from a group or channel (owner 2026-12-01: "when I tap the
+    /// card, not the photo, open the channel, not only the arrow"). The cell asks this LAST, so the
+    /// picture, links, reactions, quotes and buttons inside keep their own taps.
+    func hitsForwardedBubble(_ point: CGPoint) -> Bool {
+        guard let m = model, case .bubble(let row) = m.content, row.forwardFrom != nil,
+              let p = plan, case .bubble(let b) = p.body, b.forwarded != nil else { return false }
+        return b.bubble.contains(point)
+    }
+
     /// Animate the two decorations that changed, FROM the state the row was in before `apply` ran.
     ///
     /// ⚠️ The from-values have to be passed in. `apply` has already written the new state by the
