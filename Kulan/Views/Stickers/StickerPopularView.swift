@@ -206,7 +206,7 @@ final class StickerPopularView: UIView, UICollectionViewDataSource, UICollection
             c.cornerStyle = .capsule
             c.title = names[l] ?? ""
             if on { c.baseBackgroundColor = UIColor.fariinAction }
-            c.baseForegroundColor = on ? UIColor.systemBackground : UIColor.label
+            c.baseForegroundColor = on ? UIColor.onFariinAction : UIColor.label
             c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
             c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
                 var a = a; a.font = .systemFont(ofSize: 14, weight: on ? .semibold : .regular); return a
