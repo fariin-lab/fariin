@@ -106,7 +106,7 @@ enum StickerCreatorDoor {
     /// EDIT A VIDEO STICKER I MADE (long-press Edit in the keyboard): the editor with the saved
     /// recipe, when its source video is still in the photo library. Create then makes a NEW sticker
     /// that replaces this one (`sourceSid`, R6). False when it cannot (no recipe, the video is gone):
-    /// the caller offers "Edit emoji and words" only.
+    /// the caller says the video is gone.
     @MainActor @discardableResult
     static func editVideo(_ sticker: Sticker, fromChat: Bool = true) -> Bool {
         guard presented == nil, sticker.isVideo, sticker.isMine,
@@ -1089,7 +1089,7 @@ final class StickerVideoFetch: ObservableObject {
 }
 
 /// Edit of a video sticker I made: fetches its source clip, then the maker opens on Screen B with
-/// the saved trim, square, zoom and text.
+/// the saved trim, square and text.
 private struct StickerVideoEditOpener: View {
     let asset: PHAsset
     let recipe: StickerVideoRecipe

@@ -308,7 +308,7 @@ enum StickerTileActions {
                     hooks.changed()
                 })
             }
-            // Edit (SPEC 7.2, 7.3): the maker again with this sticker's trim, square, zoom and text,
+            // Edit (SPEC 7.2, 7.3): the maker again with this sticker's trim, square and text,
             // when its video is still in the photo library. Create then replaces this tile.
             if s.isVideo, !StickerRemovedWatch.isRemoved(s) {
                 items.append(UIAction(title: "Edit", image: UIImage(named: "ic_pen")) { _ in

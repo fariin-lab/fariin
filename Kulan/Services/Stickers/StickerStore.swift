@@ -280,7 +280,7 @@ final class StickerStore {
     nonisolated static func mp4File(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).mp4") }
     nonisolated static func posterFile(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).p.jpg") }
     nonisolated static func thumbFile(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).t.jpg") }
-    /// How a video sticker was made (trim, square, zoom, text), for Edit. Never uploaded.
+    /// How a video sticker was made (trim, square, text), for Edit. Never uploaded.
     nonisolated static func recipeFile(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).recipe.json") }
 
     /// Some file of this made sticker is on this phone (a PNG, or a video's MP4 / poster).
