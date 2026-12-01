@@ -1756,9 +1756,18 @@ struct ChatsView: View {
     /// as making everyone's account enumerable. So this finds somebody when you type their username,
     /// and finds nobody when you type three letters of it.
     @State private var userHits: [UserProfile] = []
-    @State private var searchingUsers = false
-    /// Answers per query for this session, so retyping or deleting back to a query is instant.
-    @State private var peopleCache: [String: [UserProfile]] = [:]
+    /// Public groups and channels from the same server answer (2026-12-01: one call, not two).
+    @State private var groupHits: [PublicGroupHit] = []
+    /// True only while a server call for the CURRENT query is out. Cleared on every way out of
+    /// `lookUpPeople`, a cancelled one included (owner 2026-12-01: "akrea" left the page on a
+    /// skeleton for good).
+    @State private var remoteLoading = false
+    /// The lowercased query the people and groups on screen answer. Differs from the field for the
+    /// moment between a keystroke and the lookup starting, which also counts as waiting.
+    @State private var remoteAnswered = ""
+    /// Answers per query while the search page is up, empty ones included, so retyping, a
+    /// trailing space or deleting back to a query is instant. A failed call is never kept.
+    @State private var globalCache: [String: ChatService.GlobalAnswer] = [:]
     @State private var path = NavigationPath()
     /// ⛔ TWO PANES ON A WIDE WINDOW (owner 2026-11-16, iPad and the unfolded iPhone Duo): the list on
     /// the left, the open chat on the right, no back button. Size class, not device or orientation,
@@ -2090,8 +2099,22 @@ struct ChatsView: View {
     ///
     /// Name only. The previews are ciphertext until a row decrypts them, so matching on those
     /// would search whatever subset happened to be decrypted and silently miss the rest.
+    ///
+    /// ⛔ NOT ONLY THE SHOWN NAME (2026-12-01, the reference app's local search): a 1:1 chat also
+    /// answers to the other person's own profile name (under a saved contact name) and to their
+    /// @username when this run has read their profile; a group or channel to its public @name.
+    /// So "@abdi" finds the chat with @abdi on the keystroke, with no server wait.
     private func searchMatches(_ c: Conversation) -> Bool {
-        ChatSearch.namePrefixMatch(query: chatSearch, name: c.displayName(me))
+        if searchTrimmed.isEmpty { return true }
+        var names = [c.displayName(me)]
+        if c.isGroup {
+            if !c.publicName.isEmpty { names.append(c.publicName) }
+        } else {
+            let other = c.otherUid(me)
+            if let own = c.names[other], !own.isEmpty { names.append(own) }
+            if let handle = ProfileStore.shared.known(other)?.handle, !handle.isEmpty { names.append(handle) }
+        }
+        return ChatSearch.peerMatch(query: chatSearch, names: names)
     }
 
     /// The query, once. Read from four places in a body that re-runs on every typing dot.
@@ -2157,6 +2180,17 @@ struct ChatsView: View {
         .contentShape(Rectangle())
     }
 
+    /// The same found person on the search page, in its compact row (2026-12-01, `SearchPeerRow`).
+    /// Same photo rule as `newPersonRow`; the @name stays blue (owner 2026-10-29).
+    @ViewBuilder private func searchPersonRow(_ u: UserProfile) -> some View {
+        SearchPeerRow(name: u.name.isEmpty ? u.handle : u.name,
+                      photo: PrivacyPrefs.allows(u.privacy, "photo",
+                                                 contactOfMine: PrivacyPrefs.mayViewPhotoOf(u.id))
+                          ? u.photoUrl : nil,
+                      uid: u.id,
+                      handle: u.handle)
+    }
+
     /// Tapping a stranger opens the chat with them, which is what creates it. Lifted out of the row
     /// unchanged when the row stopped being a Button.
     private func openPerson(_ u: UserProfile) {
@@ -2182,11 +2216,14 @@ struct ChatsView: View {
                 query: searchTrimmed,
                 me: me,
                 dark: dark,
-                // 2026-09-24 feature-audit: older chats still arriving is not "no results" yet either.
-                searching: searchingUsers || repo.loadingWholeList,
+                // Only the server call for this query (owner 2026-12-01, "akrea": the page waited on
+                // the whole chat list too and sat on a skeleton). Older chats still arriving are the
+                // page's own small spinner (`ChatSearchPage`, `repo.loadingWholeList`).
+                searching: remoteLoading || remoteAnswered != searchTrimmed.lowercased(),
                 chats: { visible },
                 people: { newPeople },
-                personRow: { AnyView(newPersonRow($0)) },
+                groups: { groupHits },
+                personRow: { AnyView(searchPersonRow($0)) },
                 onOpenChat: { conv in
                     openChat(ChatTarget(id: conv.id, name: conv.displayName(me),
                                         photo: conv.displayPhoto(me)))
@@ -2212,7 +2249,11 @@ struct ChatsView: View {
                 // The search reports whether it is up (`clearCovers` closes it before a door moves).
                 // Plain: only the folder tabs animate this (`folderBarLayer` carries its own
                 // animation), the tab bar and the list's cards change at once.
-                onSearchingChange: { on in searchPresented = on },
+                onSearchingChange: { on in
+                    searchPresented = on
+                    // The answers are kept for one search; closing it lets the next one ask again.
+                    if !on { globalCache = [:] }
+                },
                 // "Did you mean …?" (owner 2026-10-31): the suggestion goes into the field.
                 onSuggest: { chatSearch = $0 })
         )
@@ -2223,31 +2264,36 @@ struct ChatsView: View {
     /// query they have moved on from.
     private func lookUpPeople(_ raw: String) async {
         let q = raw.trimmingCharacters(in: .whitespaces)
-        // Under the server's 3-character minimum `searchUsers` answers the exact handle only
-        // (owner 2026-10-11: "@V" must be findable), so only an empty query stops here.
-        guard !q.trimmingCharacters(in: CharacterSet(charactersIn: "@")).isEmpty else {
-            userHits = []; searchingUsers = false; return
+        let key = q.lowercased()
+        // Under the server's 3-character minimum the exact handle only is asked (owner 2026-10-11:
+        // "@V" must be findable), so only an empty query stops here. A '#' query is a hashtag:
+        // it is looked for in messages only, never sent as a username (2026-12-01).
+        guard !q.trimmingCharacters(in: CharacterSet(charactersIn: "@")).isEmpty, !q.hasPrefix("#") else {
+            userHits = []; groupHits = []; remoteLoading = false; remoteAnswered = key; return
         }
         // ⛔ THE REFERENCE APP'S TIMING — owner, 2026-10-04. A query answered before is answered again
-        // at once with no request (theirs keeps one context per query); a new one waits 0.4s, and
-        // `.task(id:)` cancels it on the next keystroke, so a request is only ever sent for the query
-        // the typist stopped on. Meanwhile the previous answer stays on screen (theirs does the same),
-        // and the rows already shown are not cleared under the finger.
-        let key = q.lowercased()
-        if let cached = peopleCache[key] { userHits = cached; searchingUsers = false; return }
-        searchingUsers = true
+        // at once with no request, no wait and no loading sign (theirs keeps one context per
+        // query); a new one waits 0.4s, and `.task(id:)` cancels it on the next keystroke, so a
+        // request is only ever sent for the query the typist stopped on. Meanwhile the previous
+        // answer stays on screen (theirs does the same) until the new one lands.
+        if let cached = globalCache[key] {
+            userHits = cached.people; groupHits = cached.groups
+            remoteLoading = false; remoteAnswered = key
+            return
+        }
+        remoteLoading = true
+        // Every way out clears the flag for this query, a cancelled task included. A newer query
+        // has already set it for itself, so only the query still in the field clears it.
+        defer { if chatSearch.trimmingCharacters(in: .whitespaces) == q { remoteLoading = false } }
         try? await Task.sleep(nanoseconds: 400_000_000)
         if Task.isCancelled { return }
-        // No second exact-handle lookup here (2026-10-15): the server already puts the exact handle
-        // first, and `searchUsers` falls back to that lookup itself when the server fails. A query
-        // with no match paid for both round trips, one after the other.
-        let found = await ChatService.searchUsers(prefix: q)
-        // J-89: an empty answer may be a failure, a timeout or the rate limit (searchUsers
-        // returns [] for all of them), so only people found are kept for the session.
-        if !found.isEmpty && !Task.isCancelled { peopleCache[key] = found }
+        let answer = await ChatService.searchGlobal(prefix: q, groups: Flags.groupsEnabled)
+        // An empty answer is an answer and is kept; a failure (timeout, offline, rate limit) is not.
+        if !answer.failed { globalCache[key] = answer }
         guard chatSearch.trimmingCharacters(in: .whitespaces) == q else { return }
-        userHits = found
-        searchingUsers = false
+        userHits = answer.people
+        groupHits = answer.groups
+        remoteAnswered = key
     }
 
     /// The two halves of `visible`, for the "Pinned" / "Chats" sections.
@@ -3957,7 +4003,7 @@ struct ChatsView: View {
             // ⚠️ `.task(id:)` RATHER THAN `.onChange`. It cancels the previous lookup when the query
             // moves on, so a slow answer to an abandoned query cannot land after a fast answer to
             // the current one — which is the classic search-race and shows as the wrong person.
-            .task(id: chatSearch) { await lookUpPeople(chatSearch) }
+            .task(id: searchTrimmed) { await lookUpPeople(searchTrimmed) }
             // 2026-09-24 feature-audit: search text or a filter other than All fetches the whole list.
             .task(id: needsWholeList) { repo.needWholeList("chats", needsWholeList) }
             // 2026-09-25: warm the top chats' saved messages off the main thread, so the first tap

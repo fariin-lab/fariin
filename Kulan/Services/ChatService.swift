@@ -6433,6 +6433,68 @@ enum ChatService {
         }
     }
 
+    /// What the chat list's global search got back for one query: people and public groups from
+    /// ONE call (2026-12-01; it was two callables racing each other, each with its own wait).
+    /// `failed`: the server did not answer (timeout, offline, rate limit). A failed answer is
+    /// shown but never cached, so the same query is asked again next time.
+    struct GlobalAnswer {
+        var people: [UserProfile] = []
+        var groups: [PublicGroupHit] = []
+        var failed = false
+    }
+
+    /// People AND public groups for the chat list's search, one `searchUsernames` call with
+    /// `groups: true` (the server mixes both kinds in name order; split here by `kind`). Same
+    /// limits as `searchUsers`: under 3 characters the exact handle only, 8 s on the call, 5 s
+    /// on each profile read.
+    static func searchGlobal(prefix: String, groups: Bool) async -> GlobalAnswer {
+        var q = prefix.trimmingCharacters(in: .whitespaces).lowercased()
+        if q.hasPrefix("@") { q.removeFirst() }
+        guard !q.isEmpty else { return GlobalAnswer() }
+        guard q.count >= 3 else {
+            let u = await findByHandle(q)
+            var out = GlobalAnswer()
+            if let u, u.id != uid { out.people = [u] }
+            out.failed = u == nil && handleLookupFailed
+            return out
+        }
+        let callable = Functions.functions(region: "me-central1").httpsCallable("searchUsernames")
+        callable.timeoutInterval = 8
+        var payload: [String: Any] = ["query": q]
+        if groups { payload["groups"] = true }
+        guard let res = try? await callable.call(payload),
+              let rows = (res.data as? [String: Any])?["results"] as? [[String: Any]] else {
+            var out = GlobalAnswer(failed: true)
+            if let u = await findByHandle(q), u.id != uid { out.people = [u] }
+            return out
+        }
+        let groupHits = groups ? rows.compactMap(PublicGroupHit.init) : []
+        let uids = rows.filter { ($0["kind"] as? String) != "group" }
+            .compactMap { $0["uid"] as? String }.filter { $0 != uid }
+        return GlobalAnswer(people: await profiles(uids), groups: groupHits, failed: false)
+    }
+
+    /// The profiles behind a search's uids, read together and kept in the server's order.
+    private static func profiles(_ uids: [String]) async -> [UserProfile] {
+        let found = await withTaskGroup(of: (Int, UserProfile?, Bool).self) { group in
+            for (i, owner) in uids.enumerated() {
+                group.addTask {
+                    let ref = db.collection("users").document(owner)
+                    let read = await Self.firstOf(5) { try? await ref.getDocument() } as? DocumentSnapshot
+                    let snap: DocumentSnapshot?
+                    if let read { snap = read } else { snap = try? await ref.getDocument(source: .cache) }
+                    guard let d = snap, let data = d.data() else { return (i, nil, false) }
+                    let u = UserProfile(id: d.documentID, data: data)
+                    return (i, u.isAwaitingDeletion || u.banned ? nil : u, !d.metadata.isFromCache)
+                }
+            }
+            var out = [(Int, UserProfile, Bool)]()
+            for await (i, u, fresh) in group { if let u { out.append((i, u, fresh)) } }
+            return out.sorted { $0.0 < $1.0 }.map { ($0.1, $0.2) }
+        }
+        return found.map { ProfileStore.indexed($0.0, fresh: $0.1) }
+    }
+
     static func searchUsers(prefix: String) async -> [UserProfile] {
         var q = prefix.trimmingCharacters(in: .whitespaces).lowercased()
         if q.hasPrefix("@") { q.removeFirst() }
