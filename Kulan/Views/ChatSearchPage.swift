@@ -1581,7 +1581,14 @@ struct ChatSearchPage: View {
                 }
             }
         case .message:
-            if let h = m.messages[row.key] { SearchMessageRow(hit: h, query: query) }
+            if let h = m.messages[row.key] {
+                // The chat's mark after its name: a person's tick, a group's badge.
+                let c = repo.conversations.first(where: { $0.id == h.cid })
+                SearchMessageRow(hit: h, query: query,
+                                 uid: c?.isGroup == false ? c?.otherUid(me) : nil,
+                                 groupBadge: c?.showsGroupBadge ?? false,
+                                 groupLabel: c?.groupMod.label ?? "")
+            }
         case .messageLoading:
             SearchShimmerRow()
                 .frame(height: SearchShimmer.rowHeight)
@@ -1929,16 +1936,27 @@ struct ChatSearchPage: View {
 struct SearchMessageRow: View {
     let hit: SearchableMessage
     let query: String
+    /// A 1:1 chat's other person, for their verified mark after the name; nil for a group.
+    var uid: String? = nil
+    var groupBadge: Bool = false
+    var groupLabel: String = ""
 
+    /// The reference app's message row: a 60 pt face at 16, the text from 86, the chat's name
+    /// 16 semibold with its mark, the date 14.
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            AvatarView(name: hit.chatName, photoUrl: hit.photoUrl, size: 56)
+        HStack(alignment: .top, spacing: 10) {
+            AvatarView(name: hit.chatName, photoUrl: hit.photoUrl, size: 60)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(hit.chatName).font(.system(size: 17, weight: .semibold))
+                HStack(spacing: 4) {
+                    Text(hit.chatName).font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.primary).lineLimit(1)
+                    if let uid, !uid.isEmpty {
+                        VerifiedMark(uid: uid, size: 14)
+                    } else {
+                        GroupVerifiedMark(on: groupBadge, size: 14, label: groupLabel)
+                    }
                     Spacer(minLength: 8)
-                    Text(Self.dateText(hit.date)).font(.system(size: 15))
+                    Text(Self.dateText(hit.date)).font(.system(size: 14))
                         .foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 }
                 Text(Self.preview(hit.text, query: query))
@@ -1952,7 +1970,8 @@ struct SearchMessageRow: View {
         .contentShape(Rectangle())
     }
 
-    /// The time today, the weekday within the last week, the date before (the chat list's rule).
+    /// The time today, the weekday within the last six days, then "5 Mar" this year and
+    /// "5 Mar 2024" before it (the reference app's search dates).
     static func dateText(_ d: Date) -> String {
         let cal = Calendar.current
         if cal.isDateInToday(d) { return d.formatted(date: .omitted, time: .shortened) }
@@ -1960,20 +1979,47 @@ struct SearchMessageRow: View {
            days < 7 {
             return d.formatted(.dateTime.weekday(.abbreviated))
         }
-        return d.formatted(date: .numeric, time: .omitted)
+        if cal.component(.year, from: d) == cal.component(.year, from: Date()) {
+            return d.formatted(.dateTime.day().month(.abbreviated))
+        }
+        return d.formatted(.dateTime.day().month(.abbreviated).year())
     }
 
+    /// The found words coloured, the rest grey. ⛔ THE REFERENCE APP'S TWO RULES (2026-12-01):
+    /// a whole word is coloured when what was typed covers at least 63% of it from its start
+    /// (`(word - typed) / word < 0.37`), and a long lead-in is cut at a word boundary at least
+    /// 12 characters before the first hit.
     static func preview(_ raw: String, query: String) -> AttributedString {
         var text = raw.replacingOccurrences(of: "\n", with: " ")
         if let first = ChatSearch.highlightRanges(in: text, query: query).map(\.lowerBound).min(),
            text.distance(from: text.startIndex, to: first) > 24,
-           let start = text.index(first, offsetBy: -12, limitedBy: text.startIndex) {
-            text = "\u{2026}" + String(text[start...])
+           var start = text.index(first, offsetBy: -12, limitedBy: text.startIndex) {
+            // Back to the start of the word it fell in.
+            while start > text.startIndex, !text[text.index(before: start)].isWhitespace {
+                start = text.index(before: start)
+            }
+            if start > text.startIndex { text = "\u{2026}" + String(text[start...]) }
         }
         var out = AttributedString(text)
         out.foregroundColor = Color.secondary
-        for r in ChatSearch.highlightRanges(in: text, query: query) {
+        for r in wordRanges(in: text, query: query) {
             if let a = Range(r, in: out) { out[a].foregroundColor = Color.primary }
+        }
+        return out
+    }
+
+    /// Each hit widened to the end of its word, kept only when the typed part covers 63% of it.
+    static func wordRanges(in text: String, query: String) -> [Range<String.Index>] {
+        var out: [Range<String.Index>] = []
+        for r in ChatSearch.highlightRanges(in: text, query: query) {
+            var end = r.upperBound
+            while end < text.endIndex, text[end].isLetter || text[end].isNumber {
+                end = text.index(after: end)
+            }
+            let word = Double(text.distance(from: r.lowerBound, to: end))
+            let typed = Double(text.distance(from: r.lowerBound, to: r.upperBound))
+            guard word > 0, (word - typed) / word < 0.37 else { continue }
+            out.append(r.lowerBound..<end)
         }
         return out
     }
