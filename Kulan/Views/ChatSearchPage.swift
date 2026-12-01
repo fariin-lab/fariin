@@ -1550,9 +1550,20 @@ struct SearchPeerRow: View {
     struct Line: Equatable { let text: String; let online: Bool }
     private static var memo: [String: Line] = [:]
 
+    /// When each answer in `memo` was read.
+    private static var readAt: [String: Date] = [:]
+
     static func cached(_ uid: String) -> Line? { memo[uid] }
 
+    /// The kept answer while it is younger than `maxAge`, otherwise a new read. The top people row
+    /// asks this way, so scrolling it back and forth reads each face at most once a minute.
+    static func loadIfStale(_ uid: String, maxAge: TimeInterval = 60) async -> Line? {
+        if let kept = memo[uid], let at = readAt[uid], Date().timeIntervalSince(at) < maxAge { return kept }
+        return await load(uid)
+    }
+
     static func load(_ uid: String) async -> Line? {
+        readAt[uid] = Date()
         let hidden = Line(text: "last seen recently", online: false)
         let shareMine = UserDefaults.standard.object(forKey: "shareLastSeen") as? Bool ?? true
         guard PrivacyPrefs.mine("lastSeen") != .nobody, shareMine else { memo[uid] = hidden; return hidden }
@@ -1744,6 +1755,9 @@ struct TopPeersRow: View {
                 .lineLimit(1)
                 .frame(width: Self.cellWidth - 8)
                 .offset(x: 4, y: 68)
+            // Online: a green dot on the face's lower right, its left edge 14 past the middle.
+            TopPeerOnlineDot(uid: c.otherUid(me))
+                .offset(x: Self.cellWidth / 2 + 14, y: 4 + Self.face - TopPeerOnlineDot.size)
             if unread > 0 {
                 Text(count)
                     .font(.system(size: 14))
@@ -1763,6 +1777,34 @@ struct TopPeersRow: View {
     private static func badgeWidth(_ text: String) -> CGFloat {
         let w = (text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 14)]).width
         return max(ceil(w) + 10, 20)
+    }
+}
+
+/// The top row's online dot (the reference app's 14 pt mark: a 10 pt green dot in a 2 pt ring of
+/// the page colour). Nothing in the app keeps everyone's presence live, and a listener per face
+/// would be twenty of them, so it reads the same one-time last seen the Recent rows read
+/// (`RecentLastSeen`, which applies both people's last-seen privacy), kept for a minute.
+struct TopPeerOnlineDot: View {
+    static let size: CGFloat = 14
+    let uid: String
+    @State private var online = false
+
+    var body: some View {
+        ZStack {
+            if online {
+                Circle()
+                    .fill(Color(.systemGreen))
+                    .frame(width: Self.size - 4, height: Self.size - 4)
+                    .background(Circle().fill(Color(.systemBackground)).frame(width: Self.size, height: Self.size))
+            }
+        }
+        .frame(width: Self.size, height: Self.size)
+        .allowsHitTesting(false)
+        .task(id: uid) {
+            guard !uid.isEmpty else { return }
+            online = RecentLastSeen.cached(uid)?.online == true
+            if let fresh = await RecentLastSeen.loadIfStale(uid) { online = fresh.online }
+        }
     }
 }
 
