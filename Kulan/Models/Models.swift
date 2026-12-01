@@ -245,6 +245,26 @@ struct ReplyRef: Equatable, Codable {
     /// Sent from the story's REACT BAR (owner 2026-10-13): drawn on the card's corner, not as a
     /// message under it. Optional so cached messages from older builds still decode.
     var isReaction: Bool? = nil
+    /// The first message of the reply chain this quote belongs to (group replies, owner 2026-12-01):
+    /// set only when the quoted message was itself a reply, so a reply to a reply is counted once,
+    /// under the message that started it. Plain id, never sealed. Optional so older caches decode.
+    var rootId: String? = nil
+
+    /// The quote for a reply to `m`, with the chain's first message carried along when `m` was
+    /// itself a reply (never for a story reply).
+    static func quoting(_ m: Message, text: String) -> ReplyRef {
+        var r = ReplyRef(id: m.id, authorId: m.authorId, text: text)
+        if let q = m.replyTo, !q.isStatus, !q.id.isEmpty {
+            let root = q.rootId ?? q.id
+            if root != m.id { r.rootId = root }
+        }
+        return r
+    }
+
+    /// Adds `rootId` to the map a send writes as `replyTo`, when there is one.
+    func addRoot(to e: inout [String: Any]) {
+        if let rootId, !rootId.isEmpty, !isStatus { e["rootId"] = rootId }
+    }
 }
 
 /// Where a forwarded message first came from, when that was a group or a channel (owner
@@ -322,6 +342,10 @@ struct PostCounts: Codable, Equatable {
     /// Photos of the last three people who replied, newest first ("" = no photo); the Reply bar
     /// shows them in place of its icon (owner 2026-11-07). Optional for older caches.
     var replyFaces: [String]? = nil
+    /// Replies to this group message, the whole reply chain counted once at its first message
+    /// (server `threadReplies`, owner 2026-12-01). Not the channel's `replyCount`. Optional for
+    /// older caches.
+    var threadReplies: Int? = nil
 }
 
 extension Message {
@@ -557,6 +581,8 @@ struct Message: Identifiable, Equatable, Codable {
     /// The post's own switch as the server just set it (true or false, never "unset").
     mutating func setPostRepliesSwitch(_ off: Bool) { counts.repliesOff = off }
     var replyFaces: [String] { get { counts.replyFaces ?? [] } set { counts.replyFaces = newValue.isEmpty ? nil : newValue } }
+    /// Replies to a group message as the server counts them (0 = none counted, or an older server).
+    var threadReplies: Int { get { counts.threadReplies ?? 0 } set { counts.threadReplies = newValue > 0 ? newValue : nil } }
     var edited: Bool = false               // text was edited after sending
     /// Deleted for everyone. The document SURVIVES as a tombstone so both sides see that something
     /// was here and removed, the way the standard messengers do it, instead of a message silently
@@ -608,6 +634,7 @@ struct Message: Identifiable, Equatable, Codable {
         out.consumed = new.consumed
         out.pollClosed = new.pollClosed
         out.edited = old.edited || new.edited
+        out.threadReplies = new.threadReplies   // the server's reply count (group replies)
         if !new.album.isEmpty, new.album.count < old.album.count {
             let left = Set(new.album.map(\.imageUrl))
             out.album = old.album.filter { left.contains($0.imageUrl) }
@@ -1288,7 +1315,8 @@ struct Message: Identifiable, Equatable, Codable {
             replyFaces: {
                 let f = Array(((data["replyFaces"] as? [Any]) ?? []).compactMap { $0 as? String }.prefix(3))
                 return f.isEmpty ? nil : f
-            }())
+            }(),
+            threadReplies: SafeNum.count(data["threadReplies"]).flatMap { $0 > 0 ? $0 : nil })
         self.countsStore = pc == PostCounts() ? nil : pc
         self.postSeq = SafeNum.count(data["postSeq"]).flatMap { $0 > 0 ? $0 : nil }
         self.deleted = data["deleted"] as? Bool ?? false
@@ -1453,7 +1481,8 @@ struct Message: Identifiable, Equatable, Codable {
                 text: crypto.decrypt(r["text"] as? String ?? "", cid: cid, authorId: data["authorId"] as? String ?? ""),
                 isStatus: r["isStatus"] as? Bool ?? false,
                 storyThumbUrl: r["storyThumb"] as? String,   // plaintext story URL, no decrypt
-                isReaction: r["isReaction"] as? Bool
+                isReaction: r["isReaction"] as? Bool,
+                rootId: (r["rootId"] as? String).flatMap { $0.isEmpty || $0.count > 128 ? nil : $0 }
             )
         }
         if let ts = data["createdAt"] as? Timestamp {

@@ -200,6 +200,7 @@ enum StickerSend {
             let quote = try await seal(r.text)
             var e: [String: Any] = ["id": r.id, "authorId": r.authorId, "text": quote]
             if r.isStatus { e["isStatus"] = true }
+            r.addRoot(to: &e)   // the reply chain's first message (group replies, 2026-12-01)
             msg["replyTo"] = e
         }
 
@@ -342,7 +343,7 @@ enum StickerSend {
         if snap?.exists != true { snap = try? await ref.getDocument() }
         guard let snap, snap.exists, let data = snap.data() else { return nil }
         let m = Message(id: snap.documentID, data: data, cid: cid, crypto: Crypto.shared)
-        return ReplyRef(id: m.id, authorId: m.authorId, text: replyQuoteText(m))
+        return ReplyRef.quoting(m, text: replyQuoteText(m))
     }
 
     /// Pixel size from the header only, no decode.

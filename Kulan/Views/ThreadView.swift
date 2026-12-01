@@ -9821,7 +9821,7 @@ struct ThreadView: View {
     /// out with no reply, the bar stayed up, and the next text quietly became the reply).
     @MainActor private func takeReplyForMedia() -> ReplyRef? {
         guard let r = replyingTo else { return nil }
-        let ref = ReplyRef(id: r.id, authorId: r.authorId, text: replyQuoteText(r))
+        let ref = ReplyRef.quoting(r, text: replyQuoteText(r))
         withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
         return ref
     }
@@ -9946,8 +9946,7 @@ struct ThreadView: View {
         mentionMap = [:]
         input = ""
         let reply = replyingTo.map {
-            ReplyRef(id: $0.id, authorId: $0.authorId,
-                     text: replyQuoteText($0))
+            ReplyRef.quoting($0, text: replyQuoteText($0))
         }
         // Animated, exactly like the X button does it (see the reply banner's cancel). Clearing it
         // bare drops the banner's ~54pt out of the composer in one frame with no layout pass the
@@ -10045,7 +10044,7 @@ struct ThreadView: View {
         let mentions = resolveMentions(in: text).filter { groupMembers.contains($0) }
         let bold = ComposerFormat.bold(for: input)
         let links = ComposerFormat.links(for: input)
-        let reply = replyingTo.map { ReplyRef(id: $0.id, authorId: $0.authorId, text: replyQuoteText($0)) }
+        let reply = replyingTo.map { ReplyRef.quoting($0, text: replyQuoteText($0)) }
         let parts = Self.splitForBubbles(text)
         let group: [String]? = isGroup ? groupMembers : nil
         let chat = cid
@@ -11344,8 +11343,7 @@ struct ThreadView: View {
         let clientId = sentId ?? UUID().uuidString
         // A photo sent while replying carries the reply (like text/voice) and clears the bar.
         let reply = replyingTo.map {
-            ReplyRef(id: $0.id, authorId: $0.authorId,
-                     text: replyQuoteText($0))
+            ReplyRef.quoting($0, text: replyQuoteText($0))
         }
         await MainActor.run {
             var pending = Message(localImageData: preview, width: Double(size.width), height: Double(size.height),
@@ -14267,8 +14265,7 @@ struct ThreadView: View {
         // IN THE COMPOSER, so the next message you typed was quietly a reply to something you
         // thought you had already answered (owner 2026-08-16).
         let reply = replyingTo.map {
-            ReplyRef(id: $0.id, authorId: $0.authorId,
-                     text: replyQuoteText($0))
+            ReplyRef.quoting($0, text: replyQuoteText($0))
         }
         Task { @MainActor in
             // A quoted channel post leaves with the GIF as it does with a photo (2026-11-21): the
@@ -14724,8 +14721,7 @@ struct ThreadView: View {
         // Bug 1: a voice note recorded while replying must carry the reply (works for photo/voice
         // targets too), and the reply bar must clear after sending.
         let reply = replyingTo.map {
-            ReplyRef(id: $0.id, authorId: $0.authorId,
-                     text: replyQuoteText($0))
+            ReplyRef.quoting($0, text: replyQuoteText($0))
         }
         await MainActor.run {
             // The optimistic bubble must carry the quote too — without it the voice reply

@@ -1550,6 +1550,7 @@ enum ChatService {
             if r.isStatus { e["isStatus"] = true }
             if r.isReaction == true { e["isReaction"] = true }   // the story react bar (see ReplyRef)
             if let thumb = r.storyThumbUrl, !thumb.isEmpty { e["storyThumb"] = thumb }   // plaintext story URL (not E2EE)
+            r.addRoot(to: &e)   // the reply chain's first message (group replies, 2026-12-01)
             replyEnc = e
         }
 
@@ -1833,6 +1834,7 @@ enum ChatService {
             if r.isStatus { e["isStatus"] = true }
             if r.isReaction == true { e["isReaction"] = true }   // the story react bar (see ReplyRef)
             if let thumb = r.storyThumbUrl, !thumb.isEmpty { e["storyThumb"] = thumb }
+            r.addRoot(to: &e)   // the reply chain's first message (group replies, 2026-12-01)
             replyEnc = e
         }
         let convRef = db.collection("conversations").document(cid)
@@ -2367,7 +2369,9 @@ enum ChatService {
             let rc: Any
             if let members { rc = try await Crypto.shared.sealForGroup(r.text, members: members, cid: cid) }
             else { rc = try await Crypto.shared.encryptForConversation(cid, r.text) }
-            replyEnc = ["id": r.id, "authorId": r.authorId, "text": rc]
+            var e: [String: Any] = ["id": r.id, "authorId": r.authorId, "text": rc]
+            r.addRoot(to: &e)   // the reply chain's first message (group replies, 2026-12-01)
+            replyEnc = e
         }
 
         // BlurHash: a ~28-char sketch of the photo, sealed like the caption, so the recipient's
@@ -2482,7 +2486,9 @@ enum ChatService {
         let rc: Any
         if let members { rc = try await Crypto.shared.sealForGroup(r.text, members: members, cid: cid) }
         else { rc = try await Crypto.shared.encryptForConversation(cid, r.text) }
-        return ["id": r.id, "authorId": r.authorId, "text": rc]
+        var e: [String: Any] = ["id": r.id, "authorId": r.authorId, "text": rc]
+        r.addRoot(to: &e)   // the reply chain's first message (group replies, 2026-12-01)
+        return e
     }
 
     static func sendAlbum(cid: String, images: [Data], caption: String, clientId: String? = nil, group: [String]? = nil,
@@ -2932,7 +2938,9 @@ enum ChatService {
             let rc: Any
             if let members { rc = try await Crypto.shared.sealForGroup(r.text, members: members, cid: cid) }
             else { rc = try await Crypto.shared.encryptForConversation(cid, r.text) }
-            replyEnc = ["id": r.id, "authorId": r.authorId, "text": rc]
+            var e: [String: Any] = ["id": r.id, "authorId": r.authorId, "text": rc]
+            r.addRoot(to: &e)   // the reply chain's first message (group replies, 2026-12-01)
+            replyEnc = e
         }
 
         let batch = db.batch()
@@ -3731,6 +3739,7 @@ enum ChatService {
             if r.isStatus { e["isStatus"] = true }
             if r.isReaction == true { e["isReaction"] = true }   // the story react bar (see ReplyRef)
             if let thumb = r.storyThumbUrl, !thumb.isEmpty { e["storyThumb"] = thumb }   // plaintext story URL (not E2EE)
+            r.addRoot(to: &e)   // the reply chain's first message (group replies, 2026-12-01)
             replyEnc = e
         }
         let convRef = db.collection("conversations").document(cid)
