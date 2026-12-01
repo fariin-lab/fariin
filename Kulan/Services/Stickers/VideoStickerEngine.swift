@@ -486,7 +486,16 @@ final class VideoStickerView: UIView {
             case .message(_, let cid):
                 if let msg { url = await StickerMediaCache.shared.videoFile(for: msg, cid: cid) } else { url = nil }
             }
-            guard let url else { return }   // stays a still (offline, broken): `resolving` stays on
+            guard let url else {
+                // A still for now (offline, broken). The cache lets a failed fetch be tried again
+                // after 60 s; then this tile asks again by itself instead of staying a still until
+                // the row is rebuilt (deep check L2).
+                try? await Task.sleep(nanoseconds: 61_000_000_000)
+                guard let self, !Task.isCancelled, self.generation == gen else { return }
+                self.resolving = false
+                VideoStickerEngine.shared.setNeedsRefresh()
+                return
+            }
             let clip = await StickerClipStore.shared.clip(url)
             guard let self, self.generation == gen, let clip else { return }
             self.clipURL = url
