@@ -716,6 +716,11 @@ struct Message: Identifiable, Equatable, Codable {
     /// video is drawn as this message's own media, with the channel's name on a small chip. Older
     /// apps ignore the key and draw the normal quote card. nil = a normal quote.
     var quoteMediaOnly: Bool? = nil
+    /// A channel ARTICLE's card (owner 2026-12-01, `article: {v, rev, title, sum, mins, ...}`, written
+    /// only by the server). nil = not an article. Never set on a deleted post: the tombstone comes
+    /// first (an old app's tombstone may still carry the key until the server strips it).
+    var article: ArticleCard? = nil
+    var isArticle: Bool { article != nil }
     /// The sender's bubble style (owner 2026-11-06, `BubbleStyles`): a plain id, nil = the normal bubble.
     var bubbleStyle: String? = nil
     /// The sender chose the style's decorations too (`bsd`, owner 2026-11-06, `BubbleDecorSets`).
@@ -1173,6 +1178,7 @@ struct Message: Identifiable, Equatable, Codable {
         case scratch   // 2026-11-29 Scratch Card photos (optional, older caches decode)
         case quoteSnap   // 2026-11-19: the quoted card's copy from the message (optional, older caches decode)
         case quoteMediaOnly   // 2026-11-21: the quote's text hidden (optional, older caches decode)
+        case article   // 2026-12-01 channel articles: the card (optional, older caches decode)
         case origin   // owner 2026-11-15: the media cache key by file (`MediaOrigin`)
         case originSize   // bug 4 2026-11-15: that file's byte count, the reuse check
         case countsStore   // a channel post's views, reactions and quotes (owner 2026-11-06)
@@ -1293,6 +1299,10 @@ struct Message: Identifiable, Equatable, Codable {
         self.postSeq = SafeNum.count(data["postSeq"]).flatMap { $0 > 0 ? $0 : nil }
         self.deleted = data["deleted"] as? Bool ?? false
         self.deletedBy = data["deletedBy"] as? String   // 2026-09-24 feature-audit
+        // A channel article's card (2026-12-01). Channels only (a 1:1 cid has "_"), never on a tombstone.
+        if !self.deleted, !cid.contains("_"), let card = data["article"] as? [String: Any] {
+            self.article = ArticleCard(map: card)
+        }
         self.forwarded = data["forwarded"] as? Bool ?? false
         // Where it was forwarded from (owner 2026-11-10): sealed like the text in a 1:1 and an
         // end-to-end group, a plain map in a plain group or channel. Unreadable = no source shown.
