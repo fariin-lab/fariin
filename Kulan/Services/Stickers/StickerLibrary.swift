@@ -16,7 +16,8 @@ import FirebaseFirestore
 //     fetched and opened with the key sealed to my identity) and drops ones deleted elsewhere;
 //   • the quota mirror (`stickerQuota/{uid}`, read only) for "Space used";
 //   • the one-time MIGRATION of the old favorites (origin "legacy", SPEC 2.5);
-//   • SHARE TO POPULAR (publish / unpublish) and the publish ticket's progress.
+//   • the POPULAR COPY: one copy sent only when the server asked for it (no user Share to Popular,
+//     SPEC 17), its ticket, and the maker's "Don't show in Popular".
 // The upload work itself is `StickerOutbox`.
 //
 // Upload and sharing state are kept HERE, never on `Sticker` (a value that changes while it is drawn

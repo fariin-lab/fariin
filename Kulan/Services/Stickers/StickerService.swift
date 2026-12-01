@@ -179,44 +179,9 @@ enum StickerService {
         return (d["items"] as? [[String: Any]] ?? [], d["next"] as? String)
     }
 
-    // MARK: Share to Popular
-
-    /// `termsAt` = when this account agreed to the sharing rules (nil = never; publishing refuses
-    /// `gate-terms` until `confirmTerms()` ran).
-    struct Gate { let canPublish: Bool; let reason: String?; var termsAt: Double? = nil }
-
-    private static var gateCache: (at: Date, uid: String, gate: Gate)?
-    /// May I share to Popular now (cached 1 h per account, SPEC 3.1).
-    @MainActor static func gate(force: Bool = false) async -> Gate {
-        let uid = ChatService.uid
-        guard StickerFeatures.publish else { return Gate(canPublish: false, reason: "gate-off") }
-        if !force, let c = gateCache, c.uid == uid, Date().timeIntervalSince(c.at) < 3600 { return c.gate }
-        do {
-            let d = try await call("stkGate", [:])
-            let terms = (d["termsAt"] as? NSNumber)?.doubleValue
-            let g = Gate(canPublish: d["canPublish"] as? Bool ?? false, reason: d["reason"] as? String,
-                         termsAt: (terms ?? 0) > 0 ? terms : nil)
-            gateCache = (Date(), uid, g)
-            return g
-        } catch {
-            return Gate(canPublish: false, reason: reason(of: error))
-        }
-    }
-
-    /// The person agreed to the sharing rules (the first-time "Agree" alert). Sets `termsAt`.
-    @MainActor static func confirmTerms() async throws {
-        _ = try await call("stkConfirm", ["what": "terms"])
-        if let c = gateCache, c.uid == ChatService.uid {
-            var g = c.gate
-            g.termsAt = Date().timeIntervalSince1970 * 1000
-            gateCache = (c.at, c.uid, g)
-        }
-    }
-
-    /// "I made it" on a migrated (legacy) sticker, so the server lets it be shared.
-    static func confirmMade(sid: String) async throws {
-        _ = try await call("stkConfirm", ["what": "made", "sid": sid])
-    }
+    // MARK: Popular copy (SPEC 17: no user Share to Popular)
+    // The phone sends one copy only when the server's rank job asked for it (StickerLibrary
+    // `sendPickedCopyIfAsked`); the copy waits for the owner's approval.
 
     /// Signed PUT into the quarantine for the public copy (plain bytes; the server re-encodes).
     static func publishSign(sid: String, kind: StickerKind, bytes: Int) async throws
