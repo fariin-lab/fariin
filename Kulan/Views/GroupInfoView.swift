@@ -1420,6 +1420,11 @@ struct GroupInfoView: View {
             rowDivider
             ProfileInfoRow(title: "Storage Used", icon: "internaldrive",
                            value: storage.map { Self.bytes($0.total) } ?? "", badge: "groupInfo.storage") { showStorage = true }
+            // A channel's articles (SPEC 4.3.2): "Articles" for everyone, "Drafts (n)" for its admins,
+            // while articles are on for it. Each row brings its own divider.
+            if let conv, conv.isChannel {
+                ArticleChannelInfoRows(conv: conv, me: me, separator: palette.map { Color(uiColor: $0.separator) })
+            }
             // No Chat Bubble row (owner 2026-11-07, "remove profile this card"): styles are picked in
             // Settings > Appearance, the long-press menu and the wallpaper sheet. Not on a channel
             // (its posts are never styled).
