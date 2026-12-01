@@ -1008,12 +1008,11 @@ final class MessageRowCell: UICollectionViewCell {
         }
     }
 
-    /// The source opens with an answer the finger can feel and see: a light tap and the block's
-    /// tint, held a moment even after the quickest tap (owner 2026-12-01).
+    /// The source opens with an answer the eye can see: the block's tint, held a moment even after
+    /// the quickest tap (owner 2026-12-01). No haptic: the owner asked for the buzz to go.
     private func openForwardSourceWithFlash() {
         liftFwdPress()
         rowView.flashForwardSource()
-        Haptics.impact(.light)
         delegate?.rowCellDidTapForwardSource(self)
     }
 }
