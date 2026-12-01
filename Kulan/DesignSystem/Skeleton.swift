@@ -93,6 +93,94 @@ struct ChatListSkeleton: View {
     }
 }
 
+// MARK: - Search (the reference app's search placeholder, 2026-12-01)
+
+/// One placeholder row of the search page: a 60 pt circle, then 8 pt tall pills: the title 60
+/// wide, a first line of 120 and 60 with 10 between, a second line of 60, and a 30 wide date at
+/// the right on the title's line. Drawn in one colour; `SearchShimmer` lays the light over it.
+struct SearchShimmerRow: View {
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Circle().frame(width: 60, height: 60)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 0) {
+                    Capsule().frame(width: 60, height: 8)
+                    Spacer(minLength: 8)
+                    Capsule().frame(width: 30, height: 8)
+                }
+                HStack(spacing: 10) {
+                    Capsule().frame(width: 120, height: 8)
+                    Capsule().frame(width: 60, height: 8)
+                }
+                Capsule().frame(width: 60, height: 8)
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 16)
+        .frame(height: SearchShimmer.rowHeight)
+        .foregroundStyle(SearchShimmer.baseColor)
+    }
+}
+
+/// ⛔ THE SEARCH PAGE'S PLACEHOLDER (2026-12-01, owner: "copy the search, the physics and the
+/// math"). Rows of `SearchShimmerRow` down the whole height, and ONE light band for all of them
+/// rather than one per shape: 250 pt tall, travelling from 250 above the top to 250 below the
+/// bottom in 1.3 s with an ease-out curve, again and again; clear, then 40% white at its middle,
+/// then clear. Only the shapes show it.
+struct SearchShimmer: View {
+    static let rowHeight: CGFloat = 76
+    static let bandHeight: CGFloat = 250
+    static let period: Double = 1.3
+
+    static var baseColor: Color { Color(.systemGray5) }
+
+    var body: some View {
+        GeometryReader { geo in
+            let count = max(1, Int((geo.size.height / Self.rowHeight).rounded(.up)))
+            ZStack(alignment: .top) {
+                rows(count)
+                // A timeline drives the sweep, never repeatForever (iOS 26 deadlock, build 959).
+                TimelineView(.animation) { ctx in
+                    let t = ctx.date.timeIntervalSinceReferenceDate
+                        .truncatingRemainder(dividingBy: Self.period) / Self.period
+                    let y = -Self.bandHeight + Self.easeOut(t) * (geo.size.height + 2 * Self.bandHeight)
+                    LinearGradient(stops: [.init(color: .clear, location: 0),
+                                           .init(color: Color.white.opacity(0.4), location: 0.5),
+                                           .init(color: .clear, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.bandHeight)
+                        .offset(y: y)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
+                .mask(rows(count))
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+            .clipped()
+        }
+        .background(Color(uiColor: .systemBackground))
+    }
+
+    private func rows(_ count: Int) -> some View {
+        VStack(spacing: 0) {
+            ForEach(0..<count, id: \.self) { _ in SearchShimmerRow() }
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    /// The standard ease-out curve (control points 0,0 and 0.58,1), solved for the time `t`.
+    static func easeOut(_ t: Double) -> Double {
+        guard t > 0 else { return 0 }
+        guard t < 1 else { return 1 }
+        var lo = 0.0, hi = 1.0, s = t
+        for _ in 0..<20 {
+            s = (lo + hi) / 2
+            let x = 3 * (1 - s) * s * s * 0.58 + s * s * s
+            if x < t { lo = s } else { hi = s }
+        }
+        return 3 * (1 - s) * s * s + s * s * s
+    }
+}
+
 // MARK: - Calls list (mirrors CallHistoryRow: 46 avatar + name + subtitle + trailing)
 
 struct CallRowSkeleton: View {
