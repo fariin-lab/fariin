@@ -1047,23 +1047,49 @@ struct ArticleEditorContext {
 }
 
 /// Keeps a closed editor's session alive while its last save or uploads finish (they run in the
-/// session's own tasks). Dropped once idle, or after 10 minutes.
+/// session's own tasks). Dropped once idle, or after 10 minutes. Reopening that draft takes the kept
+/// session back (`take`) so two sessions never write the same file; deleting it from the Drafts list
+/// stops it first (`forDraft`).
 @MainActor enum ArticleSessionKeeper {
-    private static var kept: [ObjectIdentifier: ArticleDraftSession] = [:]
+    private static var kept: [ObjectIdentifier: (session: ArticleDraftSession, token: Int)] = [:]
+    private static var nextToken = 0
 
     static func keep(_ s: ArticleDraftSession) {
         let id = ObjectIdentifier(s)
         guard kept[id] == nil else { return }
-        kept[id] = s
+        nextToken += 1
+        let token = nextToken
+        kept[id] = (s, token)
         Task { @MainActor in
             for _ in 0..<120 {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard kept[id]?.token == token else { return }
                 var busy = s.picturesWaiting > 0 && !s.readOnly
                 if case .saving = s.status { busy = true }
                 if s.local.dirty, !s.readOnly, NetworkState.shared.isOnline, s.conflict == nil { busy = true }
                 if !busy { break }
             }
-            kept[id] = nil
+            if kept[id]?.token == token { kept[id] = nil }
         }
     }
+
+    /// Kept sessions of one draft (by its phone id, or by its server id and mode).
+    static func forDraft(localId: String?, aid: String?, mode: ArticleDraftMode? = nil) -> [ArticleDraftSession] {
+        kept.values.map { $0.session }.filter { s in
+            if let localId, s.local.localId == localId { return true }
+            guard let aid, s.aid == aid else { return false }
+            return mode == nil || s.mode == mode
+        }
+    }
+
+    /// Reopening a draft whose closed editor is still kept: hands that session back (it holds the
+    /// newest text and its running uploads) instead of a second session on the same file.
+    static func take(localId: String?, aid: String?, mode: ArticleDraftMode? = nil) -> ArticleDraftSession? {
+        guard let s = forDraft(localId: localId, aid: aid, mode: mode)
+            .first(where: { !$0.readOnly && !$0.deleted && !$0.isOthersDraft }) else { return nil }
+        kept[ObjectIdentifier(s)] = nil
+        return s
+    }
+
+    static func forget(_ s: ArticleDraftSession) { kept[ObjectIdentifier(s)] = nil }
 }

@@ -81,13 +81,21 @@ struct ArticleDraftRow: Identifiable, Equatable {
     }
 
     func delete(_ row: ArticleDraftRow) async {
+        // A closed editor still finishing an upload or a save would write this draft back.
+        let kept = ArticleSessionKeeper.forDraft(localId: row.localId, aid: row.aid)
+        kept.forEach { $0.markDeleted(true) }
         if let aid = row.aid {
             do {
                 try await ArticleService.draftDelete(cid: cid, aid: aid, opId: ArticleService.newOpId())
             } catch {
+                kept.forEach { $0.markDeleted(false) }
                 ToastNotice.show(ArticleError(error).text)
                 return
             }
+        }
+        for s in kept {
+            s.finishDeleted()
+            ArticleSessionKeeper.forget(s)
         }
         for d in ArticleDraftStore.localDrafts(uid: uid, cid: cid) where d.localId == row.localId || (row.aid != nil && d.aid == row.aid) {
             ArticleDraftStore.remove(d)

@@ -91,6 +91,11 @@ import UIKit
     }
 
     static func openDraft(_ row: ArticleDraftRow, me: String, ctx: ArticleEditorContext) {
+        // Its closed editor is still finishing a save or an upload: continue on that session.
+        if let kept = ArticleSessionKeeper.take(localId: row.localId, aid: row.aid, mode: row.aid == nil ? nil : row.mode) {
+            present(session: kept, context: ctx)
+            return
+        }
         if row.aid == nil, let localId = row.localId,
            let local = ArticleDraftStore.localDrafts(uid: me, cid: ctx.cid).first(where: { $0.localId == localId }) {
             present(session: .resume(local), context: ctx)
@@ -120,6 +125,10 @@ import UIKit
 
     static func openEdit(cid: String, me: String, aid: String, ctx: ArticleEditorContext, takeOver: Bool = false) {
         guard ArticleFeature.editsOn else { return ToastNotice.show(ArticleReason.off.text()) }
+        if !takeOver, let kept = ArticleSessionKeeper.take(localId: nil, aid: aid, mode: .edit) {
+            present(session: kept, context: ctx)
+            return
+        }
         Task { @MainActor in
             do {
                 switch try await ArticleDraftSession.openEdit(cid: cid, uid: me, aid: aid, takeOver: takeOver) {
