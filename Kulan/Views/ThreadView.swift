@@ -6222,7 +6222,7 @@ struct ThreadView: View {
         // A private channel's post I see only through this chat: no way into the channel.
         if c.locked == true { showJumpToast("This channel is private"); return }
         // A quoted article: the reader that opens on the post looks for these words and opens there.
-        if c.state == .ok, c.kind == "article", let words, !words.isEmpty {
+        if c.state == .ok, ArticleQuotes.isArticle(c), let words, !words.isEmpty {
             ArticleEntry.noteLandingQuote(mid: c.mid, text: words)
         }
         switch c.state {
