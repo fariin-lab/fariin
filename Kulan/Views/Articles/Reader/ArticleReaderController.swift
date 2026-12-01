@@ -78,6 +78,11 @@ final class ArticleReaderController: UIViewController {
     private var deleteOpId: String?
     private var idleTimerWas: Bool?
     private var statusLight = true
+    /// The quoted words this reader should open at (SPEC 11.7), until the full body is laid out.
+    private var quoteTarget: String?
+    private var appeared = false
+    /// A quote flash waiting for the open transition to end, so it is seen from its start.
+    private var pendingFlash: (() -> Void)?
 
     // MARK: Views and plumbing
 
@@ -98,7 +103,7 @@ final class ArticleReaderController: UIViewController {
     // MARK: Life
 
     init(cid: String, aid: String, card: ArticleCard?, post: Message?, conversation: Conversation?,
-         actions: ArticleReaderActions) {
+         actions: ArticleReaderActions, quoted: String? = nil) {
         self.cid = cid
         self.aid = aid
         self.actions = actions
@@ -107,6 +112,8 @@ final class ArticleReaderController: UIViewController {
         self.postMessage = post
         self.conversation = conversation
         self.theme = ArticleTheme(page: .paper, accent: nil)
+        let q = quoted?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.quoteTarget = q.isEmpty ? nil : q
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -162,6 +169,11 @@ final class ArticleReaderController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        appeared = true
+        if let flash = pendingFlash {
+            pendingFlash = nil
+            flash()
+        }
         if ArticleReaderPrefs.shared.keepAwake, idleTimerWas == nil {
             idleTimerWas = UIApplication.shared.isIdleTimerDisabled
             UIApplication.shared.isIdleTimerDisabled = true
@@ -824,10 +836,66 @@ final class ArticleReaderController: UIViewController {
         collectionView.layoutIfNeeded()
         if let anchor {
             restore(anchor)
+        } else if !partial, quoteTarget != nil {
+            // Opened on a quote: the quoted part, not the saved place.
+            restoredPosition = true
+            landOnQuote()
         } else if !partial, !restoredPosition {
             restorePosition()
         }
         scrolled()
+    }
+
+    // MARK: The quoted part (SPEC 11.7, quote flow step 12)
+
+    /// Opens this reader at `quote` (an open reader asked again for the same article from a quote).
+    func land(on quote: String) {
+        let q = quote.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        quoteTarget = q
+        // Already laid out in full: land now. Otherwise the full layout lands on it.
+        if phase == .ready, let doc, laid.count == doc.blocks.count { landOnQuote() }
+    }
+
+    /// Scrolls the quoted words to a third of the way down the screen, paints them in the hero
+    /// colour at 22% for 2 s and shows "Quoted part · N min left". Not found (the article was
+    /// edited, or the quote held only the sender's words): the saved place, as any other open.
+    private func landOnQuote() {
+        guard let quote = quoteTarget else { return }
+        quoteTarget = nil
+        let texts = laid.map { $0.collapsed ? "" : ($0.layout.text?.string ?? "") }
+        guard let hit = ArticleQuoteFinder.find(quote, in: texts), hit.index < itemKeys.count,
+              let ip = dataSource.indexPath(for: .block(itemKeys[hit.index])),
+              let f = collectionView.layoutAttributesForItem(at: ip)?.frame else {
+            DiagLog.add("ARTICLE# quote not found aid=\(aid.suffix(5))")
+            restorePosition()
+            return
+        }
+        let maxY = max(0, collectionView.contentSize.height - collectionView.bounds.height)
+        let lead = (collectionView.bounds.height * 0.32).rounded()
+        let go: (CGFloat) -> Void = { [weak self] y in
+            guard let self else { return }
+            self.collectionView.setContentOffset(CGPoint(x: 0, y: min(max(0, y), maxY)), animated: false)
+            self.collectionView.layoutIfNeeded()
+        }
+        go(f.minY + gap(hit.index) - lead)
+        let tint = (heroModel?.heroColor ?? accent).withAlphaComponent(0.22)
+        let cell = collectionView.cellForItem(at: ip) as? ArticleTextBlockCell
+        if let cell, let first = cell.quoteRects(hit.range).first {
+            go(cell.convert(first, to: collectionView).minY - lead)
+        }
+        scrolled()
+        DiagLog.add("ARTICLE# quote landed aid=\(aid.suffix(5)) block=\(hit.index)")
+        let flash: () -> Void = { [weak self, weak cell] in
+            guard let self else { return }
+            // The row may have been redrawn into another cell while the transition ran.
+            let live = (self.collectionView.cellForItem(at: ip) as? ArticleTextBlockCell) ?? cell
+            live?.flashQuote(hit.range, color: tint)
+            let mins = self.minutesText()
+            let text = (mins == nil || mins == "Finished") ? "Quoted part" : "Quoted part \u{00B7} \(mins!)"
+            self.chrome.showHeld(text, seconds: 2.5)
+        }
+        if appeared { flash() } else { pendingFlash = flash }
     }
 
     // MARK: Look

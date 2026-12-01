@@ -134,6 +134,56 @@ final class ArticleTextBlockCell: UICollectionViewCell, UITextViewDelegate {
         super.prepareForReuse()
         textView.selectedTextRange = nil
         shownText = nil
+        clearQuoteMarks()
+    }
+
+    // MARK: The quoted part (SPEC 11.7, quote flow step 12)
+
+    private var quoteMarks: [UIView] = []
+
+    /// The line rects of `range` (UTF-16, in the block's text) in this cell's content view.
+    func quoteRects(_ range: NSRange) -> [CGRect] {
+        guard range.location >= 0, range.length > 0,
+              let start = textView.position(from: textView.beginningOfDocument, offset: range.location),
+              let end = textView.position(from: start, offset: range.length),
+              let span = textView.textRange(from: start, to: end) else { return [] }
+        return textView.selectionRects(for: span)
+            .map { $0.rect }
+            .filter { $0.width > 0.5 && $0.height > 0.5 && $0.origin.x.isFinite && $0.origin.y.isFinite }
+            .map { textView.convert($0, to: contentView) }
+    }
+
+    /// Paints the quoted words in `color` behind the text, holds `hold` seconds, then fades.
+    func flashQuote(_ range: NSRange, color: UIColor, hold: TimeInterval = 2) {
+        clearQuoteMarks()
+        for r in quoteRects(range) {
+            let v = UIView(frame: r.insetBy(dx: -2, dy: -1))
+            v.backgroundColor = color
+            v.layer.cornerRadius = 4
+            v.layer.cornerCurve = .continuous
+            v.isUserInteractionEnabled = false
+            v.alpha = 0
+            contentView.insertSubview(v, belowSubview: textView)
+            quoteMarks.append(v)
+        }
+        let shown = quoteMarks
+        guard !shown.isEmpty else { return }
+        // In, held, out: one after the other, so the fade out never cuts the fade in short.
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.allowUserInteraction]) {
+            for v in shown { v.alpha = 1 }
+        } completion: { [weak self] _ in
+            UIView.animate(withDuration: 0.4, delay: max(0, hold - 0.2), options: [.allowUserInteraction]) {
+                for v in shown { v.alpha = 0 }
+            } completion: { _ in
+                for v in shown { v.removeFromSuperview() }
+                self?.quoteMarks.removeAll { m in shown.contains { $0 === m } }
+            }
+        }
+    }
+
+    private func clearQuoteMarks() {
+        for v in quoteMarks { v.removeFromSuperview() }
+        quoteMarks = []
     }
 
     /// The text object on screen: set again only when it is a different one, so a redraw of the

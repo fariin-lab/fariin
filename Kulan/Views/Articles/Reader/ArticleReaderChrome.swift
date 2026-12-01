@@ -362,6 +362,20 @@ final class ArticleReaderChrome: UIView {
         }
     }
 
+    /// "Quoted part · 4 min left" after the reader opened on a quote (SPEC 11.7): the same pill, held
+    /// for `seconds` with no scroll. A scroll after it shows the plain minutes again.
+    func showHeld(_ text: String, seconds: TimeInterval) {
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: text)
+            return
+        }
+        showMinutes(text)
+        minutesHideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.hideMinutes() }
+        minutesHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
     func scrollStopped() {
         minutesHideWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.hideMinutes() }
