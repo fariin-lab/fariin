@@ -39,11 +39,15 @@ enum StickerCreatorDoor {
     @MainActor static var sent = false
     /// Opened from a chat: the video maker's finish sheet also offers "Create and send".
     @MainActor static var fromChat = true
+    /// Opened from the full-screen photo / video viewer's "..." menu (SPEC 17.7): nothing is sent
+    /// and the chat's sticker panel is not brought back when it closes.
+    @MainActor static var fromViewer = false
 
     @MainActor static func present(fromChat: Bool = true) {
         guard presented == nil, let top = WebLink.topViewController() else { return }
         sent = false
         Self.fromChat = fromChat
+        fromViewer = false
         let host = DoorHost(rootView: StickerCreatorSheet())
         // The picker is a story surface: always dark, black behind its rounded corners.
         host.view.backgroundColor = .black
@@ -56,14 +60,27 @@ enum StickerCreatorDoor {
     /// straight away with this picture as its photo, no picker under it and no tile to fly from,
     /// so it opens and closes the plain way. Send and X behave as they do from the picker.
     @MainActor static func edit(image: UIImage) {
+        openSavePage(image, origin: nil, viewer: false)
+    }
+
+    /// CREATE STICKER FROM THE PHOTO VIEWER (owner 2026-12-01, SPEC 17.7): the "..." menu under Save
+    /// Image. The Save page with the photo already decrypted on this phone, origin "chat" (someone's
+    /// photo can never reach Popular). It saves the sticker to my stickers and sends nothing.
+    @MainActor static func makeFromPhoto(_ image: UIImage) {
+        openSavePage(image, origin: .chat, viewer: true)
+    }
+
+    @MainActor private static func openSavePage(_ image: UIImage, origin: StickerOrigin?, viewer: Bool) {
         guard presented == nil, let top = WebLink.topViewController(),
               let cg = StickerArtMaker.normalized(image) else { return }
         sent = false
+        fromViewer = viewer
         let item = StickerEditItem(photo: UIImage(cgImage: cg), cg: cg, sourceKey: nil,
                                    arrival: EditorArrival(landed: true))
         // X has no picker to go back to here: it takes the whole door down.
         let host = DoorHost(rootView: StickerSaveView(item: item, arrival: item.arrival,
-                                                      onClose: { StickerCreatorDoor.close() }))
+                                                      onClose: { StickerCreatorDoor.close() },
+                                                      origin: origin, sends: !viewer))
         host.view.backgroundColor = .black
         host.overrideUserInterfaceStyle = .dark
         host.modalPresentationStyle = .fullScreen
@@ -99,6 +116,7 @@ enum StickerCreatorDoor {
               let top = WebLink.topViewController() else { return false }
         sent = false
         Self.fromChat = fromChat
+        fromViewer = false
         let host = DoorHost(rootView: StickerVideoEditOpener(asset: asset, recipe: recipe,
                                                              stickerId: sticker.stickerId))
         host.view.backgroundColor = .black
@@ -111,11 +129,14 @@ enum StickerCreatorDoor {
 
     /// MAKE STICKER FROM A CHAT VIDEO (long-press a video bubble, or the media viewer's menu, SPEC
     /// 7.2 entry points 2 and 3): the maker straight on Screen A with the already-decrypted local
-    /// file. `origin` is `.chat` for someone else's video (it can never be shared to Popular).
-    @MainActor static func makeFromVideo(_ url: URL, origin: StickerOrigin = .chat, fromChat: Bool = true) {
+    /// file. `origin` is `.chat` for someone else's video (it can never reach Popular). `viewer`:
+    /// opened from the full-screen video viewer's "..." menu (SPEC 17.7): Create only, nothing sent.
+    @MainActor static func makeFromVideo(_ url: URL, origin: StickerOrigin = .chat, fromChat: Bool = true,
+                                         viewer: Bool = false) {
         guard presented == nil, StickerFeatures.createVideo, let top = WebLink.topViewController() else { return }
         sent = false
-        Self.fromChat = fromChat
+        Self.fromChat = fromChat && !viewer
+        fromViewer = viewer
         let host = DoorHost(rootView: StickerVideoURLOpener(url: url, origin: origin))
         host.view.backgroundColor = .black
         host.overrideUserInterfaceStyle = .dark
@@ -139,10 +160,11 @@ enum StickerCreatorDoor {
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
             guard isBeingDismissed || presentingViewController == nil else { return }
-            if !StickerCreatorDoor.sent {
+            if !StickerCreatorDoor.sent, !StickerCreatorDoor.fromViewer {
                 NotificationCenter.default.post(name: StickerCreatorDoor.closedWithoutSending, object: nil)
             }
             StickerCreatorDoor.sent = false
+            StickerCreatorDoor.fromViewer = false
         }
     }
 }
@@ -397,6 +419,11 @@ private struct StickerSaveView: View {
     /// Set when the page is the door's root (`StickerCreatorDoor.edit`): X runs this instead of
     /// going back to a picker that is not there.
     var onClose: (() -> Void)? = nil
+    /// Where the photo came from (nil = made here). From the viewer it is `.chat`.
+    var origin: StickerOrigin? = nil
+    /// The button sends the new sticker into the chat (the panel's way). False from the photo
+    /// viewer: "Create Sticker" only keeps it in my stickers.
+    var sends = true
     @Environment(\.dismiss) private var dismiss
 
     @State private var art: StickerArt?
@@ -643,7 +670,7 @@ private struct StickerSaveView: View {
                 if saving {
                     ProgressView().tint(.black)
                 } else {
-                    Text("Send Sticker").font(.body.weight(.semibold))
+                    Text(sends ? "Send Sticker" : "Create Sticker").font(.body.weight(.semibold))
                 }
             }
             .foregroundStyle(.black)
@@ -730,10 +757,15 @@ private struct StickerSaveView: View {
             let words = await StickerAutoTerms.forImage(picture)
             let made: Sticker
             do {
-                made = try StickerStore.shared.addMine(png: png, emoji: "🙂", keywords: words)
+                made = try StickerStore.shared.addMine(png: png, emoji: "🙂", keywords: words, origin: origin)
             } catch {
                 saving = false
                 saveError = "The sticker couldn't be saved. Check your free space and try again."
+                return
+            }
+            guard sends else {
+                // From the photo viewer (SPEC 17.7): kept in my stickers, nothing sent.
+                StickerCreatorDoor.close { StickerSavedNote.show("Sticker created") }
                 return
             }
             // ⛔ SEND, NOT SAVE — owner 2026-10-19: the button sends the new sticker into the chat it

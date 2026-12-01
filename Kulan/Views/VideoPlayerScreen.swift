@@ -858,12 +858,16 @@ struct VideoPlayerScreen: View {
                 // In a group Delete leads somewhere only when it can go for everyone (no Delete for Me).
                 canDelete: quoteSource == nil && (!ChatService.deletesOnlyForEveryone(cid: cid)
                     || (isMine && ChatService.ownDeleteForEveryoneOpen(message, cid: cid))),
-                // A clip on this phone, not locked from saving, can become a sticker (SPEC 7.2 entry 3).
-                canMakeSticker: !savingLocked && StickerFeatures.createVideo && localVideoURL != nil,
+                // CREATE STICKER (owner 2026-12-01, SPEC 17.7): a clip on this phone, not view-once and
+                // not in a no-saving chat or channel, opens the maker on Trim with this clip.
+                canMakeSticker: !savingLocked && !message.viewOnce && StickerFeatures.createVideo
+                    && localVideoURL != nil,
                 actions: PlayerMoreMenu.Actions(setSpeed: { setSpeed($0) }, save: { save() },
                                                 delete: { confirmDelete = true },
                                                 makeSticker: {
-                                                    if let u = localVideoURL { StickerCreatorDoor.makeFromVideo(u, origin: .chat) }
+                                                    if let u = localVideoURL {
+                                                        StickerCreatorDoor.makeFromVideo(u, origin: .chat, viewer: true)
+                                                    }
                                                 })
             )
             .equatable()
@@ -1618,7 +1622,10 @@ private struct PlayerMoreMenu: View, Equatable {
                 Button { actions.save() } label: { Label("Save Video", systemImage: "square.and.arrow.down") }
             }
             if canMakeSticker {
-                Button { actions.makeSticker() } label: { Label("Make Sticker", systemImage: "face.smiling") }
+                // Right under Save Video, with our own sticker drawing.
+                Button { actions.makeSticker() } label: {
+                    Label { Text("Create Sticker") } icon: { Image("ic_sticker").renderingMode(.template) }
+                }
             }
             if canDelete {
                 Button(role: .destructive) { actions.delete() } label: { Label("Delete", systemImage: "trash") }

@@ -353,7 +353,9 @@ final class StickerStore {
     /// front (taking that id) instead of being written a second time.
     @discardableResult
     /// `keywords`: the hidden search words the phone made from the picture (StickerAutoTerms).
-    func addMine(png: Data, emoji: String, keepingId: String? = nil, keywords: [String] = []) throws -> Sticker {
+    /// `origin`: where the picture came from; nil = made here (or kept from a chat with `keepingId`).
+    func addMine(png: Data, emoji: String, keepingId: String? = nil, keywords: [String] = [],
+                 origin: StickerOrigin? = nil) throws -> Sticker {
         if let keepingId, let i = favorites.firstIndex(where: { $0.packId == "mine" && $0.stickerId == keepingId }) {
             let s = favorites.remove(at: i)
             favorites.insert(s, at: 0)
@@ -381,7 +383,7 @@ final class StickerStore {
         let s = Sticker(source: .mine, packId: "mine", stickerId: id, emoji: emoji, animated: false)
             .with(kind: .image, bytes: png.count, emojis: [emoji],
                   keywords: keywords.isEmpty ? nil : Array(keywords.prefix(VideoStickerSpec.maxKeywords)),
-                  origin: keepingId == nil ? StickerOrigin.made : StickerOrigin.chat,
+                  origin: origin ?? (keepingId == nil ? StickerOrigin.made : StickerOrigin.chat),
                   createdAt: Date().timeIntervalSince1970)
         favorites.insert(s, at: 0)
         save()
