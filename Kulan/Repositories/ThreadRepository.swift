@@ -761,6 +761,8 @@ final class ThreadRepository {
     // at init. The conversation listener still decides: its first snapshot replaces the seeded list.
     private var pinCacheKey: String { "pins-" + cid }
     private func persistPins() {
+        // The replies screen's copy of the pins is the chat's; the saved bar is the chat's to write.
+        guard threadRoot == nil else { return }
         let ordered = pinnedMessageIds.compactMap { pinnedPreviews[$0] }
         ThreadMessageCache.shared.store(pinCacheKey, ordered)
     }
@@ -1192,7 +1194,10 @@ final class ThreadRepository {
         threadRootSeed = root
         threadSource = source
         canLoadOlder = false
-        threadReplyTotal = root.threadReplies
+        // The number the chat's bubble showed, so the title does not read "Replies" first.
+        threadReplyTotal = max(root.threadReplies, GroupReplyCounts.shared.localCount(cid: cid, messageId: root.id))
+        // Which messages are pinned, for the menu's Pin / Unpin (no listener of its own brings it).
+        if let source { pinnedMessageIds = source.pinnedMessageIds }
         // The first message on the first frame; the replies follow from the database.
         messages = [root]
         byId[root.id] = root
@@ -1244,8 +1249,11 @@ final class ThreadRepository {
         var list = rows.filter { $0.id != root }
         let fromChat = threadSource?.items.first(where: { $0.id == root })
         let rootRow = rows.first(where: { $0.id == root }) ?? fromChat ?? threadRootSeed
-        // Deleted for everyone (the database leaves it out, the chat holds its tombstone).
-        if rootRow?.deleted == true || (!rows.contains(where: { $0.id == root }) && fromChat?.deleted == true) {
+        // Deleted for everyone (the database leaves it out). A group drops its tombstones from
+        // `items`, so the chat's answer is read from its whole window (`byId`) and its own delete
+        // still on its way (`locallyDeleted`), never from `items` alone.
+        let goneInChat = threadSource.map { $0.byId[root]?.deleted == true || $0.locallyDeleted.contains(root) } ?? false
+        if rootRow?.deleted == true || goneInChat {
             if !threadRootGone { threadRootGone = true }
             return
         }
@@ -1263,6 +1271,7 @@ final class ThreadRepository {
         // Ticks: what the chat's own repository knows about who has read what.
         if let src = threadSource {
             memberLastRead = src.memberLastRead
+            if pinnedMessageIds != src.pinnedMessageIds { pinnedMessageIds = src.pinnedMessageIds }
             otherLastReadMillis = src.otherLastReadMillis
             otherDeliveredMillis = src.otherDeliveredMillis
         }
