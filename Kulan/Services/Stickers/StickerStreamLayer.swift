@@ -56,8 +56,16 @@ final class StickerClip: @unchecked Sendable {
             if samples.count > 200 { reader.cancelReading(); return nil }
         }
         guard reader.status == .completed, !samples.isEmpty else { return nil }
-        // Presentation order (no B-frames is the spec, but a file from an old build is sorted anyway).
-        samples.sort { CMTimeCompare(CMSampleBufferGetPresentationTimeStamp($0), CMSampleBufferGetPresentationTimeStamp($1)) < 0 }
+        // DECODE ORDER IS FEED ORDER (deep check L3). The spec is no B-frames, so decode order and
+        // presentation order are the same. A file that reorders frames (a private sticker another
+        // encoder made with B-frames; the server never re-encodes those) would decode garbled if fed
+        // in presentation order, and the retiming below has no decode times for it: such a file is
+        // refused and the sticker stays its poster.
+        for i in 1..<samples.count {
+            let prev = CMSampleBufferGetPresentationTimeStamp(samples[i - 1])
+            let cur = CMSampleBufferGetPresentationTimeStamp(samples[i])
+            guard CMTimeCompare(prev, cur) < 0 else { return nil }
+        }
         let first = CMSampleBufferGetPresentationTimeStamp(samples[0])
         var times: [CMTime] = []
         for sb in samples { times.append(CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sb), first)) }
