@@ -1121,7 +1121,9 @@ final class ConversationsRepository {
         savedFollowed = []
         ChannelViewQueue.shared.reset()   // and the views it sent (audit P14)
         // Channel articles (2026-12-01): reading places and laid-out bodies belong to the old account.
-        // Its local drafts are kept per uid; the sign-out confirm asks about unsynced ones first.
+        // Its local drafts are KEPT in its own uid folder (never shown to another account), so a
+        // draft only on this phone is not lost by a log-out and needs no extra confirm (SPEC R16
+        // asked for one only because it deleted them; keeping them is the safer reading).
         ArticlePositions.shared.clearAll()
         ArticleLayoutCache.shared.clear()
         Task { @MainActor in ArticleMedia.shared.clearMemory() }
