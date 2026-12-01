@@ -147,8 +147,12 @@ final class StickerOutbox {
             throw StickerService.StickerServiceError(reason: "bad-file")
         }
         let mainCipher = try Data(contentsOf: Self.stagedFile(id, "m"))
-        let posterCipher = kind == .video ? try Data(contentsOf: Self.stagedFile(id, "p")) : nil
-        let thumbCipher = kind == .video ? (try? Data(contentsOf: Self.stagedFile(id, "t"))) : nil
+        var posterCipher: Data?
+        var thumbCipher: Data?
+        if kind == .video {
+            posterCipher = try Data(contentsOf: Self.stagedFile(id, "p"))
+            thumbCipher = try? Data(contentsOf: Self.stagedFile(id, "t"))
+        }
 
         // 2. Sign (reused while fresh).
         let now = Date().timeIntervalSince1970

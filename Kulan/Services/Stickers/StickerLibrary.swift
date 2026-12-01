@@ -391,9 +391,13 @@ final class StickerLibrary {
                 return StickerSeal.open(cipher, key: key, nonce: nonce)
             }
             guard let main = await fetch(lib.main, lib.n) else { return }
-            let poster = kind == .video ? await fetch(lib.poster, lib.npos) : nil
-            if kind == .video, poster == nil { return }
-            let thumb = kind == .video ? await fetch(lib.thumb, lib.nthumb) : nil
+            var poster: Data?
+            var thumb: Data?
+            if kind == .video {
+                poster = await fetch(lib.poster, lib.npos)
+                if poster == nil { return }
+                thumb = await fetch(lib.thumb, lib.nthumb)
+            }
             var meta: StickerSeal.Meta?
             if let metaB64, let nm = lib.nmeta { meta = StickerSeal.openMeta(metaB64, key: key, nonce: nm) }
             guard self.uid != nil else { return }   // signed out meanwhile
