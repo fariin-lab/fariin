@@ -204,10 +204,17 @@ private struct ArticleSendSheet: View {
     @ViewBuilder private var preview: some View {
         if let s = sentence {
             ArticleQuotePreview(sentence: s, title: entry?.card.title ?? "", channel: channelName,
-                                tint: tint)
+                                tint: tint, cover: cover)
         } else {
-            ArticleShareCardPreview(title: entry?.card.title ?? "", channel: channelName, tint: tint)
+            ArticleShareCardPreview(title: entry?.card.title ?? "", channel: channelName,
+                                    channelPhoto: channel?.avatarUrl, tint: tint, cover: cover)
         }
+    }
+
+    /// The cover as the previews' thumb (mockup steps 10 and 13); nil = the cover colour alone.
+    private var cover: ArticleThumb? {
+        guard let url = entry?.imageUrl else { return nil }
+        return ArticleThumb(url: url, cid: cid, hash: entry?.blurhash)
     }
 
     private var tint: Color {
@@ -218,7 +225,8 @@ private struct ArticleSendSheet: View {
     private var chatList: some View {
         LazyVStack(spacing: 0) {
             ForEach(list, id: \.id) { conv in
-                ArticleChatRow(conv: conv, me: me, on: picked.contains(conv.id)) { toggle(conv.id) }
+                ArticleChatRow(conv: conv, me: me, on: picked.contains(conv.id),
+                               mine: toChannel) { toggle(conv.id) }
             }
             if list.isEmpty {
                 Text(toChannel ? "You have no channel to post in." : "No chats yet.")
@@ -245,7 +253,7 @@ private struct ArticleSendSheet: View {
                 Text("Next")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .frame(maxWidth: .infinity, minHeight: 52)
                     .background(Capsule().fill(picked.isEmpty ? Color.gray.opacity(0.4) : Color(ArticleColor.fariinAccent)))
             }
             .disabled(picked.isEmpty)
@@ -301,6 +309,8 @@ private struct ArticleChatRow: View {
     let conv: Conversation
     let me: String
     let on: Bool
+    /// "Post in my channel": each row says "Your channel" under the name (mockup step 13).
+    var mine: Bool = false
     let tap: () -> Void
 
     var body: some View {
@@ -308,18 +318,34 @@ private struct ArticleChatRow: View {
             HStack(spacing: 12) {
                 AvatarView(name: conv.displayName(me), photoUrl: conv.displayPhoto(me), size: 42)
                     .avatarSquircle(conv.isChannel)
-                Text(conv.displayName(me))
-                    .font(.system(size: 16))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                names
                 Spacer(minLength: 8)
                 check
             }
-            .padding(.vertical, 8)
+            .padding(.vertical, 9)
+            .padding(.horizontal, 4)
             .contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Color(UIColor.separator)).frame(height: 0.5)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var names: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(conv.displayName(me))
+                .font(.system(size: 16))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            if mine {
+                Text("Your channel")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
     }
 
     private var check: some View {
@@ -336,13 +362,43 @@ private struct ArticleChatRow: View {
     }
 }
 
-/// The quote as it will look in the chat: the white box (4 pt bar in the cover colour, the
-/// sentence in semibold, the title and the channel under it).
+/// The cover picture for a preview's thumb: a channel post's picture (not sealed).
+struct ArticleThumb {
+    let url: String
+    let cid: String
+    let hash: String?
+}
+
+/// A small rounded thumb: the cover when there is one, else the cover colour.
+private struct ArticleThumbView: View {
+    let cover: ArticleThumb?
+    let tint: Color
+    let side: CGFloat
+    let corner: CGFloat
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: corner, style: .continuous).fill(tint)
+            if let c = cover {
+                SecureImageView(imageUrl: c.url, enc: nil, cid: c.cid, placeholderHash: c.hash,
+                                smallSync: true, showsProgress: false)
+                    .frame(width: side, height: side)
+                    .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            }
+        }
+        .frame(width: side, height: side)
+    }
+}
+
+/// The quote as it will look in the chat (mockup step 10): the white box (4 pt bar in the cover
+/// colour, the sentence in SF 16 semibold), then the 30 pt cover thumb, the title (SF 12
+/// semibold) and "<channel> · tap to open" (SF 11.5).
 private struct ArticleQuotePreview: View {
     let sentence: String
     let title: String
     let channel: String
     let tint: Color
+    let cover: ArticleThumb?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -350,17 +406,12 @@ private struct ArticleQuotePreview: View {
                 RoundedRectangle(cornerRadius: 2).fill(tint).frame(width: 4)
                 Text(sentence)
                     .font(.system(size: 16, weight: .semibold))
+                    .lineSpacing(3)
                     .foregroundStyle(Color(white: 0.07))
                     .lineLimit(8)
             }
             .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(tint).frame(width: 30, height: 30)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(white: 0.07)).lineLimit(1)
-                    Text("\(channel) \u{00B7} tap to open").font(.system(size: 12)).foregroundStyle(Color(white: 0.45)).lineLimit(1)
-                }
-            }
+            source
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -368,40 +419,76 @@ private struct ArticleQuotePreview: View {
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(UIColor.secondarySystemBackground)))
     }
+
+    private var source: some View {
+        HStack(spacing: 8) {
+            ArticleThumbView(cover: cover, tint: tint, side: 30, corner: 7)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(white: 0.07))
+                    .lineLimit(2)
+                Text("\(channel) \u{00B7} tap to open")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color(red: 0x6E / 255, green: 0x71 / 255, blue: 0x76 / 255))
+                    .lineLimit(1)
+            }
+        }
+    }
 }
 
-/// The article as it will be attached: the cover-colour card, "<CHANNEL> · ARTICLE", the title,
-/// a white "Open article".
+/// The article as it will be attached (mockup step 13): the cover-colour card with the 52 pt
+/// cover thumb, the channel's 16 pt photo + "<CHANNEL> · ARTICLE", the title, then a full-width
+/// white 34 pt "Open article" button.
 private struct ArticleShareCardPreview: View {
     let title: String
     let channel: String
+    let channelPhoto: String?
     let tint: Color
+    let cover: ArticleThumb?
 
     var body: some View {
-        HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.white.opacity(0.18))
-                .frame(width: 52, height: 52)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("\(channel.uppercased()) \u{00B7} ARTICLE")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .lineLimit(1)
-                Text(title)
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                Text("Open article")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(tint)
-                    .padding(.horizontal, 12)
-                    .frame(height: 26)
-                    .background(Capsule().fill(Color.white))
-                    .padding(.top, 3)
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                ArticleThumbView(cover: cover, tint: Color.white.opacity(0.18), side: 52, corner: 10)
+                VStack(alignment: .leading, spacing: 2) {
+                    eyebrow
+                    Text(title)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .padding(10)
+            button
         }
-        .padding(10)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(tint))
+    }
+
+    private var eyebrow: some View {
+        HStack(spacing: 5) {
+            AvatarView(name: channel, photoUrl: channelPhoto, size: 16)
+            Text("\(channel.uppercased()) \u{00B7} ARTICLE")
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.5)
+                .foregroundStyle(.white.opacity(0.9))
+                .lineLimit(1)
+        }
+    }
+
+    private var button: some View {
+        HStack(spacing: 4) {
+            Text("Open article")
+                .font(.system(size: 13.5, weight: .bold))
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .bold))
+        }
+        .foregroundStyle(tint)
+        .frame(maxWidth: .infinity)
+        .frame(height: 34)
+        .background(Capsule().fill(Color.white))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 10)
     }
 }

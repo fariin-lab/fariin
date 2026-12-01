@@ -1540,7 +1540,8 @@ extension ArticleReaderController: ArticleReaderCellHost {
                 self?.closeThen { quote(c, a, text) }
             })
         }
-        ours.append(UIAction(title: "Share quote", image: ArticleIcons.image("ic_share_up", system: "square.and.arrow.up")) { [weak self] _ in
+        // Mockup step 9: "Copy | Quote in chat | Share".
+        ours.append(UIAction(title: "Share", image: ArticleIcons.image("ic_share_up", system: "square.and.arrow.up")) { [weak self] _ in
             guard let self else { return }
             self.presentShare(["\u{201C}\(text)\u{201D}\n\n\(self.postLink)"], from: self.view)
         })
