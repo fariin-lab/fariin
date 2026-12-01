@@ -730,14 +730,16 @@ struct ThreadView: View {
     /// The right-hand pane of the two-pane Chats layout (iPad, unfolded iPhone Duo): no back button,
     /// tab bar left alone. False on every iPhone, where both stay exactly as before.
     @Environment(\.inSplitDetail) private var inSplitDetail
-    private var hidesBackInChat: Bool { selecting || inSplitDetail }
+    // The replies screen is pushed inside the pane (owner 2026-12-01): it keeps its back button,
+    // and closing it pops back to the chat instead of emptying the pane.
+    private var hidesBackInChat: Bool { selecting || (inSplitDetail && !inReplyThread) }
     private var tabBarInChat: Visibility { inSplitDetail ? Visibility.automatic : Visibility.hidden }
     /// The pane's own close (`closeSplitDetail`); nil on every iPhone.
     @Environment(\.closeSplitDetail) private var closeSplitDetail
     /// Close this chat. In the right-hand pane of a wide window the chat is the root of its stack, so
     /// `dismiss()` would do nothing: the pane is emptied instead. Everywhere else, `dismiss()` as before.
     private func closeChat() {
-        if inSplitDetail, let close = closeSplitDetail, close(cid) { return }
+        if inSplitDetail, !inReplyThread, let close = closeSplitDetail, close(cid) { return }
         dismiss()
     }
     @AppStorage("typingIndicators") private var typingPref = true
