@@ -206,7 +206,7 @@ private struct ArticleSendSheet: View {
             ArticleQuotePreview(sentence: s, title: entry?.card.title ?? "", channel: channelName,
                                 tint: tint)
         } else {
-            ArticleCardPreview(title: entry?.card.title ?? "", channel: channelName, tint: tint)
+            ArticleShareCardPreview(title: entry?.card.title ?? "", channel: channelName, tint: tint)
         }
     }
 
@@ -372,7 +372,7 @@ private struct ArticleQuotePreview: View {
 
 /// The article as it will be attached: the cover-colour card, "<CHANNEL> · ARTICLE", the title,
 /// a white "Open article".
-private struct ArticleCardPreview: View {
+private struct ArticleShareCardPreview: View {
     let title: String
     let channel: String
     let tint: Color
