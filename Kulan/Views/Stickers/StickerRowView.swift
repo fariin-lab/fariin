@@ -17,6 +17,11 @@ import ImageIO
 //     the main thread into a `TGSPlayer` layer (owner 2026-10-23 lag report: at most 384 px, the
 //     file's own frame rate, the reference app's chat sticker), on the same terms (on screen, in a
 //     window, not hidden).
+//   • ⛔ a VIDEO sticker (2026-12-01, vsticker SPEC 7.4) is drawn the same way first: its `imageUrl`
+//     is a still poster, loaded and cached by this view exactly like any sticker. Over it sits one
+//     `VideoStickerView` (role .chat) that plays the MP4 once `VideoStickerEngine` allows (on screen,
+//     at most 4 bubbles, none in Low Power / hot / background). The poster stays underneath until
+//     the first frame is up, so there is never a blank beat. Both are rounded 22% (SPEC D2).
 final class RowStickerView: UIView {
     private let art = CALayer()
     private var key: String?            // what is on screen (or loading)
@@ -31,6 +36,12 @@ final class RowStickerView: UIView {
     /// Owner 2026-10-18: a sticker still downloading or decoding was an empty gap in the chat. The
     /// shimmer holds its place until the first frame is up; a sticker already seen never shows it.
     private let skeleton = SkeletonShimmerView()
+    /// A video sticker's player over the poster (2026-12-01). Made on the first video sticker this
+    /// row shows and kept for reuse; hidden and cleared for every other sticker.
+    private var video: VideoStickerView?
+    /// The video sticker on show (the row model's trimmed message), and its chat.
+    private var videoMessage: Message?
+    private var videoCid = ""
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -67,6 +78,8 @@ final class RowStickerView: UIView {
         CATransaction.commit()
         skeleton.frame = bounds.insetBy(dx: 4, dy: 4)
         skeleton.layer.cornerRadius = min(16, skeleton.bounds.width * 0.18)
+        video?.frame = bounds
+        applyVideoMask()
     }
 
     override func didMoveToWindow() {
@@ -74,7 +87,14 @@ final class RowStickerView: UIView {
         updatePlayback()
     }
 
-    func configure(_ s: Sticker, url: String?, enc: EncMeta?, cid: String, mid: String = "", localData: Data?) {
+    /// `video`: the row model's trimmed message when this is a VIDEO sticker (2026-12-01), else nil.
+    func configure(_ s: Sticker, url: String?, enc: EncMeta?, cid: String, mid: String = "", localData: Data?,
+                   video m: Message? = nil) {
+        configureArt(s, url: url, enc: enc, cid: cid, mid: mid, localData: localData)
+        setVideo(m, cid: cid)
+    }
+
+    private func configureArt(_ s: Sticker, url: String?, enc: EncMeta?, cid: String, mid: String, localData: Data?) {
         let k = "\(s.id)|\(url ?? "")"
         guard k != key else { updatePlayback(); return }
         // The same .tgs sticker, now uploaded: keep the playing view (see the note just below).
@@ -140,8 +160,12 @@ final class RowStickerView: UIView {
         }
         Task { @MainActor [weak self] in
             guard let data = await Self.load(s, url: url, enc: enc, cid: cid, mid: mid, localData: localData) else {
-                // Nothing came: no shimmer forever over an empty box.
-                if let self, self.generation == gen { self.skeleton.setActive(false) }
+                // Nothing came: no shimmer forever over an empty box. A video sticker's player still
+                // gets its turn: it has its own mini and poster path, and may find the MP4.
+                if let self, self.generation == gen {
+                    self.skeleton.setActive(false)
+                    self.showVideo()
+                }
                 return
             }
             if TGSSticker.isTGS(data) {
@@ -162,7 +186,63 @@ final class RowStickerView: UIView {
             CATransaction.commit()
             self.skeleton.fadeOut()
             self.updatePlayback()
+            self.showVideo()   // a video sticker: the player goes up over the poster just drawn
         }
+    }
+
+    // MARK: - Video stickers (2026-12-01)
+
+    /// Called after every `configureArt`: puts up, keeps, or takes down the player. While the poster is
+    /// still loading the player waits (it would fetch the same poster a second time); the load's end
+    /// calls `showVideo`.
+    private func setVideo(_ m: Message?, cid: String) {
+        guard let m, m.stickerWire?.isVideo == true else {
+            if videoMessage != nil || video?.isHidden == false {
+                video?.clear()
+                video?.isHidden = true
+            }
+            videoMessage = nil
+            applyVideoMask()
+            return
+        }
+        videoMessage = m
+        videoCid = cid
+        applyVideoMask()
+        if art.contents != nil { showVideo() }
+    }
+
+    /// The player over the poster, handed the poster on screen so it starts with the same picture.
+    /// Same message and fields as before: the player keeps playing (`show` returns at once).
+    private func showVideo() {
+        guard let m = videoMessage else { return }
+        let v: VideoStickerView
+        if let have = video {
+            v = have
+        } else {
+            v = VideoStickerView(role: .chat)
+            insertSubview(v, belowSubview: skeleton)
+            video = v
+        }
+        v.frame = bounds
+        v.isHidden = false
+        v.show(message: m, cid: videoCid, still: currentStill)
+    }
+
+    /// The poster as drawn now, if any.
+    private var currentStill: UIImage? {
+        guard let c = art.contents, CFGetTypeID(c as CFTypeRef) == CGImage.typeID else { return nil }
+        return UIImage(cgImage: c as! CGImage)
+    }
+
+    /// A video sticker is an opaque square: its poster wears the same 22% continuous corners as the
+    /// player, so the swap from poster to moving picture shows no corner change. Others: as before.
+    private func applyVideoMask() {
+        let on = videoMessage != nil
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        art.cornerCurve = .continuous
+        art.cornerRadius = on ? min(bounds.width, bounds.height) * VideoStickerSpec.cornerFraction : 0
+        art.masksToBounds = on
+        CATransaction.commit()
     }
 
     /// Hands a .tgs to the engine and lets `updatePlayback` start it. The first frame seen before
@@ -203,6 +283,13 @@ final class RowStickerView: UIView {
         isTGS = false
         player.clear()
         skeleton.setActive(false)
+        // A video sticker's player goes too; `configure` puts it back for a video sticker.
+        if videoMessage != nil || video?.isHidden == false {
+            video?.clear()
+            video?.isHidden = true
+        }
+        videoMessage = nil
+        applyVideoMask()
     }
 
     /// The decrypted bytes behind this row, if it has them (Save to Favorites of a received one).
@@ -213,6 +300,14 @@ final class RowStickerView: UIView {
     /// this hands back a second, live player of the same art, started where this one is, to lay over
     /// the snapshot. Nil for a still sticker.
     func liveCopy() -> UIView? {
+        // A video sticker (2026-12-01): a preview player of the same message, which always plays,
+        // starting on the poster on screen now.
+        if let m = videoMessage {
+            let v = VideoStickerView(role: .preview)
+            v.frame = bounds
+            v.show(message: m, cid: videoCid, still: currentStill)
+            return v
+        }
         if isTGS, let data = bytes {
             let v = UIView(frame: bounds)
             v.isUserInteractionEnabled = false
