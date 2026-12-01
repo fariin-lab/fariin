@@ -39,11 +39,17 @@ final class GroupReplyCounts {
     @ObservationIgnored private var counts: [String: [String: Int]] = [:]
     /// cid -> root message id -> the reply ids under it (the thread screen's rows).
     @ObservationIgnored private var replies: [String: [String: [String]]] = [:]
+    /// cid -> reply id -> its edge, as last read. A write is patched in from just its rows (deep
+    /// check 2026-12-01): reading every reply of a big group after each new message or receipt was
+    /// a whole scan on the queue pages are read from.
+    @ObservationIgnored private var edges: [String: [String: LocalMessageDB.ReplyEdge]] = [:]
+    /// cid -> rows written since the last read.
+    @ObservationIgnored private var pendingIds: [String: Set<String>] = [:]
+    /// Chats to read whole at the next read (rows removed, or never read yet).
+    @ObservationIgnored private var pendingFull: Set<String> = []
     /// The chats counted, newest last.
     @ObservationIgnored private var watched: [String] = []
     @ObservationIgnored private var waiting: [String: DispatchWorkItem] = [:]
-    /// The latest read per chat: an older answer landing late never replaces a newer one.
-    @ObservationIgnored private var runs: [String: Int] = [:]
     @ObservationIgnored private var started = false
 
     private static let keepChats = 6
@@ -61,8 +67,10 @@ final class GroupReplyCounts {
             let old = watched.removeFirst()
             counts[old] = nil
             replies[old] = nil
+            edges[old] = nil
+            pendingIds[old] = nil
+            pendingFull.remove(old)
             waiting[old]?.cancel(); waiting[old] = nil
-            runs[old] = nil
         }
         recount(cid)
     }
@@ -101,46 +109,103 @@ final class GroupReplyCounts {
         started = true
         NotificationCenter.default.addObserver(forName: LocalMessageDB.messagesFiled, object: nil, queue: .main) { note in
             guard let cid = note.object as? String else { return }
-            GroupReplyCounts.shared.noteFiled(cid)
+            GroupReplyCounts.shared.noteFiled(cid, ids: note.userInfo?[LocalMessageDB.filedIdsKey] as? [String])
         }
         // A reply deleted "for me" leaves the count and the replies screen at once (2026-12-01):
-        // it is not in the database's changes, so every chat still counted is read again.
+        // it is not in the database's changes, so every chat still counted is tallied again from
+        // the edges already read.
         NotificationCenter.default.addObserver(forName: .hiddenMessagesChanged, object: nil, queue: .main) { _ in
             let counts = GroupReplyCounts.shared
-            for cid in counts.watched { counts.noteFiled(cid) }
+            for cid in counts.watched { counts.retally(cid) }
         }
     }
 
-    private func noteFiled(_ cid: String) {
+    /// Rows of `cid` were written (`ids`) or removed (`ids` nil). Gathered for 0.3 s after the
+    /// first one, then read once. Later writes do not restart the wait, so a busy group still
+    /// sees its numbers move (before, they never did while writes came under 0.3 s apart).
+    private func noteFiled(_ cid: String, ids: [String]?) {
         guard watched.contains(cid) else { return }
-        waiting[cid]?.cancel()
-        let w = DispatchWorkItem { GroupReplyCounts.shared.recount(cid) }
+        if let ids, edges[cid] != nil, !pendingFull.contains(cid) {
+            pendingIds[cid, default: []].formUnion(ids)
+        } else {
+            pendingFull.insert(cid)
+            pendingIds[cid] = nil
+        }
+        guard waiting[cid] == nil else { return }
+        let w = DispatchWorkItem { GroupReplyCounts.shared.readPending(cid) }
         waiting[cid] = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: w)
     }
 
+    private func readPending(_ cid: String) {
+        waiting[cid] = nil
+        let ids = pendingIds.removeValue(forKey: cid) ?? []
+        if pendingFull.remove(cid) != nil || edges[cid] == nil {
+            recount(cid)
+        } else if !ids.isEmpty {
+            patch(cid, ids: Array(ids))
+        }
+    }
+
+    /// Read only `ids` of `cid` and patch them into the edges last read.
+    private func patch(_ cid: String, ids: [String]) {
+        guard let me = Auth.auth().currentUser?.uid else { return }
+        LocalMessageDB.shared.replyEdges(cid: cid, uid: me, ids: ids) { [weak self] found in
+            // One database queue, answers on main in the order asked: every answer is applied in
+            // turn, so a patch never lands under a whole read asked before it.
+            guard let self, self.watched.contains(cid) else { return }
+            guard let found else { self.noteFiled(cid, ids: nil); return }   // not read: read it all later
+            guard var all = self.edges[cid] else { return }
+            for id in ids { all[id] = nil }
+            for e in found { all[e.id] = e }
+            self.edges[cid] = all
+            self.apply(cid)
+        }
+    }
+
+    /// Tally `cid` again from the edges already read (a hide or unhide "for me").
+    private func retally(_ cid: String) {
+        guard edges[cid] != nil else { noteFiled(cid, ids: nil); return }
+        apply(cid)
+    }
+
     private func recount(_ cid: String, done: (() -> Void)? = nil) {
         waiting[cid]?.cancel(); waiting[cid] = nil
+        pendingIds[cid] = nil
+        pendingFull.remove(cid)
         guard let me = Auth.auth().currentUser?.uid else { done?(); return }
-        let run = (runs[cid] ?? 0) + 1
-        runs[cid] = run
-        LocalMessageDB.shared.replyEdges(cid: cid, uid: me) { [weak self] edges in
+        LocalMessageDB.shared.replyEdges(cid: cid, uid: me) { [weak self] found in
             guard let self else { done?(); return }
-            guard self.runs[cid] == run, self.watched.contains(cid) else { done?(); return }
-            let (n, ids) = Self.tally(edges)
-            let changed = self.counts[cid] != n || self.replies[cid] != ids
-            self.counts[cid] = n
-            self.replies[cid] = ids
-            if changed {
-                self.versions[cid, default: 0] &+= 1
-                self.tick &+= 1
-                #if DEBUG
-                NSLog("REPLYCNT# %@ replies=%ld roots=%ld", cid, edges.count, n.count)
-                #endif
-            }
-            NotificationCenter.default.post(name: Self.recounted, object: cid)
+            guard self.watched.contains(cid) else { done?(); return }
+            // Not read (database closed in the background): keep the last count, and read the
+            // whole chat at the next write instead of patching edges that missed rows.
+            guard let found else { self.pendingFull.insert(cid); done?(); return }
+            var all: [String: LocalMessageDB.ReplyEdge] = [:]
+            all.reserveCapacity(found.count)
+            for e in found { all[e.id] = e }
+            self.edges[cid] = all
+            self.apply(cid)
             done?()
         }
+    }
+
+    /// Count `cid` from its edges; the screens hear of it.
+    private func apply(_ cid: String) {
+        guard let all = edges[cid] else { return }
+        // By id, so the same edges always give the same lists (a dictionary's order moves, and a
+        // moved list would count as a change and rebuild every row's key).
+        let (n, ids) = Self.tally(all.values.sorted { $0.id < $1.id })
+        let changed = counts[cid] != n || replies[cid] != ids
+        counts[cid] = n
+        replies[cid] = ids
+        if changed {
+            versions[cid, default: 0] &+= 1
+            tick &+= 1
+            #if DEBUG
+            NSLog("REPLYCNT# %@ replies=%ld roots=%ld", cid, all.count, n.count)
+            #endif
+        }
+        NotificationCenter.default.post(name: Self.recounted, object: cid)
     }
 
     /// root -> count and root -> reply ids (oldest-first order is the caller's: the thread reads

@@ -210,7 +210,7 @@ final class LocalMessageDB {
             // D5 (owner 2026-11-12): the chat list's row for this chat follows what was just filed.
             self.refreshSummary(db, cid: cid, uid: uid)
             Self.announceSummaries()
-            Self.announceFiled([cid])
+            Self.announceFiled([cid], ids: rows.map(\.id))
             finish(ok)
         }
     }
@@ -454,14 +454,18 @@ final class LocalMessageDB {
     // MARK: - Group replies (owner 2026-12-01: the reply count on a group message, "View N Replies")
 
     /// Posted on the main thread after rows of a chat were written or removed; `object` is the cid.
-    /// `GroupReplyCounts` counts again from it.
+    /// `GroupReplyCounts` counts again from it. `userInfo[filedIdsKey]` ([String]) names the rows
+    /// written when the writer knows them (an upsert); without it (rows removed: timers, Clear
+    /// History) the whole chat is read again.
     static let messagesFiled = Notification.Name("LocalMessageDB.messagesFiled")
+    static let filedIdsKey = "ids"
 
-    static func announceFiled<S: Sequence>(_ cids: S) where S.Element == String {
+    static func announceFiled<S: Sequence>(_ cids: S, ids: [String]? = nil) where S.Element == String {
         let list = Array(cids)
         guard !list.isEmpty else { return }
+        let info: [AnyHashable: Any]? = ids.map { [filedIdsKey: $0] }
         DispatchQueue.main.async {
-            for cid in list { NotificationCenter.default.post(name: messagesFiled, object: cid) }
+            for cid in list { NotificationCenter.default.post(name: messagesFiled, object: cid, userInfo: info) }
         }
     }
 
@@ -477,18 +481,37 @@ final class LocalMessageDB {
     /// not a story reply or a story react-bar item. One read, no bodies decoded. `done` runs on the
     /// main thread. A row with no "replyTo" key is skipped by a plain text search before any JSON is
     /// parsed: this runs after every write to a watched chat, on the queue pages are read from, and
-    /// most rows of a big group are not replies.
-    func replyEdges(cid: String, uid: String, done: @escaping ([ReplyEdge]) -> Void) {
+    /// most rows of a big group are not replies. nil = the database could not be read (closed in
+    /// the background): the last count is kept, never taken as "no replies".
+    func replyEdges(cid: String, uid: String, done: @escaping ([ReplyEdge]?) -> Void) {
         queue.async {
             let edges = self.replyEdgeRows(cid: cid, uid: uid)
             DispatchQueue.main.async { done(edges) }
         }
     }
 
-    /// On `queue` only.
-    private func replyEdgeRows(cid: String, uid: String) -> [ReplyEdge] {
+    /// Only these rows of `cid` (the ones just written), read the same way: the ids that are a
+    /// counted reply now come back as edges, any other id given is no longer one (deleted, run
+    /// out, not a reply). `GroupReplyCounts` patches its last count with it instead of reading the
+    /// whole chat again after every write (deep check 2026-12-01). `done` runs on the main thread.
+    func replyEdges(cid: String, uid: String, ids: [String], done: @escaping ([ReplyEdge]?) -> Void) {
+        queue.async {
+            let edges = self.replyEdgeRows(cid: cid, uid: uid, ids: ids)
+            DispatchQueue.main.async { done(edges) }
+        }
+    }
+
+    /// On `queue` only. `ids` nil = the whole chat.
+    private func replyEdgeRows(cid: String, uid: String, ids: [String]? = nil) -> [ReplyEdge]? {
         var out: [ReplyEdge] = []
-        guard let db = handle(uid) else { return out }
+        guard let db = handle(uid) else { return nil }
+        var idJSON: String?
+        if let ids {
+            guard !ids.isEmpty else { return out }
+            guard let data = try? JSONSerialization.data(withJSONObject: ids),
+                  let s = String(data: data, encoding: .utf8) else { return nil }
+            idJSON = s
+        }
         let sql = """
             SELECT id, json_extract(body, '$.replyTo.id'), json_extract(body, '$.replyTo.rootId')
             FROM messages
@@ -499,12 +522,13 @@ final class LocalMessageDB {
               AND json_type(body, '$.replyTo.id') = 'text'
               AND coalesce(json_extract(body, '$.replyTo.isStatus'), 0) = 0
               AND coalesce(json_extract(body, '$.replyTo.isReaction'), 0) = 0
-            """
+            """ + (idJSON == nil ? "" : "\n  AND id IN (SELECT value FROM json_each(?))")
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return out }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(stmt) }
         Self.bind(stmt, 1, cid)
         sqlite3_bind_int64(stmt, 2, Self.ms(ServerClock.now))   // server time, as `expiresAt` is
+        if let idJSON { Self.bind(stmt, 3, idJSON) }
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let id = Self.column(stmt, 0), let parent = Self.column(stmt, 1),
                   !parent.isEmpty, parent != id else { continue }
