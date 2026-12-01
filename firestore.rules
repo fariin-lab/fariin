@@ -606,6 +606,9 @@ service cloud.firestore {
       match /stickers/{doc} {
         allow read, write: if signedIn() && request.auth.uid == uid;
       }
+      // ⛔ STICKER SETS (owner 2026-12-01, vsticker/SETS-SPEC.md 2.2): a person's sets ("Add to Set", one
+      // tab per set) live in the top-level `stickerSets/{uid}`, NOT here. No rule matches that path on
+      // purpose (default deny): only functions-groups stickerSetsGet / stickerSetsSet read and write it.
 
       // 2026-10-04 calls: the call links I keep in my Calls list. `key` is the link's root key, so
       // this is owner only both ways: anyone who reads it can join the call.
