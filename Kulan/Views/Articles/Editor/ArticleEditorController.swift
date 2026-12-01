@@ -279,8 +279,13 @@ struct ArticleEditorContext {
 
         let guide = view.keyboardLayoutGuide
         trayHeight = tray.heightAnchor.constraint(equalToConstant: ArticleStyleTray.height)
+        let topBarUnderGrabber = topBar.topAnchor.constraint(equalTo: view.topAnchor, constant: 18)
+        topBarUnderGrabber.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            // 8 pt under the sheet's grabber (it ends 10 pt from the sheet's top edge), never under a
+            // safe area when the sheet runs full height.
+            topBarUnderGrabber,
+            topBar.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
             topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             topBar.heightAnchor.constraint(equalToConstant: 44),

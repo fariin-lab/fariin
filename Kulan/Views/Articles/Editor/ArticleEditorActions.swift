@@ -620,6 +620,19 @@ extension ArticleEditorController {
         model.onAddCover = { [weak self] in
             self?.dismiss(animated: true) { self?.pickCover() }
         }
+        // The X's long-press items, also here (11.3). Each closes this sheet first.
+        model.onPreview = { [weak self] in
+            self?.dismiss(animated: true) { self?.showPreview() }
+        }
+        model.onOutline = { [weak self] in
+            self?.dismiss(animated: true) { self?.showOutline() }
+        }
+        model.onInfo = { [weak self] in
+            self?.dismiss(animated: true) { self?.showInfo() }
+        }
+        model.onDelete = { [weak self] in
+            self?.dismiss(animated: true) { self?.confirmDelete() }
+        }
         publishModel = model
         let host = UIHostingController(rootView: ArticlePublishSheet(model: model))
         if let sheet = host.sheetPresentationController {
