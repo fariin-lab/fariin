@@ -288,6 +288,8 @@ struct SearchPageRow: Identifiable, Equatable {
     /// `messageLoading`: a placeholder row while that index is still being built.
     enum Kind: String, CaseIterable, Equatable {
         case chat, group, person, recentChat, recentPerson, publicGroup, findChannels, message, messageLoading
+        /// `contact`: somebody I gave a name to (`ContactNames`) with no chat yet, key = uid.
+        case contact
     }
     let kind: Kind
     /// Conversation id for a chat or a group (a public group too), uid for a person.
@@ -649,6 +651,8 @@ struct ChatSearchPage: View {
         var people: [String: UserProfile] = [:]
         var groups: [String: PublicGroupHit] = [:]
         var recents: [String: RecentSearches.Entry] = [:]
+        /// Named contacts with no chat: uid to the name I gave them.
+        var contacts: [String: String] = [:]
         /// Found messages by row key ("cid/messageId").
         var messages: [String: SearchableMessage] = [:]
         /// Results of each kind for the filter bar's badges, counted before the filter applies.
@@ -837,6 +841,20 @@ struct ChatSearchPage: View {
             mark(c)
             localRows.append(SearchPageRow(kind: c.isGroup ? .group : .chat, key: c.id))
         }
+        // Then the people I named but have no chat with, A-Z, at the end of the same section (the
+        // reference app lists its contacts without a chat there too).
+        let withChat = Set(repo.conversations.filter { !$0.isGroup }.map { $0.otherUid(me) })
+        let named = ContactNames.shared.named.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+        for p in named where p.uid != me && !seen.contains(p.uid) && !withChat.contains(p.uid)
+            && !BlockList.shared.contains(p.uid) {
+            let handle = ProfileStore.shared.known(p.uid)?.handle ?? ""
+            guard ChatSearch.peerMatch(query: query, names: [p.name, handle]) else { continue }
+            m.contacts[p.uid] = p.name
+            seen.insert(p.uid)
+            localRows.append(SearchPageRow(kind: .contact, key: p.uid))
+        }
 
         // 3. Global Search: the server's people, then its public groups I am not in.
         var globalRows: [SearchPageRow] = []
@@ -985,7 +1003,7 @@ struct ChatSearchPage: View {
         case .chat, .group, .recentChat:
             guard let c = m.chats[r.key] else { return nil }
             return SearchKindFilter.of(c)
-        case .person, .recentPerson:
+        case .person, .recentPerson, .contact:
             return .chats
         case .publicGroup:
             guard let g = m.groups[r.key] else { return nil }
@@ -1043,6 +1061,10 @@ struct ChatSearchPage: View {
         case .recentPerson:
             if let e = m.recents[row.key] {
                 RecentPersonRow(uid: e.key, title: e.title, handle: e.handle)
+            }
+        case .contact:
+            if let name = m.contacts[row.key] {
+                RecentPersonRow(uid: row.key, title: name, handle: "")
             }
         case .message:
             if let h = m.messages[row.key] { SearchMessageRow(hit: h, query: query) }
@@ -1132,58 +1154,67 @@ struct ChatSearchPage: View {
             dismissSearch()
         case .recentPerson:
             guard let e = m.recents[row.key] else { return }
-            // ⚠️ ONE DOCUMENT, BY UID. Recent stores who you opened, not a copy of their profile —
-            // a stored photo url would keep showing a picture they have since hidden. This is the
-            // same `get` on `users/{uid}` the app makes everywhere; it is NOT a directory query,
-            // and it must never become one (see `ChatService.searchUsers`).
-            // ⛔ OPENS AT ONCE (owner 2026-10-19: "Recent takes time to open"). It waited for the
-            // server's copy of the profile before doing anything. A chat we already have opens
-            // straight away; otherwise the phone's own copy of the profile, and only then the server.
-            let existing = ChatService.convId(me, e.key)
-            if let c = repo.conversations.first(where: { $0.id == existing }) {
-                onOpenChat(c)
-                dismissSearch()
-                return
-            }
-            // This run's copy of the profile opens on the tap itself (loading audit 2026-11-17).
-            if let u = ProfileStore.shared.known(e.key) {
-                recents.record(person: u, me: me)
-                onOpenPerson(u)
-                dismissSearch()
-                return
-            }
-            guard RecentOpening.shared.uid != e.key else { return }
-            Task {
-                if let u = await ProfileStore.shared.cachedPeer(e.key) {
-                    await MainActor.run {
-                        recents.record(person: u, me: me)
-                        onOpenPerson(u)
-                        dismissSearch()
-                    }
-                    return
-                }
-                // Only the server is left: the row says it is working while it asks.
-                await MainActor.run { RecentOpening.shared.uid = e.key }
-                let fetched = await ProfileStore.shared.fetch(e.key)
-                await MainActor.run { if RecentOpening.shared.uid == e.key { RecentOpening.shared.uid = nil } }
-                if let u = fetched {
-                    await MainActor.run {
-                        recents.record(person: u, me: me)
-                        onOpenPerson(u)
-                        dismissSearch()
-                    }
-                    return
-                }
-                // The profile fetch failed. Tapping did nothing before this — fall back to the
-                // chat itself if one already exists between us, and only say so when it does not.
+            openPerson(uid: e.key)
+        case .contact:
+            guard m.contacts[row.key] != nil else { return }
+            openPerson(uid: row.key)
+        }
+    }
+
+    /// A person who may have no chat with me yet (a Recent person, a named contact): the chat
+    /// when there is one, else their profile from memory, the phone, then the server.
+    private func openPerson(uid: String) {
+        // ⚠️ ONE DOCUMENT, BY UID. Recent stores who you opened, not a copy of their profile —
+        // a stored photo url would keep showing a picture they have since hidden. This is the
+        // same `get` on `users/{uid}` the app makes everywhere; it is NOT a directory query,
+        // and it must never become one (see `ChatService.searchUsers`).
+        // ⛔ OPENS AT ONCE (owner 2026-10-19: "Recent takes time to open"). It waited for the
+        // server's copy of the profile before doing anything. A chat we already have opens
+        // straight away; otherwise the phone's own copy of the profile, and only then the server.
+        let existing = ChatService.convId(me, uid)
+        if let c = repo.conversations.first(where: { $0.id == existing }) {
+            onOpenChat(c)
+            dismissSearch()
+            return
+        }
+        // This run's copy of the profile opens on the tap itself (loading audit 2026-11-17).
+        if let u = ProfileStore.shared.known(uid) {
+            recents.record(person: u, me: me)
+            onOpenPerson(u)
+            dismissSearch()
+            return
+        }
+        guard RecentOpening.shared.uid != uid else { return }
+        Task {
+            if let u = await ProfileStore.shared.cachedPeer(uid) {
                 await MainActor.run {
-                    let cid = ChatService.convId(me, e.key)
-                    if let c = repo.conversations.first(where: { $0.id == cid }) {
-                        onOpenChat(c)
-                        dismissSearch()
-                    } else {
-                        recentPersonOpenFailed = true
-                    }
+                    recents.record(person: u, me: me)
+                    onOpenPerson(u)
+                    dismissSearch()
+                }
+                return
+            }
+            // Only the server is left: the row says it is working while it asks.
+            await MainActor.run { RecentOpening.shared.uid = uid }
+            let fetched = await ProfileStore.shared.fetch(uid)
+            await MainActor.run { if RecentOpening.shared.uid == uid { RecentOpening.shared.uid = nil } }
+            if let u = fetched {
+                await MainActor.run {
+                    recents.record(person: u, me: me)
+                    onOpenPerson(u)
+                    dismissSearch()
+                }
+                return
+            }
+            // The profile fetch failed. Tapping did nothing before this — fall back to the
+            // chat itself if one already exists between us, and only say so when it does not.
+            await MainActor.run {
+                let cid = ChatService.convId(me, uid)
+                if let c = repo.conversations.first(where: { $0.id == cid }) {
+                    onOpenChat(c)
+                    dismissSearch()
+                } else {
+                    recentPersonOpenFailed = true
                 }
             }
         }

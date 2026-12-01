@@ -61,6 +61,11 @@ struct ContactCard: Equatable {
         let n = cards[uid]?.note.trimmingCharacters(in: .whitespaces)
         return (n?.isEmpty == false) ? n : nil
     }
+    /// Everyone you gave a name to, with that name: the chat list's search lists them even when
+    /// there is no chat with them yet. Read-only; nothing here leaves the phone either.
+    var named: [(uid: String, name: String)] {
+        cards.compactMap { e in e.value.displayName.map { (uid: e.key, name: $0) } }
+    }
     /// The whole card, for the editor.
     func card(for uid: String) -> ContactCard { cards[uid] ?? ContactCard() }
 
