@@ -63,11 +63,13 @@ struct KulanApp: App {
                             ?? DiskImageCache.shared.memoryImage("\($0)#\(Int(StoryImage.cardPixels))")
                     }
                     StoryPosterSource.fullMedia = { DiskImageCache.shared.memoryImage($0) }
-                    // The reaction sticker's tap plays the emoji's moving version once, through the
-                    // same player as custom reactions (2026-11-30). None named for it: squash only.
+                    // The reaction sticker's emoji, moving, INSIDE its bubble (2026-12-01, the
+                    // reference app loops it there): the same player as custom reactions, looping,
+                    // at the emoji's own box. Only the one the panel names as exactly this emoji, so
+                    // the bubble never shows a different picture from the one that was picked.
                     StoryReactionEffectSeam.animated = { emoji, side in
-                        guard let key = EmojiSuggest.animatedKey(for: emoji) else { return nil }
-                        return AnyView(CustomReactionTile(key: key, side: side, motion: .limited(loops: 1)))
+                        guard let key = EmojiSuggest.animatedKey(for: emoji, exactOnly: true) else { return nil }
+                        return AnyView(CustomReactionTile(key: key, side: side, motion: .loop(step: 1)))
                     }
                     // STORYIMG# lines from the story viewer's photo loads (owner 2026-11-29).
                     StoryDiagSeam.log = { DiagLog.add($0) }

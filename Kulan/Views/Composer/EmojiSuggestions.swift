@@ -84,11 +84,13 @@ enum EmojiSuggest {
     /// custom emoji the admin panel names as exactly that emoji, else one whose names include it.
     /// Built-in ones come first (`all` lists them first) and an uploaded one counts only once its
     /// file is on this phone, so the animation never starts blank. Nil when the panel names none.
-    @MainActor static func animatedKey(for emoji: String) -> String? {
+    /// `exactOnly`: only one named as exactly this emoji (the sticker's bubble, 2026-12-01).
+    @MainActor static func animatedKey(for emoji: String, exactOnly: Bool = false) -> String? {
         let alt = LiveFeatures.shared.customEmojiAlt
         guard !alt.isEmpty, !normalized(emoji).isEmpty else { return nil }
         let ready = CustomReaction.all.filter { alt[$0] != nil && CustomReaction.url($0) != nil }
         if let exact = ready.first(where: { normalized(alt[$0] ?? "") == normalized(emoji) }) { return exact }
+        if exactOnly { return nil }
         return ready.first { alt[$0].map { names($0, emoji) } ?? false }
     }
 

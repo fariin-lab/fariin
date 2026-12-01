@@ -218,11 +218,11 @@ public enum StoryVideoHost {
     }
 }
 
-/// ⛔ THE REACTION STICKER'S ANIMATED EMOJI (owner 2026-11-30: the ring of small static copies
-/// "looks cheap"). When a viewer taps a reaction sticker the library squashes the emoji and asks
-/// the app for a moving version of it, played once over the sticker at `side` points. The library
-/// has no player for the app's animation files, so the app hands back a ready view. Nil, or a nil
-/// answer, means there is none: the sticker only squashes, nothing else is drawn.
+/// ⛔ THE REACTION STICKER'S ANIMATED EMOJI (2026-11-30; moved INSIDE the bubble 2026-12-01, owner:
+/// the big copy spilling over the bubble was ugly). The library asks the app for a moving version
+/// of the emoji, sized `side` points (the emoji's box), and loops it in the bubble in place of the
+/// still one; a tap restarts it. The library has no player for the app's animation files, so the
+/// app hands back a ready view. Nil, or a nil answer, means there is none: the still emoji stays.
 public enum StoryReactionEffectSeam {
     public static var animated: ((String, CGFloat) -> AnyView?)?
 }
