@@ -20,14 +20,40 @@ import UIKit
 
     /// Opens the reader on a live article card. A second tap on the same card within 0.8 s is the
     /// same open (the row's tap and a quick second touch), never a second reader.
-    static func openReader(cid: String, aid: String, card: ArticleCard, from source: UIView?) {
+    /// - quoted: words quoted from the article; nil = a quote noted for this post by
+    ///   `noteLandingQuote`, if one is still fresh (SPEC 11.7: open at the quoted part).
+    static func openReader(cid: String, aid: String, card: ArticleCard, from source: UIView?,
+                           quoted: String? = nil) {
         guard !cid.isEmpty, !aid.isEmpty else { return }
         let now = CACurrentMediaTime()
         if let last = lastOpen, last.aid == aid, now - last.at < 0.8 { return }
         lastOpen = (aid, now)
         guard let from = source ?? WebLink.topViewController()?.view else { return }
-        DiagLog.add("ARTICLE# open cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) rev=\(card.rev)")
-        ArticleOpener.open(cid: cid, aid: aid, from: from, card: card)
+        let q = quoted ?? takeLandingQuote(aid: aid)
+        DiagLog.add("ARTICLE# open cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) rev=\(card.rev) q=\(q != nil)")
+        ArticleOpener.open(cid: cid, aid: aid, from: from, card: card, quoted: q)
+    }
+
+    // MARK: Quoted part (SPEC 11.7, quote flow step 12)
+
+    /// The words of a quote whose card was just tapped, kept for the article post `mid` until the
+    /// chat that lands on that post opens its reader (same 15 s as `openReaderOnLanding`).
+    private static var landingQuote: (mid: String, text: String, until: CFTimeInterval)?
+
+    /// Called by a quote's tap before it goes to the quoted article post. `text` is what the quote
+    /// carries (the quoted sentence, maybe with the sender's own words); the reader looks for it in
+    /// the body and opens there, or opens as usual when it is not found.
+    static func noteLandingQuote(mid: String, text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !mid.isEmpty, !t.isEmpty else { landingQuote = nil; return }
+        landingQuote = (mid, t, CACurrentMediaTime() + 15)
+    }
+
+    /// The noted quote for `aid`, once; nil when none, another post's, or stale.
+    static func takeLandingQuote(aid: String) -> String? {
+        guard let q = landingQuote, q.mid == aid else { return nil }
+        landingQuote = nil
+        return CACurrentMediaTime() < q.until ? q.text : nil
     }
 
     // MARK: Writer

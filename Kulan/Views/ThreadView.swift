@@ -6204,7 +6204,7 @@ struct ThreadView: View {
         return page
     }
 
-    private func openQuote(_ qid: String) {
+    private func openQuote(_ qid: String, words: String? = nil) {
         // No server answer yet (offline, or getQuotes slow or failing), or a "private" still being
         // asked again: the copy the message carries, the same card the row draws
         // (`MessageRowModelBuilder.quoteBody`). It only says where to go; the chat it opens still
@@ -6219,6 +6219,10 @@ struct ThreadView: View {
         }
         // A private channel's post I see only through this chat: no way into the channel.
         if c.locked == true { showJumpToast("This channel is private"); return }
+        // A quoted article: the reader that opens on the post looks for these words and opens there.
+        if c.state == .ok, c.kind == "article", let words, !words.isEmpty {
+            ArticleEntry.noteLandingQuote(mid: c.mid, text: words)
+        }
         switch c.state {
         case .ok where c.cid == cid:
             // The quoted post is in THIS chat (owner 2026-11-06: his own post quoted in his own
@@ -6690,7 +6694,8 @@ struct ThreadView: View {
                 guard let m = repo.items.first(where: { $0.rowId == id }) else { return }
                 // A quoted channel post opens the post in its channel, when this reader may see it.
                 if let q = m.quoteId {
-                    openQuote(q)
+                    // A quote of an article opens the reader at the quoted words (SPEC 11.7).
+                    openQuote(q, words: m.text)
                     return
                 }
                 guard let lp = m.linkPreview, let u = URL(string: lp.url) else { return }

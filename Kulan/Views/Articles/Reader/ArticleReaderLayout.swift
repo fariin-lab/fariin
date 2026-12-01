@@ -187,3 +187,43 @@ enum ArticleReaderLayout {
         }
     }
 }
+
+// THE QUOTED PART (SPEC.md 11.7, quote flow step 12). A quote of an article opens the reader at the
+// quoted sentence. The quote carries no block id or offset (the contract is unchanged), so the
+// sentence is found again in the laid text: the whole quote first, then each of its lines (a quote
+// message can hold the sentence and the sender's own words), longest first. A piece shorter than
+// 12 characters is never searched alone, so a short "ok" of the sender's never lands anywhere.
+enum ArticleQuoteFinder {
+    static let minimumLength = 12
+
+    /// The pieces of a quote to look for, longest first, without the quote marks around them.
+    static func candidates(_ raw: String) -> [String] {
+        let marks = CharacterSet(charactersIn: "\"'\u{201C}\u{201D}\u{2018}\u{2019}\u{00AB}\u{00BB}\u{201E}")
+        let trim = CharacterSet.whitespacesAndNewlines.union(marks)
+        let whole = raw.replacingOccurrences(of: "\u{2028}", with: "\n").trimmingCharacters(in: trim)
+        var out: [String] = []
+        if (whole as NSString).length >= minimumLength { out.append(whole) }
+        let lines = whole.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: trim) }
+            .filter { ($0 as NSString).length >= minimumLength }
+            .sorted { ($0 as NSString).length > ($1 as NSString).length }
+        for l in lines where !out.contains(l) { out.append(l) }
+        return out
+    }
+
+    /// The first block holding the quote and its UTF-16 range there; nil when it is nowhere.
+    /// `texts` are the laid blocks' strings, in order.
+    static func find(_ quote: String, in texts: [String]) -> (index: Int, range: NSRange)? {
+        let pieces = candidates(quote)
+        guard !pieces.isEmpty else { return nil }
+        // A soft break is one UTF-16 unit either way, so the ranges stay those of the laid text.
+        let hay = texts.map { $0.replacingOccurrences(of: "\u{2028}", with: "\n") as NSString }
+        for piece in pieces {
+            for (i, t) in hay.enumerated() where t.length > 0 {
+                let r = t.range(of: piece, options: [.caseInsensitive, .diacriticInsensitive])
+                if r.location != NSNotFound, r.length > 0 { return (i, r) }
+            }
+        }
+        return nil
+    }
+}

@@ -65,16 +65,22 @@ struct ArticleReaderActions {
     /// - card: the live card the caller holds (`message.article`). nil = read from the post first.
     /// - post: the card's post as the caller holds it (counts, author, link number). Optional.
     /// - conversation: the channel, when the caller holds it. Otherwise found or read.
+    /// - quoted: words quoted from the article (SPEC 11.7): the reader opens at them and lights
+    ///   them for 2 s. Not found in the body = the usual open.
     static func open(cid: String, aid: String, from sourceView: UIView?, card: ArticleCard?,
                      post: Message? = nil, conversation: Conversation? = nil,
-                     actions: ArticleReaderActions? = nil) {
+                     actions: ArticleReaderActions? = nil, quoted: String? = nil) {
         guard KulanApp.safeSegment(cid), KulanApp.safeSegment(aid) else { return }
         stack.removeAll { $0.vc == nil || $0.vc?.isBeingDismissed == true }
-        // The same article already on top: nothing to open.
-        if let top = stack.last?.vc, top.cid == cid, top.aid == aid { return }
+        // The same article already on top: nothing to open, but a quote still lands on its part.
+        if let top = stack.last?.vc, top.cid == cid, top.aid == aid {
+            if let quoted { top.land(on: quoted) }
+            return
+        }
         let acts = actions ?? hostActions?(cid) ?? ArticleWiring.defaultReaderActions(cid: cid)
         let conv = conversation ?? knownConversation(cid)
-        let vc = ArticleReaderController(cid: cid, aid: aid, card: card, post: post, conversation: conv, actions: acts)
+        let vc = ArticleReaderController(cid: cid, aid: aid, card: card, post: post, conversation: conv, actions: acts,
+                                         quoted: quoted)
         vc.modalPresentationStyle = .fullScreen
         if let sourceView, !UIAccessibility.isReduceMotionEnabled {
             var options = UIViewController.Transition.ZoomOptions()
@@ -88,7 +94,7 @@ struct ArticleReaderActions {
         }
         // A view counts once per post; a card that was on screen already counted it.
         if post == nil { ArticleService.noteOpened(cid: cid, aid: aid) }
-        DiagLog.add("ARTICLE# open cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) card=\(card != nil) src=\(sourceView != nil)")
+        DiagLog.add("ARTICLE# open cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) card=\(card != nil) src=\(sourceView != nil) q=\(quoted != nil)")
 
         // The sixth replaces the top one.
         if stack.count >= maxStack, let top = stack.last?.vc, let under = top.presentingViewController {
