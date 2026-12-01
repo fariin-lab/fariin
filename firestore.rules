@@ -1000,7 +1000,9 @@ service cloud.firestore {
     // Server-written stamps phones listen to: officialStoriesStamp (2026-10-17) and epoch (feature
     // flags 2026-11-13: bumped on every flag change, phones then re-ask getAppConfig).
     match /config/{stamp} {
-      allow get: if signedIn() && stamp in ['officialStoriesStamp', 'epoch'];
+      // `stickers` (2026-12-01, vsticker SPEC 1.3): the sticker host and the video sticker switches,
+      // written only by the admin panel's server.
+      allow get: if signedIn() && stamp in ['officialStoriesStamp', 'epoch', 'stickers'];
       allow write: if false;
     }
 
@@ -1167,6 +1169,40 @@ service cloud.firestore {
     // (adminApi spackSave / spackRemove). Nothing in it is private.
     match /stickerPacks/{id} {
       allow read: if signedIn();
+      allow write: if false;
+    }
+
+    // ⛔ VIDEO AND MADE STICKERS (owner 2026-12-01, vsticker SPEC 1.3). Every document here is
+    // written by the sticker callables and jobs only (functions-media lib/stk), never by a phone.
+    // Phones read their own library, quota and publish tickets. The public catalog is `get` only,
+    // never `list` (R14): a phone names the sticker it wants, it cannot walk the collection.
+    // Who made a public sticker (`publicStickerOwners`) and every counter stay server-only (default deny).
+    match /users/{uid}/stickerLib/{sid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+    match /stickerQuota/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+    match /stickerTickets/{id} {
+      allow get: if signedIn() && resource.data.get('uid', '') == request.auth.uid;
+      allow write: if false;
+    }
+    match /stickerHidden/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+    match /publicStickers/{sha} {
+      allow get: if signedIn() && resource.data.get('state', '') == 'live';
+      allow write: if false;
+    }
+    match /stickerLists/{id} {
+      allow get: if signedIn();
+      allow write: if false;
+    }
+    match /stickerKeywords/{lang} {
+      allow get: if signedIn();
       allow write: if false;
     }
 
@@ -2376,8 +2412,32 @@ service cloud.firestore {
               ? (d.get('stickerPack', null) is string && d.stickerPack.size() > 0 && d.stickerPack.size() <= 64
                  && d.get('stickerId', null) is string && d.stickerId.size() > 0 && d.stickerId.size() <= 128
                  && (!('emoji' in d) || (d.emoji is string && d.emoji.size() <= 32))
-                 && (!('animated' in d) || d.animated is bool))
-              : !d.keys().hasAny(['stickerPack', 'stickerId', 'emoji', 'animated']));
+                 && (!('animated' in d) || d.animated is bool)
+                 && stkVideoOk(d))
+              : !d.keys().hasAny(['stickerPack', 'stickerId', 'emoji', 'animated', 'stickerKind',
+                                  'stkVideoUrl', 'stkVideoEnc', 'stkDurMs', 'stkMini', 'stkMetaEnc']));
+        }
+        // 2026-12-01 VIDEO STICKERS (vsticker SPEC 1.4, 2.6). New names on purpose: a sticker never
+        // carries `videoUrl`, `thumbUrl`, `duration`, `durMs` or `mini`, which other builds read on
+        // chat videos (R2). The MP4 is a library or public file on the sticker host (`/stk/u/`,
+        // `/stk/pub/`), or the per-message fallback in chat storage (R42). `stkMini` is plain, so
+        // never on a sticker I made ("mine" is private, R1). functions-groups lib/schedmsg.js
+        // `stickerVideoOk` is the copy of this check for scheduled messages.
+        function stkVideoOk(d) {
+          return !d.keys().hasAny(['videoUrl', 'thumbUrl', 'duration', 'durMs', 'mini'])
+            && (!('stickerKind' in d) || d.stickerKind == 'video')
+            && (!('stkVideoUrl' in d)
+                || (d.stkVideoUrl is string && d.stkVideoUrl.size() <= 512
+                    && (d.stkVideoUrl.matches('https://[a-z0-9.-]+/stk/(u|pub)/.+')
+                        || d.stkVideoUrl.matches('https://firebasestorage[.]googleapis[.]com/.+')
+                        || d.stkVideoUrl.matches('r2:chat/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9][A-Za-z0-9.-]{0,104}'))))
+            && (!('stkVideoEnc' in d)
+                || (d.stkVideoEnc is map && d.stkVideoEnc.keys().hasOnly(['n'])
+                    && d.stkVideoEnc.get('n', null) is string && d.stkVideoEnc.n.size() <= 64))
+            && (!('stkDurMs' in d) || (d.stkDurMs is int && d.stkDurMs >= 500 && d.stkDurMs <= 3100))
+            && (!('stkMini' in d)
+                || (d.stkMini is string && d.stkMini.size() <= 1200 && d.stickerPack != 'mine'))
+            && (!('stkMetaEnc' in d) || (d.stkMetaEnc is string && d.stkMetaEnc.size() <= 2000 && 'enc' in d));
         }
         // ATTACHMENT SHAPE (2026-09-24; audit C2 2026-11-10): any `duration` 0 to 359,999 s (older
         // builds crash on 1e300), a voice note's 0 to 1,900; a waveform at most 256 bars, none on a
