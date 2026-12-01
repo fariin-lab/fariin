@@ -62,6 +62,7 @@ final class VideoStickerEngine {
     private var motion: Motion = .still
     private var lastOffset: CGFloat = 0
     private var lastTime: CFTimeInterval = 0
+    private var lastScroller: ObjectIdentifier?
     /// Points per second (SPEC 7.1: hold above 1500, resume below 300).
     private static let fastSpeed: CGFloat = 1500
     private static let slowSpeed: CGFloat = 300
@@ -138,8 +139,18 @@ final class VideoStickerEngine {
     /// Every scroll step of a list holding video stickers (keyboard grid, Popular, search, a chat).
     /// Optional: without it the engine still follows the views 4 times a second.
     func noteScroll(_ scrollView: UIScrollView) {
+        // Only a finger's scroll or its coast counts. A jump the list makes itself (the shelf strip,
+        // the search field's inset, a reload) has no end event, and a "fast" read from it would hold
+        // every sticker still until the next touch (perf check 2026-12-01).
+        guard scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating else {
+            lastTime = 0
+            return
+        }
         let now = CACurrentMediaTime()
         let y = scrollView.contentOffset.y + scrollView.contentOffset.x
+        // A different list than the last one: its offset says nothing about this one's speed.
+        let id = ObjectIdentifier(scrollView)
+        if id != lastScroller { lastScroller = id; lastTime = 0 }
         let dt = now - lastTime
         let speed: CGFloat = (dt > 0 && dt < 0.5) ? abs(y - lastOffset) / CGFloat(dt) : 0
         lastOffset = y
@@ -169,18 +180,34 @@ final class VideoStickerEngine {
     }
 
     func giveBack(_ p: StickerStreamPlayer) {
-        p.stop()
         p.layer.removeFromSuperlayer()
-        if idle.count < Self.maxIdle { idle.append(p) }
+        // Back in the pool only once its picture is cleared on the feed queue: handed out before
+        // that, a scrolled-in tile could show the previous sticker's last frame for a beat.
+        p.stop {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let e = VideoStickerEngine.shared
+                    if e.idle.count < Self.maxIdle { e.idle.append(p) }
+                }
+            }
+        }
     }
 
     // MARK: The decision
 
     private func refresh() {
         refreshQueued = false
+        // A fling stopped without an end event (a list jumped mid-coast): no scroll step for a
+        // moment means it is not moving, so held stickers play again.
+        if motion != .still, CACurrentMediaTime() - lastTime > 0.35 {
+            motion = .still
+            lastTime = 0
+        }
         var grid: [(VideoStickerView, CGFloat)] = []
         var chat: [(VideoStickerView, CGFloat)] = []
+        var anyVideo = false
         for v in views.allObjects {
+            if v.wantsToPlay { anyVideo = true }
             guard v.wantsToPlay, let place = v.placeOnScreen() else { v.detachPlayer(); continue }
             switch v.role {
             case .preview: v.allowPlay(hold: false)
@@ -198,6 +225,9 @@ final class VideoStickerEngine {
                 if i < n { e.0.allowPlay(hold: hold) } else { e.0.detachPlayer() }
             }
         }
+        // The 4-a-second look runs only while some view on a window holds a video sticker (a chat
+        // or a keyboard of still stickers wakes nothing). `show` asks for a refresh, which starts it.
+        if anyVideo { startTicker() } else { stopTicker() }
     }
 
     /// Loop setting changed, back from the background, a decoder failed: every playing view starts
