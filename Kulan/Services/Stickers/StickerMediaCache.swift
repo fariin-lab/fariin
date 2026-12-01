@@ -77,11 +77,14 @@ final class StickerMediaCache: @unchecked Sendable {
     /// fetched (through a signed link for "r2:"), opened with the message's key + the MP4 nonce
     /// (`StickerWire.videoMeta`). Public: fetched as is.
     func videoFile(for m: Message, cid: String) async -> URL? {
-        guard let w = m.stickerWire, w.isVideo, let link = w.videoUrl, let s = m.sticker else { return nil }
+        guard let w = m.stickerWire, w.isVideo, let s = m.sticker else { return nil }
+        // My own, before the link check: the bubble of a sticker I just sent has no `stkVideoUrl` yet
+        // (the optimistic message), and it plays from my file at once (bubble builder, 2026-12-01).
         if s.source == .mine, m.authorId == ChatService.uid,
            let mine = await MainActor.run(body: { StickerStore.shared.videoFileURL(for: s) }) {
             return mine
         }
+        guard let link = w.videoUrl else { return nil }
         if s.isPublic { return await fetchVideo(key: link, link: link, via: (cid, m.id), open: nil) }
         // A group that keeps its files in the clear: the MP4 is stored as it is (groups only, as
         // `Crypto.decryptBytes` rules for a plain file).

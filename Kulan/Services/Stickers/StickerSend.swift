@@ -513,8 +513,16 @@ enum StickerSend {
         switch s.source {
         case .bundled:
             store.addFavorite(s)
+            // A public sticker (2026-12-01): the server counts the save for Popular. Best effort; the
+            // sticker is already in Favorites either way.
+            if s.isPublic {
+                let sha = s.stickerId
+                Task { _ = try? await StickerService.save(sha: sha) }
+            }
             return "Saved to Favorites"
         case .mine:
+            // A VIDEO sticker (2026-12-01, SPEC R10): kept as a sticker of my own, never as its poster.
+            if m.stickerWire?.isVideo == true { return await keepVideoCopy(m, sticker: s, cid: cid) }
             guard let png = await minePNG(m, cid: cid), UIImage(data: png) != nil else {
                 return "Couldn't save this sticker. Your phone may be low on storage; free some space and try again."
             }
@@ -526,6 +534,52 @@ enum StickerSend {
                 return "Couldn't save this sticker. Your phone may be low on storage; free some space and try again."
             }
         }
+    }
+
+    /// "Add to my stickers" on a video sticker somebody sent (SPEC R10): its poster and MP4 are opened
+    /// here and become a NEW sticker of mine (new id, new key, origin "saved", my own upload and quota).
+    /// Nothing points at the sender's files or key. The same MP4 kept before is moved to the front
+    /// instead of copied twice (compared only against my video stickers of the same byte size).
+    @MainActor private static func keepVideoCopy(_ m: Message, sticker s: Sticker, cid: String) async -> String {
+        let fail = "Couldn't save this sticker. Your phone may be low on storage; free some space and try again."
+        guard let poster = await minePNG(m, cid: cid), UIImage(data: poster) != nil,
+              let file = await StickerMediaCache.shared.videoFile(for: m, cid: cid),
+              let mp4 = try? Data(contentsOf: file), mp4.count > 0, mp4.count <= VideoStickerSpec.maxBytes
+        else { return "This sticker is not available." }
+        let store = StickerStore.shared
+        let same = store.favorites.first { f in
+            guard f.source == .mine, f.isVideo, f.bytes == mp4.count,
+                  let u = store.videoFileURL(for: f), let d = try? Data(contentsOf: u) else { return false }
+            return d == mp4
+        }
+        if let same {
+            store.addFavorite(same)
+            return "Saved to Favorites"
+        }
+        let thumb = scaledJPEG(poster, side: 160, quality: 0.8)
+        var mini = scaledJPEG(poster, side: 24, quality: 0.6)?.base64EncodedString()
+        if let b64 = mini, b64.count > VideoStickerSpec.maxMiniChars { mini = nil }
+        do {
+            _ = try store.addMade(kind: .video, main: mp4, poster: poster,
+                                  thumb: thumb.flatMap { $0.count <= VideoStickerSpec.maxThumbBytes ? $0 : nil },
+                                  mini: mini, durMs: m.stickerWire?.durMs ?? s.durMs,
+                                  emojis: [s.emoji.isEmpty ? "🙂" : s.emoji], keywords: [], origin: .saved)
+            return "Saved to Favorites"
+        } catch {
+            return fail
+        }
+    }
+
+    /// A square picture scaled down to `side` px and saved as JPEG (thumb and mini of a kept sticker).
+    private static func scaledJPEG(_ data: Data, side: CGFloat, quality: CGFloat) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: side,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg).jpegData(compressionQuality: quality)
     }
 
     // MARK: - Helpers

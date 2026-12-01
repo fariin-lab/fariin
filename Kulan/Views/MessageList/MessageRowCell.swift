@@ -593,7 +593,13 @@ final class MessageRowCell: UICollectionViewCell {
                         : (gift ? "Gift photo" : "Scratch card photo"))
             case .video: noun = "Video" + (mb.durationText.map { ", \($0)" } ?? "")
             case .gif:   noun = "GIF"
-            case .sticker: noun = StickerSend.label(emoji: mb.sticker?.emoji)
+            case .sticker:
+                // A video sticker says it moves (2026-12-01, SPEC 7.4: "Sticker, <emoji>, moving").
+                if mb.stickerMessage != nil {
+                    noun = VideoStickerView.voiceLabel(emoji: mb.sticker?.emoji ?? "", moving: true)
+                } else {
+                    noun = StickerSend.label(emoji: mb.sticker?.emoji)
+                }
             }
             if let words = mb.caption?.text, !words.isEmpty { return "\(noun), \(words)" }
             return noun
