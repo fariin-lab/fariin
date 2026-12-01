@@ -71,12 +71,27 @@ enum DiagLog {
 
     /// Something worth reading happened (a slow story landing, say): flag the file and send it in a
     /// few seconds, rather than waiting for the next launch's connection probe.
+    ///
+    /// ⛔ NEVER WRITE THE FLAG ON THE CALLER'S STACK (crash, build 1286, 2026-11-30). A UserDefaults
+    /// write posts its change notification at once, and every open ThreadView's `@AppStorage` then
+    /// rebuilds its whole body right there. Called from a row's draw (the first custom emoji's
+    /// CEMO# line) inside a channel push's layout, that rebuild ran out of main-thread stack on
+    /// every tap of a forward's "Forwarded from" header. So: one turn later, and only when unset.
     static func flagForUpload(after seconds: TimeInterval = 3) {
-        UserDefaults.standard.set(true, forKey: pendingKey)
+        markPendingLater()
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard let uid = Auth.auth().currentUser?.uid else { return }
             uploadIfPending(uid: uid)
+        }
+    }
+
+    /// Sets the upload flag on a later main turn, off any layout or draw that called in, and not at
+    /// all when it is already set (a write that changes nothing still wakes every `@AppStorage`).
+    private static func markPendingLater() {
+        DispatchQueue.main.async {
+            let d = UserDefaults.standard
+            if !d.bool(forKey: pendingKey) { d.set(true, forKey: pendingKey) }
         }
     }
 
@@ -94,7 +109,7 @@ enum DiagLog {
     /// the file for upload. The cache read gets 3s; Firestore answers it from disk in milliseconds
     /// unless its own worker is wedged.
     @MainActor static func snapshot(_ reason: String) {
-        UserDefaults.standard.set(true, forKey: pendingKey)
+        markPendingLater()
         let appState: String
         switch UIApplication.shared.applicationState {
         case .active: appState = "active"
