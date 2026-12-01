@@ -565,6 +565,12 @@ struct ScheduledMessagesView: View {
                                 selfDismissOnSend: false,
                                 arrival: w.arrival,
                                 allowViewOnce: false)
+                    // Scratch Card here too (owner 2026-12-01), as in the chat: not for a channel.
+                    // The editor's sticker seed is not carried: a scheduled message takes no clientId
+                    // (the server refuses it), so the card seeds by its message id on both phones.
+                    .scratchSend(when: !look.isChannel) { data, caption, hd, cover, _ in
+                        closeAttach(then: .media([.scratchPhoto(data, caption: caption, hd: hd, cover: cover)]))
+                    }
                     .presentationBackground(.clear)
             }
             .fullScreenCover(item: $editVideo) { w in
@@ -1064,7 +1070,7 @@ struct ScheduledMessagesView: View {
     /// The sending bubble for one item, from a small preview made off the main thread.
     private static func bubble(for media: ScheduledMedia, id: String, me: String) async -> Message {
         switch media {
-        case .photo(let data, let caption, _):
+        case .photo(let data, let caption, _), .scratchPhoto(let data, let caption, _, _):
             let pv = await ScheduledPreview.photo(data)
             var bubble = Message(localImageData: pv.thumb, width: Double(pv.size.width), height: Double(pv.size.height),
                                  authorId: me, clientId: id, sendState: .sending)
@@ -1094,6 +1100,9 @@ struct ScheduledMessagesView: View {
         case .photo(let data, let caption, let hd):
             try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
                                           at: at, whenOnline: whenOnline, silent: silent)
+        case .scratchPhoto(let data, let caption, let hd, let cover):
+            try await store.schedulePhoto(cid: cid, data: data, caption: caption, quality: PhotoQuality(hd: hd),
+                                          scratch: cover, at: at, whenOnline: whenOnline, silent: silent)
         case .image(let ui, let caption, let hd):
             guard let data = await ScheduledPreview.jpeg(ui, hd: hd) else {
                 throw ScheduledMessages.ScheduleError.photo
@@ -1367,10 +1376,14 @@ enum ScheduledMedia {
     case video(URL, caption: String)
     /// The picked file's URL (read in `scheduleAll`, off the main thread) and its size on disk.
     case file(URL, name: String, size: Int)
+    /// A Scratch Card photo (owner 2026-12-01: "in Scheduled I can't send a scratch card image"):
+    /// the editor's JPEG and the cover picked on it.
+    case scratchPhoto(Data, caption: String, hd: Bool, cover: ScratchCover)
 
     var caption: String {
         switch self {
         case .photo(_, let c, _), .image(_, let c, _), .video(_, let c): return c
+        case .scratchPhoto(_, let c, _, _): return c
         case .file: return ""
         }
     }
@@ -1378,6 +1391,7 @@ enum ScheduledMedia {
     func withCaption(_ c: String) -> ScheduledMedia {
         switch self {
         case .photo(let d, _, let hd): return .photo(d, caption: c, hd: hd)
+        case .scratchPhoto(let d, _, let hd, let cover): return .scratchPhoto(d, caption: c, hd: hd, cover: cover)
         case .image(let ui, _, let hd): return .image(ui, caption: c, hd: hd)
         case .video(let u, _): return .video(u, caption: c)
         case .file: return self
