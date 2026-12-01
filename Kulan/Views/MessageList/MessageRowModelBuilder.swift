@@ -274,6 +274,55 @@ enum MessageRowModelBuilder {
             edited: msg.edited || card.editedAt != nil)
     }
 
+    /// A text message whose quote is of an ARTICLE post (2026-12-01, SPEC 11.7), drawn as the
+    /// article; nil for any other quote, and for an article quote with words added to a channel
+    /// quote (the compact quote card draws that).
+    private static func articleQuoteBody(_ msg: Message, qid: String, text: String,
+                                         ctx: MessageRowContext) -> BubbleBody? {
+        guard !qid.isEmpty else { return nil }
+        if ctx.quoteFixed == nil { QuoteStore.shared.noteHost(qid, cid: ctx.cid, mid: msg.id) }
+        guard let c = shownQuote(qid, snap: msg.quoteSnap, fixed: ctx.quoteFixed), c.state == .ok,
+              ArticleQuoteLines.parse(c.text, mid: c.mid) != nil else { return nil }
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // F1: a forward is the link alone (`ChatService.forwardArticle`); the whole bubble is the
+        // card, the accent "Forwarded from <channel>" line above it.
+        let linkAlone = words.isEmpty || (hasPostLink(words) && !words.contains(where: { $0.isWhitespace }))
+        if msg.forwarded, linkAlone, let a = ArticleQuotes.body(c, host: .forwarded) {
+            return .article(a)
+        }
+        var card = quoteBody(qid, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed,
+                             verifiedFor: ctx.channelVerifiedFor)
+        var shown = text
+        var bold: [NSRange] = text == msg.text ? msg.boldRanges : []
+        var links: [TextLink] = text == msg.text ? msg.textLinks : []
+        if let q = ArticleQuotes.sentence(in: text), var a = ArticleQuotes.body(c, host: .linked) {
+            // "Quote in chat": the sentence in the white box, my words under it.
+            a.quoted = q.sentence
+            card.quotedArticle = a
+            card.articleSentence = q.sentence
+            shown = q.words
+            bold = []
+            links = []
+        } else if hasPostLink(text), let a = ArticleQuotes.body(c, host: .linked) {
+            // L1: the link stays as words, the full card under it.
+            card.postLink = true
+            card.quotedArticle = a
+        } else if words.isEmpty, let a = ArticleQuotes.body(c, host: .quoted) {
+            // A channel quote with nothing added: the full card inside the quote card.
+            card.quotedArticle = a
+        } else {
+            return nil
+        }
+        return .text(BubbleBody.TextBody(
+            text: shown,
+            searchTerm: rowTerm(ctx.searchTerm, in: shown),
+            mentionTokens: msg.mentions.map { "@\(ctx.nameFor($0))" },
+            linkPreview: card,
+            bold: bold,
+            links: links,
+            tags: true))
+    }
+
     // ── The bubble ──
 
     private static func bubble(_ msg: Message, ctx: MessageRowContext,
@@ -400,6 +449,13 @@ enum MessageRowModelBuilder {
         // the post's words (`quoteBody(hideText:)`, 2026-11-21 audit).
         } else if msg.quoteMediaOnly == true, let qid = msg.quoteId,
                   let quoted = mediaOnlyBody(msg, qid: qid, ctx: ctx) {
+            body = quoted
+        // ⛔ AN ARTICLE OUTSIDE ITS CHANNEL (owner 2026-12-01, SPEC 11.7): forwarded (the whole
+        // bubble is the card), a pasted post link (the card under the link), a quoted sentence (the
+        // white box over my words), a channel quote with nothing added (the card in the quote card).
+        // Words added to a channel quote keep the compact card (`quoteBody`).
+        } else if msg.quoteMediaOnly != true, let qid = msg.quoteId,
+                  let quoted = articleQuoteBody(msg, qid: qid, text: text, ctx: ctx) {
             body = quoted
         } else if (hasCustomEmoji ? customJumbo != nil : text.jumbomojiCount > 0),
                   msg.linkPreview == nil, msg.quoteId == nil,
@@ -1126,6 +1182,8 @@ enum MessageRowModelBuilder {
                                           desc: QuoteSkeleton.desc, host: "Quoted post", imageUrl: nil, imageEnc: nil)
         }
         if hideText, c.state == .ok { c.text = "" }   // no words, no poll: the kind's own word
+        // A quoted article that is gone (owner 2026-12-01, 11.6 S2) says so as an article.
+        let goneArticle = c.state != .ok && snap.map { ArticleQuoteLines.parse($0.text, mid: $0.mid) != nil } == true
         let seal = sealOf(c, verifiedFor: verifiedFor)
         let image = c.state == .ok && !c.image.isEmpty ? c.image : nil
         // An album post's pictures (owner 2026-11-08: two photos quoted showed one). Only with a
@@ -1170,6 +1228,14 @@ enum MessageRowModelBuilder {
                                           imageUrls: images, quotedVideo: video, videoDuration: length)
         // The picture came from another channel (2026-11-26): its name goes under the words.
         if image != nil, let via = c.viaTitle, !via.isEmpty { card.quoteVia = via }
+        // A quoted ARTICLE with words or photos added (owner 2026-12-01, 11.7): the compact card,
+        // the article's title in place of its old-app lines, "Article · 6 min read" under it.
+        if let a = ArticleQuotes.body(c, host: .quoted) {
+            card.desc = a.card.title
+            card.quoteVia = nil
+            card.articleLine = ArticleQuotes.compactLine(a)
+        }
+        if goneArticle { card.desc = "Article no longer available" }
         return card
     }
 

@@ -883,6 +883,8 @@ final class MessageRowView: UIView {
     private var locationView: LocationBubbleView?
     private var contactView: ContactBubbleView?
     private var articleView: ArticleCardView?
+    /// A quoted sentence's white box in a chat (owner 2026-12-01, SPEC 11.7).
+    private var articleBoxView: ArticleQuoteBoxView?
     private var pollView: PollBubbleView?
     private var linkView: LinkPreviewBubbleView?
     private var storyReplyView: StoryReplyCardView?
@@ -1610,6 +1612,7 @@ final class MessageRowView: UIView {
         applyStoryReply(b, model: m, cid: cid)
         applyVoice(b, model: m, cid: cid)
         applyPill(b)
+        liftArticle(b)
         applyTombstone(b)
         applyQuote(b, model: m, cid: cid)
         applySender(b, model: m)
@@ -1843,13 +1846,31 @@ final class MessageRowView: UIView {
     /// A channel article's card (2026-12-01): flush to the bubble's edges, so it wears its corners,
     /// and it fills the WHOLE bubble with the hero colour (final card 11.5).
     private func applyArticle(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
+        applyArticleBox(b, model: m, cid: cid)
         guard let plan = b.articlePlan,
-              case .bubble(let row) = m.content, case .article(let a) = row.body else {
+              case .bubble(let row) = m.content, let a = row.body.shownArticle else {
             articleView?.isHidden = true
             articleView?.prepareForReuse()
             if articleView != nil { bubbleBox.overrideUserInterfaceStyle = .unspecified }
             return
         }
+        // ⛔ AN ARTICLE INSIDE A CHAT BUBBLE (owner 2026-12-01, SPEC 11.7): a pasted link's card or a
+        // channel quote's card sits at its own frame with its own corners; the bubble keeps its
+        // fill and its look.
+        if let frame = b.articleFrame {
+            bubbleBox.overrideUserInterfaceStyle = .unspecified
+            let v = articleView ?? {
+                let v = ArticleCardView(); bubbleBox.insertSubview(v, aboveSubview: fill); articleView = v; return v
+            }()
+            v.isHidden = false
+            v.frame = frame
+            v.layer.mask = nil
+            v.layer.cornerRadius = 14
+            v.layer.cornerCurve = .continuous
+            v.configure(a, plan: plan, cid: cid)
+            return
+        }
+        articleView?.layer.cornerRadius = 0
         // The reaction pills and the Replies bar sit on the hero colour too: they draw in the
         // system's label colours, so they take the look that reads on it (light words on a dark
         // hero, dark words on a light one), whatever the app's own appearance.
@@ -1861,6 +1882,30 @@ final class MessageRowView: UIView {
         v.frame = CGRect(origin: .zero, size: b.bubble.size)
         v.layer.mask = bubbleMask(b, reusing: v.layer.mask)
         v.configure(a, plan: plan, cid: cid)
+    }
+
+    /// A quoted sentence's white box (owner 2026-12-01, SPEC 11.7), at its frame in the bubble.
+    private func applyArticleBox(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
+        guard let plan = b.articleBox, let frame = b.articleFrame,
+              case .bubble(let row) = m.content, let a = row.body.shownArticle else {
+            articleBoxView?.isHidden = true
+            articleBoxView?.prepareForReuse()
+            return
+        }
+        let v = articleBoxView ?? {
+            let v = ArticleQuoteBoxView(); bubbleBox.insertSubview(v, aboveSubview: fill); articleBoxView = v; return v
+        }()
+        v.isHidden = false
+        v.frame = frame
+        v.configure(a, plan: plan, cid: cid)
+    }
+
+    /// An article drawn inside a quote card sits over that card's own view, which is laid out
+    /// after it (2026-12-01).
+    private func liftArticle(_ b: BubblePlan) {
+        guard b.articleFrame != nil else { return }
+        if let v = articleView, !v.isHidden { bubbleBox.bringSubviewToFront(v) }
+        if let v = articleBoxView, !v.isHidden { bubbleBox.bringSubviewToFront(v) }
     }
 
     private func applyPoll(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
@@ -2258,11 +2303,19 @@ final class MessageRowView: UIView {
         // "Forwarded from <group or channel>" (owner 2026-11-10), cut short at the line's end.
         var line = "Forwarded"
         if case .bubble(let row) = m.content { line = row.forwardedLine }
+        // A forwarded ARTICLE (owner 2026-12-01, F1): the line above its card is in the accent and
+        // semibold, so it reads as part of the card.
+        var tint = UIColor.secondaryLabel
+        var font = BubbleMetrics.forwardedFont
+        if case .bubble(let row) = m.content, case .article(let a) = row.body, a.host == .forwarded {
+            tint = ArticleColor.fariinAccent
+            font = UIFont.systemFont(ofSize: font.pointSize, weight: .semibold)
+        }
         label.lineBreakMode = .byTruncatingTail
         label.attributedText = NSAttributedString(string: line, attributes: [
-            .font: BubbleMetrics.forwardedFont, .foregroundColor: UIColor.secondaryLabel])
+            .font: font, .foregroundColor: tint])
         label.frame = rect
-        icon.tintColor = .secondaryLabel
+        icon.tintColor = tint
         icon.frame = iconRect
     }
 
@@ -3079,14 +3132,23 @@ final class MessageRowView: UIView {
     /// A channel article's card: the whole bubble opens the reader, except the parts below it that
     /// have their own taps (reactions, the Replies bar, the share arrow), which the cell asks first.
     func hitsArticle(_ point: CGPoint) -> Bool {
-        guard let p = plan, case .bubble(let b) = p.body, b.articlePlan != nil else { return false }
+        guard let p = plan, case .bubble(let b) = p.body, b.articlePlan != nil || b.articleBox != nil else { return false }
+        // In a chat bubble (2026-12-01, 11.7) only the card or the quote box opens the reader.
+        if let f = b.articleFrame { return f.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).contains(point) }
         return b.bubble.contains(point)
     }
 
     /// The card itself (cover, title, summary, button), without the reactions and the Replies bar
     /// under it: where the press tint answers a finger.
     func hitsArticleCard(_ point: CGPoint) -> Bool {
-        guard let p = plan, case .bubble(let b) = p.body, let a = b.articlePlan else { return false }
+        guard let p = plan, case .bubble(let b) = p.body else { return false }
+        if let f = b.articleFrame, b.articleBox != nil {
+            return f.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).contains(point)
+        }
+        guard let a = b.articlePlan else { return false }
+        if let f = b.articleFrame {
+            return f.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).contains(point)
+        }
         let card = CGRect(x: b.bubble.minX, y: b.bubble.minY, width: b.bubble.width, height: a.button.maxY + 4)
         return card.contains(point)
     }
