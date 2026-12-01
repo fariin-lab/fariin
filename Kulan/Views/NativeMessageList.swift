@@ -8401,6 +8401,14 @@ extension MessageListController: MessageRowCellDelegate {
         onTapContactCard(id)
     }
 
+    /// A channel article's card (2026-12-01): the reader, grown from the card's cover. Everything it
+    /// needs is in the row model, so the chat screen is not asked.
+    func rowCellDidTapArticle(_ cell: MessageRowCell) {
+        guard let id = cell.rowId, case .bubble(let row)? = rowModels[id]?.content,
+              case .article(let a) = row.body else { return }
+        ArticleEntry.openReader(cid: a.cid, aid: a.aid, card: a.card, from: cell.articleSourceView)
+    }
+
     func rowCellDidTapContactMessage(_ cell: MessageRowCell) {
         guard let id = cell.rowId else { return }
         onTapContactMessage(id)
