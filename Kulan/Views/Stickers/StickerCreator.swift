@@ -109,6 +109,21 @@ enum StickerCreatorDoor {
         return true
     }
 
+    /// MAKE STICKER FROM A CHAT VIDEO (long-press a video bubble, or the media viewer's menu, SPEC
+    /// 7.2 entry points 2 and 3): the maker straight on Screen A with the already-decrypted local
+    /// file. `origin` is `.chat` for someone else's video (it can never be shared to Popular).
+    @MainActor static func makeFromVideo(_ url: URL, origin: StickerOrigin = .chat, fromChat: Bool = true) {
+        guard presented == nil, StickerFeatures.createVideo, let top = WebLink.topViewController() else { return }
+        sent = false
+        Self.fromChat = fromChat
+        let host = DoorHost(rootView: StickerVideoURLOpener(url: url, origin: origin))
+        host.view.backgroundColor = .black
+        host.overrideUserInterfaceStyle = .dark
+        host.modalPresentationStyle = .fullScreen
+        presented = host
+        top.present(host, animated: true)
+    }
+
     /// The sheet and everything it raised, in one motion; `done` once they are gone.
     @MainActor static func close(then done: (() -> Void)? = nil) {
         guard let host = presented else { done?(); return }
@@ -1102,6 +1117,45 @@ private struct StickerVideoEditOpener: View {
             model = m
         } catch let e as StickerMakerError {
             if e.message.isEmpty { StickerCreatorDoor.close() } else { failure = e.message }
+        } catch {
+            failure = StickerMakerError.unreadable.message
+        }
+    }
+}
+
+/// A chat video already on the phone: checked, then the maker on Screen A.
+private struct StickerVideoURLOpener: View {
+    let url: URL
+    let origin: StickerOrigin
+    @State private var model: StickerVideoMakerModel?
+    @State private var failure: String?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let model {
+                StickerVideoMakerView(model: model, onClose: { StickerCreatorDoor.close() })
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .storyAlwaysDark()
+        .task { await load() }
+        .alert("Couldn't Make a Sticker", isPresented: Binding(get: { failure != nil },
+                                                              set: { if !$0 { failure = nil } })) {
+            Button("OK", role: .cancel) { StickerCreatorDoor.close() }
+        } message: {
+            Text(failure ?? "")
+        }
+    }
+
+    private func load() async {
+        guard model == nil else { return }
+        do {
+            let source = try await StickerVideoSource.open(AVURLAsset(url: url), assetId: nil, origin: origin)
+            model = StickerVideoMakerModel(source: source, fromChat: StickerCreatorDoor.fromChat)
+        } catch let e as StickerMakerError {
+            failure = e.message.isEmpty ? StickerMakerError.unreadable.message : e.message
         } catch {
             failure = StickerMakerError.unreadable.message
         }

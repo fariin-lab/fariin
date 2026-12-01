@@ -68,7 +68,7 @@ final class StickerLoopPlayer {
         guard !seeking else { pendingSeek = t; return }
         seeking = true
         player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            DispatchQueue.main.async { self?.seekFinished() }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.seekFinished() } }
         }
     }
 
