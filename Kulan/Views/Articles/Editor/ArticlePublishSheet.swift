@@ -28,6 +28,11 @@ import Observation
     var onPublish: (() -> Void)?
     var onShow: ((String) -> Void)?
     var onAddCover: (() -> Void)?
+    /// The items that left the top bar (11.3): Preview, Outline, Article info, Delete draft.
+    var onPreview: (() -> Void)?
+    var onOutline: (() -> Void)?
+    var onInfo: (() -> Void)?
+    var onDelete: (() -> Void)?
 
     init(title: String, channelName: String, accent: UIColor, mins: Int, autoSummary: String, summary: String,
          summaryEdited: Bool, isUpdate: Bool, showCoverNudge: Bool) {
@@ -79,6 +84,8 @@ struct ArticlePublishSheet: View {
                 }
                 publishButton
                 if let error = model.errorText { errorLine(error) }
+                toolsRow
+                deleteButton
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 24)
@@ -159,12 +166,48 @@ struct ArticlePublishSheet: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 52)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(model.accent)))
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Capsule().fill(Color(model.accent)))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .disabled(model.publishing)
         .accessibilityLabel(model.isUpdate ? "Update" : "Publish")
+    }
+
+    /// Preview, Outline and Article info, side by side under the button (11.3).
+    private var toolsRow: some View {
+        HStack(spacing: 8) {
+            toolButton("Preview", system: "eye") { model.onPreview?() }
+            toolButton("Outline", system: "list.bullet.indent") { model.onOutline?() }
+            toolButton("Info", system: "info.circle") { model.onInfo?() }
+        }
+    }
+
+    private func toolButton(_ title: String, system: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: system)
+                    .font(.system(size: 17, weight: .medium))
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+            }
+            .foregroundStyle(Color.primary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 58)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.06)))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(model.publishing)
+        .accessibilityLabel(title == "Info" ? "Article info" : title)
+    }
+
+    private var deleteButton: some View {
+        Button(model.isUpdate ? "Discard changes" : "Delete draft", role: .destructive) { model.onDelete?() }
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(Color.red)
+            .frame(maxWidth: .infinity)
+            .disabled(model.publishing)
     }
 
     private func errorLine(_ error: String) -> some View {
