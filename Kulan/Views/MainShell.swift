@@ -2212,6 +2212,17 @@ struct ChatsView: View {
     /// ⚠️ THE TWO CALLBACKS ARE THE ONES THE LIST ALREADY USES, not new ones. `onOpenChat` is the
     /// same push `ChatListTable.onOpen` makes and `onOpenPerson` is `openPerson` itself, so a chat
     /// opened from the search page and the same chat opened from the list are the same navigation.
+    /// Whether the search page waits on the server for what is typed now. Never for a query that
+    /// is never sent ('#' tags, a bare "@") or one answered before (`globalCache`): those are
+    /// answered on the lookup's first turn, and the frame before it showed the placeholder and a
+    /// leftover `remoteLoading` from the query typed before.
+    private var remoteWaiting: Bool {
+        let key = searchTrimmed.lowercased()
+        if key.hasPrefix("#") || key.trimmingCharacters(in: CharacterSet(charactersIn: "@")).isEmpty { return false }
+        if globalCache[key] != nil { return false }
+        return remoteLoading || remoteAnswered != key
+    }
+
     private var chatSearchOverlay: AnyView {
         AnyView(
             ChatSearchOverlay(
@@ -2221,7 +2232,7 @@ struct ChatsView: View {
                 // Only the server call for this query (owner 2026-12-01, "akrea": the page waited on
                 // the whole chat list too and sat on a skeleton). Older chats still arriving are the
                 // page's own small spinner (`ChatSearchPage`, `repo.loadingWholeList`).
-                searching: remoteLoading || remoteAnswered != searchTrimmed.lowercased(),
+                searching: remoteWaiting,
                 chats: { visible },
                 people: { newPeople },
                 myPeople: { myHits },
