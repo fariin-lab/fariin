@@ -463,7 +463,10 @@ final class ArticleCardView: UIView {
         eyebrow.lineBreakMode = .byTruncatingTail
 
         // The button: its word + a chevron, centred as one piece.
-        let word = NSAttributedString(string: ArticleCardLook.buttonWord(progress), attributes: [
+        // Outside its channel (forwarded F1, pasted link L1, channel quote) a card not started says
+        // "Open article", as in the mockup (owner 2026-12-01, SPEC 11.7).
+        let label = b.host != .post && progress == .unread ? "Open article" : ArticleCardLook.buttonWord(progress)
+        let word = NSAttributedString(string: label, attributes: [
             .font: ArticleCardLayout.buttonFont(s), .foregroundColor: p.buttonText])
         let wordSize = BubbleText.lineSize(word)
         let chevronSide = ceil(12 * s)

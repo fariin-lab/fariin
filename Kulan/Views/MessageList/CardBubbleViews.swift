@@ -189,6 +189,9 @@ final class LinkPreviewBubbleView: UIView {
     /// (owner 2026-11-21, design "QA").
     private let musicCover = QuotedMusicCoverView()
     private let musicLine = UILabel()
+    /// A channel quote of an article with words or photos added: the compact cover-colour card
+    /// (owner 2026-12-01, mockup steps 16-17).
+    private let articleCompact = ArticleCompactCardView()
     private let joinButton = UIView()
     private let joinLabel = UILabel()
     /// ⛔ A STORY CARD'S PICTURE IS THE STORY'S DOOR (owner, 2026-10-11: View Story "is open like
@@ -270,6 +273,8 @@ final class LinkPreviewBubbleView: UIView {
         musicLine.lineBreakMode = .byTruncatingTail
         musicLine.isHidden = true
         backing.addSubview(musicLine)
+        articleCompact.isHidden = true
+        backing.addSubview(articleCompact)
         // Last, so it lies over everything the card draws; it follows the card's size.
         pressDim.alpha = 0
         pressDim.isUserInteractionEnabled = false
@@ -610,6 +615,14 @@ final class LinkPreviewBubbleView: UIView {
         } else {
             button.isHidden = true; buttonLabel.isHidden = true
         }
+        if let cp = plan.articleCompact, let rect = plan.article, let a = p.quotedArticle {
+            articleCompact.isHidden = false
+            articleCompact.frame = rect
+            articleCompact.configure(a, plan: cp, source: p.title, sourcePhoto: p.avatarUrl, cid: cid)
+        } else if !articleCompact.isHidden {
+            articleCompact.isHidden = true
+            articleCompact.prepareForReuse()
+        }
         applyVisibility(hiddenId: MediaSourceVisibility.shared.hiddenId)
     }
 
@@ -650,6 +663,7 @@ final class LinkPreviewBubbleView: UIView {
         albumTiles.forEach { $0.reset() }
         quotedPoll.stop()
         musicCover.reset()
+        articleCompact.prepareForReuse()
         setFlightKey("")
         hero.alpha = 1
         backing.layer.removeAnimation(forKey: "transform")

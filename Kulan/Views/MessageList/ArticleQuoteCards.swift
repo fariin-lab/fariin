@@ -249,13 +249,16 @@ enum ArticleQuoteBoxLayout {
         let rowTop = sentenceRect.maxY + 10
         let colX = pad + 30 + 8
         let colW = max(1, w - colX - pad)
+        // Mockup step 11: the title SF 12 semibold on 15 pt lines (up to 2), the line SF 11.5.
         let titleAttr = NSAttributedString(string: a.card.title, attributes: [
-            .font: UIFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: ink])
-        let titleH = ceil(UIFont.systemFont(ofSize: 14, weight: .semibold).lineHeight)
+            .font: UIFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: ink,
+            .paragraphStyle: ArticleCardLayout.paragraph(lineHeight: 15, rtl: rtl)])
+        let titleFull = BubbleText.size(titleAttr, width: colW).height
+        let titleH = CGFloat(max(1, min(2, Int((titleFull / 15).rounded(.up))))) * 15
         let name = channel.trimmingCharacters(in: .whitespacesAndNewlines)
         let lineAttr = NSAttributedString(string: (name.isEmpty ? "" : name + " \u{00B7} ") + "tap to open", attributes: [
-            .font: UIFont.systemFont(ofSize: 12), .foregroundColor: quiet])
-        let lineH = ceil(UIFont.systemFont(ofSize: 12).lineHeight)
+            .font: UIFont.systemFont(ofSize: 11.5), .foregroundColor: quiet])
+        let lineH = ceil(UIFont.systemFont(ofSize: 11.5).lineHeight)
         let rowH = max(30, titleH + 1 + lineH)
         let thumb = CGRect(x: pad, y: rowTop + (rowH - 30) / 2, width: 30, height: 30)
         let titleRect = CGRect(x: colX, y: rowTop + (rowH - titleH - 1 - lineH) / 2, width: colW, height: titleH)
@@ -288,7 +291,7 @@ final class ArticleQuoteBoxView: UIView {
         bar.layer.cornerRadius = 2
         addSubview(bar)
         sentence.numberOfLines = 8
-        title.numberOfLines = 1
+        title.numberOfLines = 2
         line.numberOfLines = 1
         for l in [sentence, title, line] {
             l.isAccessibilityElement = false
@@ -318,5 +321,156 @@ final class ArticleQuoteBoxView: UIView {
         thumb.frame = p.thumb
         thumb.backgroundColor = p.heroColor
         thumb.configure(url: p.hasCover ? a.coverUrl : nil, enc: nil, cid: cid, cornerRadius: 7)
+    }
+}
+
+// MARK: - The compact article card in a channel quote (11.7, mockup steps 16-17)
+
+/// A channel quote of an article with words or photos added: inside the grey quote card, a
+/// card in the cover colour (corner 14): the 52 pt cover (corner 10), the source channel's 16 pt
+/// photo + "<SOURCE> · ARTICLE" (SF 11 semibold, +0.5 tracking), the title (SF 14 bold, 18 pt
+/// lines, at most 3), then a full-width 34 pt white "Open article" button, 10 pt in. Card
+/// coordinates (its own origin).
+struct ArticleCompactPlan {
+    var size: CGSize
+    var thumb: CGRect
+    var photo: CGRect
+    var eyebrow: CGRect
+    var eyebrowAttr: NSAttributedString
+    var title: CGRect
+    var titleAttr: NSAttributedString
+    var button: CGRect
+    var buttonLabel: CGRect
+    var buttonAttr: NSAttributedString
+    var chevron: CGRect
+    var heroColor: UIColor
+    var buttonFill: UIColor
+    var buttonText: UIColor
+    var hasCover: Bool
+}
+
+enum ArticleCompactLayout {
+    static let pad: CGFloat = 10
+    static let thumbSide: CGFloat = 52
+    static let photoSide: CGFloat = 16
+    static let buttonHeight: CGFloat = 34
+
+    static func measure(_ a: BubbleBody.ArticleCardBody, source: String, width: CGFloat) -> ArticleCompactPlan {
+        let w = max(1, width)
+        let hero = ArticleCardLook.heroColor(a)
+        let ink = ArticleCardLook.ink(on: hero)
+        let colours = ArticleCardLook.buttonColors(on: hero)
+        let colX = pad + thumbSide + 10
+        let colW = max(1, w - colX - pad)
+
+        let name = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let eyebrowWords = (name.isEmpty ? "" : name.uppercased() + " \u{00B7} ") + "ARTICLE"
+        let eyebrowFont = UIFont.systemFont(ofSize: 11, weight: .semibold)
+        let eyebrowAttr = NSAttributedString(string: eyebrowWords, attributes: [
+            .font: eyebrowFont, .kern: 0.5, .foregroundColor: ink.withAlphaComponent(0.9)])
+        let eyebrowH = max(photoSide, ceil(eyebrowFont.lineHeight))
+
+        let rtl = a.card.dir == .rtl
+        let titleAttr = NSAttributedString(string: a.card.title, attributes: [
+            .font: UIFont.systemFont(ofSize: 14, weight: .bold), .foregroundColor: ink,
+            .paragraphStyle: ArticleCardLayout.paragraph(lineHeight: 18, rtl: rtl)])
+        let full = BubbleText.size(titleAttr, width: colW).height
+        let lines = max(1, min(3, Int((full / 18).rounded(.up))))
+        let titleH = CGFloat(lines) * 18
+
+        let textH = eyebrowH + 2 + titleH
+        let rowH = max(thumbSide, textH)
+        let thumb = CGRect(x: pad, y: pad + (rowH - thumbSide) / 2, width: thumbSide, height: thumbSide)
+        let textTop = pad + (rowH - textH) / 2
+        let photo = CGRect(x: colX, y: textTop + (eyebrowH - photoSide) / 2, width: photoSide, height: photoSide)
+        let eyebrow = CGRect(x: colX + photoSide + 5, y: textTop,
+                             width: max(1, colW - photoSide - 5), height: eyebrowH)
+        let title = CGRect(x: colX, y: textTop + eyebrowH + 2, width: colW, height: titleH)
+
+        let button = CGRect(x: pad, y: pad + rowH + pad, width: max(1, w - pad * 2), height: buttonHeight)
+        let buttonAttr = NSAttributedString(string: "Open article", attributes: [
+            .font: UIFont.systemFont(ofSize: 13.5, weight: .bold), .foregroundColor: colours.text])
+        let wordSize = BubbleText.lineSize(buttonAttr)
+        let chev: CGFloat = 12
+        let groupW = min(wordSize.width, button.width - 28 - 4 - chev) + 4 + chev
+        let x0 = button.minX + ((button.width - groupW) / 2).rounded()
+        let label = CGRect(x: x0, y: button.minY + (buttonHeight - wordSize.height) / 2,
+                           width: groupW - 4 - chev, height: wordSize.height)
+        let chevron = CGRect(x: label.maxX + 4, y: button.minY + (buttonHeight - chev) / 2,
+                             width: chev, height: chev)
+        return ArticleCompactPlan(
+            size: CGSize(width: w, height: ceil(button.maxY + pad)),
+            thumb: thumb, photo: photo, eyebrow: eyebrow, eyebrowAttr: eyebrowAttr,
+            title: title, titleAttr: titleAttr,
+            button: button, buttonLabel: label, buttonAttr: buttonAttr, chevron: chevron,
+            heroColor: hero, buttonFill: colours.fill, buttonText: colours.text,
+            hasCover: a.coverUrl != nil)
+    }
+}
+
+/// Draws an `ArticleCompactPlan`. Takes no touches: the cell's tap opens the reader.
+final class ArticleCompactCardView: UIView {
+    private let thumb = RowImageView()
+    private let photo = RowAvatarView()
+    private let eyebrow = UILabel()
+    private let title = UILabel()
+    private let button = UIView()
+    private let buttonLabel = UILabel()
+    private let chevron = UIImageView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        layer.cornerRadius = 14
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        thumb.contentMode = .scaleAspectFill
+        thumb.clipsToBounds = true
+        thumb.showsLoadingIndicator = false
+        addSubview(thumb)
+        photo.squircle = false
+        addSubview(photo)
+        eyebrow.numberOfLines = 1
+        eyebrow.lineBreakMode = .byTruncatingTail
+        title.numberOfLines = 3
+        title.lineBreakMode = .byTruncatingTail
+        buttonLabel.numberOfLines = 1
+        buttonLabel.lineBreakMode = .byTruncatingTail
+        for l in [eyebrow, title, buttonLabel] { l.isAccessibilityElement = false }
+        button.layer.cornerRadius = ArticleCompactLayout.buttonHeight / 2
+        button.layer.cornerCurve = .continuous
+        chevron.contentMode = .center
+        addSubview(eyebrow)
+        addSubview(title)
+        addSubview(button)
+        addSubview(buttonLabel)
+        addSubview(chevron)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func prepareForReuse() { thumb.reset() }
+
+    func configure(_ a: BubbleBody.ArticleCardBody, plan p: ArticleCompactPlan, source: String,
+                   sourcePhoto: String?, cid: String) {
+        backgroundColor = p.heroColor
+        thumb.frame = p.thumb
+        thumb.backgroundColor = UIColor.white.withAlphaComponent(0.18)
+        thumb.configure(url: p.hasCover ? a.coverUrl : nil, enc: nil, cid: cid, cornerRadius: 10)
+        photo.frame = p.photo
+        photo.configure(name: source, photoUrl: sourcePhoto)
+        eyebrow.frame = p.eyebrow
+        eyebrow.attributedText = p.eyebrowAttr
+        title.frame = p.title
+        title.attributedText = p.titleAttr
+        title.lineBreakMode = .byTruncatingTail
+        button.frame = p.button
+        button.backgroundColor = p.buttonFill
+        buttonLabel.frame = p.buttonLabel
+        buttonLabel.attributedText = p.buttonAttr
+        let symbol = a.card.dir == .rtl ? "chevron.left" : "chevron.right"
+        chevron.image = UIImage(systemName: symbol,
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold))
+        chevron.tintColor = p.buttonText
+        chevron.frame = p.chevron
     }
 }

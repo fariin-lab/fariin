@@ -885,6 +885,8 @@ final class MessageRowView: UIView {
     private var articleView: ArticleCardView?
     /// A quoted sentence's white box in a chat (owner 2026-12-01, SPEC 11.7).
     private var articleBoxView: ArticleQuoteBoxView?
+    /// The Forwarded tag's arrow is F1's bigger one (a forwarded article, 2026-12-01).
+    private var forwardedIconIsArticle = false
     private var pollView: PollBubbleView?
     private var linkView: LinkPreviewBubbleView?
     private var storyReplyView: StoryReplyCardView?
@@ -2311,10 +2313,20 @@ final class MessageRowView: UIView {
         // semibold, so it reads as part of the card.
         var tint = UIColor.secondaryLabel
         var font = BubbleMetrics.forwardedFont
-        if case .bubble(let row) = m.content, case .article(let a) = row.body, a.host == .forwarded {
+        var article = false
+        if case .bubble(let row) = m.content, MessageRowLayout.forwardsArticle(row) {
+            article = true
             tint = ArticleColor.fariinAccent
-            font = UIFont.systemFont(ofSize: font.pointSize, weight: .semibold)
+            font = MessageRowLayout.forwardedLineFont(row)
+            icon.image = UIImage(systemName: "arrowshape.turn.up.right.fill",
+                                 withConfiguration: MessageRowLayout.forwardedIconConfig(row))
         }
+        if !article, forwardedIconIsArticle {
+            // A reused row that last drew a forwarded article gets the small arrow back.
+            icon.image = UIImage(systemName: "arrowshape.turn.up.right.fill",
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 9))
+        }
+        forwardedIconIsArticle = article
         label.lineBreakMode = .byTruncatingTail
         label.attributedText = NSAttributedString(string: line, attributes: [
             .font: font, .foregroundColor: tint])
@@ -3136,7 +3148,8 @@ final class MessageRowView: UIView {
     /// A channel article's card: the whole bubble opens the reader, except the parts below it that
     /// have their own taps (reactions, the Replies bar, the share arrow), which the cell asks first.
     func hitsArticle(_ point: CGPoint) -> Bool {
-        guard let p = plan, case .bubble(let b) = p.body, b.articlePlan != nil || b.articleBox != nil else { return false }
+        guard let p = plan, case .bubble(let b) = p.body,
+              b.articlePlan != nil || b.articleBox != nil || b.articleFrame != nil else { return false }
         // In a chat bubble (2026-12-01, 11.7) only the card or the quote box opens the reader.
         if let f = b.articleFrame { return f.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).contains(point) }
         return b.bubble.contains(point)

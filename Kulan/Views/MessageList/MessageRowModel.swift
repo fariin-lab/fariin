@@ -493,6 +493,9 @@ enum BubbleBody: Equatable {
         /// A compact article quote (a channel quote with words or photos): "Article · 6 min read"
         /// under the title. nil otherwise.
         var articleLine: String? = nil
+        /// That compact quote is drawn as the small card in the cover colour (mockup steps 16-17,
+        /// `ArticleCompactLayout`), with `quotedArticle` as its article.
+        var articleCompact: Bool = false
     }
 
     /// The music row inside a quote card. `track` is the song its play glyph plays (a playlist's

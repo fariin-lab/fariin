@@ -292,6 +292,8 @@ enum MessageRowModelBuilder {
         }
         var card = quoteBody(qid, cid: ctx.cid, mid: msg.id, snap: msg.quoteSnap, fixed: ctx.quoteFixed,
                              verifiedFor: ctx.channelVerifiedFor)
+        // These draw the full card or the quote box, never the compact card `quoteBody` set up.
+        card.articleCompact = false
         var shown = text
         var bold: [NSRange] = text == msg.text ? msg.boldRanges : []
         var links: [TextLink] = text == msg.text ? msg.textLinks : []
@@ -1234,6 +1236,9 @@ enum MessageRowModelBuilder {
             card.desc = a.card.title
             card.quoteVia = nil
             card.articleLine = ArticleQuotes.compactLine(a)
+            // Drawn as the small cover-colour card (mockup steps 16-17).
+            card.quotedArticle = a
+            card.articleCompact = true
         }
         if goneArticle { card.desc = "Article no longer available" }
         return card

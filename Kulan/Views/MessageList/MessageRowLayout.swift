@@ -283,6 +283,9 @@ struct LinkPreviewPlan {
     /// its own origin). nil for every other card.
     var article: CGRect? = nil
     var articlePlan: ArticleCardPlan? = nil
+    /// The compact article card at `article` (words or photos added, mockup steps 16-17), drawn by
+    /// the quote card's own view. nil for every other card.
+    var articleCompact: ArticleCompactPlan? = nil
 }
 
 /// The music row inside a quote card: the 52pt cover (its play glyph is its whole rect), the name
@@ -730,13 +733,10 @@ enum MessageRowLayout {
             // The glyph's real width, not a guess: an SF Symbol at 9pt is not a square, and a
             // hard-coded box would leave the word sitting at the wrong distance from it.
             let icon = UIImage(systemName: "arrowshape.turn.up.right.fill",
-                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 9))
+                               withConfiguration: forwardedIconConfig(b))
             forwardedIconW = ceil(icon?.size.width ?? 11)
-            // A forwarded article's line is semibold (owner 2026-12-01, F1), measured as drawn.
-            var fwdFont = BubbleMetrics.forwardedFont
-            if case .article(let a) = b.body, a.host == .forwarded {
-                fwdFont = UIFont.systemFont(ofSize: fwdFont.pointSize, weight: .semibold)
-            }
+            // A forwarded article's line is SF 13 semibold (owner 2026-12-01, F1), measured as drawn.
+            let fwdFont = forwardedLineFont(b)
             let h = ceil(fwdFont.lineHeight)
             let w = ceil((b.forwardedLine as NSString)
                 .size(withAttributes: [.font: fwdFont]).width)
@@ -1126,9 +1126,10 @@ enum MessageRowLayout {
             placed.card = rect
             linkPlan = placed
             // A channel quote of an article with nothing added: its card inside the quote card.
-            if let r = placed.article, let ap = placed.articlePlan {
+            // The compact one is drawn by the quote card's view; its frame is only the tap's.
+            if let r = placed.article {
                 articleFrameOut = r.offsetBy(dx: rect.minX, dy: rect.minY)
-                articlePlanOut = ap
+                articlePlanOut = placed.articlePlan
             }
             innerY += size.height + 4                   // VStack spacing 4
         }
@@ -1861,8 +1862,9 @@ enum MessageRowLayout {
             } else if b.forwarded {
                 let fy = nameY + senderNameSize.height + BubbleMetrics.nameForwardGap
                 let x = bubbleRect.minX + headInset
-                plan.forwardedIcon = CGRect(x: x, y: fy + (forwardedSize.height - 9) / 2,
-                                            width: forwardedIconW, height: 9)
+                let ih = forwardedIconHeight(b)
+                plan.forwardedIcon = CGRect(x: x, y: fy + (forwardedSize.height - ih) / 2,
+                                            width: forwardedIconW, height: ih)
                 plan.forwarded = CGRect(x: x + forwardedIconW + 3, y: fy,
                                         width: max(0, min(forwardedSize.width,
                                                           bubbleRect.width - headInset * 2) - forwardedIconW - 3),
@@ -1888,8 +1890,9 @@ enum MessageRowLayout {
                          width: bubbleRect.width - headInset * 2, size: forwardedSize)
         } else if b.forwarded {
             let x = b.isMe ? (bubbleRect.maxX - 12 - forwardedSize.width) : (bubbleRect.minX + 12)
-            plan.forwardedIcon = CGRect(x: x, y: tagY + (forwardedSize.height - 9) / 2,
-                                       width: forwardedIconW, height: 9)
+            let ih = forwardedIconHeight(b)
+            plan.forwardedIcon = CGRect(x: x, y: tagY + (forwardedSize.height - ih) / 2,
+                                       width: forwardedIconW, height: ih)
             plan.forwarded = CGRect(x: x + forwardedIconW + 3, y: tagY,
                                    width: forwardedSize.width - forwardedIconW - 3,
                                    height: forwardedSize.height)
@@ -1947,6 +1950,29 @@ enum MessageRowLayout {
         if fromInBubble(b) { h += BubbleMetrics.fwdBottomPad }
         return ceil(h)
     }
+
+    /// A forwarded channel article (owner 2026-12-01, F1): its "Forwarded from <channel>" line is
+    /// the accent, SF 13 semibold, with a 14 pt forward arrow.
+    static func forwardsArticle(_ b: BubbleRow) -> Bool {
+        if case .article(let a) = b.body { return a.host == .forwarded }
+        return false
+    }
+
+    /// The one-line Forwarded tag's font: the app's own, or F1's for a forwarded article.
+    static func forwardedLineFont(_ b: BubbleRow) -> UIFont {
+        let base = BubbleMetrics.forwardedFont
+        guard forwardsArticle(b) else { return base }
+        return UIFont.systemFont(ofSize: (base.pointSize * 13 / 11).rounded(), weight: .semibold)
+    }
+
+    /// The Forwarded tag's arrow: 9 pt, or about 14 pt tall for a forwarded article (F1).
+    static func forwardedIconConfig(_ b: BubbleRow) -> UIImage.SymbolConfiguration {
+        forwardsArticle(b)
+            ? UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+            : UIImage.SymbolConfiguration(pointSize: 9)
+    }
+
+    static func forwardedIconHeight(_ b: BubbleRow) -> CGFloat { forwardsArticle(b) ? 14 : 9 }
 
     /// "Forwarded from <group or channel>" as the two-line block inside the bubble's head (owner
     /// 2026-11-10), on mine and theirs alike. Only where there is a bubble to hold it; a sticker or
@@ -2970,6 +2996,21 @@ enum MessageRowLayout {
             let tH = lineSizeOf(titleAttr, cap: titleW).height
             let titleRect = CGRect(x: pad + head + 8, y: y + (head - tH) / 2, width: titleW, height: tH)
             y += head + 8
+            // A channel quote of an article WITH words or photos added (owner 2026-12-01, mockup
+            // steps 16-17): the compact card in the cover colour, 6 pt in, drawn by the card's view.
+            if let art = p.quotedArticle, p.articleCompact {
+                let w = max(1, width - 12)
+                let cp = ArticleCompactLayout.measure(art, source: p.title, width: w)
+                let rect = CGRect(x: 6, y: y - 2, width: w, height: cp.size.height)
+                var plan = LinkPreviewPlan(card: .zero, hero: nil, heroTiles: [], avatar: avatar,
+                                           title: titleRect, titleAttr: titleAttr,
+                                           subtitle: nil, subtitleAttr: nil,
+                                           host: tagRect, hostAttr: tagAttr,
+                                           divider: nil, button: nil, buttonLabel: nil, buttonAttr: nil)
+                plan.article = rect
+                plan.articleCompact = cp
+                return (CGSize(width: width, height: rect.maxY + 6), plan)
+            }
             // ⛔ A CHANNEL QUOTE OF AN ARTICLE WITH NOTHING ADDED (owner 2026-12-01, SPEC 11.7 FINAL):
             // the same header, then the FULL article card in place of the post's words and picture,
             // 6 pt in from the quote card's edges. The row draws the card (`articleFrame`).
