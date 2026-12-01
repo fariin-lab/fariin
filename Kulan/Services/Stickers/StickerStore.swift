@@ -42,6 +42,8 @@ final class StickerStore {
                 self?.watchCatalog(signedIn: uid != nil)
                 self?.loadAdded(uid: uid)   // the added packs are the account's (owner 2026-10-21)
                 if let uid { self?.restoreFromAccount(uid) }   // 2026-10-27, see StickerBackup
+                // 2026-12-01 server library + sync; on the next turn, never inside the store's own init.
+                if let uid { Task { @MainActor in StickerLibrary.shared.start(uid: uid) } }
             }
         }
         // 2026-10-20 (owner): after `FirestoreHub.swap` the catalog listener belongs to the stuck
@@ -260,22 +262,62 @@ final class StickerStore {
 
     // MARK: Files
 
-    private static var rootDir: URL {
+    nonisolated static var rootDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("Stickers", isDirectory: true)
     }
-    private static var mineDir: URL { rootDir.appendingPathComponent("mine", isDirectory: true) }
+    nonisolated static var mineDir: URL { rootDir.appendingPathComponent("mine", isDirectory: true) }
     private static var indexURL: URL { rootDir.appendingPathComponent("index.json") }
+
+    // ⛔ A VIDEO STICKER'S FILES (2026-12-01, SPEC 1.2): `<id>.mp4` (the sticker), `<id>.p.jpg` (the
+    // still poster = its decoded frame 0) and `<id>.t.jpg` (160 px thumb). An image sticker stays
+    // `<id>.png`. `fileURL(for:)` is THE STILL PICTURE of any sticker (PNG, or the poster of a video
+    // one), so every place that draws a still (info sheet, suggestions, reply quote, the old tile
+    // path) keeps working on a video sticker; the MP4 is `videoFileURL(for:)`.
+    nonisolated static func pngFile(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).png") }
+    nonisolated static func mp4File(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).mp4") }
+    nonisolated static func posterFile(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).p.jpg") }
+    nonisolated static func thumbFile(_ id: String) -> URL { mineDir.appendingPathComponent("\(id).t.jpg") }
+
+    /// Some file of this made sticker is on this phone (a PNG, or a video's MP4 / poster).
+    nonisolated static func hasMineFile(_ id: String) -> Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: pngFile(id).path) || fm.fileExists(atPath: posterFile(id).path)
+            || fm.fileExists(atPath: mp4File(id).path)
+    }
 
     func fileURL(for s: Sticker) -> URL? {
         switch s.source {
         case .bundled:
             if let u = Self.bundledFile(s.stickerId, pack: s.packId) { return u }
+            // A public sticker (2026-12-01): its poster once StickerMediaCache holds it.
+            if s.isPublic { return StickerMediaCache.cachedPosterFile(sha: s.stickerId) }
             return catalogFile(for: s)   // a pack from the admin panel
         case .mine:
-            let u = Self.mineDir.appendingPathComponent("\(s.stickerId).png")
-            return FileManager.default.fileExists(atPath: u.path) ? u : nil
+            let fm = FileManager.default
+            if s.isVideo || !fm.fileExists(atPath: Self.pngFile(s.stickerId).path) {
+                let p = Self.posterFile(s.stickerId)
+                if fm.fileExists(atPath: p.path) { return p }
+            }
+            let u = Self.pngFile(s.stickerId)
+            return fm.fileExists(atPath: u.path) ? u : nil
         }
+    }
+
+    /// The MP4 of a video sticker I made or keep, when it is on this phone.
+    func videoFileURL(for s: Sticker) -> URL? {
+        guard s.source == .mine, s.isVideo else { return nil }
+        let u = Self.mp4File(s.stickerId)
+        return FileManager.default.fileExists(atPath: u.path) ? u : nil
+    }
+
+    /// The 160 px thumb of a made video sticker, else its still picture.
+    func thumbFileURL(for s: Sticker) -> URL? {
+        if s.source == .mine, s.isVideo {
+            let t = Self.thumbFile(s.stickerId)
+            if FileManager.default.fileExists(atPath: t.path) { return t }
+        }
+        return fileURL(for: s)
     }
 
     /// A built-in sticker's art in this build: WebP, or (owner 2026-10-21) an animated .tgs, which
@@ -332,10 +374,107 @@ final class StickerStore {
         try FileManager.default.createDirectory(at: Self.mineDir, withIntermediateDirectories: true)
         try png.write(to: Self.mineDir.appendingPathComponent("\(id).png"), options: .atomic)
         let s = Sticker(source: .mine, packId: "mine", stickerId: id, emoji: emoji, animated: false)
+            .with(kind: .image, bytes: png.count, emojis: [emoji], origin: keepingId == nil ? StickerOrigin.made : StickerOrigin.chat,
+                  createdAt: Date().timeIntervalSince1970)
         favorites.insert(s, at: 0)
         save()
         if let uid = Auth.auth().currentUser?.uid { StickerBackup.uploadMine(png, id: id, uid: uid) }
+        StickerLibrary.shared.enqueue(s)   // 2026-12-01: kept on our server once (StickerOutbox)
         return s
+    }
+
+    // MARK: Made stickers with the new fields (video stickers, owner 2026-12-01)
+
+    /// A sticker from the maker. Video: `main` = the MP4, `poster` = frame 0 of it (JPEG), `thumb` =
+    /// 160 px JPEG; image: `main` = the PNG (poster and thumb are the PNG). Written to disk, first in
+    /// Favorites, then queued for the server library (StickerOutbox). `origin` is `.made` for the maker;
+    /// an edit passes the edited sticker's id as `sourceSid` and its origin is COPIED (R6).
+    @discardableResult
+    func addMade(kind: StickerKind, main: Data, poster: Data?, thumb: Data?, mini: String?,
+                 durMs: Int?, emojis: [String], keywords: [String],
+                 origin: StickerOrigin = .made, sourceSid: String? = nil) throws -> Sticker {
+        let emojiList = Array(emojis.filter { !$0.isEmpty }.prefix(VideoStickerSpec.maxEmojis))
+        let emoji0 = emojiList.first ?? "🙂"
+        var keptOrigin = origin
+        if let sourceSid, let src = favorites.first(where: { $0.source == .mine && $0.stickerId == sourceSid }) {
+            keptOrigin = src.originValue ?? .legacy
+        }
+        let id = UUID().uuidString.lowercased()
+        try FileManager.default.createDirectory(at: Self.mineDir, withIntermediateDirectories: true)
+        switch kind {
+        case .image:
+            try main.write(to: Self.pngFile(id), options: .atomic)
+        case .video:
+            guard let poster else { throw CocoaError(.fileWriteUnknown) }
+            try main.write(to: Self.mp4File(id), options: .atomic)
+            try poster.write(to: Self.posterFile(id), options: .atomic)
+            if let thumb { try thumb.write(to: Self.thumbFile(id), options: .atomic) }
+        }
+        let s = Sticker(source: .mine, packId: StickerPackIds.mine, stickerId: id, emoji: emoji0, animated: false)
+            .with(kind: kind, durMs: kind == .video ? durMs : nil, bytes: main.count, mini: mini,
+                  emojis: emojiList.isEmpty ? [emoji0] : emojiList,
+                  keywords: Array(keywords.prefix(VideoStickerSpec.maxKeywords)),
+                  origin: keptOrigin, sourceSid: sourceSid, createdAt: Date().timeIntervalSince1970)
+        favorites.insert(s, at: 0)
+        save()
+        // Old phones restore image stickers from the account copy (SPEC 2.5 keeps writing it for now).
+        if kind == .image, let uid = Auth.auth().currentUser?.uid { StickerBackup.uploadMine(main, id: id, uid: uid) }
+        StickerLibrary.shared.enqueue(s)
+        return s
+    }
+
+    /// A made sticker's fields changed (the library filled its sha, a migration set its origin...).
+    /// Same id; replaced where it sits in Favorites and Recents.
+    func update(_ s: Sticker) {
+        var changed = false
+        if let i = favorites.firstIndex(where: { $0.id == s.id }), favorites[i] != s { favorites[i] = s; changed = true }
+        if let i = recents.firstIndex(where: { $0.id == s.id }), recents[i] != s { recents[i] = s; changed = true }
+        if changed { save() }
+    }
+
+    /// A made sticker's id changes to the one the server gave it (StickerOutbox, after commit): its
+    /// files are renamed, Favorites and Recents point at the new id. Returns the new sticker.
+    @discardableResult
+    func rekeyMine(from old: String, to new: String) -> Sticker? {
+        guard old != new, Self.safeStem(new),
+              let i = favorites.firstIndex(where: { $0.source == .mine && $0.stickerId == old }) else { return nil }
+        let fm = FileManager.default
+        let files: [(String) -> URL] = [Self.pngFile, Self.mp4File, Self.posterFile, Self.thumbFile]
+        for f in files {
+            let from = f(old), to = f(new)
+            if fm.fileExists(atPath: from.path) {
+                try? fm.removeItem(at: to)
+                try? fm.moveItem(at: from, to: to)
+            }
+        }
+        let o = favorites[i]
+        var s = Sticker(source: .mine, packId: o.packId, stickerId: new, emoji: o.emoji, animated: o.animated)
+        s.kind = o.kind; s.durMs = o.durMs; s.bytes = o.bytes; s.sha = o.sha; s.mini = o.mini
+        s.emojis = o.emojis; s.keywords = o.keywords; s.origin = o.origin; s.sourceSid = o.sourceSid
+        s.createdAt = o.createdAt
+        favorites[i] = s
+        recents = recents.map { $0.id == o.id ? s : $0 }
+        save()
+        return s
+    }
+
+    /// A sticker of my library that arrived from the server (another phone of this account), its
+    /// files already written by StickerLibrary. Added at the end of Favorites unless already here.
+    func adoptFromLibrary(_ s: Sticker) {
+        guard s.source == .mine, Self.hasMineFile(s.stickerId), !favorites.contains(where: { $0.id == s.id }) else { return }
+        favorites.append(s)
+        save()
+    }
+
+    /// Taken out because it was deleted on another phone of this account (the library said so).
+    /// Files and Recents go; nothing is sent back to the server.
+    func dropDeletedElsewhere(_ stickerId: String) {
+        guard let s = favorites.first(where: { $0.source == .mine && $0.stickerId == stickerId }) else { return }
+        let files: [(String) -> URL] = [Self.pngFile, Self.mp4File, Self.posterFile, Self.thumbFile]
+        for f in files { try? FileManager.default.removeItem(at: f(stickerId)) }
+        favorites.removeAll { $0.id == s.id }
+        recents.removeAll { $0.id == s.id }
+        save()
     }
 
     /// Saved from a chat. A built-in one is kept as a reference only; the caller has already put a
@@ -356,6 +495,10 @@ final class StickerStore {
     private static func safeStem(_ id: String) -> Bool {
         !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
     }
+    /// The same check for the library (a server sid names files here too).
+    nonisolated static func isSafeId(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" }
+    }
 
     /// Takes stickers out of Favorites. A PNG I made goes with it (only source .mine owns a file),
     /// and so does its recents entry, since it would have no picture left to draw.
@@ -364,6 +507,10 @@ final class StickerStore {
         let uid = Auth.auth().currentUser?.uid
         for s in favorites where ids.contains(s.id) && s.source == .mine {
             try? FileManager.default.removeItem(at: Self.mineDir.appendingPathComponent("\(s.stickerId).png"))
+            // A video sticker's files too, and the server library copy (2026-12-01).
+            let videoFiles: [(String) -> URL] = [Self.mp4File, Self.posterFile, Self.thumbFile]
+            for f in videoFiles { try? FileManager.default.removeItem(at: f(s.stickerId)) }
+            StickerLibrary.shared.didDelete(s)
             // Deleting is the one way a sticker I made goes away (owner 2026-10-27), so it goes from
             // the account's copy too.
             if let uid { StickerBackup.deleteMine(id: s.stickerId, uid: uid) }
@@ -452,6 +599,8 @@ final class StickerStore {
         restoredUid = nil
         lastBackedUp = nil
         backupReady = false
+        StickerLibrary.shared.wipe()       // 2026-12-01: library records, keys, upload queue
+        StickerMediaCache.shared.wipe()    // decrypted sticker videos and posters
         try? FileManager.default.removeItem(at: Self.rootDir)
     }
 
@@ -465,6 +614,7 @@ final class StickerStore {
         let alive: (Sticker) -> Bool = { s in
             s.source == .bundled
                 || fm.fileExists(atPath: Self.mineDir.appendingPathComponent("\(s.stickerId).png").path)
+                || Self.hasMineFile(s.stickerId)   // 2026-12-01: a video sticker's MP4 / poster
         }
         favorites = saved.favorites.filter(alive)
         recents = Array(saved.recents.filter(alive).prefix(StickerLimits.recents))

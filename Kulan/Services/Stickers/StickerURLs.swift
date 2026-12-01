@@ -35,6 +35,18 @@ enum StickerURLs {
     }
     static var removedURL: URL? { url(forKey: "stk/l/removed.json").flatMap(URL.init(string:)) }
 
+    /// A public sticker's files, content-addressed by sha (SPEC 2.1): video `{sha}.mp4` + `{sha}.p.jpg`
+    /// + `{sha}.t.jpg`, image `{sha}.webp` + `{sha}.p.webp` + `{sha}.t.png`. nil = no host yet.
+    static func publicMain(sha: String, kind: StickerKind) -> String? {
+        url(forKey: "stk/pub/\(sha).\(kind == .video ? "mp4" : "webp")")
+    }
+    static func publicPoster(sha: String, kind: StickerKind) -> String? {
+        url(forKey: "stk/pub/\(sha).p.\(kind == .video ? "jpg" : "webp")")
+    }
+    static func publicThumb(sha: String, kind: StickerKind) -> String? {
+        url(forKey: "stk/pub/\(sha).t.\(kind == .video ? "jpg" : "png")")
+    }
+
     /// A key we would write ourselves: `stk/` + letters, digits, `/ . _ -`, no `..`.
     static func isSafeKey(_ k: String) -> Bool {
         guard k.hasPrefix(keyPrefix), k.count <= 200, !k.contains("..") else { return false }

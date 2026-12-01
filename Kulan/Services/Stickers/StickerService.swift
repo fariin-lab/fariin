@@ -78,10 +78,13 @@ enum StickerService {
         let keys: [String: String]
     }
 
-    /// Quota check + signed PUT links for one new library sticker. `sizes` = sealed byte counts.
+    /// Quota check + signed PUT links for one new library sticker. Sizes = sealed byte counts.
+    /// `clientSid` = this phone's id for it (a random lowercased UUID); the server keeps it as the sid
+    /// when it is free and well formed, else answers its own (the phone then renames the sticker).
     static func libSign(kind: StickerKind, mainBytes: Int, posterBytes: Int?, thumbBytes: Int?,
-                        origin: StickerOrigin, sourceSid: String?) async throws -> LibSign {
+                        origin: StickerOrigin, sourceSid: String?, clientSid: String? = nil) async throws -> LibSign {
         var a: [String: Any] = ["kind": kind.rawValue, "mainBytes": mainBytes, "origin": origin.rawValue]
+        if let clientSid { a["clientSid"] = clientSid }
         if let posterBytes { a["posterBytes"] = posterBytes }
         if let thumbBytes { a["thumbBytes"] = thumbBytes }
         if let sourceSid { a["sourceSid"] = sourceSid }
