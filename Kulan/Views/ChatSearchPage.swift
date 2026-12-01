@@ -50,6 +50,8 @@ struct ChatSearchOverlay: View {
     var groups: () -> [PublicGroupHit]
     var personRow: (UserProfile) -> AnyView
     var onOpenChat: (Conversation) -> Void
+    /// A found message: its chat, opened at that message.
+    var onOpenMessage: (Conversation, String) -> Void
     var onOpenPerson: (UserProfile) -> Void
     var onOpenPublicGroup: (PublicGroupTarget) -> Void
     /// Whether the search is up, told to the Chats tab so a door from outside can close it first.
@@ -76,6 +78,7 @@ struct ChatSearchOverlay: View {
          groups: @escaping () -> [PublicGroupHit] = { [] },
          personRow: @escaping (UserProfile) -> AnyView,
          onOpenChat: @escaping (Conversation) -> Void,
+         onOpenMessage: @escaping (Conversation, String) -> Void,
          onOpenPerson: @escaping (UserProfile) -> Void,
          onOpenPublicGroup: @escaping (PublicGroupTarget) -> Void,
          onSearchingChange: @escaping (Bool) -> Void = { _ in },
@@ -92,6 +95,7 @@ struct ChatSearchOverlay: View {
         self.groups = groups
         self.personRow = personRow
         self.onOpenChat = onOpenChat
+        self.onOpenMessage = onOpenMessage
         self.onOpenPerson = onOpenPerson
         self.onOpenPublicGroup = onOpenPublicGroup
     }
@@ -113,7 +117,7 @@ struct ChatSearchOverlay: View {
         if isSearching {
             ChatSearchPage(query: query, me: me, dark: dark, searching: searching,
                            chats: chats, people: people, myPeople: myPeople, groups: groups, personRow: personRow,
-                           onOpenChat: onOpenChat, onOpenPerson: onOpenPerson,
+                           onOpenChat: onOpenChat, onOpenMessage: onOpenMessage, onOpenPerson: onOpenPerson,
                            onOpenPublicGroup: onOpenPublicGroup, onSuggest: onSuggest)
                 // ⛔ AFTER THE BAR HAS GONE UP (owner 2026-10-18, build 973: "the Recent heading goes
                 // under the search bar"). The page is laid out at once for the bar's FINAL place, so
@@ -752,6 +756,8 @@ struct ChatSearchPage: View {
     var personRow: (UserProfile) -> AnyView
 
     var onOpenChat: (Conversation) -> Void
+    /// A found message: its chat, opened at that message (the reference app scrolls to it).
+    var onOpenMessage: (Conversation, String) -> Void
     var onOpenPerson: (UserProfile) -> Void
     var onOpenPublicGroup: (PublicGroupTarget) -> Void
     var onSuggest: (String) -> Void = { _ in }
@@ -795,6 +801,7 @@ struct ChatSearchPage: View {
          groups: @escaping () -> [PublicGroupHit] = { [] },
          personRow: @escaping (UserProfile) -> AnyView,
          onOpenChat: @escaping (Conversation) -> Void,
+         onOpenMessage: @escaping (Conversation, String) -> Void,
          onOpenPerson: @escaping (UserProfile) -> Void,
          onOpenPublicGroup: @escaping (PublicGroupTarget) -> Void,
          onSuggest: @escaping (String) -> Void = { _ in }) {
@@ -808,6 +815,7 @@ struct ChatSearchPage: View {
         self.groups = groups
         self.personRow = personRow
         self.onOpenChat = onOpenChat
+        self.onOpenMessage = onOpenMessage
         self.onOpenPerson = onOpenPerson
         self.onOpenPublicGroup = onOpenPublicGroup
         self.onSuggest = onSuggest
@@ -1601,7 +1609,7 @@ struct ChatSearchPage: View {
         case .message:
             guard let h = m.messages[row.key],
                   let c = repo.conversations.first(where: { $0.id == h.cid }) else { return }
-            onOpenChat(c)
+            onOpenMessage(c, h.id)
             dismissSearch()
         case .chat, .group, .recentChat:
             guard let c = m.chats[row.key] else { return }

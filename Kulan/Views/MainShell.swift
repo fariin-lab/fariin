@@ -2245,6 +2245,19 @@ struct ChatsView: View {
                     // goes with it, so Back lands on the plain list, as on Stories.
                     chatSearch = ""
                 },
+                // A found message: the new ThreadView takes `pendingMessageId` as it opens and pages
+                // to that message, the same door a quoted post and the media gallery use. An id
+                // nobody takes is cleared after 10 s.
+                onOpenMessage: { conv, mid in
+                    AppRouter.shared.pendingMessageId = mid
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 10_000_000_000)
+                        if AppRouter.shared.pendingMessageId == mid { AppRouter.shared.pendingMessageId = nil }
+                    }
+                    openChat(ChatTarget(id: conv.id, name: conv.displayName(me),
+                                        photo: conv.displayPhoto(me)))
+                    chatSearch = ""
+                },
                 onOpenPerson: { openPerson($0) },
                 // A public group I am not in: its page on `path`, pushed on the tap like a chat
                 // (the router door, `openPendingPublicGroup`, is for links from outside the list).
