@@ -2586,7 +2586,8 @@ struct ChatsView: View {
     /// and the list's cards follow it at once, as they always did).
     private var folderBarLayer: some View {
         VStack(spacing: 0) { folderBarContent }
-            .animation(.easeOut(duration: 0.25), value: searchPresented)
+            // The reference app's search transition curve, 0.4 s (0.38, 0.7, 0.125, 1).
+            .animation(.timingCurve(0.38, 0.7, 0.125, 1, duration: 0.4), value: searchPresented)
     }
 
     @ViewBuilder private var folderBarContent: some View {
@@ -4042,6 +4043,9 @@ struct ChatsView: View {
             // the whole conversation list on every read (see `visible`'s own note); handed as values
             // they would be computed on every pass of this body whether anyone is searching or not.
             // The page calls them only when it actually has results to draw.
+            // VoiceOver reads the search page only while it is up, never the list under it (the
+            // reference app hides the inbox from accessibility while searching).
+            .accessibilityHidden(searchPresented)
             .overlay { chatSearchOverlay }
             // ⛔ APPLE'S FIELD, IN THE TOP BAR, THE SAME CALL STORIES AND CALLS MAKE — owner,
             // 2026-09-26, with a screenshot of the in-list field: "not native, it does not hide when
@@ -4057,6 +4061,13 @@ struct ChatsView: View {
             // hold while search opens and closes — and nothing else. If either comes back, the
             // history is in the memory notes; do not add an offset correction (see `ChatListCell`).
             .searchable(text: $chatSearch, prompt: "Search")
+            // Names and @usernames, not prose: no autocorrect, no capitals. Return is Search and
+            // puts the keyboard away, the results staying as they are (the reference app's field).
+            .autocorrectionDisabled(true)
+            .textInputAutocapitalization(.never)
+            .onSubmit(of: .search) {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
             // ⚠️ `.task(id:)` RATHER THAN `.onChange`. It cancels the previous lookup when the query
             // moves on, so a slow answer to an abandoned query cannot land after a fast answer to
             // the current one — which is the classic search-race and shows as the wrong person.
