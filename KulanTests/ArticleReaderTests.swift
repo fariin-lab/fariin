@@ -190,4 +190,36 @@ final class ArticleReaderTests: XCTestCase {
         let own = ArticlePostState(data: ["deleted": true, "deletedBy": "u1"])
         XCTAssertFalse(own.removedByFariin)
     }
+
+    // MARK: Quoted part (SPEC 11.7)
+
+    func testQuoteIsFoundInItsBlockWithItsRange() {
+        let texts = ["The river rose 2 m in a week.", "An old farmer said: We planted twice. The first seeds never saw water."]
+        let hit = ArticleQuoteFinder.find("\u{201C}We planted twice. The first seeds never saw water.\u{201D}", in: texts)
+        XCTAssertEqual(hit?.index, 1)
+        let ns = texts[1] as NSString
+        XCTAssertEqual(hit.map { ns.substring(with: $0.range) }, "We planted twice. The first seeds never saw water.")
+    }
+
+    func testQuoteWithTheSendersOwnWordsStillLands() {
+        let texts = ["Intro.", "We planted twice. The first seeds never saw water."]
+        let hit = ArticleQuoteFinder.find("We planted twice. The first seeds never saw water.\nMust read for every farmer", in: texts)
+        XCTAssertEqual(hit?.index, 1)
+    }
+
+    func testShortWordsAloneNeverLand() {
+        XCTAssertNil(ArticleQuoteFinder.find("ok", in: ["ok then, the rains came late"]))
+        XCTAssertTrue(ArticleQuoteFinder.candidates("  \u{201C}yes\u{201D} ").isEmpty)
+    }
+
+    func testQuoteNotInTheBodyIsNil() {
+        XCTAssertNil(ArticleQuoteFinder.find("Nothing like this is in the article", in: ["The river rose.", "It fell."]))
+    }
+
+    func testSoftBreakInTheBlockMatchesANewlineInTheQuote() {
+        let texts = ["In the rains,\u{2028}four times a day we measure."]
+        let hit = ArticleQuoteFinder.find("In the rains,\nfour times a day", in: texts)
+        XCTAssertEqual(hit?.index, 0)
+        XCTAssertEqual(hit?.range.location, 0)
+    }
 }
