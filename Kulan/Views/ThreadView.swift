@@ -178,6 +178,8 @@ struct ThreadView: View {
     @State private var quotesStartOnQuotes = false
     struct MessageRef: Identifiable { let id: String }
     @HeapState private var replyingTo: Message? = nil
+    /// The group message whose replies are pushed over this chat (owner 2026-12-01).
+    @HeapState private var replyThreadTarget: ReplyThreadTarget? = nil
     /// A channel post quoted into this chat, waiting above the composer for my words (owner 2026-11-06).
     struct QuoteDraft: Equatable {
         /// Empty until the server has made the quote (`token` resolves it, see `QuoteStore.start`).
@@ -728,14 +730,16 @@ struct ThreadView: View {
     /// The right-hand pane of the two-pane Chats layout (iPad, unfolded iPhone Duo): no back button,
     /// tab bar left alone. False on every iPhone, where both stay exactly as before.
     @Environment(\.inSplitDetail) private var inSplitDetail
-    private var hidesBackInChat: Bool { selecting || inSplitDetail }
+    // The replies screen is pushed inside the pane (owner 2026-12-01): it keeps its back button,
+    // and closing it pops back to the chat instead of emptying the pane.
+    private var hidesBackInChat: Bool { selecting || (inSplitDetail && !inReplyThread) }
     private var tabBarInChat: Visibility { inSplitDetail ? Visibility.automatic : Visibility.hidden }
     /// The pane's own close (`closeSplitDetail`); nil on every iPhone.
     @Environment(\.closeSplitDetail) private var closeSplitDetail
     /// Close this chat. In the right-hand pane of a wide window the chat is the root of its stack, so
     /// `dismiss()` would do nothing: the pane is emptied instead. Everywhere else, `dismiss()` as before.
     private func closeChat() {
-        if inSplitDetail, let close = closeSplitDetail, close(cid) { return }
+        if inSplitDetail, !inReplyThread, let close = closeSplitDetail, close(cid) { return }
         dismiss()
     }
     @AppStorage("typingIndicators") private var typingPref = true
@@ -783,7 +787,10 @@ struct ThreadView: View {
     /// (this flag, the environment in `body`, `forceDark` on the list) are all lifted together.
     private var dark: Bool { scheme == .dark }
 
-    init(cid: String, title: String, photoUrl: String?, preview: Bool = false, guest: PublicGroupGuest? = nil) {
+    /// `replyRoot`: this screen is the replies of that group message (owner 2026-12-01), pushed from
+    /// the group with `replySource`, the group's own repository.
+    init(cid: String, title: String, photoUrl: String?, preview: Bool = false, guest: PublicGroupGuest? = nil,
+         replyRoot: Message? = nil, replySource: ThreadRepository? = nil) {
         self.cid = cid
         self.title = title
         self.photoUrl = photoUrl
@@ -792,8 +799,9 @@ struct ThreadView: View {
         // One repository per open chat, not one per init — see `ThreadRepository.forChat`.
         // A guest gets its own too, read-only (`previewOnly`), so the member's chat opened after
         // Join starts clean from the shared one.
-        let r = guest != nil ? ThreadRepository(cid: cid, visitor: true)
-            : preview ? ThreadRepository(cid: cid) : ThreadRepository.forChat(cid)
+        let r = replyRoot.map { ThreadRepository(cid: cid, replyRoot: $0, source: replySource) }
+            ?? (guest != nil ? ThreadRepository(cid: cid, visitor: true)
+                : preview ? ThreadRepository(cid: cid) : ThreadRepository.forChat(cid))
         if guest != nil { r.previewOnly = true }
         if guest?.readable == false { r.lockedGuest = true }
         // A visitor has no listener on the channel document (it may not read it), so its Disable
@@ -822,11 +830,13 @@ struct ThreadView: View {
         // ⛔ READ HERE, NOT LIVE: the `.task` that pages to the focus message consumes the router's
         // id on its first line, so a later read cannot tell "no focus" from "focus, already taken".
         // `State(initialValue:)` keeps this first init's answer through every init SwiftUI runs after.
-        _openedOnFocusMessage = State(initialValue: AppRouter.shared.pendingMessageId != nil)
-        _focusMessageId = State(initialValue: AppRouter.shared.pendingMessageId)
+        // The replies screen never takes the router's message (owner 2026-12-01): it is the chat's.
+        let routed = replyRoot == nil ? AppRouter.shared.pendingMessageId : nil
+        _openedOnFocusMessage = State(initialValue: routed != nil)
+        _focusMessageId = State(initialValue: routed)
         // A notification tap for THIS chat, from the last half minute (an older one never opened it).
         let tapped = AppRouter.shared.pendingOpenMid
-        _openMid = State(initialValue: !preview && tapped?.cid == cid
+        _openMid = State(initialValue: !preview && replyRoot == nil && tapped?.cid == cid
                          && (tapped.map { Date().timeIntervalSince($0.at) < 30 } ?? false) ? tapped?.mid : nil)
     }
 
@@ -1755,7 +1765,7 @@ struct ThreadView: View {
     private var canShowComposer: Bool {
         // The UIKit bar lives in the list's controller, so the preview's empty `bottomBarContent`
         // never hid it: `nil` state here is what takes it out (`hideComposer`). See `showsJumpButton`.
-        !quiet && !selecting && !searchActive && !notAMember && !groupModBlocked && !cannotSendAnnouncement && !iAmMuted
+        (!quiet || inReplyThread) && !selecting && !searchActive && !notAMember && !groupModBlocked && !cannotSendAnnouncement && !iAmMuted
             && !repo.iBlocked && requestStance != .incoming
             // Owner 2026-10-23 (build 1016): a new person with requests off shows Delete / Accept
             // only, drawn by SwiftUI; the controller's composer stayed up under it, so the list kept
@@ -1879,7 +1889,7 @@ struct ThreadView: View {
         // 100%". The SwiftUI `headerLabel` that used to be hosted here is gone; `ChatHeaderView`
         // draws avatar, name, icons and subtitle with the reference app's own metrics. Selection mode
         // hides it the same way as before: `isActive` hands the title area to the `.principal` item.
-        .background(ChatNavigationItem(model: headerModel, bar: navigationBar, onTap: {
+        .modifier(ReplyThreadTitle(count: inReplyThread ? repo.threadReplyTotal : nil, header: ChatNavigationItem(model: headerModel, bar: navigationBar, onTap: {
             // A guest opens the group's public page (owner 2026-10-23, the reference app's way),
             // not the members' one (see the destination below).
             // Close the keyboard before pushing the profile, else it stays up behind the pushed screen
@@ -1889,7 +1899,7 @@ struct ThreadView: View {
             inputFocused = false
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             openInfoPage(toggle: true)
-        }, onPullDown: sheetPullDown, hidesBackAlways: inSplitDetail))
+        }, onPullDown: sheetPullDown, hidesBackAlways: inSplitDetail)))
         .toolbar(tabBarInChat, for: .tabBar)
         .background(TabBarReturnsWithPop())   // back with the slide, not after it (owner 2026-11-12)
         // ⛔ THE CHAT NAMES ITS OWN BAR SCHEME — owner, 2026-09-29, phone switched to dark with a
@@ -2777,6 +2787,7 @@ struct ThreadView: View {
         // different chat while this was still paging would let THAT chat pick the id up and go looking
         // for a message that was never in it.
         .task(id: cid) {
+            guard !inReplyThread else { return }   // the chat under it takes these (2026-12-01)
             await openPendingReplies()
             guard let target = AppRouter.shared.pendingMessageId else { return }
             AppRouter.shared.pendingMessageId = nil
@@ -2829,6 +2840,21 @@ struct ThreadView: View {
             repo.start()
         }
         .toolbar(searchActive ? .hidden : .automatic, for: .navigationBar)
+        // Group replies (owner 2026-12-01): the replies screen's push, its quote, its "gone" alert,
+        // and Show in Chat landing back here. One modifier, for the type-checker's budget.
+        .modifier(ReplyThreadHooks(
+            active: inReplyThread,
+            target: $replyThreadTarget,
+            replyingId: replyingTo?.id,
+            editingId: editingMessage?.id,
+            rootGone: repo.threadRootGone,
+            destination: { t in
+                ThreadView(cid: cid, title: title, photoUrl: photoUrl, replyRoot: t.root, replySource: repo)
+            },
+            onOpen: { replyThreadOpened() },
+            onReplyCleared: { restoreRootReply() },
+            onClose: { closeChat() },
+            onShowInChat: { showReplyRootFromThread($0) }))
     }
 
     var body: some View {
@@ -3076,10 +3102,11 @@ struct ThreadView: View {
             // ONE drain per chat open (audit S5): onAppear also fires returning from an in-chat push,
             // and a re-drive racing the still-in-flight original produced a duplicate server doc and
             // over-counted the recipient's unread badge.
-            if !drainGate.done {
+            if !drainGate.done, !inReplyThread {   // the chat's own screen drains, never its replies screen
                 drainGate.done = true
                 Task { await drainSendQueue() }          // re-drive any text send lost to an app kill
             }
+            watchReplyCounts()   // a group's reply counts (owner 2026-12-01)
             // No unconditional recorder.prepare() here: it triggered the mic-permission prompt the
             // moment ANY chat opened. Permission is asked on the first real hold (requestAndStart),
             // and the session re-warms itself after each record (AudioRecorder.reset → prepare).
@@ -3129,10 +3156,10 @@ struct ThreadView: View {
             // Restore an unsent draft (local-only). Never clobber text already being typed.
             // SILENTLY (audit M6): the programmatic set used to fire the typing broadcast — opening a
             // chat with a parked draft showed "typing…" to the other person with zero keystrokes.
-            if input.isEmpty { restoreDraft() }
+            if input.isEmpty, !inReplyThread { restoreDraft() }   // the chat's draft stays the chat's
             // Unread count from the cached conversation. It places the unread-divider marker AND, since
             // the 2026-07-13 landing change, the first open lands on that row (`initialScrollId`).
-            unreadOnOpen = cachedConv?.unread(me) ?? 0
+            unreadOnOpen = inReplyThread ? 0 : (cachedConv?.unread(me) ?? 0)   // no unread line in the replies screen
             // Gate animated auto-scroll until the push transition + first chunked load settle,
             // so the conversation opens cleanly at the bottom with no jump (defaultScrollAnchor).
             // `settled` gates the message-row slide-in transition. It is flipped true AFTER the reveal
@@ -3143,11 +3170,12 @@ struct ThreadView: View {
             // A preview is a glance, not an open: none of what follows (the call listener, banner
             // suppression, clearing notifications, the unread reset and the read receipt) may happen
             // from it.
-            if !quiet { memberOpenPass() }
+            if !quiet { memberOpenPass() } else if repliesOwnScreen { claimRepliesScreen() }
         }
         .onDisappear {
             // A preview only stops what it started listening to; it never opened anything else.
             if quiet {
+                if repliesOwnScreen { releaseRepliesScreen() }
                 repo.stop()
                 groupCallListener?.remove(); groupCallListener = nil
                 dropOwnGroupDoc()
@@ -3169,7 +3197,7 @@ struct ThreadView: View {
             groupCallListener?.remove(); groupCallListener = nil
             dropOwnGroupDoc()
             // Only when it is still ours: a chat pushed over this one has already claimed it.
-            if AppRouter.shared.activeChatId == cid { AppRouter.shared.activeChatId = nil }
+            releaseActiveChat()
             broadcastTyping(false)
             // Keep the local flag in step with the broadcast we just sent — leaving it true meant a
             // quick return from an in-chat push never re-broadcast typing for the whole next burst
@@ -3407,7 +3435,7 @@ struct ThreadView: View {
     /// the read pass. Run from `onAppear`, and from `becameMember` when a visitor follows or joins.
     private func memberOpenPass() {
         if isGroup || !cid.contains("_") { startGroupCallListener() }
-        AppRouter.shared.activeChatId = cid          // suppress this chat's own banners
+        claimActiveChat()                            // suppress this chat's own banners
         // The tapped message is ours now (`openMid`, read in init); spent once.
         if AppRouter.shared.pendingOpenMid?.cid == cid { AppRouter.shared.pendingOpenMid = nil }
         keyChanged = !keyChangedUids.isEmpty   // groups included now, one member is enough
@@ -3522,7 +3550,51 @@ struct ThreadView: View {
     }
 
     /// No side effect on the server: the long-press preview, or a public group seen from outside.
-    private var quiet: Bool { preview || guest != nil }
+    private var quiet: Bool { preview || guest != nil || inReplyThread }
+
+    /// The replies screen of one group message (owner 2026-12-01). Held by the repository, not this
+    /// struct (the view sits at its stack limit). Quiet like a preview: no read receipts, unread
+    /// resets, drafts or open-landing of the chat; but it has the composer.
+    private var inReplyThread: Bool { repo.threadRoot != nil }
+    private var replyRootId: String? { repo.threadRoot }
+    /// The replies screen a member opened (not a long-press preview or a visitor's). It is quiet,
+    /// but it is still this group on screen: its own banners and notifications stay away while it
+    /// is open (deep check 2026-12-01; the chat under it had given `activeChatId` up). Through
+    /// `AppRouter.repliesChatId`, not `activeChatId`: that one hides the voice note bar, keeps a
+    /// forward or quote into this group from opening the chat, and lets the chat under this screen
+    /// mark the group read.
+    private var repliesOwnScreen: Bool { inReplyThread && !preview && guest == nil }
+
+    /// Make `cid` the chat on screen, under a fresh claim (`AppRouter.activeChatClaim`).
+    private func claimActiveChat() {
+        let r = AppRouter.shared
+        r.activeChatClaim &+= 1
+        r.activeChatId = cid
+        repo.activeClaim = r.activeChatClaim
+    }
+
+    /// Give `activeChatId` up, only while this screen's claim is still the latest: the chat
+    /// appearing next may already have claimed it, in either order.
+    private func releaseActiveChat() {
+        let r = AppRouter.shared
+        if r.activeChatId == cid, r.activeChatClaim == repo.activeClaim { r.activeChatId = nil }
+        repo.activeClaim = 0
+    }
+
+    /// The replies screen keeps this group's banners away (`AppRouter.repliesChatId`).
+    private func claimRepliesScreen() {
+        let r = AppRouter.shared
+        r.repliesChatClaim &+= 1
+        r.repliesChatId = cid
+        repo.activeClaim = r.repliesChatClaim
+    }
+
+    /// Give `repliesChatId` up, only while this replies screen's claim is still the latest.
+    private func releaseRepliesScreen() {
+        let r = AppRouter.shared
+        if r.repliesChatId == cid, r.repliesChatClaim == repo.activeClaim { r.repliesChatId = nil }
+        repo.activeClaim = 0
+    }
 
     /// The conversation the chat opens with (moved out of `onAppear`, the body's type-check budget).
     /// A public group seen from outside has none on this phone and may not read the group document
@@ -4753,10 +4825,11 @@ struct ThreadView: View {
         // never redrew. In the key AND in the live row's value (the rule below).
         let liveKey = liveDocs.isEmpty && !repo.items.contains(where: { $0.liveCard != nil }) ? "-"
             : "\(liveDocs.map { "\($0.key)\($0.value.ended)\($0.value.until.timeIntervalSince1970)" }.sorted().joined(separator: ",")):\(Int(liveNow.timeIntervalSince1970 / 60))"
-        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(scratchRevealTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(openingFileIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10
+        let key = "\(liveKey)|\(chanTok)|\(CallService.shared.calleeRinging)|\(repo.itemsVersion)|\(readCutoff)|\(deliveredCutoff)|\(dayTick)|\(nameTok)|\(pins.joined(separator: ","))|\(viewedOnceTick)|\(scratchRevealTick)|\(hiddenTick)|\(playlistTick)|\(groupCardTick)|\(term)|\(colorTok)|\(wallTok)|\(dark)|\(firstUnreadId ?? "-")|\(repo.iBlocked)|\(storiesRepo.storiesVersion)|\(editPendingIds.hashValue)|\(openingFileIds.hashValue)|\(liveRequest ?? "-")|\(conversation?.repliesOff == true)|\(conversation?.bubbleStylesOff == true)|\(conversation?.quotesOff == true)|\(GroupReplyCounts.shared.version(cid))"   // 2026-09-24 feature-audit: edit clock; replies switch 2026-11-06; quotes switch 2026-11-10; group reply counts 2026-12-01
         if sigCache.key != key {
             var out: [String: String] = [:]
             out.reserveCapacity(repo.items.count)
+            let replyN = replyCountLookup()   // a group message's reply count (2026-12-01)
             let now = Date()   // the builder's own clamp, `min(createdAt, Date())`, for the time token
             for (i, m) in repo.items.enumerated() {
                 let g = i < geo.count ? geo[i] : RowGeometry(showDate: true, first: true, last: true, gap: 0, dateLabel: nil)
@@ -4890,7 +4963,7 @@ struct ThreadView: View {
                     let running = LiveDocState.running(card: live.until, doc: liveDocs[m.authorId], now: liveNow)
                     linkTok += running ? ":LV\(Int(live.until.timeIntervalSince(liveNow) / 60))" : ":LX"
                 }
-                out[m.rowId] = "\(timeTok)|\(mediaTok)|\(linkTok)|\(m.text.hashValue)|\(m.edited)|\(m.deleted)|\(String(describing: m.sendState))|\(read)|\(delivered)|\(pins.contains(m.id))|\(reactions)|\(m.album.count)|\(hiddenTiles)|\(once)|\(match)|\(colorTok)|\(wallTok)|\(dark)|\(cluster)|\(story)|\(unread)|\(call)|\(m.uploading)|\(m.audioUrl?.isEmpty == false)|\(editPendingIds.contains(m.id))|\(openingFileIds.contains(m.id))|\(m.expiresAt?.timeIntervalSince1970 ?? 0)|\(nameTok)|\(m.isRestrictRequest && m.id == liveRequest)|\(m.views)|\(m.quoteCount)|\(m.quoteFaces.hashValue)|\(m.replyCount)|\(m.replyFaces.hashValue)|\(m.repliesOff(channelDefault: chanRepliesOff))|\(quotesTok)"   // 2026-09-24 feature-audit; expiresAt 2026-09-28 (the timer ring appeared only on rows a reaction happened to redraw)
+                out[m.rowId] = "\(timeTok)|\(mediaTok)|\(linkTok)|\(m.text.hashValue)|\(m.edited)|\(m.deleted)|\(String(describing: m.sendState))|\(read)|\(delivered)|\(pins.contains(m.id))|\(reactions)|\(m.album.count)|\(hiddenTiles)|\(once)|\(match)|\(colorTok)|\(wallTok)|\(dark)|\(cluster)|\(story)|\(unread)|\(call)|\(m.uploading)|\(m.audioUrl?.isEmpty == false)|\(editPendingIds.contains(m.id))|\(openingFileIds.contains(m.id))|\(m.expiresAt?.timeIntervalSince1970 ?? 0)|\(nameTok)|\(m.isRestrictRequest && m.id == liveRequest)|\(m.views)|\(m.quoteCount)|\(m.quoteFaces.hashValue)|\(m.replyCount)|\(m.replyFaces.hashValue)|\(m.repliesOff(channelDefault: chanRepliesOff))|\(quotesTok)|\(replyN(m))"   // 2026-09-24 feature-audit; expiresAt 2026-09-28 (the timer ring appeared only on rows a reaction happened to redraw)
             }
             sigCache.key = key
             sigCache.base = out
@@ -4965,16 +5038,20 @@ struct ThreadView: View {
         let name: String?, avatar: String?, verified: Bool
         /// A Scratch Card revealed on this phone (the bubble drops its cover).
         let scratchRevealed: Bool
+        /// A group message's reply count as drawn (owner 2026-12-01).
+        let replies: Int
         init(msg: Message, geo: RowGeometry, read: Bool, delivered: Bool, selected: Bool, highlighted: Bool,
              term: String, orig: Message?, quoteFlags: Int, name: String?, avatar: String?, verified: Bool,
-             scratchRevealed: Bool) {
+             scratchRevealed: Bool, replies: Int) {
             self.msg = msg; self.geo = geo; self.read = read; self.delivered = delivered
             self.selected = selected; self.highlighted = highlighted; self.term = term; self.orig = orig
             self.quoteFlags = quoteFlags; self.name = name; self.avatar = avatar; self.verified = verified
             self.scratchRevealed = scratchRevealed
+            self.replies = replies
         }
         static func == (a: UikitRowProbe, b: UikitRowProbe) -> Bool {
             a.read == b.read && a.delivered == b.delivered && a.selected == b.selected
+                && a.replies == b.replies
                 && a.highlighted == b.highlighted && a.quoteFlags == b.quoteFlags && a.verified == b.verified
                 && a.scratchRevealed == b.scratchRevealed
                 && a.geo == b.geo && a.term == b.term && a.name == b.name && a.avatar == b.avatar
@@ -5042,6 +5119,7 @@ struct ThreadView: View {
         add(searchActive ? searchTerm : "")
         add("\(repo.expiryTick)")
         add("\(scratchRevealTick)")   // a reveal: each row's probe says whether it is the one
+        add("\(GroupReplyCounts.shared.version(cid))")   // reply counts (2026-12-01): each row's probe says which moved
         k += "§"
         add("\(repo.iBlocked)"); add("\(readReceiptsOn)"); add("\(dark)")
         add("\(chatHasWallpaper):\(wallpaperBlur?.id ?? 0)")
@@ -5157,7 +5235,9 @@ struct ThreadView: View {
             openingFileIds: openingFileIds,   // audit 2026-11-26
             timer: timerSeconds > 0 ? (timerSince, timerSeconds) : nil,
             liveRestrictRequestId: liveRestrictRequestId,
-            otherName: isGroup ? "" : personName(otherUid))
+            otherName: isGroup ? "" : personName(otherUid),
+            replyCount: replyCountLookup(),   // owner 2026-12-01
+            inReplyThread: inReplyThread)
 
         var out: [String: MessageRowModel] = [:]
         out.reserveCapacity(repo.items.count)
@@ -5229,7 +5309,8 @@ struct ThreadView: View {
             name: ctx.isGroup ? personName(m.authorId) : nil,
             avatar: ctx.isGroup ? conversation?.photos[m.authorId] : nil,
             verified: ctx.isGroup && VerificationIndex.of(m.authorId)?.showsBadge == true,
-            scratchRevealed: scratchRevealToken(m) != 0)
+            scratchRevealed: scratchRevealToken(m) != 0,
+            replies: ctx.inReplyThread ? 0 : ctx.replyCount(m))
     }
 
     /// What a reveal moves on this row: bit 1, its own Scratch Card was scratched here; bit 2, the
@@ -5357,6 +5438,81 @@ struct ThreadView: View {
     // Items and conditions carried over verbatim from the SwiftUI .contextMenu this replaces. There is
     // deliberately NO "React…" row — the floating bar above the message IS reacting, and it appears
     // for exactly the rows customReactInfo allows; its "…" opens the same full picker.
+    // MARK: - Group replies (owner 2026-12-01: "in groups we missed the message reply count, and on
+    // long press see the replies")
+
+    /// Count this group's replies while it is open (channels have their own comments).
+    private func watchReplyCounts() {
+        guard !cid.contains("_"), conversation?.isChannel != true, guest == nil, !preview else { return }
+        GroupReplyCounts.shared.watch(cid)
+    }
+
+    /// A message's reply count as drawn: groups only, never inside the replies screen.
+    private func replyCountLookup() -> (Message) -> Int {
+        guard isGroup, conversation?.isChannel != true, !inReplyThread, guest == nil else { return { _ in 0 } }
+        let counts = GroupReplyCounts.shared
+        let chat = cid
+        return { counts.count(cid: chat, for: $0) }
+    }
+
+    /// Push the replies of `id` over this chat, with the same slide as any other page.
+    private func openReplyThread(_ id: String) {
+        guard let m = repo.items.first(where: { $0.id == id }), !m.deleted else {
+            showJumpToast(ReplyThreadTarget.goneText)
+            return
+        }
+        inputFocused = false
+        replyThreadTarget = ReplyThreadTarget(id: id, root: m)
+    }
+
+    /// The replies screen's menu: its first message has no Reply, Delete or Select (every send
+    /// here already answers it) and gets Show in Chat; the "Start of replies" pill has none.
+    private func replyThreadMenu(_ all: [CMAction], rowId: String) -> [CMAction] {
+        guard inReplyThread, let idx = repo.indexById[rowId], idx < repo.items.count else { return all }
+        let m = repo.items[idx]
+        if m.id == ThreadRepository.repliesPillId { return [] }
+        guard m.id == replyRootId else { return all }
+        var out = all.filter { $0.title != "Reply" && $0.title != "Delete" && $0.title != "Select" }
+        let root = m.id
+        let chat = cid
+        out.append(CMAction(title: "Show in Chat", icon: "bubble.left") {
+            closeChat()
+            // Once the pop has landed, the chat scrolls to the message and flashes it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                NotificationCenter.default.post(name: ReplyThreadTarget.showInChat, object: nil,
+                                                userInfo: ["cid": chat, "id": root])
+            }
+        })
+        return out
+    }
+
+    /// The chat under the replies screen, told to show a message (Show in Chat).
+    private func showReplyRootFromThread(_ note: Notification) {
+        guard !inReplyThread, !quiet, (note.userInfo?["cid"] as? String) == cid,
+              let id = note.userInfo?["id"] as? String else { return }
+        jumpToQuotedOriginal(id)
+    }
+
+    /// In the replies screen every send answers the first message unless another reply is being
+    /// answered: the quote is put back, silently, whenever it is cleared.
+    private func restoreRootReply() {
+        guard inReplyThread, replyingTo == nil, editingMessage == nil,
+              let root = replyRootId, let m = repo.items.first(where: { $0.id == root }) else { return }
+        replyingTo = m
+    }
+
+    /// The replies screen has opened: quote the first message, and with no replies yet bring the
+    /// keyboard up once the push has landed.
+    private func replyThreadOpened() {
+        guard inReplyThread else { return }
+        restoreRootReply()
+        guard let root = replyRootId else { return }
+        let n = max(repo.threadReplyTotal, GroupReplyCounts.shared.localCount(cid: cid, messageId: root))
+        if n == 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { inputFocused = true }
+        }
+    }
+
     private func customMenuActions(for rowId: String) -> [CMAction] {
         // A guest of a GROUP has no menu (owner 2026-10-21): react, reply, pin and delete are the
         // members'. A visitor of a CHANNEL has one (owner 2026-11-29: "users must be able to long-press
@@ -5533,6 +5689,16 @@ struct ThreadView: View {
            m.type != "sticker", cid.contains("_"),   // 1:1 chats only (owner 2026-11-10), never groups or channels
            !OfficialChannel.isOfficial(cid) {
             out.append(CMAction(title: "Bubble Style", icon: "paintpalette", badge: "chatMenu.bubbleStyle") { BubbleStylesPage.presentSheet(cid: cid) })
+        }
+        // VIEW REPLIES (owner 2026-12-01: "on long press see replies"): a group message that has
+        // replies opens them. Placed where the reference app has it, after Copy and Save and
+        // before Edit. Not in a channel (it has its comments), not inside the replies screen.
+        if isGroup, conversation?.isChannel != true, !inReplyThread, guest == nil, delivered {
+            let n = GroupReplyCounts.shared.count(cid: cid, for: m)
+            if n > 0 {
+                out.append(CMAction(title: n == 1 ? "View 1 Reply" : "View \(n) Replies",
+                                    icon: "bubble.left.and.bubble.right") { openReplyThread(m.id) })
+            }
         }
         // Edit follows the TEXT, not the type: a photo/album/video caption is sealed in the same
         // `text` field editMessage rewrites, so any of my messages WITH a body is editable within
@@ -6828,7 +6994,7 @@ struct ThreadView: View {
             // keyboard policy — close on open, restore on close, the reference app's keyboardWasActive model.
             // A channel's follower has no Select (owner 2026-10-31): nothing of theirs to pick for.
             customMenuActions: { id in
-                let all = customMenuActions(for: id)
+                let all = replyThreadMenu(customMenuActions(for: id), rowId: id)
                 return selectionShowsDelete ? all : all.filter { $0.title != "Select" }
             },
             customReactConfig: { id in customReactInfo(for: id) },
@@ -6854,6 +7020,9 @@ struct ThreadView: View {
             // the divider. Computed synchronously (unreadOnOpen seeds from the cached conversation) so
             // it's ready when the list performs its first open; consumed exactly once.
             initialScrollId: {
+                // The replies screen opens at its newest reply (owner 2026-12-01); the chat's own
+                // saved place, unread line and focus are the chat's.
+                if inReplyThread { return nil }
                 // Arrived by tapping the floating voice bar: open ON the note that is playing rather
                 // than at the bottom, so there is no jump to watch. Only when it is already loaded,
                 // which is the usual case since you were just in this chat. Anything further back is
@@ -6906,6 +7075,7 @@ struct ThreadView: View {
             // the reader had been. A chat has to have both an unread divider and a saved position for
             // it to bite, which is an ordinary Tuesday.
             initialScrollOffset: {
+                if inReplyThread { return nil }
                 if focusMessageId != nil || AppRouter.shared.pendingMessageId != nil || openMid != nil || openCacheBehind { return nil }
                 if unreadOnOpen > 0 { return nil }
                 return ChatScrollStore.shared.position(for: cid)?.offsetFromTop
@@ -6913,6 +7083,7 @@ struct ThreadView: View {
             // The top inset that offset was measured against, so the list can tell whether the bar's
             // inset has arrived before it shows the restored row (owner, 2026-10-07: the reopen jump).
             initialScrollTopInset: {
+                if inReplyThread { return nil }
                 if focusMessageId != nil || AppRouter.shared.pendingMessageId != nil || openMid != nil || openCacheBehind { return nil }
                 if unreadOnOpen > 0 { return nil }
                 return ChatScrollStore.shared.position(for: cid)?.topInset
@@ -6930,6 +7101,7 @@ struct ThreadView: View {
             // Written from the list's own settle points, the only place that knows which row is at
             // the top of the viewport and by how much it is clipped.
             onReadingPosition: { position in
+                guard !inReplyThread else { return }   // the chat's place is the chat's (2026-12-01)
                 if let position { ChatScrollStore.shared.save(cid, position) }
                 else { ChatScrollStore.shared.clear(cid) }
             },
@@ -9700,7 +9872,7 @@ struct ThreadView: View {
         // NOT while inline-editing a sent message — that text is the message, not a draft.
         // owner audit 2026-10-06 chat #44: `set` is cheap now; sealing and the disk write are
         // coalesced inside Drafts and flushed on pause, on leaving and on backgrounding.
-        if editingMessage == nil {
+        if editingMessage == nil, !inReplyThread {   // the replies screen keeps no draft (2026-12-01)
             Drafts.shared.set(cid, v)
             // Its bold and links too, once the field has noted them for these words.
             if ComposerFormat.isNoted(v) {
@@ -9821,7 +9993,7 @@ struct ThreadView: View {
     /// out with no reply, the bar stayed up, and the next text quietly became the reply).
     @MainActor private func takeReplyForMedia() -> ReplyRef? {
         guard let r = replyingTo else { return nil }
-        let ref = ReplyRef(id: r.id, authorId: r.authorId, text: replyQuoteText(r))
+        let ref = ReplyRef.quoting(r, text: replyQuoteText(r))
         withAnimation(.easeInOut(duration: 0.2)) { replyingTo = nil }
         return ref
     }
@@ -9946,8 +10118,7 @@ struct ThreadView: View {
         mentionMap = [:]
         input = ""
         let reply = replyingTo.map {
-            ReplyRef(id: $0.id, authorId: $0.authorId,
-                     text: replyQuoteText($0))
+            ReplyRef.quoting($0, text: replyQuoteText($0))
         }
         // Animated, exactly like the X button does it (see the reply banner's cancel). Clearing it
         // bare drops the banner's ~54pt out of the composer in one frame with no layout pass the
@@ -10045,7 +10216,7 @@ struct ThreadView: View {
         let mentions = resolveMentions(in: text).filter { groupMembers.contains($0) }
         let bold = ComposerFormat.bold(for: input)
         let links = ComposerFormat.links(for: input)
-        let reply = replyingTo.map { ReplyRef(id: $0.id, authorId: $0.authorId, text: replyQuoteText($0)) }
+        let reply = replyingTo.map { ReplyRef.quoting($0, text: replyQuoteText($0)) }
         let parts = Self.splitForBubbles(text)
         let group: [String]? = isGroup ? groupMembers : nil
         let chat = cid
@@ -11344,8 +11515,7 @@ struct ThreadView: View {
         let clientId = sentId ?? UUID().uuidString
         // A photo sent while replying carries the reply (like text/voice) and clears the bar.
         let reply = replyingTo.map {
-            ReplyRef(id: $0.id, authorId: $0.authorId,
-                     text: replyQuoteText($0))
+            ReplyRef.quoting($0, text: replyQuoteText($0))
         }
         await MainActor.run {
             var pending = Message(localImageData: preview, width: Double(size.width), height: Double(size.height),
@@ -13880,7 +14050,8 @@ struct ThreadView: View {
         // the same flicker as the hold row appearing for it.
         guard !((holdStarted && holdRevealed) || recordLocked) else { return [] }
         var out: [ChatComposerBanner] = []
-        if let r = replyingTo {
+        // In the replies screen every send answers the first message without a bar (2026-12-01).
+        if let r = replyingTo, !(inReplyThread && r.id == replyRootId) {
             out.append(ChatComposerBanner(id: "reply:\(r.id)", style: .reply,
                                           title: "Reply to \(r.authorId == me ? "yourself" : personName(r.authorId))",
                                           detail: replyDetail(r), thumb: replyThumb(r), footnote: nil))
@@ -14267,8 +14438,7 @@ struct ThreadView: View {
         // IN THE COMPOSER, so the next message you typed was quietly a reply to something you
         // thought you had already answered (owner 2026-08-16).
         let reply = replyingTo.map {
-            ReplyRef(id: $0.id, authorId: $0.authorId,
-                     text: replyQuoteText($0))
+            ReplyRef.quoting($0, text: replyQuoteText($0))
         }
         Task { @MainActor in
             // A quoted channel post leaves with the GIF as it does with a photo (2026-11-21): the
@@ -14724,8 +14894,7 @@ struct ThreadView: View {
         // Bug 1: a voice note recorded while replying must carry the reply (works for photo/voice
         // targets too), and the reply bar must clear after sending.
         let reply = replyingTo.map {
-            ReplyRef(id: $0.id, authorId: $0.authorId,
-                     text: replyQuoteText($0))
+            ReplyRef.quoting($0, text: replyQuoteText($0))
         }
         await MainActor.run {
             // The optimistic bubble must carry the quote too — without it the voice reply
@@ -18192,4 +18361,70 @@ struct ScratchCoverTile: UIViewRepresentable {
     }
     /// The dust, the stickers' drift and the gift's wiggle stop when the tile leaves the screen.
     static func dismantleUIView(_ v: ScratchBubbleCover, coordinator: ()) { v.reset() }
+}
+
+// MARK: - Group replies (owner 2026-12-01)
+
+/// The group message whose replies are pushed over the chat. Same message, same page: equal by id.
+struct ReplyThreadTarget: Hashable, Identifiable {
+    let id: String
+    let root: Message
+    static func == (a: ReplyThreadTarget, b: ReplyThreadTarget) -> Bool { a.id == b.id }
+    func hash(into h: inout Hasher) { h.combine(id) }
+
+    static let goneText = "This message is no longer available."
+    /// Show in Chat, from the replies screen: userInfo ["cid", "id"].
+    static let showInChat = Notification.Name("ReplyThread.showInChat")
+}
+
+/// Everything the replies screen adds to the chat screen, in one modifier so the chat's own
+/// modifier chain stays inside the type-checker's budget: the push, the silent quote of the first
+/// message, the alert when that message is gone, and Show in Chat landing on the chat under it.
+private struct ReplyThreadHooks: ViewModifier {
+    let active: Bool
+    @Binding var target: ReplyThreadTarget?
+    let replyingId: String?
+    let editingId: String?
+    let rootGone: Bool
+    let destination: (ReplyThreadTarget) -> ThreadView
+    let onOpen: () -> Void
+    let onReplyCleared: () -> Void
+    let onClose: () -> Void
+    let onShowInChat: (Notification) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .navigationDestination(item: $target) { t in destination(t) }
+            .onAppear { if active { onOpen() } }
+            .onChange(of: replyingId) { _, now in if active, now == nil { onReplyCleared() } }
+            .onChange(of: editingId) { _, now in if active, now == nil { onReplyCleared() } }
+            .alert(ReplyThreadTarget.goneText, isPresented: Binding(get: { active && rootGone }, set: { _ in })) {
+                Button("OK") { onClose() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ReplyThreadTarget.showInChat)) { onShowInChat($0) }
+    }
+}
+
+/// The replies screen's title ("3 Replies", the number rolling when it changes) in place of the
+/// chat's header. `count` nil: the chat's own header, as always.
+private struct ReplyThreadTitle: ViewModifier {
+    let count: Int?
+    let header: ChatNavigationItem
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let n = count {
+            content.toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(n == 0 ? "Replies" : (n == 1 ? "1 Reply" : "\(n) Replies"))
+                        .font(.system(size: 17, weight: .semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText(value: Double(n)))
+                        .animation(.easeInOut(duration: 0.25), value: n)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
+        } else {
+            content.background(header)
+        }
+    }
 }

@@ -4020,6 +4020,13 @@ enum MessageRowLayout {
         attr.enumerateAttribute(BubbleText.viewsEyeKey, in: NSRange(location: 0, length: attr.length)) { v, _, stop in
             if v != nil { hasEye = true; stop.pointee = true }
         }
+        // The group replies arrow (owner 2026-12-01) is the same kind of attachment as the eye and
+        // sits the line the same way.
+        if !hasEye {
+            attr.enumerateAttribute(BubbleText.repliesArrowKey, in: NSRange(location: 0, length: attr.length)) { v, _, stop in
+                if v != nil { hasEye = true; stop.pointee = true }
+            }
+        }
         let lift: CGFloat = hasEye ? 8 : 4
         let top = ((capsule.midY - lineH / 2) * scale).rounded() / scale - lift / scale
         // The label's own height is the exact line height: a taller frame makes UILabel centre the

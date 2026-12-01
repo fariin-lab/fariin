@@ -259,6 +259,16 @@ enum BubbleText {
 
     /// Marks the views eye, so the photo pill knows its line carries one (`floatingMeta`).
     static let viewsEyeKey = NSAttributedString.Key("kulan.viewsEye")
+    /// Marks the replies arrow, for the same reason as `viewsEyeKey`.
+    static let repliesArrowKey = NSAttributedString.Key("kulan.repliesArrow")
+
+    /// A group message's reply count as the footer shows it: whole thousands and millions, no
+    /// decimals (1500 reads "1K", 1000 still reads "1000"), the reference app's rule.
+    static func compactReplies(_ n: Int) -> String {
+        if n > 1_000_000 { return "\(n / 1_000_000)M" }
+        if n > 1000 { return "\(n / 1000)K" }
+        return "\(n)"
+    }
 
     static func meta(_ m: MetaChrome, isMe: Bool, color: UIColor, solidTicks: Bool = false) -> NSAttributedString {
         let s = NSMutableAttributedString()
@@ -293,6 +303,27 @@ enum BubbleText {
             eyeStr.addAttribute(viewsEyeKey, value: true, range: NSRange(location: 0, length: eyeStr.length))
             s.append(eyeStr)
             let count = NSMutableAttributedString(string: compactViews(v), attributes: [
+                .font: font, .foregroundColor: color])
+            count.addAttribute(.kern, value: 6, range: NSRange(location: count.length - 1, length: 1))
+            s.append(count)
+        }
+        // A group message's replies (owner 2026-12-01): a reply arrow and the count, drawn the
+        // same way as the views eye above (the text's size and weight, ink centred on the digits,
+        // 3pt arrow -> count, 6pt count -> what follows). Not a button.
+        if let r = m.replies, r > 0,
+           let arrow = UIImage(systemName: "arrowshape.turn.up.left.fill",
+                               withConfiguration: UIImage.SymbolConfiguration(
+                                  pointSize: (BubbleMetrics.metaFont.pointSize * 0.86).rounded(), weight: .regular)) {
+            let font = BubbleMetrics.metaFont
+            let a = NSTextAttachment()
+            a.image = arrow.withTintColor(color, renderingMode: .alwaysOriginal)
+            a.bounds = CGRect(x: 0, y: (font.capHeight - arrow.size.height) / 2,
+                              width: arrow.size.width, height: arrow.size.height)
+            let arrowStr = NSMutableAttributedString(attachment: a)
+            arrowStr.addAttribute(.kern, value: 3, range: NSRange(location: 0, length: arrowStr.length))
+            arrowStr.addAttribute(repliesArrowKey, value: true, range: NSRange(location: 0, length: arrowStr.length))
+            s.append(arrowStr)
+            let count = NSMutableAttributedString(string: compactReplies(r), attributes: [
                 .font: font, .foregroundColor: color])
             count.addAttribute(.kern, value: 6, range: NSRange(location: count.length - 1, length: 1))
             s.append(count)

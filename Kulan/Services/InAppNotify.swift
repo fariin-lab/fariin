@@ -39,7 +39,7 @@ import FirebaseAuth
         }
         seeded = true
         guard let conv = fresh else { return }
-        guard conv.id != AppRouter.shared.activeChatId else { return }
+        guard conv.id != AppRouter.shared.activeChatId, conv.id != AppRouter.shared.repliesChatId else { return }
         guard !conv.isMuted(me, now: Date().timeIntervalSince1970 * 1000) else { return }
         if let last = lastFire[conv.id], Date().timeIntervalSince(last) < 2 { return }
         lastFire[conv.id] = Date()

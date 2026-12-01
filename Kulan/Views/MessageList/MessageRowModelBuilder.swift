@@ -111,6 +111,11 @@ struct MessageRowContext {
     var liveRestrictRequestId: String? = nil
     /// The other person's name in a 1:1 (story mention cards: "You mentioned NAME in a story").
     var otherName: String = ""
+    /// A group message's replies as drawn (owner 2026-12-01, `GroupReplyCounts`): the larger of the
+    /// server's count and this phone's. Read only in a group, never in a channel.
+    var replyCount: (Message) -> Int = { _ in 0 }
+    /// This list is the replies screen of one message: no reply counts drawn in it.
+    var inReplyThread: Bool = false
 }
 
 /// ⚠️ `@MainActor` because it genuinely is main-actor work, not to silence a warning: it reads
@@ -586,6 +591,8 @@ enum MessageRowModelBuilder {
                              views: ctx.isChannel && !ctx.notPostedYet && !msg.deleted && msg.sendState != .failed
                                  ? (msg.authorId == ctx.me ? max(msg.views, 1) : msg.views) : nil,
                              signature: ctx.isChannel && ctx.signPosts && !msg.deleted ? ctx.nameFor(msg.authorId) : nil,
+                             // A group message's replies (owner 2026-12-01): the arrow and count.
+                             replies: replyCountShown(msg, ctx: ctx),
                              tick: tick,
                              bornAt: msg.createdAt,
                              // A tombstone is already gone; putting a countdown on one would be
@@ -648,6 +655,15 @@ enum MessageRowModelBuilder {
         return QuoteBarChrome(count: quotes, faces: quotes > 0 ? msg.quoteFaces : [],
                               replies: showReplies ? msg.replyCount : nil,
                               replyFaces: showReplies && msg.replyCount > 0 ? msg.replyFaces : [])
+    }
+
+    /// The reply count a group message's footer draws, or nil for none (owner 2026-12-01). Groups
+    /// only, not inside the replies screen, not on a deleted, failed or still-sending message.
+    private static func replyCountShown(_ m: Message, ctx: MessageRowContext) -> Int? {
+        guard ctx.isGroup, !ctx.isChannel, !ctx.inReplyThread, !m.deleted, !m.isSystem,
+              m.sendState == nil else { return nil }
+        let n = ctx.replyCount(m)
+        return n > 0 ? n : nil
     }
 
     /// ⛔ THE TIMER ICON FROM THE FIRST FRAME — owner, 2026-09-29: messages sent right after the
@@ -1385,6 +1401,11 @@ enum MessageRowModelBuilder {
         guard let secs = m.disappearSeconds else {
             // A local notice (the block ones) carries its own symbol; the leading space matches the
             // timer line's, which is how the pill spaces a symbol from its words.
+            // An empty symbol is a plain pill (the replies screen's "Start of replies", 2026-12-01).
+            if let symbol = m.localNoticeSymbol, symbol.isEmpty {
+                return NoticeRow(text: m.text, symbol: nil, style: .pill, tapTargetId: nil,
+                                 onWallpaper: ctx.onWallpaper, wallpaperBlur: ctx.wallpaperBlur)
+            }
             if let symbol = m.localNoticeSymbol {
                 return NoticeRow(text: " " + m.text, symbol: symbol, style: .pill, tapTargetId: nil,
                                  onWallpaper: ctx.onWallpaper, wallpaperBlur: ctx.wallpaperBlur)
