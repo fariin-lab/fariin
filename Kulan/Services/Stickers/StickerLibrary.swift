@@ -127,6 +127,9 @@ final class StickerLibrary {
         stopListeners()
         self.uid = uid
         sawServerSnapshot = false
+        // Before the listener: a sticker deleted here and not yet gone on the server must not be
+        // imported back by the first snapshot (deep check M4).
+        loadPendingDeletes(uid: uid)
         migrateIfNeeded(uid: uid)
         listen(uid: uid)
         for (id, r) in records where r.ticket != nil && r.pubState == "pending" { watchTicket(r.ticket!, stickerId: id) }
@@ -165,9 +168,10 @@ final class StickerLibrary {
         aliases = [:]
         quota = nil
         uid = nil
+        // The account's unfinished deletes stay saved under its uid (deep check M4): signing back in
+        // tries them again, and nothing they name is imported back meanwhile.
         pendingDeletes = []
         importing = []
-        savePendingDeletes()
         StickerOutbox.shared.reset()
         save()   // after any queued write, so a late one cannot bring the old records back
     }
@@ -393,6 +397,8 @@ final class StickerLibrary {
             return
         }
         guard let lib = Self.parseLib(data["lib"]) else { return }
+        // Deleted on this phone, the server's delete not through yet: not mine any more.
+        if pendingDeletes.contains(sid) { return }
         if var r = records[sid] {
             // Mine already: keep the server's view of the files and the public state.
             r.lib = lib
@@ -460,6 +466,7 @@ final class StickerLibrary {
             var meta: StickerSeal.Meta?
             if let metaB64, let nm = lib.nmeta { meta = StickerSeal.openMeta(metaB64, key: key, nonce: nm) }
             guard self.uid != nil else { return }   // signed out meanwhile
+            guard !self.pendingDeletes.contains(sid) else { return }   // deleted here meanwhile (M4)
             do {
                 try FileManager.default.createDirectory(at: StickerStore.mineDir, withIntermediateDirectories: true)
                 if kind == .video {
@@ -523,7 +530,10 @@ final class StickerLibrary {
 
     private static var fileURL: URL { StickerStore.rootDir.appendingPathComponent("library.json") }
     private static let saveQueue = DispatchQueue(label: "StickerLibrary.save", qos: .utility)
-    private static let pendingDeletesKey = "stickerLib.pendingDeletes.v1"
+    /// v1 was one list for the phone, cleared at sign-out (a delete made offline then came back).
+    /// v2 is per account and survives sign-out.
+    private static let pendingDeletesKeyV1 = "stickerLib.pendingDeletes.v1"
+    private static func pendingDeletesKey(_ uid: String) -> String { "stickerLib.pendingDeletes.v2.\(uid)" }
 
     private func load() {
         if let data = try? Data(contentsOf: Self.fileURL), let s = try? JSONDecoder().decode(Saved.self, from: data) {
@@ -532,7 +542,19 @@ final class StickerLibrary {
             // A run killed mid-upload: back in line.
             for (id, r) in records where r.upload == .uploading { records[id]?.upload = .local }
         }
-        pendingDeletes = Set(UserDefaults.standard.stringArray(forKey: Self.pendingDeletesKey) ?? [])
+    }
+
+    /// This account's unfinished deletes. A v1 list (from before sign-out kept them) belongs to the
+    /// account signed in when it was written, which is this one: no sign-out cleared it since.
+    private func loadPendingDeletes(uid: String) {
+        let d = UserDefaults.standard
+        var set = Set(d.stringArray(forKey: Self.pendingDeletesKey(uid)) ?? [])
+        if let old = d.stringArray(forKey: Self.pendingDeletesKeyV1) {
+            set.formUnion(old)
+            d.removeObject(forKey: Self.pendingDeletesKeyV1)
+        }
+        pendingDeletes = set
+        savePendingDeletes()
     }
 
     private func save() {
@@ -547,6 +569,9 @@ final class StickerLibrary {
     }
 
     private func savePendingDeletes() {
-        UserDefaults.standard.set(Array(pendingDeletes), forKey: Self.pendingDeletesKey)
+        guard let uid else { return }
+        let d = UserDefaults.standard
+        if pendingDeletes.isEmpty { d.removeObject(forKey: Self.pendingDeletesKey(uid)) }
+        else { d.set(Array(pendingDeletes), forKey: Self.pendingDeletesKey(uid)) }
     }
 }
