@@ -138,7 +138,10 @@ final class StickerThumbCache: ObservableObject {
     func image(at t: Double) -> UIImage? { images[Self.key(t)] }
 
     func request(_ times: [Double]) {
-        if images.count > 400 { images.removeAll() }   // a very long clip zoomed and scrolled a lot
+        // A very long clip zoomed and scrolled a lot. Each picture is up to 192 x 192 decoded (~150 KB):
+        // 400 of them was a ~60 MB spike on top of the video decoder (perf check 2026-12-01); 120 is
+        // ~18 MB, ten strips' worth.
+        if images.count > 120 { images.removeAll() }
         for t in times {
             let k = Self.key(t)
             guard images[k] == nil, !inFlight.contains(k) else { continue }
