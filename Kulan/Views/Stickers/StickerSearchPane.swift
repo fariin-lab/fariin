@@ -317,7 +317,7 @@ final class StickerSearchController: UIViewController, UITextFieldDelegate,
             let mine = Set(local.map(\.id))
             let pub = server.filter { !StickerTileActions.isDropped($0.sha) }.map(\.sticker)
                 .filter { !mine.contains($0.id) }
-            if !pub.isEmpty { s.append(Section(kind: .popular, title: "Popular", stickers: pub)) }
+            if !pub.isEmpty { s.append(Section(kind: .popular, title: "Fariin", stickers: pub)) }
         }
         sections = s
         grid.reloadData()
