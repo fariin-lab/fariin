@@ -858,8 +858,17 @@ struct VideoPlayerScreen: View {
                 // In a group Delete leads somewhere only when it can go for everyone (no Delete for Me).
                 canDelete: quoteSource == nil && (!ChatService.deletesOnlyForEveryone(cid: cid)
                     || (isMine && ChatService.ownDeleteForEveryoneOpen(message, cid: cid))),
+                // CREATE STICKER (owner 2026-12-01, SPEC 17.7): a clip on this phone, not view-once and
+                // not in a no-saving chat or channel, opens the maker on Trim with this clip.
+                canMakeSticker: !savingLocked && !message.viewOnce && StickerFeatures.createVideo
+                    && localVideoURL != nil,
                 actions: PlayerMoreMenu.Actions(setSpeed: { setSpeed($0) }, save: { save() },
-                                                delete: { confirmDelete = true })
+                                                delete: { confirmDelete = true },
+                                                makeSticker: {
+                                                    if let u = localVideoURL {
+                                                        StickerCreatorDoor.makeFromVideo(u, origin: .chat, viewer: true)
+                                                    }
+                                                })
             )
             .equatable()
         }
@@ -1578,6 +1587,7 @@ private struct PlayerMoreMenu: View, Equatable {
     let speed: Float
     let canSave: Bool
     let canDelete: Bool
+    var canMakeSticker = false
     let actions: Actions
 
     /// Closures are not compared: they always do the same thing for one open player.
@@ -1585,10 +1595,12 @@ private struct PlayerMoreMenu: View, Equatable {
         let setSpeed: (Float) -> Void
         let save: () -> Void
         let delete: () -> Void
+        var makeSticker: () -> Void = {}
     }
 
     static func == (a: PlayerMoreMenu, b: PlayerMoreMenu) -> Bool {
         a.speed == b.speed && a.canSave == b.canSave && a.canDelete == b.canDelete
+            && a.canMakeSticker == b.canMakeSticker
     }
 
     var body: some View {
@@ -1608,6 +1620,12 @@ private struct PlayerMoreMenu: View, Equatable {
             }
             if canSave {
                 Button { actions.save() } label: { Label("Save Video", systemImage: "square.and.arrow.down") }
+            }
+            if canMakeSticker {
+                // Right under Save Video, with our own sticker drawing.
+                Button { actions.makeSticker() } label: {
+                    Label { Text("Create Sticker") } icon: { Image("ic_sticker").renderingMode(.template) }
+                }
             }
             if canDelete {
                 Button(role: .destructive) { actions.delete() } label: { Label("Delete", systemImage: "trash") }

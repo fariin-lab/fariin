@@ -57,6 +57,7 @@ enum WireBody {
         put("stickerId", m.stickerId)
         put("emoji", m.stickerEmoji)
         if let a = m.stickerAnimated { w["animated"] = a }
+        if let sw = m.stickerWire { for (k, v) in sw.wire { w[k] = v } }   // 2026-12-01 video stickers
         if let q = m.quoteId {
             var qd: [String: Any] = m.quoteSnap?.wire ?? [:]   // the card's copy rides along (2026-11-19)
             qd["qid"] = q
@@ -189,6 +190,7 @@ enum WireBody {
         m.stickerId = str("stickerId")
         m.stickerEmoji = str("emoji")
         m.stickerAnimated = w["animated"] as? Bool
+        if m.type == "sticker" { m.stickerWire = StickerWire(data: w, pack: m.stickerPack) }
         if let qd = w["quote"] as? [String: Any], let q = qd["qid"] as? String, QuoteStore.isQid(q) {
             m.quoteId = q
             m.quoteSnap = QuoteCard(embedded: qd)

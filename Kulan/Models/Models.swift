@@ -481,6 +481,9 @@ struct Message: Identifiable, Equatable, Codable {
     var stickerId: String? = nil
     var stickerEmoji: String? = nil
     var stickerAnimated: Bool? = nil   // optional so an older chat cache (without it) still decodes
+    /// 2026-12-01 video stickers + the sticker library (SPEC 1.4): `stickerKind`, `stkVideoUrl`,
+    /// `stkVideoEnc`, `stkDurMs`, `stkMini`, `stkMetaEnc`. nil on every older sticker message.
+    var stickerWire: StickerWire? = nil
     var reactions: [String: String]   // uid -> decrypted emoji
     var mentions: [String] = []       // uids @-mentioned in this message (groups)
     var viewOnce: Bool = false        // view-once photo (standard): recipient can open it exactly once
@@ -822,8 +825,14 @@ struct Message: Identifiable, Equatable, Codable {
     /// The shared model the sticker store and keyboard use.
     var sticker: Sticker? {
         guard isSticker, let pack = stickerPack, let sid = stickerId else { return nil }
-        return Sticker(source: pack == "mine" ? .mine : .bundled, packId: pack, stickerId: sid,
-                       emoji: stickerEmoji ?? "", animated: stickerAnimated ?? false)
+        var s = Sticker(source: pack == "mine" ? .mine : .bundled, packId: pack, stickerId: sid,
+                        emoji: stickerEmoji ?? "", animated: stickerAnimated ?? false)
+        // 2026-12-01: a video sticker says so, a public one carries its sha (its id) and mini.
+        if let w = stickerWire {
+            if w.isVideo { s.kind = StickerKind.video.rawValue; s.durMs = w.durMs }
+            if pack == StickerPackIds.pub { s.sha = sid; s.mini = w.mini }
+        }
+        return s
     }
     /// ⚠️ THE THIRD CLAUSE IS FOR A FAILED NOTE THAT OUTLIVED THE APP. A pending voice message keeps
     /// `type == "audio"` across a restart but has no `audioUrl` (it never uploaded) and no
@@ -933,6 +942,7 @@ struct Message: Identifiable, Equatable, Codable {
         m.listName = nil; m.songTitle = nil; m.songArtist = nil
         m.linkPreview = nil
         m.stickerPack = nil; m.stickerId = nil; m.stickerEmoji = nil; m.stickerAnimated = nil
+        m.stickerWire = nil
         m.replyTo = nil
         m.reactions = [:]
         m.mentions = []
@@ -1088,6 +1098,7 @@ struct Message: Identifiable, Equatable, Codable {
         self.stickerId = s.stickerId
         self.stickerEmoji = s.emoji
         self.stickerAnimated = s.animated
+        if s.isVideo { self.stickerWire = StickerWire(kind: StickerKind.video.rawValue, durMs: s.durMs) }
         self.localImageData = png
         self.width = width
         self.height = height
@@ -1218,6 +1229,7 @@ struct Message: Identifiable, Equatable, Codable {
         case edited, deleted, deletedBy, forwarded, forwardSource, clientTs, linkPreview, hasServerTime, uploading, albumSizes
         case expiresAt   // owner audit 2026-10-06 chat #21: a cold open must know what has already expired
         case stickerPack, stickerId, stickerEmoji, stickerAnimated   // 2026-10-17 chat stickers, all optional
+        case stickerWire   // 2026-12-01 video stickers (optional, older caches decode)
         // ⚠️ THE PATH TO A PENDING SEND'S OWN BYTES, and it has to persist or a failed voice note
         // comes back after a restart as a bubble with nothing in it and a retry button that quietly
         // does nothing. The BYTES are not encoded (localAudioData/localImageData stay out on
@@ -1484,6 +1496,7 @@ struct Message: Identifiable, Equatable, Codable {
                 stickerEmoji = text
             }
             stickerAnimated = data["animated"] as? Bool
+            stickerWire = StickerWire(data: data, pack: stickerPack)   // 2026-12-01, nil on older ones
             // The sealed `text` is only what an OLDER build shows instead (StickerSend), never a
             // caption: dropped here so Copy, Edit, search and previews never see it.
             text = ""

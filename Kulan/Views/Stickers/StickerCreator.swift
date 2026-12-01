@@ -1,6 +1,8 @@
 import UIKit
 import SwiftUI
 import ImageIO
+import AVFoundation
+import Photos
 import Vision
 import VisionKit
 import CoreImage
@@ -35,10 +37,17 @@ enum StickerCreatorDoor {
     static let closedWithoutSending = Notification.Name("StickerCreatorDoor.closedWithoutSending")
     /// Set by Send just before the close, read once when the host goes.
     @MainActor static var sent = false
+    /// Opened from a chat: the video maker's finish sheet also offers "Create and send".
+    @MainActor static var fromChat = true
+    /// Opened from the full-screen photo / video viewer's "..." menu (SPEC 17.7): nothing is sent
+    /// and the chat's sticker panel is not brought back when it closes.
+    @MainActor static var fromViewer = false
 
-    @MainActor static func present() {
+    @MainActor static func present(fromChat: Bool = true) {
         guard presented == nil, let top = WebLink.topViewController() else { return }
         sent = false
+        Self.fromChat = fromChat
+        fromViewer = false
         let host = DoorHost(rootView: StickerCreatorSheet())
         // The picker is a story surface: always dark, black behind its rounded corners.
         host.view.backgroundColor = .black
@@ -51,14 +60,84 @@ enum StickerCreatorDoor {
     /// straight away with this picture as its photo, no picker under it and no tile to fly from,
     /// so it opens and closes the plain way. Send and X behave as they do from the picker.
     @MainActor static func edit(image: UIImage) {
+        openSavePage(image, origin: nil, viewer: false)
+    }
+
+    /// CREATE STICKER FROM THE PHOTO VIEWER (owner 2026-12-01, SPEC 17.7): the "..." menu under Save
+    /// Image. The Save page with the photo already decrypted on this phone, origin "chat" (someone's
+    /// photo can never reach Popular). It saves the sticker to my stickers and sends nothing.
+    @MainActor static func makeFromPhoto(_ image: UIImage) {
+        openSavePage(image, origin: .chat, viewer: true)
+    }
+
+    @MainActor private static func openSavePage(_ image: UIImage, origin: StickerOrigin?, viewer: Bool) {
         guard presented == nil, let top = WebLink.topViewController(),
               let cg = StickerArtMaker.normalized(image) else { return }
         sent = false
+        fromViewer = viewer
         let item = StickerEditItem(photo: UIImage(cgImage: cg), cg: cg, sourceKey: nil,
                                    arrival: EditorArrival(landed: true))
         // X has no picker to go back to here: it takes the whole door down.
         let host = DoorHost(rootView: StickerSaveView(item: item, arrival: item.arrival,
-                                                      onClose: { StickerCreatorDoor.close() }))
+                                                      onClose: { StickerCreatorDoor.close() },
+                                                      origin: origin, sends: !viewer))
+        host.view.backgroundColor = .black
+        host.overrideUserInterfaceStyle = .dark
+        host.modalPresentationStyle = .fullScreen
+        presented = host
+        top.present(host, animated: true)
+    }
+
+    /// A video sticker whose Create failed (the toast's tap, SPEC 7.2): the editor again, where it
+    /// was, for 2 minutes after the failure.
+    @MainActor static func reopen() {
+        guard presented == nil, let top = WebLink.topViewController(),
+              let model = StickerMakerRecovery.take() else { return }
+        sent = false
+        model.resumeAfterReopen()
+        let host = DoorHost(rootView: StickerVideoMakerView(model: model, onClose: { StickerCreatorDoor.close() }))
+        host.view.backgroundColor = .black
+        host.overrideUserInterfaceStyle = .dark
+        host.modalPresentationStyle = .fullScreen
+        presented = host
+        top.present(host, animated: true)
+    }
+
+    /// EDIT A VIDEO STICKER I MADE (long-press Edit in the keyboard): the editor with the saved
+    /// recipe, when its source video is still in the photo library. Create then makes a NEW sticker
+    /// that replaces this one (`sourceSid`, R6). False when it cannot (no recipe, the video is gone):
+    /// the caller says the video is gone.
+    @MainActor @discardableResult
+    static func editVideo(_ sticker: Sticker, fromChat: Bool = true) -> Bool {
+        guard presented == nil, sticker.isVideo, sticker.isMine,
+              let recipe = StickerVideoRecipe.load(stickerId: sticker.stickerId),
+              let assetId = recipe.assetId,
+              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil).firstObject,
+              let top = WebLink.topViewController() else { return false }
+        sent = false
+        Self.fromChat = fromChat
+        fromViewer = false
+        let host = DoorHost(rootView: StickerVideoEditOpener(asset: asset, recipe: recipe,
+                                                             stickerId: sticker.stickerId))
+        host.view.backgroundColor = .black
+        host.overrideUserInterfaceStyle = .dark
+        host.modalPresentationStyle = .fullScreen
+        presented = host
+        top.present(host, animated: true)
+        return true
+    }
+
+    /// MAKE STICKER FROM A CHAT VIDEO (long-press a video bubble, or the media viewer's menu, SPEC
+    /// 7.2 entry points 2 and 3): the maker straight on Screen A with the already-decrypted local
+    /// file. `origin` is `.chat` for someone else's video (it can never reach Popular). `viewer`:
+    /// opened from the full-screen video viewer's "..." menu (SPEC 17.7): Create only, nothing sent.
+    @MainActor static func makeFromVideo(_ url: URL, origin: StickerOrigin = .chat, fromChat: Bool = true,
+                                         viewer: Bool = false) {
+        guard presented == nil, StickerFeatures.createVideo, let top = WebLink.topViewController() else { return }
+        sent = false
+        Self.fromChat = fromChat && !viewer
+        fromViewer = viewer
+        let host = DoorHost(rootView: StickerVideoURLOpener(url: url, origin: origin))
         host.view.backgroundColor = .black
         host.overrideUserInterfaceStyle = .dark
         host.modalPresentationStyle = .fullScreen
@@ -81,10 +160,11 @@ enum StickerCreatorDoor {
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
             guard isBeingDismissed || presentingViewController == nil else { return }
-            if !StickerCreatorDoor.sent {
+            if !StickerCreatorDoor.sent, !StickerCreatorDoor.fromViewer {
                 NotificationCenter.default.post(name: StickerCreatorDoor.closedWithoutSending, object: nil)
             }
             StickerCreatorDoor.sent = false
+            StickerCreatorDoor.fromViewer = false
         }
     }
 }
@@ -110,14 +190,30 @@ private struct StickerCreatorSheet: View {
     @State private var editing: StickerEditItem?
     @State private var opening = false
     @State private var unreadable = false
+    // ⛔ VIDEO STICKERS — owner 2026-12-01. With `config/stickers` createVideo on, the picker shows
+    // videos too; a picked video (or a Live Photo's moving part) opens the video maker.
+    @State private var videoMaker: StickerVideoMakerModel?
+    @State private var fetchingVideo = false
+    @State private var makerError: String?
+    @State private var closeAfterError = false
+    @State private var livePick: LivePick?
+    @StateObject private var fetch = StickerVideoFetch()
+    private var videoOn: Bool { StickerFeatures.createVideo }
+
+    /// A Live Photo was picked: still picture or its moving part.
+    private struct LivePick {
+        let image: UIImage
+        let asset: PHAsset
+    }
 
     var body: some View {
         StoryLibraryPicker(
-            onImage: { ui, id in open(ui, assetID: id) },
-            onVideo: { _, _ in },   // `photosOnly`: there is no video tile to pick
-            photosOnly: true,
+            onImage: { ui, id in picked(ui, assetID: id) },
+            onVideo: { _, _ in },   // videos come back raw through `onVideoAsset`, or not at all
+            photosOnly: !videoOn,
             flyScope: .sticker,
-            pickLabel: "Make Sticker")
+            pickLabel: "Make Sticker",
+            onVideoAsset: videoOn ? { asset in openVideo(asset) } : nil)
         // Raised from INSIDE the sheet, as the story library raises its editor: the picker stays
         // where it is under it, scroll position and all, and the X lands back on it.
         .fullScreenCover(item: $editing) { item in
@@ -130,6 +226,138 @@ private struct StickerCreatorSheet: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("This photo couldn't be opened. Try another one.")
+        }
+        .background {
+            // The video maker, its own cover (a second cover modifier on the picker itself would
+            // fight the photo one).
+            Color.clear
+                .fullScreenCover(item: $videoMaker) { model in
+                    StickerVideoMakerView(model: model)
+                }
+                .alert("Couldn't Make a Sticker", isPresented: Binding(get: { makerError != nil },
+                                                                     set: { if !$0 { makerError = nil } })) {
+                    Button("OK", role: .cancel) {
+                        if closeAfterError { StickerCreatorDoor.close() }
+                    }
+                } message: {
+                    Text(makerError ?? "")
+                }
+                .confirmationDialog("Make a sticker from this Live Photo",
+                                    isPresented: Binding(get: { livePick != nil },
+                                                         set: { if !$0 { livePick = nil } }),
+                                    titleVisibility: .visible) {
+                    Button("Still") {
+                        if let p = livePick { open(p.image, assetID: p.asset.localIdentifier) }
+                        livePick = nil
+                    }
+                    Button("Moving") {
+                        if let p = livePick { openLive(p.asset) }
+                        livePick = nil
+                    }
+                    Button("Cancel", role: .cancel) { livePick = nil }
+                }
+        }
+        .overlay { downloadOverlay }
+        .onAppear { checkQuota() }
+    }
+
+    // MARK: Video
+
+    /// Told when the maker opens, not after the work (SPEC 10 #9).
+    private func checkQuota() {
+        guard StickerFeatures.library, let q = StickerLibrary.shared.quota else { return }
+        let reason: String?
+        if q.count >= StickerLimits.library {
+            reason = "quota-count"
+        } else if q.bytes >= StickerLimits.libraryBytes {
+            reason = "quota-bytes"
+        } else {
+            reason = nil
+        }
+        guard let reason else { return }
+        closeAfterError = true
+        makerError = StickerService.words(for: reason)
+    }
+
+    private func picked(_ ui: UIImage, assetID: String?) {
+        if videoOn, let assetID,
+           let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject,
+           asset.mediaSubtypes.contains(.photoLive) {
+            livePick = LivePick(image: ui, asset: asset)
+            return
+        }
+        open(ui, assetID: assetID)
+    }
+
+    private func openVideo(_ asset: PHAsset) {
+        guard videoMaker == nil, editing == nil, !fetchingVideo else { return }
+        fetchingVideo = true
+        Task {
+            defer { fetchingVideo = false }
+            do {
+                let av = try await fetch.fetch(asset)
+                let source = try await StickerVideoSource.open(av, assetId: asset.localIdentifier, origin: .made)
+                videoMaker = StickerVideoMakerModel(source: source, fromChat: StickerCreatorDoor.fromChat)
+            } catch let e as StickerMakerError {
+                if !e.message.isEmpty { makerError = e.message }
+            } catch {
+                makerError = StickerMakerError.unreadable.message
+            }
+        }
+    }
+
+    private func openLive(_ asset: PHAsset) {
+        guard videoMaker == nil, editing == nil, !fetchingVideo else { return }
+        fetchingVideo = true
+        Task {
+            defer { fetchingVideo = false }
+            do {
+                let url = try await fetch.fetchLiveVideo(asset)
+                let source = try await StickerVideoSource.open(AVURLAsset(url: url), assetId: asset.localIdentifier,
+                                                               origin: .made, ownedFile: url)
+                videoMaker = StickerVideoMakerModel(source: source, fromChat: StickerCreatorDoor.fromChat)
+            } catch let e as StickerMakerError {
+                if !e.message.isEmpty { makerError = e.message }
+            } catch {
+                makerError = StickerMakerError.unreadable.message
+            }
+        }
+    }
+
+    /// iCloud: a ring with the progress and Cancel. A plain spinner while a local clip is read.
+    @ViewBuilder private var downloadOverlay: some View {
+        if fetchingVideo {
+            ZStack {
+                Color.black.opacity(0.55).ignoresSafeArea()
+                VStack(spacing: 14) {
+                    if let p = fetch.progress {
+                        ZStack {
+                            Circle().stroke(Color.white.opacity(0.2), lineWidth: 4)
+                            Circle().trim(from: 0, to: max(0.02, p))
+                                .stroke(Color.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .animation(.linear(duration: 0.2), value: p)
+                        }
+                        .frame(width: 44, height: 44)
+                        Text("Downloading...")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Button {
+                            fetch.cancel()
+                        } label: {
+                            Text("Cancel")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 18)
+                                .frame(height: 36)
+                                .liquidGlass(Capsule(), interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        ProgressView().tint(.white)
+                    }
+                }
+            }
         }
     }
 
@@ -191,6 +419,11 @@ private struct StickerSaveView: View {
     /// Set when the page is the door's root (`StickerCreatorDoor.edit`): X runs this instead of
     /// going back to a picker that is not there.
     var onClose: (() -> Void)? = nil
+    /// Where the photo came from (nil = made here). From the viewer it is `.chat`.
+    var origin: StickerOrigin? = nil
+    /// The button sends the new sticker into the chat (the panel's way). False from the photo
+    /// viewer: "Create Sticker" only keeps it in my stickers.
+    var sends = true
     @Environment(\.dismiss) private var dismiss
 
     @State private var art: StickerArt?
@@ -437,7 +670,7 @@ private struct StickerSaveView: View {
                 if saving {
                     ProgressView().tint(.black)
                 } else {
-                    Text("Send Sticker").font(.body.weight(.semibold))
+                    Text(sends ? "Send Sticker" : "Create Sticker").font(.body.weight(.semibold))
                 }
             }
             .foregroundStyle(.black)
@@ -518,20 +751,30 @@ private struct StickerSaveView: View {
             return
         }
         saving = true
-        let made: Sticker
-        do {
-            made = try StickerStore.shared.addMine(png: png, emoji: "🙂")
-        } catch {
-            saving = false
-            saveError = "The sticker couldn't be saved. Check your free space and try again."
-            return
-        }
-        // ⛔ SEND, NOT SAVE — owner 2026-10-19: the button sends the new sticker into the chat it was
-        // made from (it is still kept among his own), and the keys stay down after it. It replaces
-        // the 2026-10-18 return to the panel with the new one in it.
-        StickerCreatorDoor.sent = true
-        StickerCreatorDoor.close {
-            NotificationCenter.default.post(name: StickerCreatorDoor.created, object: made)
+        let picture = image.cgImage
+        Task { @MainActor in
+            // The hidden search words, read from the sticker on this phone (SPEC 17.4).
+            let words = await StickerAutoTerms.forImage(picture)
+            let made: Sticker
+            do {
+                made = try StickerStore.shared.addMine(png: png, emoji: "🙂", keywords: words, origin: origin)
+            } catch {
+                saving = false
+                saveError = "The sticker couldn't be saved. Check your free space and try again."
+                return
+            }
+            guard sends else {
+                // From the photo viewer (SPEC 17.7): kept in my stickers, nothing sent.
+                StickerCreatorDoor.close { StickerSavedNote.show("Sticker created") }
+                return
+            }
+            // ⛔ SEND, NOT SAVE — owner 2026-10-19: the button sends the new sticker into the chat it
+            // was made from (it is still kept among his own), and the keys stay down after it. It
+            // replaces the 2026-10-18 return to the panel with the new one in it.
+            StickerCreatorDoor.sent = true
+            StickerCreatorDoor.close {
+                NotificationCenter.default.post(name: StickerCreatorDoor.created, object: made)
+            }
         }
     }
 }
@@ -702,5 +945,256 @@ private enum StickerArtMaker {
             pill.alpha = 0
             pill.transform = CGAffineTransform(translationX: 0, y: -12)
         }, completion: { _ in pill.removeFromSuperview() })
+    }
+}
+
+// MARK: - Picking a video for a sticker
+
+/// Claims a PhotoKit callback once (it can be called more than once: degraded, then final).
+private final class StickerOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
+    }
+}
+
+/// THE CLIP AS PHOTOKIT'S CURRENT VERSION (SPEC 7.2, R28). A clip on the phone is read in place, no
+/// copy. An iCloud clip comes down with a progress ring and Cancel, after a check that there is room
+/// for it; 30 seconds with no progress at all means it is not coming ("This video isn't on your phone
+/// right now."). Edited and slow-motion clips come back as the rendered composition, which the
+/// reader takes as it is.
+@MainActor
+final class StickerVideoFetch: ObservableObject {
+    /// 0...1 while an iCloud clip comes down; nil otherwise.
+    @Published private(set) var progress: Double?
+    private var requestID: PHImageRequestID?
+    private var lastChange = Date()
+    private var cancelled = false
+    private var stalled = false
+    private var watchdog: Task<Void, Never>?
+
+    func cancel() {
+        cancelled = true
+        if let id = requestID { PHImageManager.default().cancelImageRequest(id) }
+    }
+
+    func fetch(_ asset: PHAsset) async throws -> AVAsset {
+        cancelled = false
+        stalled = false
+        let local = await request(asset, network: false)
+        if let av = local.asset { return av }
+        if cancelled { throw StickerMakerError.cancelled }
+        // Not on the phone: room for the whole file first, plus 200 MB.
+        if let need = Self.videoBytes(asset), let free = StickerMakerError.freeBytes(),
+           need + 200 * 1024 * 1024 > free {
+            throw StickerMakerError.lowDisk
+        }
+        progress = 0
+        lastChange = Date()
+        startWatchdog()
+        defer {
+            watchdog?.cancel()
+            watchdog = nil
+            progress = nil
+            requestID = nil
+        }
+        let remote = await request(asset, network: true)
+        if let av = remote.asset { return av }
+        if stalled { throw StickerMakerError.notOnPhone }
+        if cancelled { throw StickerMakerError.cancelled }
+        throw StickerMakerError.notOnPhone
+    }
+
+    private func request(_ asset: PHAsset, network: Bool) async -> (asset: AVAsset?, inCloud: Bool) {
+        let opts = PHVideoRequestOptions()
+        opts.version = .current
+        opts.deliveryMode = .highQualityFormat
+        opts.isNetworkAccessAllowed = network
+        if network {
+            opts.progressHandler = { [weak self] p, _, _, _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.noteProgress(p) }
+                }
+            }
+        }
+        let once = StickerOnce()
+        return await withCheckedContinuation { (cont: CheckedContinuation<(asset: AVAsset?, inCloud: Bool), Never>) in
+            requestID = PHImageManager.default().requestAVAsset(forVideo: asset, options: opts) { av, _, info in
+                guard once.claim() else { return }
+                let inCloud = (info?[PHImageResultIsInCloudKey] as? NSNumber)?.boolValue ?? false
+                cont.resume(returning: (av, inCloud))
+            }
+        }
+    }
+
+    private func noteProgress(_ p: Double) {
+        if progress != p { lastChange = Date() }
+        progress = p
+    }
+
+    private func startWatchdog() {
+        watchdog?.cancel()
+        watchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if Date().timeIntervalSince(self.lastChange) > 30 {
+                    self.stalled = true
+                    self.cancel()
+                    return
+                }
+            }
+        }
+    }
+
+    /// The video file's size as PhotoKit reports it (nil when it does not say).
+    private static func videoBytes(_ asset: PHAsset) -> Int64? {
+        let res = PHAssetResource.assetResources(for: asset)
+        let r = res.first(where: { $0.type == .fullSizeVideo }) ?? res.first(where: { $0.type == .video })
+        return (r?.value(forKey: "fileSize") as? NSNumber)?.int64Value
+    }
+
+    /// A Live Photo's moving part, copied to a temp file (the source removes it when done).
+    func fetchLiveVideo(_ asset: PHAsset) async throws -> URL {
+        let res = PHAssetResource.assetResources(for: asset)
+        guard let r = res.first(where: { $0.type == .fullSizePairedVideo })
+                ?? res.first(where: { $0.type == .pairedVideo }) else { throw StickerMakerError.noVideo }
+        if let free = StickerMakerError.freeBytes(), free < 250 * 1024 * 1024 { throw StickerMakerError.lowDisk }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("vsticker-live-\(UUID().uuidString).mov")
+        let opts = PHAssetResourceRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        opts.progressHandler = { [weak self] p in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.noteProgress(p) }
+            }
+        }
+        defer { progress = nil }
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                PHAssetResourceManager.default().writeData(for: r, toFile: url, options: opts) { err in
+                    if let err { cont.resume(throwing: err) } else { cont.resume() }
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw StickerMakerError.notOnPhone
+        }
+        return url
+    }
+}
+
+/// Edit of a video sticker I made: fetches its source clip, then the maker opens on Screen B with
+/// the saved trim, square and text.
+private struct StickerVideoEditOpener: View {
+    let asset: PHAsset
+    let recipe: StickerVideoRecipe
+    let stickerId: String
+    @StateObject private var fetch = StickerVideoFetch()
+    @State private var model: StickerVideoMakerModel?
+    @State private var failure: String?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let model {
+                StickerVideoMakerView(model: model, onClose: { StickerCreatorDoor.close() })
+            } else {
+                VStack(spacing: 14) {
+                    if let p = fetch.progress {
+                        ProgressView(value: p).tint(.white).frame(width: 160)
+                        Text("Downloading...").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    } else {
+                        ProgressView().tint(.white)
+                    }
+                    Button {
+                        fetch.cancel()
+                        StickerCreatorDoor.close()
+                    } label: {
+                        Text("Cancel")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .frame(height: 36)
+                            .liquidGlass(Capsule(), interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .storyAlwaysDark()
+        .task { await load() }
+        .alert("Couldn't Edit the Sticker", isPresented: Binding(get: { failure != nil },
+                                                                set: { if !$0 { failure = nil } })) {
+            Button("OK", role: .cancel) { StickerCreatorDoor.close() }
+        } message: {
+            Text(failure ?? "")
+        }
+    }
+
+    private func load() async {
+        guard model == nil else { return }
+        do {
+            let source: StickerVideoSource
+            if asset.mediaType == .image {
+                let url = try await fetch.fetchLiveVideo(asset)
+                source = try await StickerVideoSource.open(AVURLAsset(url: url), assetId: asset.localIdentifier,
+                                                           origin: .made, ownedFile: url)
+            } else {
+                let av = try await fetch.fetch(asset)
+                source = try await StickerVideoSource.open(av, assetId: asset.localIdentifier, origin: .made)
+            }
+            let m = StickerVideoMakerModel(source: source, fromChat: StickerCreatorDoor.fromChat,
+                                           recipe: recipe, editingSid: stickerId)
+            m.player.loop(m.trimRange)
+            model = m
+        } catch let e as StickerMakerError {
+            if e.message.isEmpty { StickerCreatorDoor.close() } else { failure = e.message }
+        } catch {
+            failure = StickerMakerError.unreadable.message
+        }
+    }
+}
+
+/// A chat video already on the phone: checked, then the maker on Screen A.
+private struct StickerVideoURLOpener: View {
+    let url: URL
+    let origin: StickerOrigin
+    @State private var model: StickerVideoMakerModel?
+    @State private var failure: String?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let model {
+                StickerVideoMakerView(model: model, onClose: { StickerCreatorDoor.close() })
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .storyAlwaysDark()
+        .task { await load() }
+        .alert("Couldn't Make a Sticker", isPresented: Binding(get: { failure != nil },
+                                                              set: { if !$0 { failure = nil } })) {
+            Button("OK", role: .cancel) { StickerCreatorDoor.close() }
+        } message: {
+            Text(failure ?? "")
+        }
+    }
+
+    private func load() async {
+        guard model == nil else { return }
+        do {
+            let source = try await StickerVideoSource.open(AVURLAsset(url: url), assetId: nil, origin: origin)
+            model = StickerVideoMakerModel(source: source, fromChat: StickerCreatorDoor.fromChat)
+        } catch let e as StickerMakerError {
+            failure = e.message.isEmpty ? StickerMakerError.unreadable.message : e.message
+        } catch {
+            failure = StickerMakerError.unreadable.message
+        }
     }
 }

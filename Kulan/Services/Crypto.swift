@@ -1293,6 +1293,48 @@ final class Crypto {
         return try await wrapFileKey(fileKey, nonce: meta.n, toCid: toCid, members: members)?.keepingFormat(of: meta)
     }
 
+    // MARK: - Sticker library keys (video stickers, owner 2026-12-01, vsticker SPEC 2.3)
+
+    /// A sticker I keep on the server is sealed ONCE under its own random key (StickerSeal); each send
+    /// only wraps that key for the chat, exactly as a send wraps a fresh file key (1:1 `k`/`kn`,
+    /// group `w` + `a`). `nonce` = the poster's data nonce, which goes in the message's `enc.n`.
+    /// nil = keys not ready / no members. Throws `MissingRecipientKeyError` as the send functions do.
+    func wrapStickerKey(_ key: Bytes, nonce: String, toCid: String, members: [String]?) async throws -> EncMeta? {
+        guard key.count == 32 else { return nil }
+        return try await wrapFileKey(key, nonce: nonce, toCid: toCid, members: members)
+    }
+
+    /// The sticker key sealed to my OWN keypair ("boxB64.nonceB64"), stored in `stickerLib/{sid}`
+    /// so a new phone holding this account's identity key (Backup PIN) can open my stickers again.
+    /// The server never holds a usable key. nil = keys not ready.
+    func sealKeyToSelf(_ key: Bytes) async -> String? {
+        guard key.count == 32 else { return nil }
+        do { try await ensureReady() } catch { return nil }
+        guard let pair = lock.withLock({ () -> (Bytes, Bytes)? in
+            guard let sk = mySecretKey, let pk = myPublicKey else { return nil }
+            return (sk, pk)
+        }) else { return nil }
+        guard let w: (authenticatedCipherText: Bytes, nonce: Box.Nonce) =
+                sodium.box.seal(message: key, recipientPublicKey: pair.1, senderSecretKey: pair.0) else { return nil }
+        return Data(w.authenticatedCipherText).base64EncodedString() + "." + Data(w.nonce).base64EncodedString()
+    }
+
+    /// Reverse of `sealKeyToSelf`. nil = not this account's key (or a damaged value).
+    func openKeyFromSelf(_ wrapped: String) async -> Bytes? {
+        let parts = wrapped.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2, let box = Data(base64Encoded: parts[0]),
+              let nonce = Data(base64Encoded: parts[1]) else { return nil }
+        do { try await ensureReady() } catch { return nil }
+        guard let pair = lock.withLock({ () -> (Bytes, Bytes)? in
+            guard let sk = mySecretKey, let pk = myPublicKey else { return nil }
+            return (sk, pk)
+        }) else { return nil }
+        guard let key = sodium.box.open(authenticatedCipherText: Bytes(box), senderPublicKey: pair.1,
+                                        recipientSecretKey: pair.0, nonce: Bytes(nonce)),
+              key.count == 32 else { return nil }
+        return key
+    }
+
     /// `fileKey` wrapped for the people of `toCid` exactly the way the two send functions wrap it
     /// (1:1: `k`/`kn` for the other person, as `encryptBytes`; group: `w` + `a`, as
     /// `encryptBytesForGroup`), with data nonce `nonce`. nil = keys not ready or no members listed.

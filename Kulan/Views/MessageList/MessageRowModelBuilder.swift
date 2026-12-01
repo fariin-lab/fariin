@@ -843,7 +843,28 @@ enum MessageRowModelBuilder {
             gated: false,
             messageId: m.id,
             authorId: m.authorId,
-            sticker: s)
+            sticker: s,
+            stickerMessage: videoStickerMessage(m, s))
+    }
+
+    /// 2026-12-01 video stickers (SPEC 7.4): what the bubble's `VideoStickerView` needs, and nothing
+    /// that changes while the row is on screen. Every field is copied from `m` (createdAt too), so two
+    /// builds of the same row are equal and the player is never reset by a reaction or a tick.
+    private static func videoStickerMessage(_ m: Message, _ s: Sticker) -> Message? {
+        guard let wire = m.stickerWire, wire.isVideo else { return nil }
+        var v = Message(localSticker: s, png: nil, width: m.width ?? 512, height: m.height ?? 512,
+                        authorId: m.authorId, clientId: m.id, sendState: .sending)
+        v.sendState = nil
+        v.clientId = m.clientId
+        v.createdAt = m.createdAt
+        v.imageUrl = m.imageUrl
+        v.enc = m.enc
+        v.stickerPack = m.stickerPack
+        v.stickerId = m.stickerId
+        v.stickerEmoji = m.stickerEmoji
+        v.stickerAnimated = m.stickerAnimated
+        v.stickerWire = wire
+        return v
     }
 
     private static func albumBody(_ m: Message, ctx: MessageRowContext) -> BubbleBody.AlbumBody {
@@ -1435,6 +1456,11 @@ enum MessageRowModelBuilder {
         // from the pack, not a url, so its quote carries the words only.
         if o.isSticker {
             if o.stickerPack == "mine", let url = o.imageUrl, !url.isEmpty { return .media(url: url, enc: o.enc, play: false) }
+            // 2026-12-01: a public sticker's `imageUrl` is its plain https poster on the sticker host
+            // (a still, SPEC R37: a quote never plays), drawn like a GIF's link.
+            if o.stickerPack == StickerPackIds.pub, let url = o.imageUrl, url.hasPrefix("https://") {
+                return .media(url: url, enc: nil, play: false)
+            }
             return .none
         }
         if o.isVideo, let url = o.thumbUrl { return .media(url: url, enc: o.thumbEnc, play: true) }

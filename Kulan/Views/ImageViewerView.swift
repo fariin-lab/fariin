@@ -709,6 +709,14 @@ struct ImageViewerView: View {
                     } else {
                         Button { save() } label: { Label("Save Image", systemImage: "square.and.arrow.down") }
                     }
+                    // CREATE STICKER (owner 2026-12-01, SPEC 17.7): right under Save Image, the sticker
+                    // maker with this photo already loaded. Never for view-once or no-saving chats and
+                    // channels (both make `savingLocked` true, so this block is not drawn).
+                    if !message.viewOnce, currentImage != nil {
+                        Button { makeSticker() } label: {
+                            Label { Text("Create Sticker") } icon: { Image("ic_sticker").renderingMode(.template) }
+                        }
+                    }
                 }
                 if mayDelete {
                     Button(role: .destructive) { if !deletingForEveryone { confirmDelete = true } } label: { Label("Delete", systemImage: "trash") }
@@ -1021,6 +1029,12 @@ struct ImageViewerView: View {
     private func share() {
         guard !savingLocked, let image = currentImage else { return }
         shareItems = [image]
+    }
+
+    /// The photo on screen into the sticker maker's editor (origin "chat"); the viewer stays under it.
+    private func makeSticker() {
+        guard !savingLocked, !currentMessage.viewOnce, let image = currentImage else { return }
+        StickerCreatorDoor.makeFromPhoto(image)
     }
 
     /// The page on screen, for Forward (an album page carries its own picture and key).

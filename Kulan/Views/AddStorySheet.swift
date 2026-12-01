@@ -543,6 +543,10 @@ struct StoryLibraryPicker: View {
     var flyScope: MediaOpenRects.Scope? = nil
     /// The one action on a tile's long-press platter in single-pick mode.
     var pickLabel: String = "Add to Story"
+    /// RAW VIDEO PICK (video sticker maker, 2026-12-01): a picked video is handed back as its asset,
+    /// not resolved here: no 10-minute check, no export. The maker reads it in place and shows its
+    /// own download progress for an iCloud clip. Nil for every other door, which is unchanged.
+    var onVideoAsset: ((PHAsset) -> Void)? = nil
     /// ⛔ PHOTOS SENT AS FILES — owner 2026-11-08: the chat's Add files page opens THIS picker, and
     /// what is ticked goes out as file messages carrying the original bytes. When set, the button
     /// reads "Send N" and hands back the raw assets in tap order without resolving them to images
@@ -1211,6 +1215,7 @@ struct StoryLibraryPicker: View {
         // the sheet does not move until Add.
         if allowsMultiple { toggle(asset); return }
         if asset.mediaType == .video {
+            if let onVideoAsset { onVideoAsset(asset); return }
             guard !loadingVideo else { return }
             // TEN MINUTES IS THE CEILING (owner's spec). Under it, any length is fine — a
             // long video becomes several 90-second stories on its own. Over it, say so

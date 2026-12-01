@@ -369,6 +369,11 @@ enum DeliveryCursor {
     @MainActor static func fetchMissing(_ m: Message, cid: String) {
         guard !m.viewOnce, !m.deleted else { return }
         if m.type == "sticker", m.stickerPack != "mine" { return }   // L-52: the pack draws it
+        // 2026-12-01: a video sticker's MP4 too (opened into the sticker cache), so it plays the moment
+        // the chat opens. Small (<= 400 KB), one fetch however many ask, under the photo setting.
+        if m.type == "sticker", m.stickerWire?.isVideo == true, AutoDownloadPrefs.allowedNow(.photos) {
+            Task { _ = await StickerMediaCache.shared.videoFile(for: m, cid: cid) }
+        }
         if !m.album.isEmpty {
             for (i, it) in m.album.enumerated() {
                 if it.isVideo, let v = it.videoUrl, !v.isEmpty {

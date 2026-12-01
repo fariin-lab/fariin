@@ -7678,6 +7678,7 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         glideInterruptedByReader()
     }
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { VideoStickerEngine.shared.noteScrollEnded() }   // video stickers resume (2026-12-01)
         guard !ignoringScrollEvents else { return }
         // The finger has left. If the keyboard shrank the inset out from under a reader who was at the
         // newest message (interactive dismissal), this is the first honest moment to put them back.
@@ -7702,12 +7703,19 @@ final class MessageListController: UIViewController, UICollectionViewDelegate, U
         perform(.newest(animated: animated))
     }
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        VideoStickerEngine.shared.noteScrollEnded()   // video stickers resume (2026-12-01)
         guard !ignoringScrollEvents else { return }   // our own stop, not the reader's — see stopScrolling
         payOwedBottomPin()   // owner audit 2026-10-06 chat #37
         restoreReaderPosition(); recordDistanceFromBottom(); reportReadingPosition(); settleFlush()
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // Video stickers hold their frame during a fast fling (2026-12-01, VideoStickerEngine). Only a
+        // finger's scroll (or its coast) counts: a jump the list makes itself has no end event, and a
+        // "fast" seen there would hold every sticker still until the next touch.
+        if scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating {
+            VideoStickerEngine.shared.noteScroll(scrollView)
+        }
         // ⚠️ DIAGNOSTIC (owner 2026-11-09, video IMG_1520: a chat opens on old messages, then snaps
         // to the newest half a second later). A big move in the first 5 s after the land, not by
         // a finger, with every flag that names a mover.

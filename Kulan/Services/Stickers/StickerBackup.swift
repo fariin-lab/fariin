@@ -28,6 +28,29 @@ enum StickerBackup {
         folder(uid).child("\(id).png").delete { _ in }
     }
 
+    /// Sticker sets (2026-12-01): the PNGs of made stickers a set holds that this phone is missing.
+    /// Missing or unreadable ones are left out.
+    static func fetchMine(ids: [String], uid: String) async -> [String: Data] {
+        var out: [String: Data] = [:]
+        for id in ids where StickerStore.isSafeId(id) {
+            if let png = try? await folder(uid).child("\(id).png").data(maxSize: 2 * 1024 * 1024) { out[id] = png }
+        }
+        return out
+    }
+
+    /// Sticker sets (2026-12-01, SETS-SPEC 5.1): an old build's "Remove from Favorites" deletes the
+    /// account copy of a made sticker that a set on a new build still holds. When the copy is gone
+    /// (and only then) the PNG on this phone goes up again.
+    static func ensureMine(id: String, uid: String) {
+        guard StickerStore.isSafeId(id) else { return }
+        let file = StickerStore.pngFile(id)
+        folder(uid).child("\(id).png").getMetadata { _, error in
+            guard let error, (error as NSError).code == StorageErrorCode.objectNotFound.rawValue,
+                  let png = try? Data(contentsOf: file), !png.isEmpty else { return }
+            uploadMine(png, id: id, uid: uid)
+        }
+    }
+
     /// The whole Favorites list, replacing the last one.
     static func writeIndex(_ favorites: [Sticker], uid: String) {
         guard let data = try? JSONEncoder().encode(favorites) else { return }

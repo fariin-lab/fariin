@@ -886,6 +886,8 @@ struct RootView: View {
         MsgPolicy.shared.start(uid: AuthService.shared.uid ?? "")
         // The owner's feature switches (config/features). Saved for the NEXT launch; see RemoteFeatures.
         RemoteFeatures.shared.start()
+        // The sticker library host and the video sticker switches (config/stickers, 2026-12-01).
+        StickerConfig.shared.start()
         // This account's flags and limits from getAppConfig, plus the config/epoch listener.
         ConfigClient.shared.start(uid: AuthService.shared.uid ?? "")
         // Fariin Plus (contract v1): this account's plusState; answers visible:false for everyone the

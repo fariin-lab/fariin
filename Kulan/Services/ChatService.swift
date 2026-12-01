@@ -5118,7 +5118,13 @@ enum ChatService {
            s.hasPrefix("http") { out.append(s) }
         // A GIF is a public Giphy url we never uploaded — deleting it is not ours to do.
         if (d["type"] as? String) == "gif" { return [] }
-        return out
+        // A video sticker's MP4 rides in `stkVideoUrl`: a per-message one (`chat/{cid}/{mid}.v.enc`,
+        // the upload fallback) is this message's own file and goes with it (deep check L1).
+        if (d["type"] as? String) == "sticker", let v = d["stkVideoUrl"] as? String,
+           v.hasPrefix("http") || R2Media.isRef(v) { out.append(v) }
+        // A library sticker file is shared by every message that sends it (SPEC R3): never ours to
+        // delete with one message.
+        return out.filter { !StickerURLs.isLibraryStickerUrl($0) }
     }
 
     /// 2026-09-24 feature-audit: the chat list's "Reacted …" preview came from a message that has
@@ -6762,6 +6768,8 @@ extension Message {
 extension Storage {
     func safeReference(forURL url: String) -> StorageReference? {
         guard let u = URL(string: url), let scheme = u.scheme?.lowercased() else { return nil }
+        // A library sticker file is shared by many messages: never deleted with one (SPEC R3).
+        if StickerURLs.isLibraryStickerUrl(url) { return nil }
         if scheme == "gs" { return u.host?.isEmpty == false ? reference(forURL: url) : nil }
         guard scheme == "https", u.host?.lowercased() == "firebasestorage.googleapis.com",
               u.path.hasPrefix("/v0/b/"), u.path.contains("/o/") else { return nil }

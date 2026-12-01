@@ -405,6 +405,10 @@ enum BubbleBody: Equatable {
         var authorId: String = ""
         /// `.sticker` only: which art (pack + file), so the row can draw the bundled copy.
         var sticker: Sticker? = nil
+        /// `.sticker` and a VIDEO sticker only (2026-12-01): a trimmed copy of the message (id, author,
+        /// poster link + key, the stk* fields) that `VideoStickerView` plays from. Trimmed so a reaction
+        /// or a read tick on the message does not make this body unequal. nil for every other sticker.
+        var stickerMessage: Message? = nil
         /// A quoted channel post's card (owner 2026-11-07): under the picture and the caption, the
         /// same card a text quote post draws, and the time under it.
         var quoteCard: LinkPreview? = nil

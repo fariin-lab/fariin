@@ -233,7 +233,9 @@ final class MediaBubbleView: UIView {
             v.isHidden = false
             v.frame = plan.media
             if let s = m.sticker {
-                v.configure(s, url: m.url, enc: m.enc, cid: cid, mid: m.messageId, localData: m.localData)
+                // A video sticker (2026-12-01) also plays over its poster (`video`).
+                v.configure(s, url: m.url, enc: m.enc, cid: cid, mid: m.messageId, localData: m.localData,
+                            video: m.stickerMessage)
             } else {
                 v.reset()
             }
