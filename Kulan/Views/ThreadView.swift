@@ -5303,7 +5303,7 @@ struct ThreadView: View {
                 togglePin(m)
             })
         }
-        if savingAllowed, !m.isArticle {   // never an article's old-app lines
+        if savingAllowed, channelArticle(m) == nil {   // never an article's old-app lines
             items.append(UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
                 guard savingAllowed else { return }   // switched on while the menu was open
                 TextFormat.copy(m.text, bold: m.boldRanges, links: m.textLinks)   // bold goes too (owner 2026-11-11)
@@ -5462,7 +5462,7 @@ struct ThreadView: View {
         // Edit and Info already had this guard; Reply, Forward and Pin now share it.
         let delivered = m.sendState == nil
         // A CHANNEL ARTICLE (2026-12-01, SPEC 4.4.1): "Open article" first, for everyone who sees it.
-        if let card = m.article, delivered {
+        if let card = channelArticle(m), delivered {
             out.append(CMAction(title: "Open article", icon: "doc.richtext") {
                 ArticleEntry.openReader(cid: cid, aid: m.id, card: card, from: nil)
             })
@@ -5492,7 +5492,7 @@ struct ThreadView: View {
                     forwardIsQuote = false
                     forwardTarget = live
                 })
-            } else if m.isArticle, postLink(m) != nil {
+            } else if channelArticle(m) != nil, postLink(m) != nil {
                 // An article is never copied (SPEC 4.4.2): Forward sends the post itself, its link
                 // with the post's card, through the same Share sheet as the share arrow.
                 out.append(CMAction(title: "Forward", icon: "arrowshape.turn.up.right", badge: "chatMenu.forward") {
@@ -5535,7 +5535,7 @@ struct ThreadView: View {
                 copyPostLink(link)
             })
         }
-        if !m.text.isEmpty && !m.isFeatureMarker && !m.viewOnce && savingAllowed && !m.isArticle {
+        if !m.text.isEmpty && !m.isFeatureMarker && !m.viewOnce && savingAllowed && channelArticle(m) == nil {
             out.append(CMAction(title: "Copy", icon: "doc.on.doc", badge: "chatMenu.copy") {
                 // The words as they are NOW: an edit or a delete arriving while the menu is open
                 // must not be copied around it. Same for No Saving switched on meanwhile.
@@ -5569,7 +5569,7 @@ struct ThreadView: View {
                 inputFocused = true
             })
         }
-        if m.edited && !m.deleted && canSeeEditHistory && !m.isArticle {   // 2026-09-24 feature-audit: earlier versions, either side
+        if m.edited && !m.deleted && canSeeEditHistory && channelArticle(m) == nil {   // 2026-09-24 feature-audit: earlier versions, either side
             out.append(CMAction(title: "Edit History", icon: "clock.arrow.circlepath", badge: "chatMenu.editHistory") { editHistoryTarget = MessageRef(id: m.id) })
         }
         // A CHANNEL ARTICLE is edited in the article editor, by its author or the channel owner
@@ -7616,7 +7616,7 @@ struct ThreadView: View {
         guard canForward(m) else { return false }
         // A channel article is never copied (SPEC 4.4.2): a copy would be the old-app photo and its
         // fallback lines. Its Forward shares the post instead (`customMenuActions`).
-        if m.isArticle { return false }
+        if channelArticle(m) != nil { return false }
         guard let q = m.quoteId else { return true }
         return QuoteStore.isQid(q)
     }
@@ -7768,6 +7768,14 @@ struct ThreadView: View {
     /// A GIF too (2026-11-21, "Add Caption"): its caption can be edited, added or removed like a photo's.
     static func captionOptional(_ m: Message) -> Bool { m.isImage || m.isVideo || m.isAlbum || m.isFile || m.isGif }
 
+    /// The article card of `m` when this chat is a channel. `Message.article` is read in any chat
+    /// whose id has no "_", groups included, and a group message is written by its member's phone,
+    /// so a modified app could put the key there. In a group it stays a plain message: Copy,
+    /// Forward and the normal delete keep working (articleDelete would refuse a group message).
+    private func channelArticle(_ m: Message) -> ArticleCard? {
+        conversation?.isChannel == false ? nil : m.article
+    }
+
     /// "Edit article" on a published channel article: its author or the channel's owner, while I am
     /// one of the channel's admins and the writer and the edit switch are on (SPEC 0.1 #12, R50).
     private func canEditArticle(_ m: Message) -> Bool {
@@ -7782,7 +7790,7 @@ struct ThreadView: View {
         // send or delete, not to rewrite. (A forward back into its own chat is a plain message,
         // `ChatService.isForward`, and stays editable like any other of mine.)
         m.authorId == me && !m.forwarded && !iAmMuted && !m.deleted && !m.isAudio && !m.isCall && !m.isSystem
-            && !m.isArticle   // an article is edited in its own editor ("Edit article"), never as text
+            && channelArticle(m) == nil   // an article is edited in its own editor ("Edit article"), never as text
             && !m.isFeatureMarker && !m.viewOnce && m.sendState == nil
             // A photo, video, album or file with NO caption is editable too (owner 2026-11-15: a
             // channel video sent without words had no Edit, so adding text meant uploading again).
@@ -17636,7 +17644,9 @@ private struct MessageActionDialogs: ViewModifier {
         let undoable = onMarkDeleted(m)
         // A channel article goes through the server's articleDelete (SPEC 3.2, 4.4): it removes the
         // body, the drafts and the files with the post. One op id for this delete, reused on retry.
-        if m.isArticle {
+        // Channels only: a group message carrying the key (a modified app) takes the normal delete,
+        // which articleDelete would refuse, so it could never be removed.
+        if m.isArticle, conversation?.isChannel != false {
             let opId = ArticleService.newOpId()
             let c = cid
             Task {
@@ -17669,7 +17679,7 @@ private struct MessageActionDialogs: ViewModifier {
                 // owner 2026-11-11: a channel post I may delete gets the centred glass confirm.
                 if channelConfirm(m) {
                     pendingDelete = nil
-                    let article = m.isArticle
+                    let article = m.isArticle && conversation?.isChannel != false
                     GlassConfirmDoor.show(title: article ? "Delete this article?" : "Delete this post?",
                                           message: "It will be removed for all followers.",
                                           confirm: "Delete") { deleteForEveryone(m) }
