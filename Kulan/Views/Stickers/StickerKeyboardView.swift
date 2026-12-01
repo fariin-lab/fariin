@@ -12,7 +12,7 @@ import Observation
 // inputView cannot host its own text field's keys). X lifts the card into a window above the
 // keyboard, gives the composer its panel back, and springs the card down onto it at the panel's
 // own height before putting it home. See `expandForGifSearch` / `collapseGifSearch`.
-// ⛔ STICKER SETS — owner 2026-12-01 ("when long press sticker show new feature add to set; when
+// ⛔ STICKER SETS, owner 2026-12-01 ("when long press sticker show new feature add to set; when
 // create, that sticker set becomes a tab"; vsticker SETS-SPEC 3.1-3.5). Shelves and strip in this
 // order: Recently Used, Saved (the old Favorites), my sets (StickerSets, the person's order), packs.
 // A set's strip icon is its cover sticker's still; long-press it for Rename, Choose Cover, Manage
