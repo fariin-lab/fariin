@@ -943,6 +943,10 @@ struct ChatSearchPage: View {
                 chatMenu: chatMenu,
                 chatPeek: chatPeek)
 
+            // The bottom edge fades the rows into the page (the reference app's results edge):
+            // as tall as the bottom inset plus 8, the fade over its first 50 at most.
+            if !shimmer { bottomFade }
+
             if model.isEmpty && peers.isEmpty && !shimmer {
                 emptyState
                     .transition(.opacity.animation(.spring(duration: 0.4)))
@@ -968,6 +972,22 @@ struct ChatSearchPage: View {
                     .allowsHitTesting(false)
             }
         }
+    }
+
+    private var bottomFade: some View {
+        GeometryReader { geo in
+            let h = geo.safeAreaInsets.bottom + 8
+            let solid = 1 - min(h, 50) / max(h, 1)
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                LinearGradient(stops: [.init(color: Color(uiColor: .systemBackground).opacity(0), location: 0),
+                                       .init(color: Color(uiColor: .systemBackground), location: 1 - solid)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: h)
+            }
+            .ignoresSafeArea(edges: .bottom)
+        }
+        .allowsHitTesting(false)
     }
 
     /// The full-page placeholder: a typed query with nothing to show yet, while the server answers.
