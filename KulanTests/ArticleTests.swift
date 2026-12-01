@@ -56,7 +56,7 @@ final class ArticleTests: XCTestCase {
             ["t": "table", "id": "abcdefgh", "rows": 3] as [String: Any],          // unknown type
             ["t": "p", "id": "abcdefgi"],                         // missing x
             ["t": "p", "id": "no", "x": "short id"],              // bad id
-            ["t": "img", "id": "abcdefgj", "k": "https://x.com/a.jpg", "w": 10, "h": 10] as [String: Any],   // https picture
+            ["t": "img", "id": "abcdefgj", "k": "https://example.com/a.jpg", "w": 10, "h": 10] as [String: Any],   // https picture
             ["t": "img", "id": "abcdefgk", "k": "r2:chat/C9/A1-a1.enc", "w": 10, "h": 10] as [String: Any],  // other channel
             "not a block",
             ["t": "p", "id": "abcdefgl", "x": "fine"],
