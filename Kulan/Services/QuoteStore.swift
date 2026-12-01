@@ -538,6 +538,9 @@ struct QuoteCard: Equatable, Codable {
         pending.removeAll(); done.removeAll(); doneOrder.removeAll()
     }
 
+    /// The served card on hand, asking nothing (a row signature must not start a request).
+    func peek(_ qid: String) -> QuoteCard? { cards[qid] }
+
     /// What the row signature carries for this quote.
     func token(_ qid: String) -> String {
         guard let c = cards[qid] else { return "?" }

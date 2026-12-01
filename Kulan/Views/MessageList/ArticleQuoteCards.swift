@@ -76,6 +76,13 @@ enum ArticleQuoteLines {
         return nil
     }
 
+    /// Is the card map of post `mid` on hand? Starts nothing. For a row's signature (ThreadView):
+    /// the map landing changes the card's height (cover size, title) and its eyebrow, and a row is
+    /// re-measured only when its signature moves.
+    func has(cid: String, mid: String) -> Bool {
+        entries[Self.key(cid, mid)] != nil
+    }
+
     /// The same, waited for (the share and quote sheets, which have time).
     func load(cid: String, mid: String) async -> Entry? {
         let k = Self.key(cid, mid)
