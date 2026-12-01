@@ -286,12 +286,13 @@ enum ArticleCodec {
         var out: [String: Any] = ["v": ArticleContract.version, "title": doc.title, "sum": doc.sum,
                                   "blocks": doc.blocks.map(encodeBlock)]
         if let c = doc.cover { out["cover"] = encodeCover(c) }
-        return try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
+        return try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
-    /// Sorted-key JSON bytes of a wire doc: its size is the server's 512 KB measure.
+    /// Sorted-key JSON bytes of a wire doc: its size is the server's 512 KB measure (slashes not
+    /// escaped, the way the server's JSON.stringify counts).
     static func jsonBytes(_ wire: [String: Any]) -> Data? {
-        try? JSONSerialization.data(withJSONObject: wire, options: [.sortedKeys])
+        try? JSONSerialization.data(withJSONObject: wire, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
     static func encodeCover(_ c: ArticleCover) -> [String: Any] {
@@ -446,7 +447,7 @@ enum ArticleCodec {
         let linkStart = text.utf16.count
         text += link
         let spans: [[Any]] = [[0, title.utf16.count, "b"], [linkStart, link.utf16.count, "l", link]]
-        let data = (try? JSONSerialization.data(withJSONObject: spans)) ?? Data()
+        let data = (try? JSONSerialization.data(withJSONObject: spans, options: [.withoutEscapingSlashes])) ?? Data()
         return (text, String(data: data, encoding: .utf8) ?? "[]")
     }
 
