@@ -50,6 +50,9 @@ struct ChatSearchOverlay: View {
     var groups: () -> [PublicGroupHit]
     /// The server's ranking of `people` and `groups` together ("u:uid" / "g:cid").
     var globalOrder: () -> [String] = { [] }
+    /// The chat list's own long-press menu and peek, for chat results here.
+    var chatMenu: (Conversation) -> [UIMenuElement] = { _ in [] }
+    var chatPeek: ((Conversation) -> UIViewController)? = nil
     var personRow: (UserProfile) -> AnyView
     var onOpenChat: (Conversation) -> Void
     /// A found message: its chat, opened at that message.
@@ -79,6 +82,8 @@ struct ChatSearchOverlay: View {
          myPeople: @escaping () -> [UserProfile] = { [] },
          groups: @escaping () -> [PublicGroupHit] = { [] },
          globalOrder: @escaping () -> [String] = { [] },
+         chatMenu: @escaping (Conversation) -> [UIMenuElement] = { _ in [] },
+         chatPeek: ((Conversation) -> UIViewController)? = nil,
          personRow: @escaping (UserProfile) -> AnyView,
          onOpenChat: @escaping (Conversation) -> Void,
          onOpenMessage: @escaping (Conversation, String) -> Void,
@@ -97,6 +102,8 @@ struct ChatSearchOverlay: View {
         self.myPeople = myPeople
         self.groups = groups
         self.globalOrder = globalOrder
+        self.chatMenu = chatMenu
+        self.chatPeek = chatPeek
         self.personRow = personRow
         self.onOpenChat = onOpenChat
         self.onOpenMessage = onOpenMessage
@@ -121,7 +128,8 @@ struct ChatSearchOverlay: View {
         if isSearching {
             ChatSearchPage(query: query, me: me, dark: dark, searching: searching,
                            chats: chats, people: people, myPeople: myPeople, groups: groups,
-                           globalOrder: globalOrder, personRow: personRow,
+                           globalOrder: globalOrder, chatMenu: chatMenu, chatPeek: chatPeek,
+                           personRow: personRow,
                            onOpenChat: onOpenChat, onOpenMessage: onOpenMessage, onOpenPerson: onOpenPerson,
                            onOpenPublicGroup: onOpenPublicGroup, onSuggest: onSuggest)
                 // ⛔ AFTER THE BAR HAS GONE UP (owner 2026-10-18, build 973: "the Recent heading goes
@@ -757,6 +765,9 @@ struct ChatSearchPage: View {
     var groups: () -> [PublicGroupHit]
     /// The server's ranking of `people` and `groups` together ("u:uid" / "g:cid").
     var globalOrder: () -> [String] = { [] }
+    /// The chat list's own long-press menu and peek, for chat results here.
+    var chatMenu: (Conversation) -> [UIMenuElement] = { _ in [] }
+    var chatPeek: ((Conversation) -> UIViewController)? = nil
     /// The stranger row itself, still built by the chat list — the same handover `ChatListTable`
     /// already uses, and for the same reason: `newPersonRow` stays the single place that row is
     /// described, privacy rules included.
@@ -809,6 +820,8 @@ struct ChatSearchPage: View {
          myPeople: @escaping () -> [UserProfile] = { [] },
          groups: @escaping () -> [PublicGroupHit] = { [] },
          globalOrder: @escaping () -> [String] = { [] },
+         chatMenu: @escaping (Conversation) -> [UIMenuElement] = { _ in [] },
+         chatPeek: ((Conversation) -> UIViewController)? = nil,
          personRow: @escaping (UserProfile) -> AnyView,
          onOpenChat: @escaping (Conversation) -> Void,
          onOpenMessage: @escaping (Conversation, String) -> Void,
@@ -824,6 +837,8 @@ struct ChatSearchPage: View {
         self.myPeople = myPeople
         self.groups = groups
         self.globalOrder = globalOrder
+        self.chatMenu = chatMenu
+        self.chatPeek = chatPeek
         self.personRow = personRow
         self.onOpenChat = onOpenChat
         self.onOpenMessage = onOpenMessage
@@ -914,7 +929,15 @@ struct ChatSearchPage: View {
                 onAction: { id in headerAction(id) },
                 onNearBottom: { loadMoreMessages() },
                 header: peers.isEmpty ? nil : AnyView(TopPeersRow(peers: peers, me: me, onOpen: openPeer)),
-                animateSeq: animateSeq)
+                animateSeq: animateSeq,
+                chatFor: { row in
+                    switch row.kind {
+                    case .chat, .group, .recentChat: return model.chats[row.key]
+                    default: return nil
+                    }
+                },
+                chatMenu: chatMenu,
+                chatPeek: chatPeek)
 
             if model.isEmpty && peers.isEmpty && !shimmer {
                 emptyState
@@ -2441,6 +2464,11 @@ struct SearchResultsTable: UIViewControllerRepresentable {
     /// Bumped by Show More / Show Less: the next change of rows is animated. Any other change
     /// (the server's rows landing, the message index) just appears, as in the reference app.
     var animateSeq: Int = 0
+    /// A chat result's conversation (nil for every other row), and the chat list's own menu and
+    /// peek for it: the reference app gives every chat result the inbox's long press.
+    var chatFor: (SearchPageRow) -> Conversation? = { _ in nil }
+    var chatMenu: (Conversation) -> [UIMenuElement] = { _ in [] }
+    var chatPeek: ((Conversation) -> UIViewController)? = nil
 
     func makeUIViewController(context: Context) -> SearchResultsTableController {
         let vc = SearchResultsTableController()
@@ -2735,7 +2763,8 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     // MARK: Selection
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: false)
+        // Faded out (0.3 s), as the reference app lets go of a pressed row.
+        tableView.deselectRow(at: indexPath, animated: true)
         guard let r = row(at: indexPath) else { return }
         host?.parent.onSelect(r)
     }
@@ -2765,14 +2794,17 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
 
     // MARK: Long press
 
-    /// A Recent row's long press (owner 2026-11-19): the red Remove from Recent first, then a
-    /// line under it, the reference app's order. Only rows in a Recent section; other results
-    /// keep no menu.
+    /// A result's long press. A chat (or group, or channel) gets the chat list's own menu with
+    /// the chat's peek above it, as the reference app gives every chat result. A row in a Recent
+    /// section gets the red Remove from Recent first (owner 2026-11-19), then a line, then the
+    /// chat's menu when it is a chat. Other rows keep no menu.
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
                    point: CGPoint) -> UIContextMenuConfiguration? {
-        guard sections[safe: indexPath.section]?.isRecent == true,
-              let r = row(at: indexPath),
-              r.kind == .recentChat || r.kind == .recentPerson || r.kind == .publicGroup else { return nil }
+        guard let r = row(at: indexPath), let parent = host?.parent else { return nil }
+        let inRecent = sections[safe: indexPath.section]?.isRecent == true
+            && (r.kind == .recentChat || r.kind == .recentPerson || r.kind == .publicGroup)
+        let chat = parent.chatFor(r)
+        guard inRecent || chat != nil else { return nil }
         // A Recent chat row is keyed by its chat; a person recorded before the chat existed is
         // keyed by their uid, so both go.
         var keys: Set<String> = [r.key]
@@ -2780,12 +2812,44 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
             let parts = r.key.split(separator: "_").map(String.init)
             if parts.count == 2, parts.contains(me), let other = parts.first(where: { $0 != me }) { keys.insert(other) }
         }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-            let remove = UIAction(title: "Remove from Recent", image: UIImage(systemName: "xmark.circle"),
-                                  attributes: .destructive) { _ in
-                for k in keys { RecentSearches.shared.remove(key: k) }
+        var preview: UIContextMenuContentPreviewProvider? = nil
+        if let chat, let peek = parent.chatPeek {
+            preview = { peek(chat) }
+        }
+        let menu = parent.chatMenu
+        // The row's id, so a tap on the peek can find the row again (`willPerformPreviewAction`).
+        return UIContextMenuConfiguration(identifier: r.id as NSString, previewProvider: preview) { _ in
+            var children: [UIMenuElement] = []
+            if inRecent {
+                let remove = UIAction(title: "Remove from Recent", image: UIImage(systemName: "xmark.circle"),
+                                      attributes: .destructive) { _ in
+                    for k in keys { RecentSearches.shared.remove(key: k) }
+                }
+                children.append(UIMenu(options: .displayInline, children: [remove]))
             }
-            return UIMenu(children: [UIMenu(options: .displayInline, children: [remove])])
+            if let chat {
+                let items = menu(chat)
+                if !items.isEmpty { children.append(UIMenu(options: .displayInline, children: items)) }
+            }
+            return UIMenu(children: children)
+        }
+    }
+
+    /// A tap on a chat's peek opens that chat, as the chat list does (the menu closes first).
+    func tableView(_ tableView: UITableView,
+                   willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
+                   animator: UIContextMenuInteractionCommitAnimating) {
+        guard let id = configuration.identifier as? String, let parent = host?.parent else { return }
+        var found: SearchPageRow? = nil
+        for s in sections {
+            if let r = s.rows.first(where: { $0.id == id }) { found = r; break }
+        }
+        guard let r = found, parent.chatFor(r) != nil else { return }
+        animator.preferredCommitStyle = .dismiss
+        animator.addAnimations {
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { parent.onSelect(r) }
         }
     }
 }

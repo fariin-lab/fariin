@@ -2246,6 +2246,8 @@ struct ChatsView: View {
                 myPeople: { myHits },
                 groups: { groupHits },
                 globalOrder: { globalOrder },
+                chatMenu: { chatMenuElements($0) },
+                chatPeek: { chatPeek($0) },
                 personRow: { AnyView(searchPersonRow($0)) },
                 onOpenChat: { conv in
                     openChat(ChatTarget(id: conv.id, name: conv.displayName(me),
@@ -2882,6 +2884,48 @@ struct ChatsView: View {
     /// is taken off the symbols rather than chosen are all on `ChatListIcon` in `ChatListTable.swift`.
     /// Do not go back to bare `UIImage(systemName:)` / `UIImage(named:)` here, in either direction:
     /// mixing one sized image with one unsized one is the whole of what he circled.
+    /// The long-press peek of a chat: the real chat screen in preview mode. Shared by the chat
+    /// list and the search page's chat results.
+    private func chatPeek(_ conv: Conversation) -> UIViewController {
+        // ⛔ THE REAL CHAT, NOT A DRAWING OF IT — owner, 2026-09-27: "the preview is not
+        // real; do what the reference app does". Theirs hands the menu its actual
+        // conversation screen in a preview mode (read from its source, four passes): same
+        // wallpaper, same bubbles, same colour, same ticks, no input bar, no header, nothing
+        // marked read. `ChatPeekPreview` redrew the chat with the old SwiftUI bubble, which is
+        // why its colours, ticks and spacing never matched. The official channel keeps its
+        // own page, as it does when opened.
+        let vc: UIViewController = OfficialChannel.isOfficial(conv.id)
+            ? UIHostingController(rootView: ChatPeekPreview(cid: conv.id, me: me))
+            : UIHostingController(rootView: ThreadView(cid: conv.id, title: conv.displayName(me),
+                                                       photoUrl: conv.displayPhoto(me), preview: true))
+        vc.view.backgroundColor = .clear
+        vc.preferredContentSize = ChatPeekPreview.platterSize
+        // ⛔ AND THE CORNERS COME BACK WITH THE BACKGROUND — his report, 2026-09-09, once
+        // the wallpaper was showing: "when I long press chat preview corners is going to
+        // change". Clearing the view's background is what fixed the picture and is also
+        // what squared it off: the platter's rounding is applied to the controller's own
+        // backdrop, so once that is transparent there is nothing rounded left and the
+        // wallpaper runs to four square corners.
+        //
+        // The view clips itself instead. `continuous` because every other rounded surface in
+        // this app is, and a circular corner beside them reads as the odd one out.
+        //
+        // ⛔ 33 ON iOS 26, NOT A FLAT 12 — his 2026-09-11 "the preview corners now look
+        // custom, please use rounded corners for iOS 26", with the square top corners
+        // circled. 12 is the PRE-26 number: `CMContextMenu`'s card already switches 33/12 on
+        // the same availability check, so the menu under the preview was drawing a 33pt
+        // corner while the preview above it drew 12. On a preview this wide 12 does not read
+        // as rounded at all, and beside a 33 it reads as a different design.
+        //
+        // ⚠️ ONE RULE, TWO SURFACES. Taken from the menu rather than measured off the
+        // screenshot, so the card and the thing it hangs off cannot drift apart again — the
+        // same reason `StoryAudienceRow.insets` and `StoryPeoplePicker.rowInsets` exist.
+        vc.view.clipsToBounds = true
+        vc.view.layer.cornerRadius = CMActionsCard.cardCorner
+        vc.view.layer.cornerCurve = .continuous
+        return vc
+    }
+
     private func chatMenuElements(_ conv: Conversation) -> [UIMenuElement] {
         let nowMs = Date().timeIntervalSince1970 * 1000
         var out: [UIMenuElement] = []
@@ -3238,45 +3282,7 @@ struct ChatsView: View {
             //     wallpaper apparently missing.
             //
             // Telling it the size the view already committed to makes the two agree.
-            peek: { conv in
-                // ⛔ THE REAL CHAT, NOT A DRAWING OF IT — owner, 2026-09-27: "the preview is not
-                // real; do what the reference app does". Theirs hands the menu its actual
-                // conversation screen in a preview mode (read from its source, four passes): same
-                // wallpaper, same bubbles, same colour, same ticks, no input bar, no header, nothing
-                // marked read. `ChatPeekPreview` redrew the chat with the old SwiftUI bubble, which is
-                // why its colours, ticks and spacing never matched. The official channel keeps its
-                // own page, as it does when opened.
-                let vc: UIViewController = OfficialChannel.isOfficial(conv.id)
-                    ? UIHostingController(rootView: ChatPeekPreview(cid: conv.id, me: me))
-                    : UIHostingController(rootView: ThreadView(cid: conv.id, title: conv.displayName(me),
-                                                               photoUrl: conv.displayPhoto(me), preview: true))
-                vc.view.backgroundColor = .clear
-                vc.preferredContentSize = ChatPeekPreview.platterSize
-                // ⛔ AND THE CORNERS COME BACK WITH THE BACKGROUND — his report, 2026-09-09, once
-                // the wallpaper was showing: "when I long press chat preview corners is going to
-                // change". Clearing the view's background is what fixed the picture and is also
-                // what squared it off: the platter's rounding is applied to the controller's own
-                // backdrop, so once that is transparent there is nothing rounded left and the
-                // wallpaper runs to four square corners.
-                //
-                // The view clips itself instead. `continuous` because every other rounded surface in
-                // this app is, and a circular corner beside them reads as the odd one out.
-                //
-                // ⛔ 33 ON iOS 26, NOT A FLAT 12 — his 2026-09-11 "the preview corners now look
-                // custom, please use rounded corners for iOS 26", with the square top corners
-                // circled. 12 is the PRE-26 number: `CMContextMenu`'s card already switches 33/12 on
-                // the same availability check, so the menu under the preview was drawing a 33pt
-                // corner while the preview above it drew 12. On a preview this wide 12 does not read
-                // as rounded at all, and beside a 33 it reads as a different design.
-                //
-                // ⚠️ ONE RULE, TWO SURFACES. Taken from the menu rather than measured off the
-                // screenshot, so the card and the thing it hangs off cannot drift apart again — the
-                // same reason `StoryAudienceRow.insets` and `StoryPeoplePicker.rowInsets` exist.
-                vc.view.clipsToBounds = true
-                vc.view.layer.cornerRadius = CMActionsCard.cardCorner
-                vc.view.layer.cornerCurve = .continuous
-                return vc
-            },
+            peek: { chatPeek($0) },
             // 2026-09-24 fix-all #6: the next page of older chats when the list is scrolled to its
             // end. Only under the All filter with no search: a filtered list's last row is not the
             // end of the window, and paging for it would pull pages the person never sees.
