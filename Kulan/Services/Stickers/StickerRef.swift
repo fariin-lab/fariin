@@ -1,6 +1,6 @@
 import Foundation
 
-// ⛔ STICKER SETS, ONE NAME PER STICKER — owner 2026-12-01 ("when long press sticker show new feature
+// ⛔ STICKER SETS, ONE NAME PER STICKER, owner 2026-12-01 ("when long press sticker show new feature
 // add to set; when create, that sticker set becomes a tab"). A set never copies art: it keeps one
 // short string per sticker, the same in both apps and on the server (vsticker SETS-SPEC 1.1):
 //   b:<packId>/<stickerId>   a pack sticker (built in or from the admin panel)

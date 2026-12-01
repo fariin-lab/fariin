@@ -3,7 +3,7 @@ import Observation
 import FirebaseAuth
 import FirebaseFunctions
 
-// ⛔ STICKER SETS — owner 2026-12-01 ("when long press sticker show new feature add to set; when
+// ⛔ STICKER SETS, owner 2026-12-01 ("when long press sticker show new feature add to set; when
 // create, that sticker set becomes a tab"). vsticker SETS-SPEC sections 1 and 4.1.
 //
 // • A set is a private, named, ordered list of sticker REFERENCES (StickerRef). It never copies art.
