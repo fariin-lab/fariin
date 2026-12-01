@@ -428,11 +428,20 @@ enum ArticleDraftStore {
         localWriteTask?.cancel()
         writeLocal()
         guard local.dirty, local.aid != nil, conflict == nil else { return }
-        let bg = UIApplication.shared.beginBackgroundTask(withName: "articleDraftSave", expirationHandler: nil)
+        // When the time runs out first, the save stops and the task ends (iOS ends an app that keeps
+        // one past its time). The draft stays dirty, so a later save sends it.
+        let hold = ArticleBackgroundHold()
         serverSaveTask?.cancel()
-        serverSaveTask = Task { [weak self] in
+        let task = Task { [weak self] in
             await self?.saveToServer()
-            UIApplication.shared.endBackgroundTask(bg)
+            hold.end()
+        }
+        serverSaveTask = task
+        hold.id = UIApplication.shared.beginBackgroundTask(withName: "articleDraftSave") {
+            MainActor.assumeIsolated {
+                task.cancel()
+                hold.end()
+            }
         }
     }
 
@@ -985,5 +994,16 @@ enum ArticleDraftStore {
         local.dirty = false
         readOnly = true   // this session is done; a further edit starts from the published article
         status = .saved(Date())
+    }
+}
+
+/// One background task, ended once (by the save finishing or by its expiration, whichever is first).
+@MainActor private final class ArticleBackgroundHold {
+    var id: UIBackgroundTaskIdentifier = .invalid
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
