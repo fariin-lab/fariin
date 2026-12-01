@@ -791,6 +791,8 @@ struct ChatSearchPage: View {
     @State private var showAllPeople = false
     /// Bumped by Show More / Show Less, the one change of rows the table animates.
     @State private var animateSeq = 0
+    /// The full-page placeholder has gone once on this page: later hides fade.
+    @State private var shimmerHidOnce = false
     /// How many messages are drawn: 50, then 80 more each time the list nears its end.
     @State private var messagePage = ChatSearchPage.messagesFirstPage
     /// The messages matching `messageHitsQuery`, newest first.
@@ -890,6 +892,7 @@ struct ChatSearchPage: View {
                         .transition(.opacity)
                 }
                 results(model, shimmer: shimmer)
+                    .onChange(of: shimmer) { _, on in if !on && !shimmerHidOnce { shimmerHidOnce = true } }
             }
         }
         .overlay(alignment: .bottomTrailing) { if query.isEmpty && !hasChips { findChannelsButton } }
@@ -948,12 +951,15 @@ struct ChatSearchPage: View {
             // appears at once and leaves by fading out over 0.2s after 0.1s, so the rows it covered
             // are simply there when it goes. Only while nothing at all can be shown yet and the
             // server is answering; local matches never wait for it.
+            // The first time it goes on this page it goes at once (the reference app's first
+            // transition is immediate); after that it fades.
             if shimmer {
                 SearchShimmer()
                     .allowsHitTesting(false)
                     .transition(.asymmetric(
                         insertion: .identity,
-                        removal: .opacity.animation(.linear(duration: 0.2).delay(0.1))))
+                        removal: shimmerHidOnce ? AnyTransition.opacity.animation(.linear(duration: 0.2).delay(0.1))
+                                                 : AnyTransition.identity))
             }
             // 2026-09-24 feature-audit: older chats are still being fetched for this search, so
             // more matches may come. Under the results, out of the way of the rows.
@@ -1590,7 +1596,8 @@ struct ChatSearchPage: View {
                                  groupLabel: c?.groupMod.label ?? "")
             }
         case .messageLoading:
-            SearchShimmerRow()
+            // The Messages placeholder: its own row shape, with one shine running down all six.
+            SearchShimmer(kind: .message, slice: (index: Int(row.key) ?? 0, count: 6))
                 .frame(height: SearchShimmer.rowHeight)
                 .allowsHitTesting(false)
         case .findChannels:
