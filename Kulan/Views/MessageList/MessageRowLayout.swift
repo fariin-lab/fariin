@@ -1909,6 +1909,15 @@ enum MessageRowLayout {
         return CGSize(width: min(max(ceil(line1.width), line2W), maxWidth), height: h)
     }
 
+    /// The forwarded block's colour on their bubble: #2392FE by day, #5AAEFF at night.
+    private static let fwdInkTheirs = UIColor { t in
+        t.userInterfaceStyle == .dark
+            ? UIColor(red: 0x5A / 255.0, green: 0xAE / 255.0, blue: 0xFF / 255.0, alpha: 1)
+            : UIColor(red: 0x23 / 255.0, green: 0x92 / 255.0, blue: 0xFE / 255.0, alpha: 1)
+    }
+    /// On my bubble: #CFE7FF, pale enough to read on the blue and on any chat colour.
+    private static let fwdInkMine = UIColor(red: 0xCF / 255.0, green: 0xE7 / 255.0, blue: 0xFF / 255.0, alpha: 1)
+
     /// Places the block at (x, y) in row coordinates, `width` wide at most, in the bubble's own
     /// colours: on my bubble white (line 1 at 75%), on theirs the secondary grey and the accent, and
     /// a bubble style's own text colour when it has one, the way the words and the time pick theirs.
@@ -1930,9 +1939,11 @@ enum MessageRowLayout {
         let chevron = CGRect(x: titleX + titleW, y: line2Y + (line2H - BubbleMetrics.fwdChevron) / 2,
                              width: BubbleMetrics.fwdChevron, height: BubbleMetrics.fwdChevron)
         let styled = b.textHex.map { BubblePalette.hex(UInt32(truncatingIfNeeded: $0)) }
-        let ink: UIColor = styled ?? (b.isMe ? .white : BubblePalette.accent)
-        let line1Color: UIColor = styled?.withAlphaComponent(0.75)
-            ?? (b.isMe ? UIColor.white.withAlphaComponent(0.75) : .secondaryLabel)
+        // BOTH LINES IN A COLOUR OF THEIR OWN (owner 2026-12-01, the reference app's light and dark
+        // screenshots: theirs reads as "forwarded" at a glance, ours read blank). On their bubble
+        // the app's blue (lighter at night); on mine a pale sky blue that stands off the white words.
+        let ink: UIColor = styled ?? (b.isMe ? Self.fwdInkMine : Self.fwdInkTheirs)
+        let line1Color: UIColor = styled?.withAlphaComponent(0.75) ?? ink
         plan.forwarded = CGRect(x: x, y: y, width: w, height: size.height)
         plan.forwardedIcon = nil
         plan.forwardFromPlan = ForwardFromPlan(
