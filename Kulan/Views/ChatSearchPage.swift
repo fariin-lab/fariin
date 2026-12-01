@@ -765,8 +765,7 @@ struct ChatSearchPage: View {
     /// Show More on Global Search. Kept for the whole search, not reset per query (the reference
     /// app keeps it too); Show Less in the same place folds it again.
     @State private var showAllPeople = false
-    /// Show More on Messages, and how many of them are drawn while it is on.
-    @State private var showAllMessages = false
+    /// How many messages are drawn: 50, then 80 more each time the list nears its end.
     @State private var messagePage = ChatSearchPage.messagesFirstPage
     /// The messages matching `messageHitsQuery`, newest first.
     @State private var messageHits: [SearchableMessage] = []
@@ -784,8 +783,8 @@ struct ChatSearchPage: View {
     static let globalCollapsed = 3
     /// Global results shown after Show More (the server's own limit).
     static let globalMax = 20
-    /// Messages: 3 folded, 50 when opened, then 80 more each time the list nears its end.
-    static let messagesCollapsed = 3
+    /// Messages: every hit, 50 first, then 80 more each time the list nears its end (the
+    /// reference app folds only its public hashtag posts at 3, never the Messages section).
     static let messagesFirstPage = 50
     static let messagesNextPage = 80
 
@@ -1251,7 +1250,10 @@ struct ChatSearchPage: View {
                                          loading: searching,
                                          rows: globalRows))
         }
-        if let messages = messageSection(&m) { out.append(messages) }
+        // ⛔ NOT WHILE GLOBAL SEARCH IS STILL OUT (the reference app leaves the whole Messages
+        // block out until its remote peers land), so the messages never jump down when people
+        // arrive above them. With nothing local yet, the placeholder covers the wait.
+        if !searching, let messages = messageSection(&m) { out.append(messages) }
         m.sections = out
         return m
     }
@@ -1295,19 +1297,14 @@ struct ChatSearchPage: View {
             let rows = (0..<6).map { SearchPageRow(kind: .messageLoading, key: "\($0)") }
             return SearchPageSection(title: "Messages", rows: rows)
         }
-        let folds = messageHits.count > Self.messagesCollapsed
-        let shown = showAllMessages ? messagePage : Self.messagesCollapsed
         var rows: [SearchPageRow] = []
-        for h in messageHits.prefix(shown) {
+        for h in messageHits.prefix(messagePage) {
             let k = h.cid + "/" + h.id
             guard m.messages[k] == nil else { continue }
             m.messages[k] = h
             rows.append(SearchPageRow(kind: .message, key: k))
         }
-        return SearchPageSection(title: "Messages",
-                                 action: folds ? "messages" : nil,
-                                 actionTitle: folds ? (showAllMessages ? "Show Less" : "Show More") : nil,
-                                 rows: rows)
+        return SearchPageSection(title: "Messages", rows: rows)
     }
 
     // MARK: Messages
@@ -1409,9 +1406,9 @@ struct ChatSearchPage: View {
         }
     }
 
-    /// Show More on Messages pages on: 80 more each time the list is near its end.
+    /// 80 more messages each time the list is near its end.
     private func loadMoreMessages() {
-        guard showAllMessages, messagePage < messageHits.count else { return }
+        guard messagePage < messageHits.count else { return }
         messagePage += Self.messagesNextPage
     }
 
@@ -1439,9 +1436,6 @@ struct ChatSearchPage: View {
             recents.clear()
         case "global":
             showAllPeople.toggle()
-        case "messages":
-            showAllMessages.toggle()
-            messagePage = Self.messagesFirstPage
         default:
             break
         }
