@@ -441,26 +441,33 @@ enum StickerSend {
                             file: .copy(imageUrl: u, wire: m.stickerWire))
             return
         }
-        if s.source == .mine, let enc = m.enc, !enc.isPlain, let u = m.imageUrl, !u.isEmpty,
-           m.stickerWire != nil || StickerURLs.isLibraryStickerUrl(u) {
+        if s.source == .mine, let u = m.imageUrl, !u.isEmpty {
             let wire = m.stickerWire
             let size = CGSize(width: m.width ?? 512, height: m.height ?? 512)
-            do {
-                try await write(s, png: nil, size: size, cid: targetCid, reply: nil,
-                                clientId: clientId ?? UUID().uuidString, group: nil, forwarded: forwarded,
-                                file: .rewrap(imageUrl: u, enc: enc, wire: wire, sourceCid: sourceCid))
-                return
-            } catch ChatService.ForwardError.sourceUnavailable where wire?.isVideo == true {
+            let fwdClientId = clientId ?? UUID().uuidString
+            // Only files on the sticker host are shared between chats; a per-message upload belongs to
+            // its own chat (its readers and its delete), so those are opened and sent again.
+            let shared = StickerURLs.isLibraryStickerUrl(u)
+                && (wire?.videoUrl == nil || StickerURLs.isLibraryStickerUrl(wire?.videoUrl))
+            if shared, let enc = m.enc, !enc.isPlain {
+                do {
+                    try await write(s, png: nil, size: size, cid: targetCid, reply: nil, clientId: fwdClientId,
+                                    group: nil, forwarded: forwarded,
+                                    file: .rewrap(imageUrl: u, enc: enc, wire: wire, sourceCid: sourceCid))
+                    return
+                } catch ChatService.ForwardError.sourceUnavailable {
+                    // The key cannot go there as it is (a clear group, or not openable here): below.
+                }
+            }
+            if wire?.isVideo == true {
                 guard let poster = await minePNG(m, cid: sourceCid),
                       let file = await StickerMediaCache.shared.videoFile(for: m, cid: sourceCid),
                       let mp4 = try? Data(contentsOf: file) else { throw ChatService.ForwardError.sourceUnavailable }
-                try await write(s, png: poster, size: size, cid: targetCid, reply: nil,
-                                clientId: clientId ?? UUID().uuidString, group: nil, forwarded: forwarded,
-                                file: .videoUpload(poster: poster, mp4: mp4))
+                try await write(s, png: poster, size: size, cid: targetCid, reply: nil, clientId: fwdClientId,
+                                group: nil, forwarded: forwarded, file: .videoUpload(poster: poster, mp4: mp4))
                 return
-            } catch ChatService.ForwardError.sourceUnavailable {
-                // An image sticker: the old way below (open the PNG, seal it again).
             }
+            // An image sticker: the old way below (open the PNG, seal it again).
         }
         var png: Data?
         if s.source == .mine {
