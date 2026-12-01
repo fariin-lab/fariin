@@ -145,6 +145,11 @@ final class ArticleReaderController: UIViewController {
         if conversation == nil { loadConversation() }
         if phase == .loading, let card { loadBody(card) }
 
+        // Edge swipe back (4.2.1): from the leading edge, the trailing one in a right-to-left layout.
+        let edge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgeSwiped(_:)))
+        edge.edges = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .right : .left
+        view.addGestureRecognizer(edge)
+
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {
             (vc: ArticleReaderController, _: UITraitCollection) in
             vc.lookChanged()
@@ -1022,6 +1027,14 @@ final class ArticleReaderController: UIViewController {
     }
 
     // MARK: Closing
+
+    @objc private func edgeSwiped(_ g: UIScreenEdgePanGestureRecognizer) {
+        guard g.state == .ended else { return }
+        let t = g.translation(in: view).x
+        let v = g.velocity(in: view).x
+        let rtl = g.edges == .right
+        if (rtl ? -t : t) > 80 || (rtl ? -v : v) > 600 { close() }
+    }
 
     func close() {
         guard !closing else { return }
