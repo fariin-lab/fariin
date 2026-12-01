@@ -383,6 +383,9 @@ struct BubblePlan {
     var quoteBarPeople = false
     /// A picture style's stretchable picture behind the words (owner 2026-11-07); nil for most bubbles.
     var picture: PicturePlan? = nil
+    /// A channel article's card (2026-12-01, `ArticleCardLayout`); nil for every other bubble.
+    /// Defaulted so the other plans keep their memberwise inits.
+    var articlePlan: ArticleCardPlan? = nil
 }
 
 /// Where a picture style's picture is drawn: BUBBLE coordinates, reaching past the bubble's outline
@@ -972,6 +975,12 @@ enum MessageRowLayout {
                         forwardedSize: forwardedSize, forwardedIconW: forwardedIconW)
         case .contact(let c):
             return contact(c, row: b, originX: originX, columnX: columnX, columnW: columnW,
+                           maxBubble: maxBubble, textColor: textColor, metaColor: metaColor,
+                           topSpacing: topSpacing, y: y,
+                           senderNameAttr: senderNameAttr, senderNameSize: senderNameSize,
+                           forwardedSize: forwardedSize, forwardedIconW: forwardedIconW)
+        case .article(let a):
+            return article(a, row: b, originX: originX, columnX: columnX, columnW: columnW,
                            maxBubble: maxBubble, textColor: textColor, metaColor: metaColor,
                            topSpacing: topSpacing, y: y,
                            senderNameAttr: senderNameAttr, senderNameSize: senderNameSize,
@@ -3716,6 +3725,67 @@ enum MessageRowLayout {
             avatar: nil, senderName: nil, senderNameAttr: nil, verifiedMark: nil,
             forwarded: nil, forwardedIcon: nil, reactions: [], reactionAttrs: [], reactionMine: [],
             failBadge: nil)
+        let bottom = decorations(b, plan: &out, bubbleRect: bubbleRect, columnX: columnX,
+                                 columnW: columnW, originX: originX, topSpacing: topSpacing,
+                                 senderNameAttr: senderNameAttr, senderNameSize: senderNameSize,
+                                 forwardedSize: forwardedSize, forwardedIconW: forwardedIconW,
+                                 y: bubbleRect.maxY)
+        return BubbleResult(plan: out, totalHeight: bottom)
+    }
+
+    // ── A channel article (owner 2026-12-01, SPEC 4.4.1 + 11.2) ──
+
+    /// The cover (or the channel colour) flush to the bubble's top and sides with the title on it,
+    /// the summary under it, then the post's own footer on a line of its own. The reactions, the
+    /// share arrow and the Replies bar come from `decorations`, as on every other card, inside the
+    /// bubble (there is no `mediaPlan`, so they never hang off the picture).
+    private static func article(_ a: BubbleBody.ArticleCardBody, row b: BubbleRow,
+                                originX: CGFloat, columnX: CGFloat, columnW: CGFloat,
+                                maxBubble: CGFloat, textColor: UIColor, metaColor: UIColor,
+                                topSpacing: CGFloat, y startY: CGFloat,
+                                senderNameAttr: NSAttributedString?, senderNameSize: CGSize,
+                                forwardedSize: CGSize, forwardedIconW: CGFloat) -> BubbleResult {
+        let y = startY
+        // A channel post's width (`maxBubble` is already the wide one for channels).
+        let bubbleW = max(200, min(columnW, maxBubble))
+        let pad = ArticleCardLayout.sidePad
+        var innerY: CGFloat = contentTop(b, senderNameSize: senderNameSize,
+                                         forwardedSize: forwardedSize, otherwise: 0)
+        var quoteRect: CGRect?
+        var quoteInner: QuoteInnerPlan?
+        if let q = b.quote {
+            let (size, inner) = quoteSize(q, textColor: textColor, maxWidth: max(1, bubbleW - pad * 2))
+            quoteInner = inner
+            innerY = contentTop(b, senderNameSize: senderNameSize, forwardedSize: forwardedSize,
+                                otherwise: BubbleMetrics.vPad)
+            quoteRect = CGRect(x: pad, y: innerY, width: bubbleW - pad * 2, height: size.height)
+            innerY += size.height + 6
+        }
+
+        let measured = ArticleCardLayout.measure(a, width: bubbleW, top: innerY)
+        innerY = measured.bottom
+
+        // The footer (views, time, "edited", signature) on its own line, trailing, as a card's.
+        let metaAttr = BubbleText.meta(b.meta, isMe: b.isMe, color: metaColor)
+        let metaSize = BubbleText.lineSize(metaAttr)
+        let metaTop = innerY + (measured.plan.summary == nil ? 8 : 4)
+        let metaRect = CGRect(x: measured.plan.rtl ? pad : bubbleW - pad - metaSize.width, y: metaTop,
+                              width: metaSize.width, height: metaSize.height)
+        innerY = metaRect.maxY + 8
+
+        let bubbleRect = CGRect(x: b.isMe ? (columnX + columnW - bubbleW) : columnX,
+                                y: y, width: bubbleW, height: innerY)
+        var out = BubblePlan(
+            bubble: bubbleRect, radii: b.radii, isCapsule: false, fill: b.fill, rim: b.rim,
+            text: .zero, meta: metaRect, metaOnOwnLine: true,
+            quote: quoteRect, quoteInner: quoteInner,
+            bodyAttr: NSAttributedString(), links: [], textColor: textColor, metaColor: metaColor,
+            tombstoneIcon: nil, mediaPlan: nil, albumPlan: nil, filePlan: nil,
+            locationPlan: nil, contactPlan: nil, pollPlan: nil, linkPlan: nil, storyReplyPlan: nil, voicePlan: nil, pillPlan: nil,
+            avatar: nil, senderName: nil, senderNameAttr: nil, verifiedMark: nil,
+            forwarded: nil, forwardedIcon: nil, reactions: [], reactionAttrs: [], reactionMine: [],
+            failBadge: nil)
+        out.articlePlan = measured.plan
         let bottom = decorations(b, plan: &out, bubbleRect: bubbleRect, columnX: columnX,
                                  columnW: columnW, originX: originX, topSpacing: topSpacing,
                                  senderNameAttr: senderNameAttr, senderNameSize: senderNameSize,

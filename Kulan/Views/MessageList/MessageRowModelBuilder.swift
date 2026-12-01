@@ -250,6 +250,30 @@ enum MessageRowModelBuilder {
         return false
     }
 
+    private static func isArticleBody(_ body: BubbleBody) -> Bool {
+        if case .article = body { return true }
+        return false
+    }
+
+    /// The article card's data, from the post alone (SPEC 2.2): the card map plus the post's own
+    /// photo fields for the cover. A cover is drawn only when the card says there is one AND the
+    /// post carries a picture, so a card whose file is missing draws the no-cover look, never a
+    /// grey box.
+    private static func articleBody(_ msg: Message, _ card: ArticleCard,
+                                    ctx: MessageRowContext) -> BubbleBody.ArticleCardBody {
+        let url = msg.imageUrl.flatMap { $0.isEmpty ? nil : $0 }
+        let hasCover = card.hasCover && url != nil
+        return BubbleBody.ArticleCardBody(
+            cid: ctx.cid, aid: msg.id, card: card,
+            coverUrl: hasCover ? url : nil,
+            coverEnc: hasCover ? msg.enc : nil,
+            coverBlurhash: hasCover ? msg.blurhash : nil,
+            coverWidth: hasCover ? msg.width : nil,
+            coverHeight: hasCover ? msg.height : nil,
+            accentSeed: ctx.channelTitle.isEmpty ? ctx.cid : ctx.channelTitle,
+            edited: msg.edited || card.editedAt != nil)
+    }
+
     // ── The bubble ──
 
     private static func bubble(_ msg: Message, ctx: MessageRowContext,
@@ -271,6 +295,11 @@ enum MessageRowModelBuilder {
             body = .tombstone(isMe && msg.deletedBy == nil ? "You deleted this message" : "This message was deleted")
         } else if msg.viewOnce {
             body = .pill(viewOncePill(msg, ctx: ctx, isMe: isMe))
+        // ⛔ A CHANNEL ARTICLE (owner 2026-12-01, SPEC 2.2 draw order): after the tombstone, BEFORE
+        // the photo branch. The card post is also `type: "image"` with the cover as its photo, so the
+        // photo test below would otherwise draw it as a captioned picture of the old-app text.
+        } else if let card = msg.article, ctx.isChannel {
+            body = .article(articleBody(msg, card, ctx: ctx))
         // ⛔ A STICKER HAS NO BUBBLE — owner 2026-10-17. The media box with no fill and no corners,
         // the art aspect-fit in about 160pt, the time on its own capsule like a bare photo.
         } else if let s = msg.sticker {
@@ -610,8 +639,10 @@ enum MessageRowModelBuilder {
             // Media whose single tap opens something. Deliberately NOT gifs: a gif plays where it
             // sits and opens nothing, so there is no tap for the recogniser to hold up — which is
             // why it keeps the double-tap shortcut and the others give it away.
-            opensOnTap: msg.isImage || msg.isVideo || msg.isAlbum || msg.isFile,
-            canDoubleTapReact: msg.sendState == nil && !msg.deleted && !msg.isStoryReaction,
+            opensOnTap: msg.isImage || msg.isVideo || msg.isAlbum || msg.isFile || isArticleBody(body),
+            // An article card opens on touch-up and never waits for a second tap (SPEC 4.4.1, R45):
+            // its reactions come from the bar and the long press.
+            canDoubleTapReact: msg.sendState == nil && !msg.deleted && !msg.isStoryReaction && !isArticleBody(body),
             textHex: bubbleStyle.map { $0.look(ctx.dark).text },
             // Decorations: the sender chose them, this is a text bubble, and it is the LAST of its run.
             decor: {
@@ -1329,6 +1360,8 @@ enum MessageRowModelBuilder {
         // WAS, never by its caption, which is content the sender meant to be seen once.
         if o?.viewOnce == true { return o?.type == "video" ? "Video" : "Photo" }
         if let o, o.isSticker { return StickerSend.label(emoji: o.stickerEmoji) }   // 2026-10-17
+        // A channel article (2026-12-01): its title, never the old-app fallback lines it carries.
+        if let a = o?.article { return ArticleCardLook.previewLine(a) }
         if let o, o.isImage || o.isGif || o.isVideo || o.isAlbum {
             if !o.text.isEmpty { return quoteSafeLabel(o.text) }   // the caption wins
             if o.isAlbum { return "Photos" }
