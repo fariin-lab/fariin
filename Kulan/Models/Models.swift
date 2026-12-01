@@ -721,6 +721,9 @@ struct Message: Identifiable, Equatable, Codable {
     /// first (an old app's tombstone may still carry the key until the server strips it).
     var article: ArticleCard? = nil
     var isArticle: Bool { article != nil }
+    /// A deleted post that was a channel ARTICLE (server `wasArticle`, owner mockup 2026-12-01 S2):
+    /// its tombstone reads "This article was removed.". nil on everything else.
+    var wasArticle: Bool? = nil
     /// The sender's bubble style (owner 2026-11-06, `BubbleStyles`): a plain id, nil = the normal bubble.
     var bubbleStyle: String? = nil
     /// The sender chose the style's decorations too (`bsd`, owner 2026-11-06, `BubbleDecorSets`).
@@ -1179,6 +1182,7 @@ struct Message: Identifiable, Equatable, Codable {
         case quoteSnap   // 2026-11-19: the quoted card's copy from the message (optional, older caches decode)
         case quoteMediaOnly   // 2026-11-21: the quote's text hidden (optional, older caches decode)
         case article   // 2026-12-01 channel articles: the card (optional, older caches decode)
+        case wasArticle   // 2026-12-01: a deleted article's tombstone (optional, older caches decode)
         case origin   // owner 2026-11-15: the media cache key by file (`MediaOrigin`)
         case originSize   // bug 4 2026-11-15: that file's byte count, the reuse check
         case countsStore   // a channel post's views, reactions and quotes (owner 2026-11-06)
@@ -1299,6 +1303,11 @@ struct Message: Identifiable, Equatable, Codable {
         self.postSeq = SafeNum.count(data["postSeq"]).flatMap { $0 > 0 ? $0 : nil }
         self.deleted = data["deleted"] as? Bool ?? false
         self.deletedBy = data["deletedBy"] as? String   // 2026-09-24 feature-audit
+        // A deleted ARTICLE (owner mockup 2026-12-01, S2): the server's marker, or an old app's
+        // tombstone that still carries the card until the server strips it. Channels only.
+        if self.deleted, !cid.contains("_"), data["wasArticle"] as? Bool == true || data["article"] is [String: Any] {
+            self.wasArticle = true
+        }
         // A channel article's card (2026-12-01). Channels only (a 1:1 cid has "_"), never on a tombstone.
         if !self.deleted, !cid.contains("_"), let card = data["article"] as? [String: Any] {
             self.article = ArticleCard(map: card)

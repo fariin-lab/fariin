@@ -116,6 +116,7 @@ enum WireBody {
         flag("edited", m.edited)
         flag("deleted", m.deleted)
         put("deletedBy", m.deletedBy)
+        if m.deleted, m.wasArticle == true { w["wasArticle"] = true }
         flag("viewOnce", m.viewOnce)
         // Scratch Card (2026-11-29): the Firestore map `{v, cover}`, as the contract says (it was
         // written as a bare id, which a reader of the shared body would not take as a cover).
@@ -249,6 +250,7 @@ enum WireBody {
         // State
         m.edited = bool("edited")
         m.deletedBy = str("deletedBy")
+        if m.deleted, bool("wasArticle") { m.wasArticle = true }
         m.viewOnce = bool("viewOnce")
         // Read exactly as the Firestore parser (Message(id:data:)): the map, a bare id (this build's
         // first bodies) or `true` is a cover, nil/false is none. Only on a photo that is still there

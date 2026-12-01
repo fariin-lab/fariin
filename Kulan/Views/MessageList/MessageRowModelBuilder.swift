@@ -343,7 +343,9 @@ enum MessageRowModelBuilder {
         let body: BubbleBody
         if msg.deleted {
             // 2026-09-24 feature-audit: an admin's delete of my message is not "You deleted".
-            body = .tombstone(isMe && msg.deletedBy == nil ? "You deleted this message" : "This message was deleted")
+            // A channel article's tombstone has its own words (owner mockup 2026-12-01, S2).
+            body = .tombstone(msg.wasArticle == true ? "This article was removed."
+                              : isMe && msg.deletedBy == nil ? "You deleted this message" : "This message was deleted")
         } else if msg.viewOnce {
             body = .pill(viewOncePill(msg, ctx: ctx, isMe: isMe))
         // ⛔ A CHANNEL ARTICLE (owner 2026-12-01, SPEC 2.2 draw order): after the tombstone, BEFORE
