@@ -162,8 +162,15 @@ final class ArticleWritingIsland: UIView {
     private(set) var state = State()
 
     override init(frame: CGRect) {
-        aaButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_text_style", system: "textformat", size: 18),
-                                              label: "Text style", action: nil)
+        // The letters "Aa" in New York Bold 17, as drawn in the owner's picture (11.3), not a glyph.
+        var aaCfg = UIButton.Configuration.plain()
+        aaCfg.contentInsets = .zero
+        let aaBase = UIFont.systemFont(ofSize: 17, weight: .bold)
+        var aaTitle = AttributedString("Aa")
+        aaTitle.font = aaBase.fontDescriptor.withDesign(.serif).map { UIFont(descriptor: $0, size: 17) } ?? aaBase
+        aaCfg.attributedTitle = aaTitle
+        aaButton = UIButton(configuration: aaCfg)
+        aaButton.accessibilityLabel = "Text style"
         plusButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_composer_plus", system: "plus", size: 18),
                                                 label: "Insert", action: nil)
         listButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_list_bullet", system: "list.bullet", size: 18),
