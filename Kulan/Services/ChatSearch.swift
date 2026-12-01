@@ -45,6 +45,84 @@ enum ChatSearch {
         return q.allSatisfy { part in words.contains { $0.hasPrefix(part) } }
     }
 
+    /// ⛔ THE SEARCH PAGE'S PEER MATCH (2026-12-01, the reference app's local search): the same
+    /// every-word-starts-a-word rule as `namePrefixMatch`, over ALL the words a peer answers to:
+    /// its shown name, its own profile name, its @username, a group's public @name. A leading "@"
+    /// is dropped with the rest of the punctuation. A name in another script also answers to its
+    /// Latin spelling ("Абди" to "abdi"), and so does a query typed in another script, so either
+    /// way round finds it.
+    static func peerMatch(query: String, names: [String]) -> Bool {
+        let plain = normalize(query).split(separator: " ").map(String.init)
+        guard !plain.isEmpty else { return true }
+        var words: [String] = []
+        for n in names where !n.isEmpty {
+            words.append(contentsOf: nameWords(n))
+        }
+        guard !words.isEmpty else { return false }
+        func all(_ q: [String]) -> Bool { q.allSatisfy { part in words.contains { $0.hasPrefix(part) } } }
+        if all(plain) { return true }
+        guard let latinQuery = latin(query) else { return false }
+        let q2 = normalize(latinQuery).split(separator: " ").map(String.init)
+        return !q2.isEmpty && all(q2)
+    }
+
+    /// The @name in a pasted fariin.com/<name> link ("https://fariin.com/abdi", "fariin.com/abdi/"),
+    /// or nil when the query is not one. The search then looks up that name instead of the link's
+    /// text (2026-12-01: the reference app opens a pasted link's chat from its search).
+    static func linkName(_ query: String) -> String? {
+        var s = query.trimmingCharacters(in: .whitespaces).lowercased()
+        for p in ["https://", "http://"] where s.hasPrefix(p) { s.removeFirst(p.count) }
+        if s.hasPrefix("www.") { s.removeFirst(4) }
+        guard s.hasPrefix("fariin.com/") else { return nil }
+        s.removeFirst("fariin.com/".count)
+        if s.hasSuffix("/") { s.removeLast() }
+        guard !s.isEmpty, s.count <= 32, s.range(of: "^[a-z0-9_]+$", options: .regularExpression) != nil else { return nil }
+        return s
+    }
+
+    /// A name's searchable words (its own, then its Latin spelling's), kept per name: the chat list's
+    /// search folds every chat's three names on every keystroke and every pass of the search page,
+    /// which with 2000 chats is thousands of folds each time.
+    private static let wordsLock = NSLock()
+    nonisolated(unsafe) private static var wordsMemo: [String: [String]] = [:]
+
+    private static func nameWords(_ name: String) -> [String] {
+        wordsLock.lock()
+        if let hit = wordsMemo[name] { wordsLock.unlock(); return hit }
+        wordsLock.unlock()
+        var out = normalize(name).split(separator: " ").map(String.init)
+        if let latin = latin(name) {
+            out.append(contentsOf: normalize(latin).split(separator: " ").map(String.init))
+        }
+        wordsLock.lock()
+        if wordsMemo.count > 8000 { wordsMemo.removeAll() }
+        wordsMemo[name] = out
+        wordsLock.unlock()
+        return out
+    }
+
+    /// The Latin spelling of text written in another script, or nil when it is Latin already.
+    /// Kept per string: the chat list's search asks for the same names on every keystroke.
+    private static let latinLock = NSLock()
+    nonisolated(unsafe) private static var latinMemo: [String: String] = [:]
+
+    static func latin(_ text: String) -> String? {
+        // Latin, its accents and extensions end at U+024F; nothing past that, nothing to do.
+        guard text.unicodeScalars.contains(where: { $0.value > 0x24F && CharacterSet.letters.contains($0) }) else {
+            return nil
+        }
+        latinLock.lock()
+        if let hit = latinMemo[text] { latinLock.unlock(); return hit }
+        latinLock.unlock()
+        let out = text.applyingTransform(.toLatin, reverse: false)?
+            .applyingTransform(.stripDiacritics, reverse: false) ?? text
+        latinLock.lock()
+        if latinMemo.count > 4000 { latinMemo.removeAll() }
+        latinMemo[text] = out
+        latinLock.unlock()
+        return out
+    }
+
     /// A message's searchable tokens (compute ONCE per message when the corpus is built, not per keystroke).
     /// Each word is indexed whole AND split into its letter/digit runs, the same way `queryTerms` splits
     /// the query, so a word like "abc123" is indexed as "abc123", "abc" and "123" — matching a query for

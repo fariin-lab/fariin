@@ -1756,9 +1756,22 @@ struct ChatsView: View {
     /// as making everyone's account enumerable. So this finds somebody when you type their username,
     /// and finds nobody when you type three letters of it.
     @State private var userHits: [UserProfile] = []
-    @State private var searchingUsers = false
-    /// Answers per query for this session, so retyping or deleting back to a query is instant.
-    @State private var peopleCache: [String: [UserProfile]] = [:]
+    /// Public groups and channels from the same server answer (2026-12-01: one call, not two).
+    @State private var groupHits: [PublicGroupHit] = []
+    /// People the server found that I already chat with (its `my` list): Chats and Contacts.
+    @State private var myHits: [UserProfile] = []
+    /// The server's ranking of `userHits` and `groupHits` together ("u:uid" / "g:cid").
+    @State private var globalOrder: [String] = []
+    /// True only while a server call for the CURRENT query is out. Cleared on every way out of
+    /// `lookUpPeople`, a cancelled one included (owner 2026-12-01: "akrea" left the page on a
+    /// skeleton for good).
+    @State private var remoteLoading = false
+    /// The lowercased query the people and groups on screen answer. Differs from the field for the
+    /// moment between a keystroke and the lookup starting, which also counts as waiting.
+    @State private var remoteAnswered = ""
+    /// Answers per query while the search page is up, empty ones included, so retyping, a
+    /// trailing space or deleting back to a query is instant. A failed call is never kept.
+    @State private var globalCache: [String: ChatService.GlobalAnswer] = [:]
     @State private var path = NavigationPath()
     /// ⛔ TWO PANES ON A WIDE WINDOW (owner 2026-11-16, iPad and the unfolded iPhone Duo): the list on
     /// the left, the open chat on the right, no back button. Size class, not device or orientation,
@@ -2090,8 +2103,27 @@ struct ChatsView: View {
     ///
     /// Name only. The previews are ciphertext until a row decrypts them, so matching on those
     /// would search whatever subset happened to be decrypted and silently miss the rest.
+    ///
+    /// ⛔ NOT ONLY THE SHOWN NAME (2026-12-01, the reference app's local search): a 1:1 chat also
+    /// answers to the other person's own profile name (under a saved contact name) and to their
+    /// @username when this run has read their profile; a group or channel to its public @name.
+    /// So "@abdi" finds the chat with @abdi on the keystroke, with no server wait.
     private func searchMatches(_ c: Conversation) -> Bool {
-        ChatSearch.namePrefixMatch(query: chatSearch, name: c.displayName(me))
+        if searchTrimmed.isEmpty { return true }
+        // A "#tag" is looked for in messages only (the reference app skips its local peers for
+        // it); `normalize` drops the '#', so "#abdi" would otherwise list chats named Abdi.
+        if searchTrimmed.hasPrefix("#") { return false }
+        var names = [c.displayName(me)]
+        if c.isGroup {
+            if !c.publicName.isEmpty { names.append(c.publicName) }
+        } else {
+            let other = c.otherUid(me)
+            if let own = c.names[other], !own.isEmpty { names.append(own) }
+            // This run's copy first, then the on-disk map of every @username ever read here.
+            if let handle = ProfileStore.shared.known(other)?.handle ?? HandleIndex.handle(other),
+               !handle.isEmpty { names.append(handle) }
+        }
+        return ChatSearch.peerMatch(query: chatSearch, names: names)
     }
 
     /// The query, once. Read from four places in a body that re-runs on every typing dot.
@@ -2157,6 +2189,18 @@ struct ChatsView: View {
         .contentShape(Rectangle())
     }
 
+    /// The same found person on the search page, in its compact row (2026-12-01, `SearchPeerRow`).
+    /// Same photo rule as `newPersonRow`; the @name stays blue (owner 2026-10-29).
+    @ViewBuilder private func searchPersonRow(_ u: UserProfile) -> some View {
+        SearchPeerRow(name: u.name.isEmpty ? u.handle : u.name,
+                      photo: PrivacyPrefs.allows(u.privacy, "photo",
+                                                 contactOfMine: PrivacyPrefs.mayViewPhotoOf(u.id))
+                          ? u.photoUrl : nil,
+                      uid: u.id,
+                      handle: u.handle,
+                      personName: true)
+    }
+
     /// Tapping a stranger opens the chat with them, which is what creates it. Lifted out of the row
     /// unchanged when the row stopped being a Button.
     private func openPerson(_ u: UserProfile) {
@@ -2176,22 +2220,67 @@ struct ChatsView: View {
     /// ⚠️ THE TWO CALLBACKS ARE THE ONES THE LIST ALREADY USES, not new ones. `onOpenChat` is the
     /// same push `ChatListTable.onOpen` makes and `onOpenPerson` is `openPerson` itself, so a chat
     /// opened from the search page and the same chat opened from the list are the same navigation.
+    /// Whether the search page waits on the server for what is typed now. Never for a query that
+    /// is never sent ('#' tags, a bare "@") or one answered before (`globalCache`): those are
+    /// answered on the lookup's first turn, and the frame before it showed the placeholder and a
+    /// leftover `remoteLoading` from the query typed before.
+    private var remoteWaiting: Bool {
+        let key = searchTrimmed.lowercased()
+        if key.hasPrefix("#") || key.trimmingCharacters(in: CharacterSet(charactersIn: "@")).isEmpty { return false }
+        if globalCache[key] != nil { return false }
+        return remoteLoading || remoteAnswered != key
+    }
+
     private var chatSearchOverlay: AnyView {
         AnyView(
             ChatSearchOverlay(
                 query: searchTrimmed,
                 me: me,
                 dark: dark,
-                // 2026-09-24 feature-audit: older chats still arriving is not "no results" yet either.
-                searching: searchingUsers || repo.loadingWholeList,
+                // Only the server call for this query (owner 2026-12-01, "akrea": the page waited on
+                // the whole chat list too and sat on a skeleton). Older chats still arriving are the
+                // page's own small spinner (`ChatSearchPage`, `repo.loadingWholeList`).
+                searching: remoteWaiting,
                 chats: { visible },
                 people: { newPeople },
-                personRow: { AnyView(newPersonRow($0)) },
+                myPeople: { myHits },
+                groups: { groupHits },
+                globalOrder: { globalOrder },
+                chatMenu: { chatMenuElements($0) },
+                chatPeek: { chatPeek($0) },
+                personRow: { AnyView(searchPersonRow($0)) },
                 onOpenChat: { conv in
                     openChat(ChatTarget(id: conv.id, name: conv.displayName(me),
                                         photo: conv.displayPhoto(me)))
                     // The page dismisses its search on open (`ChatSearchPage.select`), and the text
                     // goes with it, so Back lands on the plain list, as on Stories.
+                    chatSearch = ""
+                },
+                // A found message: the new ThreadView takes `pendingMessageId` as it opens and pages
+                // to that message, the same door a quoted post and the media gallery use. An id
+                // nobody takes is cleared after 10 s.
+                onOpenMessage: { conv, mid in
+                    AppRouter.shared.pendingMessageId = mid
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 10_000_000_000)
+                        if AppRouter.shared.pendingMessageId == mid { AppRouter.shared.pendingMessageId = nil }
+                    }
+                    let target = ChatTarget(id: conv.id, name: conv.displayName(me),
+                                            photo: conv.displayPhoto(me))
+                    // Wide, with this chat already in the right-hand pane: the pane is keyed by the
+                    // chat id, so setting the same chat again makes no new ThreadView and nobody
+                    // takes the id (it would wait 10 s for the NEXT chat opened). Empty the pane,
+                    // then put the chat back a moment later (its own update, as `openChatFromGallery`
+                    // waits), so a new one opens at the message.
+                    if wide, selectedChat?.id == conv.id {
+                        selectedChat = nil
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 100_000_000)
+                            openChat(target)
+                        }
+                    } else {
+                        openChat(target)
+                    }
                     chatSearch = ""
                 },
                 onOpenPerson: { openPerson($0) },
@@ -2212,7 +2301,11 @@ struct ChatsView: View {
                 // The search reports whether it is up (`clearCovers` closes it before a door moves).
                 // Plain: only the folder tabs animate this (`folderBarLayer` carries its own
                 // animation), the tab bar and the list's cards change at once.
-                onSearchingChange: { on in searchPresented = on },
+                onSearchingChange: { on in
+                    searchPresented = on
+                    // The answers are kept for one search; closing it lets the next one ask again.
+                    if !on { globalCache = [:] }
+                },
                 // "Did you mean …?" (owner 2026-10-31): the suggestion goes into the field.
                 onSuggest: { chatSearch = $0 })
         )
@@ -2223,31 +2316,45 @@ struct ChatsView: View {
     /// query they have moved on from.
     private func lookUpPeople(_ raw: String) async {
         let q = raw.trimmingCharacters(in: .whitespaces)
-        // Under the server's 3-character minimum `searchUsers` answers the exact handle only
-        // (owner 2026-10-11: "@V" must be findable), so only an empty query stops here.
-        guard !q.trimmingCharacters(in: CharacterSet(charactersIn: "@")).isEmpty else {
-            userHits = []; searchingUsers = false; return
+        let key = q.lowercased()
+        // Under the server's 3-character minimum the exact handle only is asked (owner 2026-10-11:
+        // "@V" must be findable), so only an empty query stops here. A '#' query is a hashtag:
+        // it is looked for in messages only, never sent as a username (2026-12-01).
+        guard !q.trimmingCharacters(in: CharacterSet(charactersIn: "@")).isEmpty, !q.hasPrefix("#") else {
+            userHits = []; myHits = []; groupHits = []; globalOrder = []
+            remoteLoading = false; remoteAnswered = key; return
         }
         // ⛔ THE REFERENCE APP'S TIMING — owner, 2026-10-04. A query answered before is answered again
-        // at once with no request (theirs keeps one context per query); a new one waits 0.4s, and
-        // `.task(id:)` cancels it on the next keystroke, so a request is only ever sent for the query
-        // the typist stopped on. Meanwhile the previous answer stays on screen (theirs does the same),
-        // and the rows already shown are not cleared under the finger.
-        let key = q.lowercased()
-        if let cached = peopleCache[key] { userHits = cached; searchingUsers = false; return }
-        searchingUsers = true
+        // at once with no request, no wait and no loading sign (theirs keeps one context per
+        // query); a new one waits 0.4s, and `.task(id:)` cancels it on the next keystroke, so a
+        // request is only ever sent for the query the typist stopped on. Meanwhile the previous
+        // answer stays on screen (theirs does the same) until the new one lands.
+        if let cached = globalCache[key] {
+            userHits = cached.people; myHits = cached.myPeople; groupHits = cached.groups
+            globalOrder = cached.order
+            remoteLoading = false; remoteAnswered = key
+            return
+        }
+        remoteLoading = true
+        // Every way out clears the flag for this query, a cancelled task included. A newer query
+        // has already set it for itself, so only the query still in the field clears it.
+        defer { if chatSearch.trimmingCharacters(in: .whitespaces) == q { remoteLoading = false } }
         try? await Task.sleep(nanoseconds: 400_000_000)
         if Task.isCancelled { return }
-        // No second exact-handle lookup here (2026-10-15): the server already puts the exact handle
-        // first, and `searchUsers` falls back to that lookup itself when the server fails. A query
-        // with no match paid for both round trips, one after the other.
-        let found = await ChatService.searchUsers(prefix: q)
-        // J-89: an empty answer may be a failure, a timeout or the rate limit (searchUsers
-        // returns [] for all of them), so only people found are kept for the session.
-        if !found.isEmpty && !Task.isCancelled { peopleCache[key] = found }
+        // A pasted fariin.com/<name> link asks for the name in it (its owner comes first: the
+        // server sorts the exact name to the top).
+        let answer = await ChatService.searchGlobal(prefix: ChatSearch.linkName(q) ?? q, groups: Flags.groupsEnabled)
+        // An empty answer is an answer and is kept; a failure (timeout, offline, rate limit) is not.
+        if !answer.failed { globalCache[key] = answer }
+        // A failure from a task already cancelled is the cancel itself, not the server's answer:
+        // the lookup that replaced it is still out, so its rows and its waiting stay as they are.
+        if answer.failed && Task.isCancelled { return }
         guard chatSearch.trimmingCharacters(in: .whitespaces) == q else { return }
-        userHits = found
-        searchingUsers = false
+        userHits = answer.people
+        myHits = answer.myPeople
+        globalOrder = answer.order
+        groupHits = answer.groups
+        remoteAnswered = key
     }
 
     /// The two halves of `visible`, for the "Pinned" / "Chats" sections.
@@ -2363,7 +2470,11 @@ struct ChatsView: View {
         // type-check this expression in reasonable time", twice. Each step is annotated, so the
         // checker resolves them one at a time instead of solving the whole pipeline at once.
         var out = all + [official].compactMap { $0 }
-        out = out.filter { !$0.isCleared(me) && !$0.isArchived(me) }
+        // ⛔ A SEARCH HAS ITS OWN LIST (2026-12-01, the reference app's local search): it covers
+        // archived chats too, and it does not obey the list's Unread/Groups/Channels filter or the
+        // chosen folder, which nothing on the search page would show is still on.
+        let searching = !searchTrimmed.isEmpty
+        out = out.filter { !$0.isCleared(me) && (searching || !$0.isArchived(me)) }
         out = out.filter { Flags.groupsEnabled || !$0.isGroup }
         // A group I just left stays out of the list while its Undo bar is up (owner 2026-10-25).
         if !leaving.isEmpty { out = out.filter { !leaving.contains($0.id) } }
@@ -2391,20 +2502,22 @@ struct ChatsView: View {
         }                         //   otherwise the "Active call" row has no chat to sit on
         PinnedDropTrace.check(all: all, kept: out, me: me, leaving: leaving)
         out = out.filter { searchMatches($0) }
-        out = out.filter { (c: Conversation) -> Bool in   // Filter: 0 All, 1 Unread, 2 Groups, 3 Channels
-            switch chatFilter {
-            // Blocked-aware, like the row badge and the tab badge (audit: a silently blocked
-            // chat appeared under Unread with no badge and a zero tab count).
-            case 1: return !c.isBlockedByMe(me) && c.hasUnreadMark(me)
-            case 2: return c.isGroup && !c.isChannel   // channels have their own filter (2026-10-29)
-            case 3: return c.isChannel
-            default: return true
+        if !searching {
+            out = out.filter { (c: Conversation) -> Bool in   // Filter: 0 All, 1 Unread, 2 Groups, 3 Channels
+                switch chatFilter {
+                // Blocked-aware, like the row badge and the tab badge (audit: a silently blocked
+                // chat appeared under Unread with no badge and a zero tab count).
+                case 1: return !c.isBlockedByMe(me) && c.hasUnreadMark(me)
+                case 2: return c.isGroup && !c.isChannel   // channels have their own filter (2026-10-29)
+                case 3: return c.isChannel
+                default: return true
+                }
             }
-        }
-        // The chosen Plus chat folder (nil for everyone without folders: nothing changes for them).
-        if let folder = folderFilter {
-            let nowMs = Date().timeIntervalSince1970 * 1000
-            out = out.filter { (c: Conversation) -> Bool in folder.contains(c, me: me, nowMs: nowMs) }
+            // The chosen Plus chat folder (nil for everyone without folders: nothing changes for them).
+            if let folder = folderFilter {
+                let nowMs = Date().timeIntervalSince1970 * 1000
+                out = out.filter { (c: Conversation) -> Bool in folder.contains(c, me: me, nowMs: nowMs) }
+            }
         }
         return out.sorted { (a: Conversation, b: Conversation) -> Bool in
             // A call you are ON outranks a pin. It is the one thing in the list that is
@@ -2487,7 +2600,8 @@ struct ChatsView: View {
     /// and the list's cards follow it at once, as they always did).
     private var folderBarLayer: some View {
         VStack(spacing: 0) { folderBarContent }
-            .animation(.easeOut(duration: 0.25), value: searchPresented)
+            // The reference app's search transition curve, 0.4 s (0.38, 0.7, 0.125, 1).
+            .animation(.timingCurve(0.38, 0.7, 0.125, 1, duration: 0.4), value: searchPresented)
     }
 
     @ViewBuilder private var folderBarContent: some View {
@@ -2785,6 +2899,48 @@ struct ChatsView: View {
     /// is taken off the symbols rather than chosen are all on `ChatListIcon` in `ChatListTable.swift`.
     /// Do not go back to bare `UIImage(systemName:)` / `UIImage(named:)` here, in either direction:
     /// mixing one sized image with one unsized one is the whole of what he circled.
+    /// The long-press peek of a chat: the real chat screen in preview mode. Shared by the chat
+    /// list and the search page's chat results.
+    private func chatPeek(_ conv: Conversation) -> UIViewController {
+        // ⛔ THE REAL CHAT, NOT A DRAWING OF IT — owner, 2026-09-27: "the preview is not
+        // real; do what the reference app does". Theirs hands the menu its actual
+        // conversation screen in a preview mode (read from its source, four passes): same
+        // wallpaper, same bubbles, same colour, same ticks, no input bar, no header, nothing
+        // marked read. `ChatPeekPreview` redrew the chat with the old SwiftUI bubble, which is
+        // why its colours, ticks and spacing never matched. The official channel keeps its
+        // own page, as it does when opened.
+        let vc: UIViewController = OfficialChannel.isOfficial(conv.id)
+            ? UIHostingController(rootView: ChatPeekPreview(cid: conv.id, me: me))
+            : UIHostingController(rootView: ThreadView(cid: conv.id, title: conv.displayName(me),
+                                                       photoUrl: conv.displayPhoto(me), preview: true))
+        vc.view.backgroundColor = .clear
+        vc.preferredContentSize = ChatPeekPreview.platterSize
+        // ⛔ AND THE CORNERS COME BACK WITH THE BACKGROUND — his report, 2026-09-09, once
+        // the wallpaper was showing: "when I long press chat preview corners is going to
+        // change". Clearing the view's background is what fixed the picture and is also
+        // what squared it off: the platter's rounding is applied to the controller's own
+        // backdrop, so once that is transparent there is nothing rounded left and the
+        // wallpaper runs to four square corners.
+        //
+        // The view clips itself instead. `continuous` because every other rounded surface in
+        // this app is, and a circular corner beside them reads as the odd one out.
+        //
+        // ⛔ 33 ON iOS 26, NOT A FLAT 12 — his 2026-09-11 "the preview corners now look
+        // custom, please use rounded corners for iOS 26", with the square top corners
+        // circled. 12 is the PRE-26 number: `CMContextMenu`'s card already switches 33/12 on
+        // the same availability check, so the menu under the preview was drawing a 33pt
+        // corner while the preview above it drew 12. On a preview this wide 12 does not read
+        // as rounded at all, and beside a 33 it reads as a different design.
+        //
+        // ⚠️ ONE RULE, TWO SURFACES. Taken from the menu rather than measured off the
+        // screenshot, so the card and the thing it hangs off cannot drift apart again — the
+        // same reason `StoryAudienceRow.insets` and `StoryPeoplePicker.rowInsets` exist.
+        vc.view.clipsToBounds = true
+        vc.view.layer.cornerRadius = CMActionsCard.cardCorner
+        vc.view.layer.cornerCurve = .continuous
+        return vc
+    }
+
     private func chatMenuElements(_ conv: Conversation) -> [UIMenuElement] {
         let nowMs = Date().timeIntervalSince1970 * 1000
         var out: [UIMenuElement] = []
@@ -3141,45 +3297,7 @@ struct ChatsView: View {
             //     wallpaper apparently missing.
             //
             // Telling it the size the view already committed to makes the two agree.
-            peek: { conv in
-                // ⛔ THE REAL CHAT, NOT A DRAWING OF IT — owner, 2026-09-27: "the preview is not
-                // real; do what the reference app does". Theirs hands the menu its actual
-                // conversation screen in a preview mode (read from its source, four passes): same
-                // wallpaper, same bubbles, same colour, same ticks, no input bar, no header, nothing
-                // marked read. `ChatPeekPreview` redrew the chat with the old SwiftUI bubble, which is
-                // why its colours, ticks and spacing never matched. The official channel keeps its
-                // own page, as it does when opened.
-                let vc: UIViewController = OfficialChannel.isOfficial(conv.id)
-                    ? UIHostingController(rootView: ChatPeekPreview(cid: conv.id, me: me))
-                    : UIHostingController(rootView: ThreadView(cid: conv.id, title: conv.displayName(me),
-                                                               photoUrl: conv.displayPhoto(me), preview: true))
-                vc.view.backgroundColor = .clear
-                vc.preferredContentSize = ChatPeekPreview.platterSize
-                // ⛔ AND THE CORNERS COME BACK WITH THE BACKGROUND — his report, 2026-09-09, once
-                // the wallpaper was showing: "when I long press chat preview corners is going to
-                // change". Clearing the view's background is what fixed the picture and is also
-                // what squared it off: the platter's rounding is applied to the controller's own
-                // backdrop, so once that is transparent there is nothing rounded left and the
-                // wallpaper runs to four square corners.
-                //
-                // The view clips itself instead. `continuous` because every other rounded surface in
-                // this app is, and a circular corner beside them reads as the odd one out.
-                //
-                // ⛔ 33 ON iOS 26, NOT A FLAT 12 — his 2026-09-11 "the preview corners now look
-                // custom, please use rounded corners for iOS 26", with the square top corners
-                // circled. 12 is the PRE-26 number: `CMContextMenu`'s card already switches 33/12 on
-                // the same availability check, so the menu under the preview was drawing a 33pt
-                // corner while the preview above it drew 12. On a preview this wide 12 does not read
-                // as rounded at all, and beside a 33 it reads as a different design.
-                //
-                // ⚠️ ONE RULE, TWO SURFACES. Taken from the menu rather than measured off the
-                // screenshot, so the card and the thing it hangs off cannot drift apart again — the
-                // same reason `StoryAudienceRow.insets` and `StoryPeoplePicker.rowInsets` exist.
-                vc.view.clipsToBounds = true
-                vc.view.layer.cornerRadius = CMActionsCard.cardCorner
-                vc.view.layer.cornerCurve = .continuous
-                return vc
-            },
+            peek: { chatPeek($0) },
             // 2026-09-24 fix-all #6: the next page of older chats when the list is scrolled to its
             // end. Only under the All filter with no search: a filtered list's last row is not the
             // end of the window, and paging for it would pull pages the person never sees.
@@ -3939,6 +4057,9 @@ struct ChatsView: View {
             // the whole conversation list on every read (see `visible`'s own note); handed as values
             // they would be computed on every pass of this body whether anyone is searching or not.
             // The page calls them only when it actually has results to draw.
+            // VoiceOver reads the search page only while it is up, never the list under it (the
+            // reference app hides the inbox from accessibility while searching).
+            .accessibilityHidden(searchPresented)
             .overlay { chatSearchOverlay }
             // ⛔ APPLE'S FIELD, IN THE TOP BAR, THE SAME CALL STORIES AND CALLS MAKE — owner,
             // 2026-09-26, with a screenshot of the in-list field: "not native, it does not hide when
@@ -3954,10 +4075,17 @@ struct ChatsView: View {
             // hold while search opens and closes — and nothing else. If either comes back, the
             // history is in the memory notes; do not add an offset correction (see `ChatListCell`).
             .searchable(text: $chatSearch, prompt: "Search")
+            // Names and @usernames, not prose: no autocorrect, no capitals. Return is Search and
+            // puts the keyboard away, the results staying as they are (the reference app's field).
+            .autocorrectionDisabled(true)
+            .textInputAutocapitalization(.never)
+            .onSubmit(of: .search) {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
             // ⚠️ `.task(id:)` RATHER THAN `.onChange`. It cancels the previous lookup when the query
             // moves on, so a slow answer to an abandoned query cannot land after a fast answer to
             // the current one — which is the classic search-race and shows as the wrong person.
-            .task(id: chatSearch) { await lookUpPeople(chatSearch) }
+            .task(id: searchTrimmed) { await lookUpPeople(searchTrimmed) }
             // 2026-09-24 feature-audit: search text or a filter other than All fetches the whole list.
             .task(id: needsWholeList) { repo.needWholeList("chats", needsWholeList) }
             // 2026-09-25: warm the top chats' saved messages off the main thread, so the first tap

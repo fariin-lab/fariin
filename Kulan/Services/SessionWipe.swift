@@ -339,6 +339,7 @@ enum SessionWipe {
         AppRouter.shared.pendingVoiceNoteCid = nil   // bug hunt K-70: never starts the mic for the next account
         Task { @MainActor in LiveGroupCalls.shared.stopAll() }   // 2026-10-20 live calls on the Calls tab
         ThreadRepository.clearCuts()   // 2026-10-20 chat history cut-offs, per account
+        HandleIndex.wipe()   // 2026-12-01 the search's on-disk uid -> @username map
         // 2026-09-24 audit: the signed-out account's notifications and badge. Left behind, the icon
         // kept showing its unread count on the Welcome screen, and a banner still in Notification
         // Center could be tapped under the NEXT account and open a chat that account is not in.

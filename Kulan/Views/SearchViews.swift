@@ -380,6 +380,8 @@ struct SearchableMessage {
     /// 2026-09-24 decision D2: normalized tokens, built once, so this search matches exactly like
     /// the in-chat one (ChatSearch: case/diacritic folding, every word prefix-matched).
     var tokens: [String] = []
+    /// Who wrote it, so the search page's "Messages from" chip can keep one person's messages.
+    var authorId: String = ""
 }
 
 /// 2026-09-24 decision D6: what one load produced, plus which chats hit `perChatLimit` and so were
@@ -479,7 +481,7 @@ enum MessageSearch {
                         let safe = quoteSafeLabel(text)
                         return SearchableMessage(id: doc.documentID, cid: c.id, chatName: name,
                                                  photoUrl: photo, text: safe, date: date,
-                                                 tokens: ChatSearch.tokens(safe))
+                                                 tokens: ChatSearch.tokens(safe), authorId: author)
                     }
                     return (c.id, capped, found)
                 }
