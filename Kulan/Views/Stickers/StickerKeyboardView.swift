@@ -95,18 +95,21 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     /// (`CustomEmojiAccess`), and only where the switch shows at all (`AppFeatures.stickerPanelGifs`).
     private let emojiGrid = CustomEmojiPanelGrid()
     private let emojiTab: Bool
-    /// ⛔ THE POPULAR TAB (owner 2026-12-01, video stickers): "GIFs | Stickers | Popular | Emoji",
-    /// Popular only while the server's `popular` switch is on (read when the panel opens).
-    private let popularTab: Bool
+    /// ⛔ POPULAR IS AN ICON TAB IN THE PACK STRIP (owner 2026-12-01, SPEC 17.5), right after the
+    /// Saved icon; NOT a segment in GIFs | Stickers | Emoji. A tap shows the popular stickers (owner-
+    /// approved only) in the grid's place; any other strip icon goes back to the grid. Only while
+    /// the server's `popular` switch is on (read when the panel opens).
+    private let popularShelf: Bool
     private let popularView = StickerPopularView()
-    private var popularIndex: Int { popularTab ? 2 : -1 }
-    private var emojiIndex: Int { emojiTab ? (popularTab ? 3 : 2) : -1 }
+    private let popularStripButton = UIButton(type: .system)
+    private var showingPopular = false
+    private var emojiIndex: Int { emojiTab ? 2 : -1 }
     private var gifsOn: Bool { tabs.selectedSegmentIndex == 0 }
     private var stickersOn: Bool { tabs.selectedSegmentIndex == 1 }
-    private var popularOn: Bool { popularTab && tabs.selectedSegmentIndex == popularIndex }
+    private var popularOn: Bool { popularShelf && stickersOn && showingPopular }
     private var emojiOn: Bool { emojiTab && tabs.selectedSegmentIndex == emojiIndex }
     /// The tabs that hide the sticker shelves' bar (pack strip + Edit).
-    private var shelvesOff: Bool { gifsOn || emojiOn || popularOn }
+    private var shelvesOff: Bool { gifsOn || emojiOn }
     /// ⛔ THE STICKER SEARCH FIELD (owner 2026-12-01): at the top of the Stickers grid, scrolling with
     /// it; a tap opens the search sheet (`StickerSearchDoor`). Shown while search or Popular is on.
     private let stickerSearchPill = UIButton(type: .system)
@@ -222,12 +225,12 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     private let searchButton = UIButton(type: .system)
     /// The tab last used, for every chat and across launches (owner 2026-10-31). Stickers the first time.
     private static let tabKey = "stickerPanel.lastTab"
-    /// The tab by name (2026-12-01): with Popular in the switch an index no longer names one tab.
+    /// The tab by name (2026-12-01). "popular" from a build that had Popular in the switch opens Stickers.
     private static let tabNameKey = "stickerPanel.lastTabName"
 
     /// The last tab used, as an index into today's switch. Old builds saved only the index (0 GIFs,
-    /// 1 Stickers, 2 Emoji). A tab not in the switch now (Popular switched off) opens Stickers.
-    private static func savedTabIndex(popular: Bool, emoji: Bool) -> Int {
+    /// 1 Stickers, 2 Emoji). A tab not in the switch now opens Stickers.
+    private static func savedTabIndex(emoji: Bool) -> Int {
         let d = UserDefaults.standard
         var name = d.string(forKey: tabNameKey) ?? "stickers"
         if d.string(forKey: tabNameKey) == nil {
@@ -236,15 +239,13 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         }
         switch name {
         case "gifs": return 0
-        case "popular": return popular ? 2 : 1
-        case "emoji": return emoji ? (popular ? 3 : 2) : 1
+        case "emoji": return emoji ? 2 : 1
         default: return 1
         }
     }
 
     private var tabName: String {
         if gifsOn { return "gifs" }
-        if popularOn { return "popular" }
         if emojiOn { return "emoji" }
         return "stickers"
     }
@@ -267,7 +268,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     init(height: CGFloat) {
         self.height = height
         self.emojiTab = AppFeatures.stickerPanelGifs && CustomEmojiAccess.enabled
-        self.popularTab = AppFeatures.stickerPanelGifs && StickerFeatures.popular
+        self.popularShelf = StickerFeatures.popular
         let layout = UICollectionViewFlowLayout()
         layout.sectionHeadersPinToVisibleBounds = false
         grid = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -290,9 +291,8 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         backdrop.isHidden = true
         cardView.addSubview(backdrop)
 
-        if popularTab { tabs.insertSegment(withTitle: "Popular", at: 2, animated: false) }
-        if emojiTab { tabs.insertSegment(withTitle: "Emoji", at: popularTab ? 3 : 2, animated: false) }
-        tabs.selectedSegmentIndex = AppFeatures.stickerPanelGifs ? Self.savedTabIndex(popular: popularTab, emoji: emojiTab) : 1
+        if emojiTab { tabs.insertSegment(withTitle: "Emoji", at: 2, animated: false) }
+        tabs.selectedSegmentIndex = AppFeatures.stickerPanelGifs ? Self.savedTabIndex(emoji: emojiTab) : 1
         let normal = UIFont.systemFont(ofSize: 14, weight: .regular)
         let bold = UIFont.systemFont(ofSize: 14, weight: .semibold)
         tabs.setTitleTextAttributes([.font: normal, .foregroundColor: UIColor.secondaryLabel], for: .normal)
@@ -366,7 +366,13 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         }
 
         popularView.isHidden = true
-        if popularTab {
+        if popularShelf {
+            // Our own flame drawing (no system symbol, no other app's art).
+            popularStripButton.setImage(UIImage(named: "ic_flame_outline")?.stripIcon(), for: .normal)
+            popularStripButton.tintColor = .secondaryLabel
+            popularStripButton.accessibilityLabel = "Popular"
+            popularStripButton.layer.cornerRadius = 10
+            popularStripButton.addTarget(self, action: #selector(popularStripTapped), for: .touchUpInside)
             popularView.onSend = { [weak self] s in self?.send(s) }
             popularView.onCreate = { [weak self] in self?.onCreate() }
             popularView.onSearch = { [weak self] in self?.openStickerSearch() }
@@ -559,7 +565,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             for v in [stripGlass, strip, editButton] as [UIView] { v.transform = .identity }
             let pad: CGFloat = 6
             let smallEditW: CGFloat = 48, smallEditH: CGFloat = 28
-            let barsOff = shelvesOff   // the Emoji and Popular tabs hide the sticker bars like GIFs do
+            let barsOff = shelvesOff   // the Emoji tab hides the sticker bars like GIFs does
             let editRoom: CGFloat = (editButton.isHidden || barsOff) ? 0 : smallEditW + 8
             let room = w - 2 * M.side - 2 * editRoom
             let barW = min(room, strip.contentSize.width + 2 * pad)
@@ -583,8 +589,8 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             let lift = hide ? bar.maxY : 0
             for v in [strip, editButton] as [UIView] { v.transform = CGAffineTransform(translationX: 0, y: -lift) }
             if AppFeatures.stickerPanelGifs {
-                // Two segments 200, three 270 (Emoji for @v, 2026-11-28); four (Popular, 2026-12-01)
-                // as wide as the row allows beside the round GIF search at the foot's right.
+                // Two segments 200, three 270 (Emoji for @v, 2026-11-28); more as wide as the row
+                // allows beside the round GIF search at the foot's right.
                 let segs = tabs.numberOfSegments
                 let switchW: CGFloat = segs <= 2 ? 200 : (segs == 3 ? 270 : min(340, w - 2 * (M.side + M.tabsH + 6 + 8)))
                 // Back to identity first: a frame set on a shifted view lands shifted the other way,
@@ -619,8 +625,9 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             gifGrid.footGap = footGap
             gifGrid.bottomRoom = M.tabsH + 16
             gifGrid.layoutIfNeeded()   // inside the hide animation, so its row and grid move with the rest
-            if popularTab {
-                popularView.frame = CGRect(x: 0, y: 0, width: w, height: h)
+            if popularShelf {
+                // In the grid's place, under the pack strip (it rides the strip's hide like the grid).
+                popularView.frame = CGRect(x: 0, y: gridTop, width: w, height: max(0, h - gridTop))
                 popularView.bottomRoom = bottomInset + M.tabsH + 16
             }
             layoutStickerSearch(w: w)
@@ -1426,9 +1433,10 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
             strip.addSubview(b)
             stripButtons.append(b)
         }
+        if popularShelf, popularStripButton.superview !== strip { strip.addSubview(popularStripButton) }
         layoutStrip()
         markedStrip = -1
-        markStrip(0)
+        if popularOn { markPopular() } else { markStrip(0) }
     }
 
     /// The 16 pt grey circle with a white ring and a white plus, at a strip icon's bottom right.
@@ -1449,14 +1457,31 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         return v
     }
 
+    /// The strip's icons in order: the shelves, with Popular right after Saved (after Recently Used
+    /// when Saved is not shown, first when neither is).
+    private var stripOrder: [UIButton] {
+        guard popularShelf else { return stripButtons }
+        var at = 0
+        if let f = sections.firstIndex(where: { $0.shelf == .favorites }) {
+            at = f + 1
+        } else if let r = sections.firstIndex(where: { $0.shelf == .recents }) {
+            at = r + 1
+        }
+        var out = stripButtons
+        out.insert(popularStripButton, at: min(at, out.count))
+        return out
+    }
+
     private func layoutStrip() {
         var x: CGFloat = 0
         let y = (M.stripH - M.stripCell) / 2
-        for b in stripButtons {
+        for b in stripOrder {
             b.frame = CGRect(x: x, y: y, width: M.stripCell, height: M.stripCell)
             x += M.stripCell + M.stripSpacing
         }
-        if stripButtons.indices.contains(markedStrip) {
+        if popularOn {
+            stripHighlight.frame = popularStripButton.frame
+        } else if stripButtons.indices.contains(markedStrip) {
             stripHighlight.frame = stripButtons[markedStrip].frame
         }
         strip.contentSize = CGSize(width: x - M.stripSpacing, height: M.stripH)
@@ -1473,6 +1498,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         return v
     }()
     private func markStrip(_ i: Int) {
+        guard !popularOn else { return }   // the grid under Popular is hidden; its scroll marks nothing
         guard i != markedStrip else { return }
         let first = markedStrip < 0
         markedStrip = i
@@ -1488,7 +1514,39 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     }
 
     @objc private func stripTapped(_ b: UIButton) {
+        if showingPopular {
+            // Back from Popular to the grid, at the shelf tapped.
+            setShowingPopular(false)
+            markedStrip = -1
+        }
         scrollToSection(b.tag)
+    }
+
+    /// The Popular icon in the strip (SPEC 17.5): the popular stickers in the grid's place.
+    @objc private func popularStripTapped() {
+        guard popularShelf, stickersOn, !showingPopular else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        if editing { endEditing() }
+        setShowingPopular(true)
+    }
+
+    private func setShowingPopular(_ on: Bool) {
+        showingPopular = on
+        lastY = (on ? popularView.scrollView : grid).contentOffset.y
+        UIView.transition(with: cardView, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.applyTab()
+            self.layoutCardSubviews()
+        }
+        if on { markPopular() }
+    }
+
+    /// The strip's highlight on the Popular icon.
+    private func markPopular() {
+        markedStrip = -1
+        if stripHighlight.superview !== strip { strip.insertSubview(stripHighlight, at: 0) }
+        let to = popularStripButton.frame
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState]) { self.stripHighlight.frame = to }
+        strip.scrollRectToVisible(to.insetBy(dx: -M.side, dy: 0), animated: true)
     }
 
     // MARK: Sticker sets (owner 2026-12-01, vsticker SETS-SPEC 3.4)
@@ -1699,7 +1757,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     @objc private func tabChanged() {
         UISelectionFeedbackGenerator().selectionChanged()
         UserDefaults.standard.set(tabName, forKey: Self.tabNameKey)
-        // Old builds read the index: theirs had GIFs 0, Stickers 1, Emoji 2 (Popular reads as Stickers).
+        // Old builds read the index: theirs had GIFs 0, Stickers 1, Emoji 2.
         UserDefaults.standard.set(gifsOn ? 0 : (emojiOn ? 2 : 1), forKey: Self.tabKey)
         UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
                        options: [.allowUserInteraction, .beginFromCurrentState]) { self.layoutTabThumb() }
@@ -1720,7 +1778,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
         gifGrid.isHidden = !gifsOn
         emojiGrid.isHidden = !emojiOn
         popularView.isHidden = !popularOn
-        grid.isHidden = shelvesOff
+        grid.isHidden = shelvesOff || popularOn
         strip.isHidden = shelvesOff
         stripGlass.isHidden = shelvesOff
         editButton.isHidden = shelvesOff || (StickerStore.shared.recentsShown.isEmpty && StickerStore.shared.favoritesShown.isEmpty
@@ -1757,6 +1815,7 @@ final class StickerKeyboardView: UIInputView, UICollectionViewDataSource, UIColl
     }
 
     private func beginEditing() {
+        if showingPopular { setShowingPopular(false) }   // Edit works on my shelves, not on Popular
         editing = true
         picked = []
         setPen()
