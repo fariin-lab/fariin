@@ -7,6 +7,12 @@ import UIKit
 // ⛔ A STICKER SOMEBODY MADE OPENS IT TOO — owner 2026-10-19: its own PNG big, no pack line, no
 // pack button, two rows only: Add to / Remove from Favorites, and Edit Sticker (the Create Sticker
 // Save page with this picture as the photo, so a new sticker can be made from it).
+//
+// ⛔ VIDEO AND PUBLIC STICKERS (2026-12-01, vsticker SPEC 7.4): the big sticker plays (a preview
+// `VideoStickerView`, which always plays). A public one: Add to Favorites, Send, Report, Hide stickers
+// from this maker (the maker is never named). A video one somebody sent: Add to Favorites keeps it as
+// a sticker of my own (new key, my upload). My own made one: Share to Popular (never in one tap: an
+// alert with the rule line first) or Stop sharing.
 
 /// What a tapped sticker opens: the sticker, and the message it came in (a custom sticker's
 /// picture and its Favorites copy both come from the message).
@@ -30,6 +36,36 @@ struct StickerPlayerRep: UIViewRepresentable {
     }
 }
 
+/// A video or public sticker, big and playing (2026-12-01). The view loads its own mini and poster.
+struct VideoStickerRep: UIViewRepresentable {
+    let message: Message
+    let cid: String
+    func makeUIView(context: Context) -> VideoStickerView { VideoStickerView(role: .preview) }
+    func updateUIView(_ v: VideoStickerView, context: Context) {
+        v.show(message: message, cid: cid, still: nil)
+    }
+}
+
+/// One report reason for a public sticker (SPEC 6), with the report contract's category.
+private struct StickerReportReason: Identifiable {
+    let title: String
+    let category: String
+    var id: String { category }
+}
+
+/// The 8 reasons. "Shows me or someone without permission" is the sticker-only `no_permission`
+/// (the server's sticker report branch, B1, must accept it).
+private let stickerReportReasons: [StickerReportReason] = [
+    StickerReportReason(title: "Sexual content", category: "nudity"),
+    StickerReportReason(title: "Child safety", category: "child_safety"),
+    StickerReportReason(title: "Violence", category: "violence"),
+    StickerReportReason(title: "Hate", category: "hate"),
+    StickerReportReason(title: "Bullying", category: "bullying"),
+    StickerReportReason(title: "Shows me or someone without permission", category: "no_permission"),
+    StickerReportReason(title: "Copyright", category: "ip"),
+    StickerReportReason(title: "Spam", category: "spam"),
+]
+
 struct StickerInfoSheet: View {
     let sticker: Sticker
     /// The message the sticker came in, and its chat (a custom sticker's picture lives there).
@@ -47,9 +83,60 @@ struct StickerInfoSheet: View {
     @State private var favorite = false
     @State private var minePicture: UIImage?    // a custom sticker's PNG, once it is read
     @State private var working = false          // a Favorites change or the Edit read is running
+    // 2026-12-01 public / video stickers.
+    @State private var askReport = false
+    @State private var askHide = false
+    @State private var askMadeIt = false
+    @State private var askShare = false
+    @State private var askStopSharing = false
+    @State private var notice: String?          // a short result line (report sent, share refused...)
 
     private var pack: StickerPack? { StickerStore.shared.packs.first { $0.id == sticker.packId } }
     private var isMine: Bool { sticker.source == .mine }
+    /// 2026-12-01: a video sticker (its message carries the MP4).
+    private var isVideo: Bool { message.stickerWire?.isVideo == true }
+    /// 2026-12-01: a public sticker (pack "pub", id = its sha).
+    private var isPublic: Bool { sticker.isPublic }
+    /// The big sticker is the preview player (video, or a public one whose poster is on the host).
+    private var playsInPreview: Bool { isVideo || isPublic }
+    /// The pack line and the pack button: built-in pack stickers only.
+    private var showsPackLine: Bool { !isMine && !isPublic }
+
+    /// 2026-12-01: this sticker as one of MY made stickers (in Favorites under its current id), when it
+    /// may be shared to Popular at all (origin made or legacy, SPEC 6). nil hides both share rows.
+    @MainActor private var myShareable: Sticker? {
+        guard isMine, StickerFeatures.publish else { return nil }
+        let id = StickerLibrary.shared.currentId(sticker.stickerId)
+        guard let mine = StickerStore.shared.favorites.first(where: { $0.source == .mine && $0.stickerId == id }),
+              mine.mayPublish else { return nil }
+        return mine
+    }
+    /// Shown as shared now (waiting for the check, live, or under review): offers Stop sharing.
+    @MainActor private var isShared: Bool {
+        guard let s = myShareable, let st = s.pubState else { return false }
+        return st == "pending" || st == "live" || st == "review"
+    }
+    /// May be offered Share to Popular (never shared, or sharing stopped by me).
+    @MainActor private var canShare: Bool {
+        guard let s = myShareable else { return false }
+        return s.pubState == nil || s.pubState == "unlisted"
+    }
+
+    /// Rows on the sticker page, for the sheet's height (each row 54 pt).
+    @MainActor private var rowCount: Int {
+        var n = 1                                   // Favorites
+        if showsPackLine, pack != nil { n += 1 }    // View sticker pack
+        if isPublic { n += 3 }                      // Send, Report, Hide
+        if canShare || isShared { n += 1 }          // Share to Popular / Stop sharing
+        return n
+    }
+    /// 390 for one row and 470 for the pack sticker's two rows plus its pack line, as before.
+    @MainActor private var pageHeight: CGFloat {
+        let rows = CGFloat(rowCount) * 54
+        let packLine: CGFloat = showsPackLine ? 26 : 0
+        let noticeLine: CGFloat = notice == nil ? 0 : 44
+        return 336 + rows + packLine + noticeLine
+    }
 
     var body: some View {
         Group {
@@ -63,11 +150,40 @@ struct StickerInfoSheet: View {
             favorite = StickerStore.shared.isFavorite(sticker)
         }
         .task {
-            guard isMine, minePicture == nil, let png = await StickerSend.minePNG(message, cid: cid) else { return }
+            // A video sticker's player reads its own poster; only a still made sticker is read here.
+            guard isMine, !isVideo, minePicture == nil, let png = await StickerSend.minePNG(message, cid: cid) else { return }
             minePicture = UIImage(data: png)
         }
-        .presentationDetents(showPack || startOnPack ? [.large] : [.height(isMine ? 390 : 470)])
+        .presentationDetents(showPack || startOnPack ? [.large] : [.height(pageHeight)])
         .presentationDragIndicator(.hidden)
+        .confirmationDialog("Why are you reporting this sticker?", isPresented: $askReport, titleVisibility: .visible) {
+            ForEach(stickerReportReasons) { r in
+                Button(r.title) { report(r.category) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Hide stickers from this maker?", isPresented: $askHide) {
+            Button("Hide", role: .destructive) { hideMaker() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("You won't see their stickers in Popular or search.")
+        }
+        .alert("Only share stickers you made yourself.", isPresented: $askMadeIt) {
+            Button("I made it") { askShare = true }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Share to Popular?", isPresented: $askShare) {
+            Button("Share") { share() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Anyone on Fariin can find, save and send it. If you stop sharing, copies already sent stay where they are.")
+        }
+        .alert("Stop sharing this sticker?", isPresented: $askStopSharing) {
+            Button("Stop sharing", role: .destructive) { stopSharing() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("It leaves Popular and search. Copies already sent stay where they are.")
+        }
     }
 
     /// The one sticker, big, with its Favorites / View sticker pack rows.
@@ -82,17 +198,27 @@ struct StickerInfoSheet: View {
             bigSticker
                 .frame(width: 200, height: 200)
                 .padding(.top, 4)
-            if !isMine {
+            if showsPackLine {
                 Text("\(pack?.title ?? "Stickers") · Fariin")
                     .font(.system(size: 15)).foregroundStyle(.secondary)
                     .padding(.top, 14)
+            }
+            if let notice {
+                Text(notice)
+                    .font(.system(size: 15)).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24).padding(.top, 12)
             }
             VStack(spacing: 0) {
                 row(favorite ? "Remove from Favorites" : "Add to Favorites", favorite ? "star.slash" : "star") {
                     toggleFavorite()
                 }
+                if isPublic {
+                    publicRows
+                }
+                shareRow
                 // A custom sticker has the Favorites row only (owner 2026-10-19: Edit Sticker removed).
-                if !isMine, pack != nil {
+                if showsPackLine, pack != nil {
                     Divider().padding(.leading, 56)
                     row("View sticker pack", "square.grid.2x2") {
                         if let onViewPack { onViewPack() } else { withAnimation(.easeInOut(duration: 0.25)) { showPack = true } }
@@ -105,9 +231,33 @@ struct StickerInfoSheet: View {
         }
     }
 
+    /// Send, Report, Hide stickers from this maker (a public sticker, 2026-12-01).
+    @ViewBuilder private var publicRows: some View {
+        Divider().padding(.leading, 56)
+        row("Send", "paperplane") { onSend(sticker); dismiss() }
+        Divider().padding(.leading, 56)
+        row("Report", "exclamationmark.bubble") { askReport = true }
+        Divider().padding(.leading, 56)
+        row("Hide stickers from this maker", "eye.slash") { askHide = true }
+    }
+
+    /// Share to Popular / Stop sharing on my own made sticker (2026-12-01). Nothing otherwise.
+    @ViewBuilder private var shareRow: some View {
+        if canShare {
+            Divider().padding(.leading, 56)
+            row("Share to Popular", "person.2") { askToShare() }
+        } else if isShared {
+            Divider().padding(.leading, 56)
+            row("Stop sharing", "person.2.slash") { askStopSharing = true }
+        }
+    }
+
     /// A built-in sticker plays; a custom one is its still PNG, the same picture its chat row draws.
+    /// A video or public one (2026-12-01) is the preview player.
     @ViewBuilder private var bigSticker: some View {
-        if isMine {
+        if playsInPreview {
+            VideoStickerRep(message: message, cid: cid)
+        } else if isMine {
             if let minePicture {
                 Image(uiImage: minePicture).resizable().scaledToFit()
             } else {
@@ -129,6 +279,76 @@ struct StickerInfoSheet: View {
             working = false
             // Saved or removed, the sheet's job is done (owner 2026-10-19).
             dismiss()
+        }
+    }
+
+    // MARK: Public and video stickers (2026-12-01)
+
+    /// One report per reason; the server keeps one per reporter per sticker.
+    private func report(_ category: String) {
+        let sha = sticker.stickerId
+        Task { @MainActor in
+            do {
+                try await StickerService.report(sha: sha, category: category, note: nil)
+                notice = "Thanks for telling us. We'll check this sticker."
+            } catch {
+                notice = StickerService.words(for: StickerService.reason(of: error))
+            }
+        }
+    }
+
+    /// Hides this maker's public stickers from my Popular and search (the maker stays unnamed).
+    private func hideMaker() {
+        let sha = sticker.stickerId
+        Task { @MainActor in
+            do {
+                try await StickerService.hideMaker(sha: sha)
+                dismiss()
+            } catch {
+                notice = StickerService.words(for: StickerService.reason(of: error))
+            }
+        }
+    }
+
+    /// A migrated sticker ("legacy": made or kept, the phone cannot tell) asks "I made it" first.
+    private func askToShare() {
+        Task { @MainActor in
+            if myShareable?.originValue == .legacy { askMadeIt = true } else { askShare = true }
+        }
+    }
+
+    /// Share to Popular, after the alert. The server checks it before anyone else can see it.
+    private func share() {
+        guard !working else { return }
+        working = true
+        Task { @MainActor in
+            defer { working = false }
+            guard let mine = myShareable else { return }
+            let lang = Locale.current.language.languageCode?.identifier ?? "en"
+            let emojis = mine.emojis ?? [mine.emoji]
+            let tags = mine.keywords ?? []
+            do {
+                try await StickerLibrary.shared.publish(mine, emojis: emojis, tags: tags, caption: "", lang: lang)
+                notice = "Your sticker is being checked. It shows in Popular after that."
+            } catch {
+                notice = StickerService.words(for: StickerService.reason(of: error))
+            }
+        }
+    }
+
+    /// Stop sharing: out of Popular and search at once; it stays in my stickers and in chats.
+    private func stopSharing() {
+        guard !working else { return }
+        working = true
+        Task { @MainActor in
+            defer { working = false }
+            guard let mine = myShareable else { return }
+            do {
+                try await StickerLibrary.shared.unpublish(mine)
+                notice = "Stopped sharing. It's still in your stickers."
+            } catch {
+                notice = StickerService.words(for: StickerService.reason(of: error))
+            }
         }
     }
 
