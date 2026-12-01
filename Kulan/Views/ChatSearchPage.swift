@@ -295,6 +295,9 @@ struct SearchPageRow: Identifiable, Equatable {
         /// `contact`: somebody I gave a name to (`ContactNames`) with no chat yet, key = uid.
         /// `invitePhone`: the query is a phone number, key = the query (see `phoneNumber(in:)`).
         case contact, invitePhone
+        /// `dateSuggest`: "Messages in March 2025", key = the range's `key`.
+        /// `personSuggest`: "Messages from Abdi", key = their uid.
+        case dateSuggest, personSuggest
     }
     let kind: Kind
     /// Conversation id for a chat or a group (a public group too), uid for a person.
@@ -433,6 +436,266 @@ struct SearchFilterBar: View {
     }
 }
 
+// MARK: - Date and person suggestions
+
+/// ⛔ DATES AND PEOPLE ARE SUGGESTION ROWS, NOT BAR PILLS (owner 2026-12-01: the bar holds only
+/// Chats, Channels, Groups). The reference app turns typed dates and matching people into chips
+/// that become tokens; ours are rows at the top of the results that become chips in a line under
+/// the bar, and the chips narrow the Messages section.
+
+/// A span of time the Messages section can be limited to. `from` is the first second, `to` the
+/// last (a month: the 1st at 00:00 to the last day at 23:59:59).
+struct SearchDateRange: Equatable {
+    let from: Date
+    let to: Date
+    /// The chip's words: "March 2025", "Today", "Mar 5, 2025".
+    let title: String
+    /// The suggestion row's words: "Messages in March 2025".
+    let rowTitle: String
+    /// The query with the date's words taken out; it goes back into the field on the tap.
+    var rest: String = ""
+
+    var key: String { "\(Int(from.timeIntervalSince1970))-\(Int(to.timeIntervalSince1970))" }
+
+    func contains(_ d: Date) -> Bool { d >= from && d < to.addingTimeInterval(1) }
+}
+
+/// A person the Messages section can be limited to: only what they wrote.
+struct SearchPersonPick: Equatable {
+    let uid: String
+    let name: String
+    let photo: String?
+}
+
+/// Reads a typed query as a date. Same rules as the reference app's date suggestions, in our
+/// words: at least 3 characters; "today", "yesterday"; a year ("2025"); a month ("march",
+/// "mar 2025"); a weekday ("monday"); a written date ("5/3/2025", "march 5", "2025-03-05").
+/// A date can be part of a longer query ("invoice march 2025"): the longest run of up to three
+/// words that reads as one wins, and the other words are kept as `rest`.
+@MainActor enum SearchDateSuggest {
+    /// Rows offered at most for one query.
+    static let maxRows = 3
+    /// Nothing before this year: Fariin has no messages from earlier.
+    static let floorYear = 2020
+
+    /// Gregorian whatever the phone's calendar is (typed years are Gregorian), in the phone's zone.
+    private static var cal: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = .current
+        c.locale = .current
+        return c
+    }
+
+    /// The names typed words are matched against: English (the app's language), folded.
+    private static let english: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.locale = Locale(identifier: "en_US_POSIX")
+        return c
+    }()
+    private static let months = SearchDateSuggest.english.monthSymbols.map(SearchDateSuggest.fold)
+    private static let shortMonths = SearchDateSuggest.english.shortMonthSymbols.map(SearchDateSuggest.fold)
+    private static let weekdays = SearchDateSuggest.english.weekdaySymbols.map(SearchDateSuggest.fold)
+    private static let shortWeekdays = SearchDateSuggest.english.shortWeekdaySymbols.map(SearchDateSuggest.fold)
+
+    private static let monthYear: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMMMyyyy")
+        return f
+    }()
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
+
+    private static func fold(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespaces))
+    }
+
+    static func suggestions(for query: String, now: Date = Date()) -> [SearchDateRange] {
+        let words = query.split(separator: " ").map(String.init)
+        guard !words.isEmpty, words.count <= 8 else { return [] }
+        for len in stride(from: min(3, words.count), through: 1, by: -1) {
+            for start in 0...(words.count - len) {
+                let span = words[start..<(start + len)].joined(separator: " ")
+                let found = parse(span, now: now)
+                guard !found.isEmpty else { continue }
+                let rest = (Array(words[..<start]) + Array(words[(start + len)...])).joined(separator: " ")
+                return found.prefix(maxRows).map { r in
+                    var r = r
+                    r.rest = rest
+                    return r
+                }
+            }
+        }
+        return []
+    }
+
+    /// One span, read as a date. Newest first.
+    private static func parse(_ span: String, now: Date) -> [SearchDateRange] {
+        let t = fold(span)
+        guard t.count >= 3 else { return [] }
+        let c = cal
+        let thisYear = c.component(.year, from: now)
+        var out: [SearchDateRange] = []
+
+        // Today / Yesterday, typed whole or begun (4 letters at least, so "yes" is not a date).
+        if t == "today" || (t.count >= 4 && "today".hasPrefix(t)) {
+            if let r = day(c.startOfDay(for: now), title: "Today", row: "Messages from Today") { out.append(r) }
+            return out
+        }
+        if t == "yesterday" || (t.count >= 4 && "yesterday".hasPrefix(t)) {
+            if let y = c.date(byAdding: .day, value: -1, to: c.startOfDay(for: now)),
+               let r = day(y, title: "Yesterday", row: "Messages from Yesterday") { out.append(r) }
+            return out
+        }
+
+        guard t.allSatisfy({ $0.isLetter || $0.isNumber || $0 == " " || $0 == "," || $0 == "/" || $0 == "-" || $0 == "." })
+        else { return [] }
+        let letters = String(t.filter { $0.isLetter })
+        let numbers = t.split(whereSeparator: { !$0.isNumber }).map(String.init)
+        let year4 = numbers.first { $0.count == 4 }.flatMap { Int($0) }
+
+        // A year alone.
+        if letters.isEmpty, numbers.count == 1, let y = year4 {
+            guard y >= floorYear, y <= thisYear,
+                  let s = c.date(from: DateComponents(year: y, month: 1, day: 1)),
+                  let next = c.date(byAdding: .year, value: 1, to: s) else { return [] }
+            return [SearchDateRange(from: s, to: next.addingTimeInterval(-1),
+                                    title: String(y), rowTitle: "Messages in \(y)")]
+        }
+
+        // A month, with a year or alone (then its latest few that have begun).
+        if !letters.isEmpty, numbers.isEmpty || (numbers.count == 1 && year4 != nil),
+           let m = monthIndex(letters) {
+            let years: [Int] = year4.map { [$0] } ?? Array(stride(from: thisYear, through: floorYear, by: -1))
+            for y in years where y >= floorYear && y <= thisYear {
+                guard let s = c.date(from: DateComponents(year: y, month: m, day: 1)), s <= now,
+                      let next = c.date(byAdding: .month, value: 1, to: s) else { continue }
+                let title = monthYear.string(from: s)
+                out.append(SearchDateRange(from: s, to: next.addingTimeInterval(-1),
+                                           title: title, rowTitle: "Messages in \(title)"))
+                if out.count >= maxRows { break }
+            }
+            return out
+        }
+
+        // A weekday: its latest few, today included.
+        if !letters.isEmpty, numbers.isEmpty, let w = weekdayIndex(letters) {
+            var d = c.startOfDay(for: now)
+            while out.count < maxRows {
+                if c.component(.weekday, from: d) == w {
+                    let title = d.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+                    if let r = day(d, title: title, row: "Messages on \(title)") { out.append(r) }
+                }
+                guard let prev = c.date(byAdding: .day, value: -1, to: d) else { break }
+                d = prev
+            }
+            return out
+        }
+
+        // A written date. Only with a number in it AND either a separator between numbers or a
+        // month name, so "at 5" or a lone number is never read as a time today.
+        guard !numbers.isEmpty else { return [] }
+        let hasSeparator = t.contains("/") || t.contains("-") || t.contains(".")
+        let hasMonth = t.split(whereSeparator: { !$0.isLetter }).contains { monthIndex(String($0)) != nil }
+        guard hasSeparator || hasMonth, let detector = Self.detector else { return [] }
+        var date: Date?
+        for candidate in [t, t.replacingOccurrences(of: ".", with: "/")] {
+            let ns = candidate as NSString
+            if let hit = detector.firstMatch(in: candidate, options: [], range: NSRange(location: 0, length: ns.length)),
+               hit.range.length >= ns.length - 1, let d = hit.date {
+                date = d
+                break
+            }
+        }
+        guard var d = date.map({ c.startOfDay(for: $0) }) else { return [] }
+        // No year typed: the latest one that has begun.
+        let yearTyped = year4 != nil || numbers.count >= 3
+        if !yearTyped, d > now, let back = c.date(byAdding: .year, value: -1, to: d) { d = back }
+        guard d <= now, c.component(.year, from: d) >= floorYear else { return [] }
+        let title = d.formatted(.dateTime.day().month(.abbreviated).year())
+        if let r = day(d, title: title, row: "Messages on \(title)") { out.append(r) }
+        return out
+    }
+
+    /// One whole day, from its first second to its last.
+    private static func day(_ start: Date, title: String, row: String) -> SearchDateRange? {
+        guard let next = cal.date(byAdding: .day, value: 1, to: start) else { return nil }
+        return SearchDateRange(from: start, to: next.addingTimeInterval(-1), title: title, rowTitle: row)
+    }
+
+    /// 1...12, when the word is a month's short name or begins its full name ("mar", "marc").
+    private static func monthIndex(_ w: String) -> Int? {
+        for i in 0..<months.count where w == shortMonths[i] || (w.count >= shortMonths[i].count && months[i].hasPrefix(w)) {
+            return i + 1
+        }
+        return nil
+    }
+
+    /// 1 (Sunday)...7, by the same rule.
+    private static func weekdayIndex(_ w: String) -> Int? {
+        for i in 0..<weekdays.count where w == shortWeekdays[i] || (w.count >= shortWeekdays[i].count && weekdays[i].hasPrefix(w)) {
+            return i + 1
+        }
+        return nil
+    }
+}
+
+/// The chips picked from the suggestion rows, in a line under the filter bar. Each is a small
+/// glass capsule with an x that takes it away.
+struct SearchChipLine: View {
+    let person: SearchPersonPick?
+    let date: SearchDateRange?
+    var onRemovePerson: () -> Void
+    var onRemoveDate: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let person {
+                chip(title: person.name, label: "Messages from \(person.name)", remove: onRemovePerson) {
+                    AvatarView(name: person.name, photoUrl: person.photo, size: 22)
+                }
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+            if let date {
+                chip(title: date.title, label: date.rowTitle, remove: onRemoveDate) {
+                    Image(systemName: "calendar")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.fariinAction)
+                }
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+
+    private func chip<Icon: View>(title: String, label: String, remove: @escaping () -> Void,
+                                  @ViewBuilder icon: () -> Icon) -> some View {
+        HStack(spacing: 6) {
+            icon()
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Button(action: remove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(label)")
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, 4)
+        .frame(height: 32)
+        .liquidGlass(Capsule())
+        .accessibilityElement(children: .contain)
+    }
+}
+
 // MARK: - The page
 
 /// Kept across body passes without being state, so writing it while the model is built never
@@ -443,6 +706,9 @@ final class SearchPageMemo {
     var recentOrder: [String: [String]] = [:]
     /// The query the message index was last asked to catch up for.
     var messagesStartedFor = ""
+    /// The date rows worked out for one query, so a body pass does not read the date again.
+    var dateSuggestFor = ""
+    var dateSuggest: [SearchDateRange] = []
 }
 
 /// ⛔ WHAT EACH SECTION HOLDS, AND WHY IN THIS ORDER (rebuilt 2026-12-01 from the reference app's
@@ -510,6 +776,10 @@ struct ChatSearchPage: View {
     /// The filter bar's pick (nil: everything). Lives as long as the page, so closing the search
     /// clears it.
     @State private var kindFilter: SearchKindFilter? = nil
+    /// The chips under the filter bar, picked from the suggestion rows: Messages only from this
+    /// span of time, only from this person. Both can be on, with the bar too.
+    @State private var dateChip: SearchDateRange? = nil
+    @State private var personChip: SearchPersonPick? = nil
     /// Global results shown before Show More (the reference collapses its global section past 3).
     static let globalCollapsed = 3
     /// Global results shown after Show More (the server's own limit).
@@ -553,6 +823,22 @@ struct ChatSearchPage: View {
         }
     }
 
+    static let chipSpring = Animation.spring(response: 0.35, dampingFraction: 0.8)
+
+    private var hasChips: Bool { dateChip != nil || personChip != nil }
+
+    /// What the Messages section was found for: the query and the chips.
+    private var messageKey: String {
+        "\(query)|\(dateChip?.key ?? "")|\(personChip?.uid ?? "")"
+    }
+
+    /// A message the chips let through.
+    private static func chipsTake(_ h: SearchableMessage, date: SearchDateRange?, person: SearchPersonPick?) -> Bool {
+        if let date, !date.contains(h.date) { return false }
+        if let person, h.authorId != person.uid { return false }
+        return true
+    }
+
     var body: some View {
         let model = buildModel()
         let shimmer = showsShimmer(model)
@@ -563,11 +849,17 @@ struct ChatSearchPage: View {
 
             VStack(spacing: 0) {
                 // Right under the search field from the moment the page opens.
-                SearchFilterBar(counts: model.counts, showCounts: !query.isEmpty, selected: $kindFilter)
+                SearchFilterBar(counts: model.counts, showCounts: !query.isEmpty || hasChips, selected: $kindFilter)
+                if hasChips {
+                    SearchChipLine(person: personChip, date: dateChip,
+                                   onRemovePerson: { withAnimation(Self.chipSpring) { personChip = nil } },
+                                   onRemoveDate: { withAnimation(Self.chipSpring) { dateChip = nil } })
+                        .transition(.opacity)
+                }
                 results(model, shimmer: shimmer)
             }
         }
-        .overlay(alignment: .bottomTrailing) { if query.isEmpty { findChannelsButton } }
+        .overlay(alignment: .bottomTrailing) { if query.isEmpty && !hasChips { findChannelsButton } }
         .onAppear { recents.start() }
         // The top row's order, worked out again (at most once a minute) whenever it is on screen.
         .task(id: query.isEmpty) { if query.isEmpty { TopPeersRating.shared.refresh(me: me) } }
@@ -583,7 +875,7 @@ struct ChatSearchPage: View {
             .overlay(alignment: .bottom) { LeaveUndoBar() }
         }
         // The message index: asked again when the query moves or the index has news.
-        .task(id: "\(query)|\(SearchMessageStore.shared.version)") { await findMessages() }
+        .task(id: "\(messageKey)|\(SearchMessageStore.shared.version)") { await findMessages() }
         .alert("Couldn't open", isPresented: $recentPersonOpenFailed) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -631,7 +923,8 @@ struct ChatSearchPage: View {
 
     /// The full-page placeholder: a typed query with nothing to show yet, while the server answers.
     private func showsShimmer(_ m: PageModel) -> Bool {
-        !query.isEmpty && searching && !m.hasResults
+        // With a chip on, only this phone's messages are shown: the server is not waited for.
+        !query.isEmpty && !hasChips && searching && !m.hasResults
     }
 
     /// ⛔ FIND CHANNELS IS ONE ROUND BUTTON (owner 2026-10-31: "remove that card, one 44 pt circle
@@ -665,6 +958,9 @@ struct ChatSearchPage: View {
         var contacts: [String: String] = [:]
         /// Found messages by row key ("cid/messageId").
         var messages: [String: SearchableMessage] = [:]
+        /// Suggestion rows: date ranges by their key, people by uid.
+        var dates: [String: SearchDateRange] = [:]
+        var suggestPeople: [String: SearchPersonPick] = [:]
         /// Results of each kind for the filter bar's badges, counted before the filter applies.
         var counts: [SearchKindFilter: Int] = [:]
         /// The Find Channels door does not count: with nothing else, the empty state still shows.
@@ -676,14 +972,14 @@ struct ChatSearchPage: View {
     }
 
     private func buildModel() -> PageModel {
-        query.isEmpty ? recentModel() : resultsModel()
+        query.isEmpty && !hasChips ? recentModel() : resultsModel()
     }
 
     /// The top people row (owner 2026-10-25, the reference app's row above Recent): the people I
     /// chat with, 1:1 chats only, up to 20. Ordered by who I write to (`TopPeersRating`), then by
     /// the chat list's order for chats with no score yet. Only on an empty query.
     private var peers: [Conversation] {
-        guard query.isEmpty else { return [] }
+        guard query.isEmpty, !hasChips else { return [] }
         // The row is 1:1 chats only: gone under Channels or Groups.
         if let f = kindFilter, f != .chats { return [] }
         let hidden = TopPeersHidden.shared.ids
@@ -767,6 +1063,16 @@ struct ChatSearchPage: View {
 
     private func resultsModel() -> PageModel {
         var m = PageModel()
+        let suggestions = suggestionSection(&m)
+        // ⛔ A CHIP ON MEANS MESSAGES ONLY (the reference app drops its peer rows once a date or a
+        // person token is set): the suggestion rows still on offer, then the Messages they narrow.
+        if hasChips {
+            var out: [SearchPageSection] = []
+            if let suggestions { out.append(suggestions) }
+            if let messages = messageSection(&m) { out.append(messages) }
+            m.sections = out
+            return m
+        }
         // ⛔ ONE LIST OF WHO IS ALREADY ON THE PAGE (2026-12-01): chat ids and, for a 1:1 chat, the
         // other person's uid too. Each section skips what an earlier one showed, so one person is
         // never a Recent row, a chat and a Global Search row at once.
@@ -924,6 +1230,8 @@ struct ChatSearchPage: View {
         }
 
         var out: [SearchPageSection] = []
+        // The date and person suggestions come first, above everything the query found.
+        if let suggestions { out.append(suggestions) }
         // ⛔ A PHONE NUMBER GETS ONE ROW ON TOP (the reference app's phone row). Fariin has no
         // phone numbers (accounts are username-based), so nobody can be found by one; what the
         // row offers is the app's own invite, the share sheet Settings and New Chat open.
@@ -954,16 +1262,33 @@ struct ChatSearchPage: View {
         // In the 0.2 s before the index answers a NEW query, the hits on hand belong to the old
         // one: only those that also match what is typed now stay (typing on narrows them, a
         // different word shows none), so a message never sits under a query it does not match.
+        // The chips count too: the same for a chip just picked or taken away.
         var messageHits = self.messageHits
-        if messageHitsQuery != query {
+        if messageHitsQuery != messageKey {
             let terms = ChatSearch.queryTerms(query)
-            messageHits = terms.isEmpty ? [] : messageHits.filter { ChatSearch.matches(tokens: $0.tokens, terms: terms) }
+            let date = dateChip, person = personChip
+            if terms.isEmpty && date == nil && person == nil {
+                messageHits = []
+            } else {
+                messageHits = messageHits.filter {
+                    (terms.isEmpty || ChatSearch.matches(tokens: $0.tokens, terms: terms))
+                        && Self.chipsTake($0, date: date, person: person)
+                }
+            }
         }
-        // The filter bar: only messages from chats of the picked kind.
-        if let f = kindFilter, !messageHits.isEmpty {
+        // The filter bar: only messages from chats of the picked kind. With a chip on, the peer
+        // rows are gone, so the bar's badges count these messages instead.
+        if (kindFilter != nil || hasChips), !messageHits.isEmpty {
             var byId: [String: Conversation] = [:]
             for c in repo.conversations { byId[c.id] = c }
-            messageHits = messageHits.filter { SearchKindFilter.of(cid: $0.cid, in: byId) == f }
+            if hasChips {
+                var counts: [SearchKindFilter: Int] = [:]
+                for h in messageHits { counts[SearchKindFilter.of(cid: h.cid, in: byId), default: 0] += 1 }
+                m.counts = counts
+            }
+            if let f = kindFilter {
+                messageHits = messageHits.filter { SearchKindFilter.of(cid: $0.cid, in: byId) == f }
+            }
         }
         if messageHits.isEmpty {
             guard SearchMessageStore.shared.loading else { return nil }
@@ -991,23 +1316,27 @@ struct ChatSearchPage: View {
     /// keystroke. Newest first (time, then id, so equal times keep one order).
     private func findMessages() async {
         let q = query
+        let key = messageKey
+        let date = dateChip, person = personChip
+        let chips = date != nil || person != nil
         let store = SearchMessageStore.shared
-        guard !q.isEmpty, !me.isEmpty else {
+        guard !q.isEmpty || chips, !me.isEmpty else {
             messageHits = []
             messageHitsQuery = ""
             return
         }
         // Catch the index up once per query (it re-reads only the chats that changed).
-        if memo.messagesStartedFor != q {
-            memo.messagesStartedFor = q
+        if memo.messagesStartedFor != key {
+            memo.messagesStartedFor = key
             store.start(me: me)
         }
         try? await Task.sleep(nanoseconds: 200_000_000)
         if Task.isCancelled { return }
+        // No words but a chip: every message the chips let through.
         let terms = ChatSearch.queryTerms(q)
-        guard !terms.isEmpty else {
+        guard !terms.isEmpty || chips else {
             messageHits = []
-            messageHitsQuery = q
+            messageHitsQuery = key
             return
         }
         // Only what the chats still show: a chat cleared or gone since the index was built is cut
@@ -1016,12 +1345,68 @@ struct ChatSearchPage: View {
         for c in MessageSearch.searchableConversations(me: me) { floor[c.id] = c.clearedAt[me] ?? 0 }
         let found = store.corpus.filter { msg in
             guard let f = floor[msg.cid], msg.date.timeIntervalSince1970 * 1000 > f else { return false }
-            return ChatSearch.matches(tokens: msg.tokens, terms: terms)
+            guard Self.chipsTake(msg, date: date, person: person) else { return false }
+            return terms.isEmpty || ChatSearch.matches(tokens: msg.tokens, terms: terms)
         }.sorted { a, b in a.date != b.date ? a.date > b.date : a.id > b.id }
         if Task.isCancelled { return }
-        if messageHitsQuery != q { messagePage = Self.messagesFirstPage }
+        if messageHitsQuery != key { messagePage = Self.messagesFirstPage }
         messageHits = found
-        messageHitsQuery = q
+        messageHitsQuery = key
+    }
+
+    // MARK: Suggestions
+
+    /// The rows that turn into chips: a date the query reads as, then people in my chats whose
+    /// name it matches. None for a "#" query, and none of a kind whose chip is already on.
+    private func suggestionSection(_ m: inout PageModel) -> SearchPageSection? {
+        guard !query.isEmpty, !query.hasPrefix("#") else { return nil }
+        var rows: [SearchPageRow] = []
+        if dateChip == nil {
+            if memo.dateSuggestFor != query {
+                memo.dateSuggestFor = query
+                memo.dateSuggest = SearchDateSuggest.suggestions(for: query)
+            }
+            for r in memo.dateSuggest where m.dates[r.key] == nil {
+                m.dates[r.key] = r
+                rows.append(SearchPageRow(kind: .dateSuggest, key: r.key))
+            }
+        }
+        if personChip == nil {
+            // People I have a 1:1 chat with, in the chat list's order, matched by the same rule
+            // as the Chats and Contacts rows.
+            for c in repo.conversations where !c.isGroup && c.id.contains("_") {
+                let uid = c.otherUid(me)
+                guard !uid.isEmpty, uid != me, m.suggestPeople[uid] == nil,
+                      !BlockList.shared.contains(uid) else { continue }
+                let handle = ProfileStore.shared.known(uid)?.handle ?? ""
+                guard ChatSearch.peerMatch(query: query, names: [c.displayName(me), handle]) else { continue }
+                m.suggestPeople[uid] = SearchPersonPick(uid: uid, name: c.displayName(me), photo: c.displayPhoto(me))
+                rows.append(SearchPageRow(kind: .personSuggest, key: uid))
+                if m.suggestPeople.count >= Self.personSuggestMax { break }
+            }
+        }
+        return rows.isEmpty ? nil : SearchPageSection(title: nil, rows: rows)
+    }
+
+    /// "Messages from" rows offered at most for one query.
+    static let personSuggestMax = 3
+
+    /// A suggestion row tapped: it becomes a chip. A date's words leave the field (the rest of
+    /// the query stays); a person's name leaves it whole, since the whole query was their name.
+    private func pick(_ row: SearchPageRow, _ m: PageModel) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        switch row.kind {
+        case .dateSuggest:
+            guard let r = m.dates[row.key] else { return }
+            withAnimation(Self.chipSpring) { dateChip = r }
+            onSuggest(r.rest)
+        case .personSuggest:
+            guard let p = m.suggestPeople[row.key] else { return }
+            withAnimation(Self.chipSpring) { personChip = p }
+            onSuggest("")
+        default:
+            break
+        }
     }
 
     /// Show More on Messages pages on: 80 more each time the list is near its end.
@@ -1042,7 +1427,7 @@ struct ChatSearchPage: View {
         case .publicGroup:
             guard let g = m.groups[r.key] else { return nil }
             return g.isChannel ? .channels : .groups
-        case .findChannels, .message, .messageLoading, .invitePhone:
+        case .findChannels, .message, .messageLoading, .invitePhone, .dateSuggest, .personSuggest:
             return nil
         }
     }
@@ -1118,6 +1503,22 @@ struct ChatSearchPage: View {
             .padding(.vertical, 4)
             .frame(minHeight: SearchPeerRow.minHeight)
             .contentShape(Rectangle())
+        case .dateSuggest:
+            if let r = m.dates[row.key] {
+                suggestionRow(title: r.rowTitle) {
+                    Image(systemName: "calendar")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Color.fariinAction)
+                        .frame(width: SearchPeerRow.avatar, height: SearchPeerRow.avatar)
+                        .background(Circle().fill(Color.fariinAction.opacity(0.14)))
+                }
+            }
+        case .personSuggest:
+            if let p = m.suggestPeople[row.key] {
+                suggestionRow(title: "Messages from \(p.name)") {
+                    AvatarView(name: p.name, photoUrl: p.photo, size: SearchPeerRow.avatar)
+                }
+            }
         case .message:
             if let h = m.messages[row.key] { SearchMessageRow(hit: h, query: query) }
         case .messageLoading:
@@ -1140,6 +1541,27 @@ struct ChatSearchPage: View {
             .padding(.horizontal, 16).padding(.vertical, 8)
             .contentShape(Rectangle())
         }
+    }
+
+    /// A date or person suggestion: the icon or face where a peer's photo goes, one line of words,
+    /// and the filter mark at the end so it reads as "narrow the results", not "open this".
+    private func suggestionRow<Icon: View>(title: String, @ViewBuilder icon: () -> Icon) -> some View {
+        HStack(spacing: SearchPeerRow.textInset - SearchPeerRow.leading - SearchPeerRow.avatar) {
+            icon()
+            Text(title)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.leading, SearchPeerRow.leading)
+        .padding(.trailing, 16)
+        .padding(.vertical, 4)
+        .frame(minHeight: SearchPeerRow.minHeight)
+        .contentShape(Rectangle())
     }
 
     /// The query read as a phone number ("+252 61 234 5678", "(555) 123-4567"): 5 to 15 digits,
@@ -1226,6 +1648,9 @@ struct ChatSearchPage: View {
         case .invitePhone:
             // The search stays open under the share sheet, as it does under Find Channels.
             InviteShare.present()
+        case .dateSuggest, .personSuggest:
+            // Becomes a chip; the search stays up.
+            pick(row, m)
         }
     }
 
@@ -1291,7 +1716,26 @@ struct ChatSearchPage: View {
     // MARK: Empty states
 
     @ViewBuilder private var emptyState: some View {
-        if query.isEmpty {
+        if hasChips {
+            // A chip on and nothing it lets through (or the index still building: its placeholder
+            // rows are a section, so this only shows once it is done).
+            VStack(spacing: 10) {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 4)
+                Text("No Messages")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(query.isEmpty ? "Nothing here matches the filters above."
+                                   : "Nothing here matches \u{201C}\(query)\u{201D} with the filters above.")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.horizontal, 40)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if query.isEmpty {
             // Nothing searched yet on this account. Theirs shows a spinner here; a spinner that
             // never resolves is what his screenshot is complaining about in another form.
             // ⛔ THE MESSAGE REQUESTS EMPTY PAGE'S TYPE — owner 2026-10-16: title 17 semibold, line 15
