@@ -371,7 +371,8 @@ final class StickerSets {
 
     static func nowMs() -> Double { (Date().timeIntervalSince1970 * 1000).rounded() }
 
-    static func isSetId(_ id: String) -> Bool {
+    /// nonisolated: `StickerSetModel.parse` (a plain struct, off the main actor) calls it.
+    nonisolated static func isSetId(_ id: String) -> Bool {
         id.count == 13 && id.hasPrefix("s") && id.dropFirst().allSatisfy { $0.isASCII && ($0.isNumber || ($0 >= "a" && $0 <= "f")) }
     }
 
@@ -385,7 +386,8 @@ final class StickerSets {
     /// 32 characters and 128 code points (the server's own rule).
     static func cleanName(_ raw: String) -> String {
         let bidi: Set<UInt32> = [0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
-                                 0x2066, 0x2067, 0x2068, 0x2069]
+                                 0x2066, 0x2067, 0x2068, 0x2069,
+                                 0xFEFF]   // the server counts it as a space; a name of only it is empty
         var scalars = String.UnicodeScalarView()
         for u in raw.unicodeScalars {
             if bidi.contains(u.value) { continue }
@@ -488,6 +490,7 @@ final class StickerSets {
         guard let me = uid, featureOn, !fetching else { return }
         fetching = true
         if loadState != .loaded { loadState = .loading }
+        let revAtStart = rev
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -495,7 +498,11 @@ final class StickerSets {
                 self.fetching = false
                 guard self.uid == me, let d = r.data as? [String: Any] else { return }
                 self.serverOff = false
-                self.adoptServer(d)
+                // A save answered while this read was on its way already gave a newer copy, and its
+                // ops left `pending`: an older read on top would hide them until the next fetch and
+                // could put made stickers into Saved as if they had left every set.
+                let got = (d["rev"] as? NSNumber)?.intValue ?? 0
+                if self.rev == revAtStart || got >= self.rev { self.adoptServer(d) }
                 self.lastFetchAt = Date()
                 self.loadState = .loaded
                 if !self.pending.isEmpty { self.schedulePush(after: 0.3) }
@@ -561,13 +568,16 @@ final class StickerSets {
                 adoptServer(details ?? [:])
                 schedulePush(after: 1.2)
             case .resourceExhausted?:
-                schedulePush(after: 2.0)
+                // One save a second (try again soon) or the day's 600 (do not knock every 2 s all day).
+                retryLater()
             case .invalidArgument?:
-                // Should never happen (the phone keeps the same limits). Drop the newest op, which is
-                // the likeliest culprit, keep the rest, and try again. No message.
+                // Should never happen (the phone keeps the same limits). Drop the newest op of those
+                // SENT, the likeliest culprit; changes made while this save was on its way were not
+                // in it and stay. Try again. No message.
                 Telemetry.event(.warning, component: "stickersets", code: "invalid",
                                 detail: ["count": String(pending.count)])
-                if !pending.isEmpty { pending.removeLast() }
+                let culprit = min(sentCount, pending.count) - 1
+                if culprit >= 0 { pending.remove(at: culprit) }
                 recompute()
                 writeFile()
                 announce()
