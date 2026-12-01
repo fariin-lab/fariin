@@ -5800,6 +5800,14 @@ struct ChatRow: View, Equatable {
 
     // The last message is media we can thumbnail (ANY 📷/🎥 marker — single, album, or multi-video —
     // and not a frozen blocked-chat row). 📹 call markers are unaffected.
+    /// The title of a channel's newest post when it is an article: the server writes that line as
+    /// "Article: <title>" (old apps show it as it is).
+    private var articleTitle: String? {
+        guard conv.isChannel, !conv.lastMessageCipher.isEmpty,
+              !lastEventHiddenByBlock(author: conv.lastSender, atMillis: conv.updatedAtMillis) else { return nil }
+        return ArticleEntry.titleFromLastLine(decodedLast)
+    }
+
     private var isPhotoPreview: Bool {
         !conv.leaksBlocked(me)
             // A blocked group member's photo/video thumbnail is hidden the same as their text (audit L1).
@@ -5939,7 +5947,10 @@ struct ChatRow: View, Equatable {
 
     /// The newest message itself: thumbnail, media/call badge, say-hello, or the opened words.
     @ViewBuilder private var messagePreview: some View {
-        if isPhotoPreview {
+        if let title = articleTitle {
+            // A channel article (2026-12-01, SPEC 2.2): our glyph and its title, not "Article: ".
+            previewRow(ArticleEntry.listGlyph, lastSenderPrefix + title)
+        } else if isPhotoPreview {
             HStack(spacing: 5) {
                 // ⛔ AN ALBUM IS A STACK — owner, 2026-10-04: "send 2, show 2 overlapping; send 10,
                 // show 3, the limit is 3". Only while the stack's first picture IS the current

@@ -882,6 +882,7 @@ final class MessageRowView: UIView {
     private var musicView: MusicBubbleView?
     private var locationView: LocationBubbleView?
     private var contactView: ContactBubbleView?
+    private var articleView: ArticleCardView?
     private var pollView: PollBubbleView?
     private var linkView: LinkPreviewBubbleView?
     private var storyReplyView: StoryReplyCardView?
@@ -1603,6 +1604,7 @@ final class MessageRowView: UIView {
         applyFile(b, model: m, cid: cid)
         applyLocation(b, model: m, dark: dark)
         applyContact(b, model: m)
+        applyArticle(b, model: m, cid: cid)
         applyPoll(b, model: m, cid: cid)
         applyLinkPreview(b, model: m, cid: cid)
         applyStoryReply(b, model: m, cid: cid)
@@ -1836,6 +1838,23 @@ final class MessageRowView: UIView {
         v.isHidden = false
         v.frame = CGRect(origin: .zero, size: b.bubble.size)
         v.configure(c, plan: plan, tint: b.textColor)
+    }
+
+    /// A channel article's card (2026-12-01): flush to the bubble's edges, so it wears its corners.
+    private func applyArticle(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
+        guard let plan = b.articlePlan,
+              case .bubble(let row) = m.content, case .article(let a) = row.body else {
+            articleView?.isHidden = true
+            articleView?.prepareForReuse()
+            return
+        }
+        let v = articleView ?? {
+            let v = ArticleCardView(); bubbleBox.insertSubview(v, aboveSubview: fill); articleView = v; return v
+        }()
+        v.isHidden = false
+        v.frame = CGRect(origin: .zero, size: b.bubble.size)
+        v.layer.mask = bubbleMask(b, reusing: v.layer.mask)
+        v.configure(a, plan: plan, cid: cid)
     }
 
     private func applyPoll(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
@@ -3049,6 +3068,19 @@ final class MessageRowView: UIView {
         let caption = b.mediaPlan?.caption ?? b.albumPlan?.caption
         guard let c = caption else { return false }
         return c.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY).contains(point)
+    }
+
+    /// A channel article's card: the whole bubble opens the reader, except the parts below it that
+    /// have their own taps (reactions, the Replies bar, the share arrow), which the cell asks first.
+    func hitsArticle(_ point: CGPoint) -> Bool {
+        guard let p = plan, case .bubble(let b) = p.body, b.articlePlan != nil else { return false }
+        return b.bubble.contains(point)
+    }
+
+    /// The view the reader grows out of and shrinks back into (the card's cover or colour panel).
+    var articleSourceView: UIView? {
+        guard let v = articleView, !v.isHidden else { return nil }
+        return v.heroSourceView
     }
 
     /// The map or its label — the whole card opens Maps.

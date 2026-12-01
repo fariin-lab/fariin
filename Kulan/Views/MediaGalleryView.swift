@@ -263,7 +263,10 @@ struct MediaGalleryView: View {
         UIAccessibility.isReduceMotionEnabled ? nil : .snappy(duration: 0.25)
     }
 
-    private static func makeDerived(_ all: [Message], filter mediaFilter: MediaFilter, cid: String) -> Derived {
+    private static func makeDerived(_ every: [Message], filter mediaFilter: MediaFilter, cid: String) -> Derived {
+        // A channel article is not media (SPEC 4.4, V-7): its cover and its old-app link stay out of
+        // the Media, Links and GIF lists; it lives in the channel's Articles list.
+        let all = every.filter { !$0.isArticle }
         var d = Derived()
         d.expandedAll = all.flatMap { $0.expandedGalleryItems(cid: cid) }.filter { !Self.isGone($0) }
         // ⚠️ `!viewOnce` HERE IS A HOLE CLOSED, not a nicety (found 2026-08-11): a view-once photo

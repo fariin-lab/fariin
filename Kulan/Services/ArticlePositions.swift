@@ -68,6 +68,11 @@ final class ArticlePositions {
         writeScheduled = true
         lock.unlock()
         if schedule { io.asyncAfter(deadline: .now() + 1) { [weak self] in self?.flush() } }
+        // Cards on screen follow it ("Continue", the progress line), on main, never re-planned.
+        let aid = p.aid
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .articlePositionChanged, object: aid)
+        }
     }
 
     func remove(_ aid: String) {
@@ -124,4 +129,10 @@ final class ArticlePositions {
         var u = url
         try? u.setResourceValues(values)
     }
+}
+
+extension Notification.Name {
+    /// Posted on the main queue with the article id as `object` when a reading place is saved
+    /// (`ArticlePositions.save`). Article cards on screen refresh their "Continue" state from it.
+    static let articlePositionChanged = Notification.Name("fariin.articlePositionChanged")
 }

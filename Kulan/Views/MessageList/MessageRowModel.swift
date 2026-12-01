@@ -130,6 +130,27 @@ enum BubbleBody: Equatable {
     /// picture must never be drawn in the list — so these share a body kind precisely so no future
     /// change can quietly give one of them a media box.
     case pill(PillBody)
+    /// A channel ARTICLE's card (owner 2026-12-01, SPEC 4.4 + 11.2): the cover with the title on it,
+    /// a "Read" button, the summary under it. Never the post's `text` (that is the old-app fallback).
+    case article(ArticleCardBody)
+
+    /// Everything the card draws, from the post alone. No reading progress in here: it changes
+    /// while the reader is open, and the card view reads it from `ArticlePositions` itself, so the
+    /// row is never re-planned for it (R43).
+    struct ArticleCardBody: Equatable {
+        var cid: String
+        var aid: String
+        var card: ArticleCard
+        /// The cover is the post's own photo fields (a normal channel photo's url, plain enc).
+        var coverUrl: String?
+        var coverEnc: EncMeta?
+        var coverBlurhash: String?
+        var coverWidth: Double?
+        var coverHeight: Double?
+        /// Seeds the channel colour used when there is no cover or no tint (`ArticleCardLook`).
+        var accentSeed: String
+        var edited: Bool
+    }
 
     struct PillBody: Equatable {
         var symbol: String
@@ -648,6 +669,7 @@ struct MessageRowModel: Equatable {
                 case .poll:      return "poll"
                 case .voice:     return "voice"
                 case .pill:      return "pill"
+                case .article:   return "article"
                 }
             }
         }
