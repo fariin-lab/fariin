@@ -957,6 +957,7 @@ struct ChatSearchPage: View {
                 header: peers.isEmpty ? nil : AnyView(TopPeersRow(peers: peers, me: me, onOpen: openPeer,
                                                                         chatMenu: chatMenu, chatPeek: chatPeek)),
                 animateSeq: animateSeq,
+                look: model.look,
                 chatFor: { row in
                     switch row.kind {
                     case .chat, .group, .recentChat: return model.chats[row.key]
@@ -1055,6 +1056,9 @@ struct ChatSearchPage: View {
         var suggestPeople: [String: SearchPersonPick] = [:]
         /// Results of each kind for the filter bar's badges, counted before the filter applies.
         var counts: [SearchKindFilter: Int] = [:]
+        /// What the chat rows show (unread, muted, name, photo), as one number: when it moves while
+        /// the rows stay the same, the table redraws the rows on screen (see `look(of:me:)`).
+        var look = 0
         /// The Find Channels door does not count: with nothing else, the empty state still shows.
         var isEmpty: Bool { sections.allSatisfy { $0.rows.allSatisfy { $0.kind == .findChannels } } }
         /// Something real to show: a placeholder row for the message index is not a result.
@@ -1064,7 +1068,27 @@ struct ChatSearchPage: View {
     }
 
     private func buildModel() -> PageModel {
-        query.isEmpty && !hasChips ? recentModel() : resultsModel()
+        var m = query.isEmpty && !hasChips ? recentModel() : resultsModel()
+        m.look = Self.look(of: m.chats, me: me)
+        return m
+    }
+
+    /// ⚠️ THE TABLE REDRAWS ONLY WHEN ITS ROW IDS CHANGE, so a chat row's unread count, mute or
+    /// name would stay as first drawn while the page is up (a message landing in a found chat).
+    /// This folds what those rows draw into one number; order-free, since `chats` is a dictionary.
+    private static func look(of chats: [String: Conversation], me: String) -> Int {
+        let now = Date().timeIntervalSince1970 * 1000
+        var out = 0
+        for (id, c) in chats {
+            var h = Hasher()
+            h.combine(id)
+            h.combine(c.unread(me))
+            h.combine(c.isMuted(me, now: now))
+            h.combine(c.displayName(me))
+            h.combine(c.displayPhoto(me))
+            out ^= h.finalize()
+        }
+        return out
     }
 
     /// The top people row (owner 2026-10-25, the reference app's row above Recent): the people I
@@ -2714,6 +2738,8 @@ struct SearchResultsTable: UIViewControllerRepresentable {
     /// Bumped by Show More / Show Less: the next change of rows is animated. Any other change
     /// (the server's rows landing, the message index) just appears, as in the reference app.
     var animateSeq: Int = 0
+    /// What the chat rows draw (`PageModel.look`): a change with the same rows redraws those on screen.
+    var look: Int = 0
     /// A chat result's conversation (nil for every other row), and the chat list's own menu and
     /// peek for it: the reference app gives every chat result the inbox's long press.
     var chatFor: (SearchPageRow) -> Conversation? = { _ in nil }
@@ -2728,7 +2754,7 @@ struct SearchResultsTable: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: SearchResultsTableController, context: Context) {
         context.coordinator.parent = self
-        vc.apply(sections: sections, query: query, animateSeq: animateSeq)
+        vc.apply(sections: sections, query: query, animateSeq: animateSeq, look: look)
         vc.apply(header: header)
     }
 
@@ -2749,6 +2775,8 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     private var shownQuery = ""
     /// The last `animateSeq` an update was drawn for.
     private var animatedSeq = 0
+    /// The last `look` the rows on screen were drawn for.
+    private var shownLook = 0
 
     /// One header view per section TITLE, kept rather than rebuilt (`ChatListTable`'s rule:
     /// `viewForHeaderInSection` is asked on every scroll). By title, not index, because sections
@@ -2811,12 +2839,18 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     /// ⛔ HOW IT CHANGES (2026-12-01, the reference app's rule): a NEW query is a new list, swapped
     /// in one go. The same query changing animates ONLY for Show More / Show Less (`animateSeq`
     /// moved); the server's people landing or the message index arriving just appear.
-    func apply(sections new: [SearchPageSection], query: String, animateSeq: Int = 0) {
+    func apply(sections new: [SearchPageSection], query: String, animateSeq: Int = 0, look: Int = 0) {
         let sig = Self.signature(of: new)
+        let lookMoved = look != shownLook
+        shownLook = look
         guard sig != signature else {
             // Same rows. The headings' words may still have moved (a spinner, Show More).
             sections = new
             refreshHeaders()
+            // And what a chat row draws may have (an unread count, a mute, a new name).
+            if lookMoved, isViewLoaded, let visible = tableView.indexPathsForVisibleRows, !visible.isEmpty {
+                tableView.reconfigureRows(at: visible)
+            }
             return
         }
         let old = sections
@@ -2841,6 +2875,10 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
             if !plan.insertRows.isEmpty { table.insertRows(at: plan.insertRows, with: .fade) }
         }, completion: { [weak self] _ in
             self?.refreshSeparators()
+            // Rows the update kept were not redrawn: when a chat row's look moved too, now.
+            if lookMoved, let self, let visible = self.tableView.indexPathsForVisibleRows, !visible.isEmpty {
+                self.tableView.reconfigureRows(at: visible)
+            }
         })
         refreshHeaders()
         refreshSeparators()
