@@ -1169,6 +1169,16 @@ final class ThreadRepository {
         refreshItems()
     }
 
+    /// A quote sent before the server had made it (2026-12-01, `ThreadView.sendQuote`): the bubble
+    /// went up at the tap with the composer's card as its copy (`quoteSnap`, under an empty id). Now
+    /// the id is here, the card is the store's, as on a quote that was ready at the tap.
+    func setPendingQuoteMade(clientId: String, qid: String) {
+        guard let i = pending.firstIndex(where: { $0.clientId == clientId }) else { return }
+        pending[i].quoteId = qid
+        pending[i].quoteSnap = nil
+        refreshItems()
+    }
+
     /// A reply going with media whose bubble the attach sheet already posted (2026-11-22).
     func setPendingReply(clientId: String, _ reply: ReplyRef) {
         guard let i = pending.firstIndex(where: { $0.clientId == clientId }) else { return }

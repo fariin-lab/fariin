@@ -10360,21 +10360,66 @@ struct ThreadView: View {
     }
 
     /// ⛔ MY WORDS WITH A QUOTED CHANNEL POST (owner 2026-11-06). The bubble shows at once with the
-    /// card (the quote was seeded when it was made), then the message goes out carrying only the
-    /// quote's id. A send that fails takes the bubble back and puts the quote and the words back in
-    /// the composer, rather than leaving a Resend that would go without its quote.
-    private func sendQuote(_ q: QuoteDraft, text: String, composerCleared: Bool = false,
-                           format: (bold: [NSRange], links: [TextLink])? = nil) {
+    /// card, then the message goes out carrying the quote's id. A send that fails takes the bubble
+    /// back and puts the quote and the words back in the composer, rather than leaving a Resend that
+    /// would go without its quote.
+    /// ⛔ THE BUBBLE NEVER WAITS FOR THE QUOTE TO BE MADE (owner 2026-12-01: "sometimes when I quote
+    /// a post then I send, it appears late"). A Send tapped before `createQuote` had answered (a cold
+    /// function, the first quote after a while, an older post's picture made and uploaded, a slow
+    /// network) waited for that answer before anything appeared. Now the bubble goes up at the tap
+    /// with the composer's own card (`quoteSnap` under an empty id, `shownQuote`), its send turn is
+    /// taken at the tap, and the message is written the moment the id exists, as `sendPostLink` does.
+    private func sendQuote(_ q: QuoteDraft, text: String) {
         QuotePreviewOverlay.current?.dismiss(animated: false)
         // The words' bold and links, read before the field clears (2026-11-19 review: dropped here).
-        let format: (bold: [NSRange], links: [TextLink]) = format ?? (bold: ComposerFormat.bold(for: input), links: ComposerFormat.links(for: input))
-        if q.qid.isEmpty, !q.token.isEmpty {
-            // The composer clears NOW (2026-11-06 audit: a second tap while the quote was still being
-            // made sent it twice, and words typed meanwhile were wiped); a refusal puts both back.
-            input = ""
-            withAnimation(.easeInOut(duration: 0.2)) { quoting = nil; replyingTo = nil }
-            Task { @MainActor in
-                guard let made = try? await QuoteStore.shared.made(q.token) else {
+        let format: (bold: [NSRange], links: [TextLink]) = (bold: ComposerFormat.bold(for: input), links: ComposerFormat.links(for: input))
+        sendTick &+= 1
+        lastSendAt = Date()
+        let mentions = resolveMentions(in: text).filter { groupMembers.contains($0) }
+        // The composer clears NOW, quote bar included (2026-11-06 audit: a second tap while the quote
+        // was still being made sent it twice); a refusal puts both back.
+        mentionMap = [:]
+        input = ""
+        withAnimation(.easeInOut(duration: 0.2)) { quoting = nil; replyingTo = nil }
+        typingSent = false
+        let clientId = UUID().uuidString
+        let tapTs = Date().timeIntervalSince1970 * 1000
+        let turn = ChatService.SendTurn.take(cid)
+        var bubble = Message(localText: text, authorId: me, clientId: clientId, replyTo: nil, sendState: .sending)
+        bubble.quoteId = q.qid
+        if q.qid.isEmpty {
+            // The card as the composer's bar shows it. An older sealed post's picture is only the
+            // bar's image: kept under this bubble's own key, so the card has it too.
+            var snap = q.card
+            if snap.image.isEmpty, snap.kind != "text", let pic = q.picture {
+                let key = "quote-draft-\(clientId)"
+                DiskImageCache.shared.store(pic, for: key)
+                snap.image = key
+            }
+            bubble.quoteSnap = snap
+        } else {
+            // The quoted text hidden (2026-11-21): known by the quote's id from here, so the send
+            // (and a resend after a relaunch) writes `quote.mediaOnly` (`QuoteStore.wire`).
+            // The choice is written every time, on or off (2026-11-21 audit): a draft put back after
+            // a failed send and then shown with its text must not go out hidden on the stored flag.
+            QuoteStore.shared.setMediaOnly(q.qid, q.hidesText)
+        }
+        bubble.quoteMediaOnly = q.hidesText ? true : nil
+        let style = BubbleStyles.snapshotForSending(cid: cid)   // taken once, the send carries the same
+        bubble.bubbleStyle = style.id
+        bubble.bubbleDecor = style.decor
+        bubble.boldSpans = TextFormat.spans(format.bold)
+        bubble.linkSpans = format.links.isEmpty ? nil : format.links
+        repo.addPending(bubble)
+        broadcastTyping(false)
+        typingBox.typingRefresh?.invalidate(); typingBox.typingRefresh = nil
+        let members = isGroup ? groupMembers : nil
+        Task { @MainActor in
+            var ready = q
+            if q.qid.isEmpty {
+                guard !q.token.isEmpty, let made = try? await QuoteStore.shared.made(q.token) else {
+                    turn.finish()   // the sends tapped after this one go on without it
+                    repo.removePending(clientId: clientId)
                     // The failed attempt is dropped; Send again starts a fresh one (2026-11-06 audit:
                     // the same failed token was reused and every retry failed at once).
                     var again = q
@@ -10391,56 +10436,24 @@ struct ThreadView: View {
                     showJumpToast("Couldn't quote this post. Try again.")
                     return
                 }
-                var ready = q
                 ready.qid = made.qid
                 ready.card = made.card
-                sendQuote(ready, text: text, composerCleared: true, format: format)
+                QuoteStore.shared.setMediaOnly(made.qid, q.hidesText)
+                // The picture this phone made, under the card's address (as `resolveQuote` does).
+                if let pic = made.picture.flatMap({ UIImage(data: $0) }), !made.card.image.isEmpty {
+                    DiskImageCache.shared.store(pic, for: made.card.image)
+                }
+                repo.setPendingQuoteMade(clientId: clientId, qid: made.qid)
             }
-            return
-        }
-        sendTick &+= 1
-        lastSendAt = Date()
-        let mentions = resolveMentions(in: text).filter { groupMembers.contains($0) }
-        // The deferred pass (the quote was still being made) already cleared the composer; whatever was
-        // typed or started since then is left alone (2026-11-06 audit).
-        if !composerCleared {
-            mentionMap = [:]
-            input = ""
-            withAnimation(.easeInOut(duration: 0.2)) { quoting = nil; replyingTo = nil }
-        }
-        typingSent = false
-        let clientId = UUID().uuidString
-        let tapTs = Date().timeIntervalSince1970 * 1000
-        let turn = ChatService.SendTurn.take(cid)
-        var bubble = Message(localText: text, authorId: me, clientId: clientId, replyTo: nil, sendState: .sending)
-        bubble.quoteId = q.qid
-        // The quoted text hidden (2026-11-21): known by the quote's id from here, so the send (and a
-        // resend after a relaunch) writes `quote.mediaOnly` (`QuoteStore.wire`).
-        // The choice is written every time, on or off (2026-11-21 audit): a draft put back after a
-        // failed send and then shown with its text must not go out hidden on the stored flag.
-        QuoteStore.shared.setMediaOnly(q.qid, q.hidesText)
-        bubble.quoteMediaOnly = q.hidesText ? true : nil
-        let style = BubbleStyles.snapshotForSending(cid: cid)   // taken once, the send carries the same
-        bubble.bubbleStyle = style.id
-        bubble.bubbleDecor = style.decor
-        bubble.boldSpans = TextFormat.spans(format.bold)
-        bubble.linkSpans = format.links.isEmpty ? nil : format.links
-        repo.addPending(bubble)
-        broadcastTyping(false)
-        typingBox.typingRefresh?.invalidate(); typingBox.typingRefresh = nil
-        let members = isGroup ? groupMembers : nil
-        Task {
             do {
                 try await ChatService.sendText(cid: cid, text: text, clientId: clientId, group: members,
-                                               mentions: mentions, tapTs: tapTs, turn: turn, quote: q.qid,
+                                               mentions: mentions, tapTs: tapTs, turn: turn, quote: ready.qid,
                                                style: style, bold: format.bold, links: format.links)
             } catch {
-                await MainActor.run {
-                    repo.removePending(clientId: clientId)
-                    quoting = q
-                    if input.isEmpty { input = text }
-                    showJumpToast("Couldn't send the quote. Try again.")
-                }
+                repo.removePending(clientId: clientId)
+                quoting = ready
+                if input.isEmpty { input = text }
+                showJumpToast("Couldn't send the quote. Try again.")
             }
         }
     }
