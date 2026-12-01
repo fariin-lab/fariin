@@ -150,6 +150,27 @@ enum BubbleBody: Equatable {
         /// Seeds the channel colour used when there is no cover or no tint (`ArticleCardLook`).
         var accentSeed: String
         var edited: Bool
+        /// Where the card sits (owner 2026-12-01, SPEC 11.7). `.post` = the channel's own post.
+        var host: ArticleCardHost = .post
+        /// The reading time is known (the card map was read). A card built from a quote's
+        /// old-app lines alone does not know it, and its eyebrow says "ARTICLE" only.
+        var minsKnown: Bool = true
+        /// The words quoted from the article ("Quote in chat", 11.7), for the reader to open at.
+        var quoted: String? = nil
+    }
+
+    /// Where an article card is drawn (owner 2026-12-01, SPEC 11.7).
+    enum ArticleCardHost: Equatable {
+        /// The channel's own post: the whole bubble is the card.
+        case post
+        /// F1, forwarded into a chat: the whole bubble is the card, with the accent
+        /// "Forwarded from <channel>" line above the bubble.
+        case forwarded
+        /// L1, a pasted post link: the link stays as text, the full card under it inside the
+        /// sender's bubble, 6 pt in.
+        case linked
+        /// A channel quote with nothing added: the full card inside the quote card.
+        case quoted
     }
 
     struct PillBody: Equatable {
@@ -462,6 +483,16 @@ enum BubbleBody: Equatable {
         /// A quoted post whose picture, video or album came from another channel (owner 2026-11-26,
         /// `QuoteCard.viaTitle`): that channel's name, drawn under the post's words. nil otherwise.
         var quoteVia: String? = nil
+        /// A quoted, linked or forwarded channel ARTICLE (owner 2026-12-01, SPEC 11.7): the full
+        /// article card drawn in the bubble (`.linked`) or inside the quote card (`.quoted`). nil
+        /// for every other card.
+        var quotedArticle: ArticleCardBody? = nil
+        /// A sentence quoted from that article ("Quote in chat", 11.7): the white quote box above
+        /// the sender's words, in place of the card.
+        var articleSentence: String? = nil
+        /// A compact article quote (a channel quote with words or photos): "Article · 6 min read"
+        /// under the title. nil otherwise.
+        var articleLine: String? = nil
     }
 
     /// The music row inside a quote card. `track` is the song its play glyph plays (a playlist's
@@ -707,4 +738,17 @@ struct MessageRowModel: Equatable {
     /// surface with it.
     var onWallpaper: Bool
     var wallpaperBlur: WallpaperBlurState?
+}
+
+extension BubbleBody {
+    /// The article card this bubble draws, wherever it sits (2026-12-01): a channel's own card, a
+    /// forwarded one, or one inside a text bubble (a pasted link, a channel quote, a quoted
+    /// sentence). nil for every other bubble.
+    var shownArticle: ArticleCardBody? {
+        switch self {
+        case .article(let a): return a
+        case .text(let t): return t.linkPreview?.quotedArticle
+        default: return nil
+        }
+    }
 }

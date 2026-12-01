@@ -457,7 +457,9 @@ final class ArticleCardView: UIView {
                                _ progress: ArticleCardLook.Progress) {
         let s = p.scale
 
-        eyebrow.attributedText = ArticleCardLayout.eyebrowAttr(ArticleCardLook.eyebrowLine(b.card, progress), plan: p)
+        // A card drawn from a quote's lines alone does not know its reading time (2026-12-01).
+        let words = b.minsKnown ? ArticleCardLook.eyebrowLine(b.card, progress) : "ARTICLE"
+        eyebrow.attributedText = ArticleCardLayout.eyebrowAttr(words, plan: p)
         eyebrow.lineBreakMode = .byTruncatingTail
 
         // The button: its word + a chevron, centred as one piece.
