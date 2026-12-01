@@ -310,6 +310,122 @@ struct SearchPageSection: Equatable {
     var rows: [SearchPageRow] = []
 }
 
+// MARK: - Filter bar
+
+/// ⛔ THE SEARCH FILTER BAR IS OURS (owner 2026-12-01: "Make the Search filter bar design different
+/// from the reference app. I want a unique, modern UI for Fariin. Only include these filters: Chats,
+/// Channels, Groups."). Three glass pills right under the search field, not a tab bar at the bottom.
+/// None picked = everything; a pill tapped again lets go.
+enum SearchKindFilter: String, CaseIterable, Identifiable, Hashable {
+    case chats, channels, groups
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .chats: return "Chats"
+        case .channels: return "Channels"
+        case .groups: return "Groups"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .chats: return "person.2"
+        case .channels: return "megaphone"
+        case .groups: return "person.3"
+        }
+    }
+
+    /// The kind a chat is, by the same rule the chat folders use (`ChatFolder.typeTakes`): the
+    /// official channel and every channel are channels, other groups are groups, the rest 1:1.
+    static func of(_ c: Conversation) -> SearchKindFilter {
+        if c.isChannel || OfficialChannel.isOfficial(c.id) { return .channels }
+        return c.isGroup ? .groups : .chats
+    }
+
+    /// A message's chat, when only its id is known: the live chat when this phone has it, otherwise
+    /// the id's shape (a 1:1 id is "uidA_uidB").
+    static func of(cid: String, in chats: [String: Conversation]) -> SearchKindFilter {
+        if let c = chats[cid] { return of(c) }
+        if OfficialChannel.isOfficial(cid) { return .channels }
+        return cid.contains("_") ? .chats : .groups
+    }
+}
+
+/// The row of three pills. `counts` is how many results of each kind the current query has;
+/// `showCounts` false (an empty query) hides every badge.
+struct SearchFilterBar: View {
+    let counts: [SearchKindFilter: Int]
+    let showCounts: Bool
+    @Binding var selected: SearchKindFilter?
+
+    private static let spring = Animation.spring(response: 0.35, dampingFraction: 0.8)
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(SearchKindFilter.allCases) { f in
+                pill(f)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .animation(Self.spring, value: counts)
+        .animation(Self.spring, value: showCounts)
+    }
+
+    private func count(_ f: SearchKindFilter) -> Int {
+        showCounts ? (counts[f] ?? 0) : 0
+    }
+
+    private func pill(_ f: SearchKindFilter) -> some View {
+        let on = selected == f
+        let n = count(f)
+        return Button {
+            tap(f)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: f.symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                Text(f.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                if n > 0 {
+                    badge(n, on: on)
+                }
+            }
+            .foregroundStyle(on ? Color.fariinAction : Color.primary)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(Capsule().fill(Color.fariinAction.opacity(on ? 0.16 : 0)))
+            .liquidGlass(Capsule(), interactive: true)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(n > 0 ? "\(f.title), \(n)" : f.title)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func badge(_ n: Int, on: Bool) -> some View {
+        Text("\(n)")
+            .font(.system(size: 12, weight: .semibold))
+            .monospacedDigit()
+            .contentTransition(.numericText(value: Double(n)))
+            .padding(.horizontal, 6)
+            .frame(minWidth: 20, minHeight: 18)
+            .background(Capsule().fill(on ? Color.fariinAction.opacity(0.16) : Color(uiColor: .tertiarySystemFill)))
+            .transition(.scale.combined(with: .opacity))
+    }
+
+    private func tap(_ f: SearchKindFilter) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(Self.spring) {
+            selected = (selected == f) ? nil : f
+        }
+    }
+}
+
 // MARK: - The page
 
 /// Kept across body passes without being state, so writing it while the model is built never
