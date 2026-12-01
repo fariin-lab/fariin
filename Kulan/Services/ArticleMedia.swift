@@ -55,11 +55,26 @@ final class ArticleMedia {
     private let memory: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
         c.countLimit = 12
+        // By bytes too: twelve tall pictures at a Pro Max's width are ~90 MB of bitmaps.
+        c.totalCostLimit = 48 * 1024 * 1024
         return c
     }()
     private let gate = ArticleUploadGate(limit: 3)
 
-    private init() {}
+    private init() {
+        // A memory warning while a long article is open drops the decoded pictures; cells on screen
+        // keep theirs, and the rest decode again from the disk cache when scrolled back.
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: nil) { [weak self] _ in
+            self?.clearMemory()
+            ArticleLayoutCache.shared.clear()
+        }
+    }
+
+    private static func cost(_ img: UIImage) -> Int {
+        guard let cg = img.cgImage else { return 0 }
+        return cg.bytesPerRow * cg.height
+    }
 
     // MARK: - Prepare (call off the main thread)
 
@@ -213,7 +228,7 @@ final class ArticleMedia {
             }
         }
         guard let bytes, let img = Self.decode(bytes, maxPixel: maxPixel) else { return nil }
-        memory.setObject(img, forKey: key)
+        memory.setObject(img, forKey: key, cost: Self.cost(img))
         return img
     }
 
@@ -222,7 +237,7 @@ final class ArticleMedia {
         let key = Self.memoryKey(url.path, maxPixel)
         if let m = memory.object(forKey: key) { return m }
         guard let data = try? Data(contentsOf: url), let img = Self.decode(data, maxPixel: maxPixel) else { return nil }
-        memory.setObject(img, forKey: key)
+        memory.setObject(img, forKey: key, cost: Self.cost(img))
         return img
     }
 
