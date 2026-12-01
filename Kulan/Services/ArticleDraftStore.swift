@@ -249,6 +249,9 @@ enum ArticleDraftStore {
     private(set) var conflict: ArticleConflict?
     /// Drafts of other admins open read only (`articleDraftGet` with canWrite false).
     private(set) var isOthersDraft = false
+    /// The draft is being deleted, or was (here or from the Drafts list): nothing this session still
+    /// has running may write the file back, save, upload, or make a new server draft.
+    private(set) var deleted = false
     /// Server stats from the last save (words, read time).
     private(set) var stats: ArticleStats?
     var onEvent: ((Event) -> Void)?
@@ -459,12 +462,36 @@ enum ArticleDraftStore {
 
     /// Deletes this draft (server copy, phone copy, and its pictures). Discards changes in edit mode.
     func deleteDraft() async throws {
-        serverSaveTask?.cancel()
-        localWriteTask?.cancel()
+        markDeleted(true)
         if let aid = local.aid {
-            try await ArticleService.draftDelete(cid: cid, aid: aid, opId: ArticleService.newOpId())
+            do {
+                try await ArticleService.draftDelete(cid: cid, aid: aid, opId: ArticleService.newOpId())
+            } catch {
+                markDeleted(false)
+                throw error
+            }
         }
         ArticleDraftStore.remove(local)
+        readOnly = true
+    }
+
+    /// Stops (true) or restarts (false, the delete failed) everything this session still runs for
+    /// its draft. The Drafts list calls it on a closed editor's kept session before deleting the row.
+    func markDeleted(_ on: Bool) {
+        deleted = on
+        if on {
+            serverSaveTask?.cancel()
+            localWriteTask?.cancel()
+        } else if !readOnly {
+            persistLocalSoon()
+            if local.dirty { scheduleServerSave() }
+            pumpUploads()
+        }
+    }
+
+    /// The Drafts list deleted this draft for good.
+    func finishDeleted() {
+        deleted = true
         readOnly = true
     }
 
@@ -564,7 +591,7 @@ enum ArticleDraftStore {
     }
 
     private func writeLocal() {
-        guard let data = ArticleCodec.localJSON(doc) else { return }
+        guard !deleted, let data = ArticleCodec.localJSON(doc) else { return }
         lastLocalBytes = data.count
         local.doc = String(data: data, encoding: .utf8) ?? ""
         local.title = doc.title
@@ -576,12 +603,17 @@ enum ArticleDraftStore {
 
     /// Makes the server draft on the first meaningful input (idempotent on `localId`).
     private func ensureServerDraft() {
-        guard local.aid == nil, creating == nil else { return }
+        guard local.aid == nil, creating == nil, !deleted else { return }
         creating = Task { [weak self] in
             guard let self else { return nil }
             defer { self.creating = nil }
             do {
                 let r = try await ArticleService.draftCreate(cid: self.cid, localId: self.local.localId)
+                if self.deleted {
+                    // Deleted while the server made it: that server draft goes too.
+                    try? await ArticleService.draftDelete(cid: self.cid, aid: r.aid, opId: ArticleService.newOpId())
+                    return nil
+                }
                 self.local.aid = r.aid
                 self.local.drev = r.drev
                 self.persistLocalSoon()
@@ -589,6 +621,7 @@ enum ArticleDraftStore {
                 self.pumpUploads()
                 return r.aid
             } catch let e as ArticleError {
+                guard !self.deleted else { return nil }
                 if e.offline { self.status = .savedOnPhone; self.retryLater() } else { self.handleFlowError(e) }
                 return nil
             } catch {
@@ -598,7 +631,7 @@ enum ArticleDraftStore {
     }
 
     private func scheduleServerSave() {
-        guard local.aid != nil, !readOnly, conflict == nil else { return }
+        guard local.aid != nil, !readOnly, !deleted, conflict == nil else { return }
         serverSaveTask?.cancel()
         let delay: Double = lastLocalBytes < 64 * 1024 ? 3 : (lastLocalBytes < 256 * 1024 ? 8 : 15)
         serverSaveTask = Task { [weak self] in
@@ -609,7 +642,7 @@ enum ArticleDraftStore {
     }
 
     private func saveToServer() async {
-        guard let aid = local.aid, !readOnly, conflict == nil, local.dirty else { return }
+        guard let aid = local.aid, !readOnly, !deleted, conflict == nil, local.dirty else { return }
         if saving { saveAgain = true; return }
         saving = true
         defer {
@@ -635,6 +668,7 @@ enum ArticleDraftStore {
         do {
             let r = try await ArticleService.draftSave(cid: cid, aid: aid, drev: local.drev ?? 1, saveId: saveId,
                                                        dev: deviceLabel, doc: wire)
+            guard !deleted else { return }
             local.drev = r.drev
             local.pendingSaveId = nil
             local.pendingSaveHash = nil
@@ -645,6 +679,7 @@ enum ArticleDraftStore {
             status = waiting > 0 ? .waitingForPictures(waiting) : .saved(r.savedAt ?? Date())
             writeLocal()
         } catch let e as ArticleError {
+            guard !deleted else { return }
             if e.offline || e.reason == .rate || (e.reason == nil && e.code != .invalidArgument) {
                 status = .savedOnPhone
                 retryLater()
@@ -658,6 +693,7 @@ enum ArticleDraftStore {
     }
 
     private func retryLater() {
+        guard !deleted else { return }
         let delay = retryDelay
         retryDelay = min(retryDelay * 2, 120)
         serverSaveTask?.cancel()
@@ -670,6 +706,7 @@ enum ArticleDraftStore {
     }
 
     private func handleFlowError(_ e: ArticleError) {
+        guard !deleted else { return }
         switch e.reason {
         case .stale?:
             raiseConflict(ArticleConflict(savedAt: ArticleTime.date(e.details["savedAt"]),
@@ -729,7 +766,7 @@ enum ArticleDraftStore {
     /// ART_GONE on a new draft that this phone still holds (R17): a fresh server draft, every picture
     /// uploaded again under a new name from its kept file.
     private func restoreAfterGone() async {
-        guard local.mode == .new else { return }
+        guard local.mode == .new, !deleted else { return }
         let old = local
         local.localId = ArticleService.newOpId()
         local.aid = nil
@@ -805,7 +842,7 @@ enum ArticleDraftStore {
     }
 
     private func pumpUploads() {
-        guard let aid = local.aid, !readOnly else { return }
+        guard let aid = local.aid, !readOnly, !deleted else { return }
         for p in local.pictures where p.ref == nil && !p.failed && !uploading.contains(p.key) && isReferenced(p) {
             guard let url = ArticleDraftStore.pictureURL(local, p) else { continue }
             uploading.insert(p.key)
@@ -828,6 +865,7 @@ enum ArticleDraftStore {
                     // The draft may have moved to another aid meanwhile (keep mine / restore): this
                     // file belongs to the old one; the picture goes up again under the new aid.
                     // A new Task, so it runs after this one's `defer` has freed the key.
+                    guard !self.deleted else { return }
                     guard self.local.aid == aid, let i = self.local.pictures.firstIndex(where: { $0.key == key }) else {
                         Task { [weak self] in self?.pumpUploads() }
                         return
@@ -857,7 +895,7 @@ enum ArticleDraftStore {
     }
 
     private func markFailed(_ key: String) {
-        guard let i = local.pictures.firstIndex(where: { $0.key == key }) else { return }
+        guard !deleted, let i = local.pictures.firstIndex(where: { $0.key == key }) else { return }
         local.pictures[i].failed = true
         writeLocal()
         onEvent?(.pictureFailed(key: key))
