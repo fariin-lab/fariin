@@ -68,7 +68,7 @@ struct StickerSetModel: Codable, Hashable, Identifiable {
     var dict: [String: Any] {
         var d: [String: Any] = ["id": id, "name": name, "items": items.map(\.dict), "shared": false,
                                 "createdAt": createdAt, "updatedAt": updatedAt]
-        d["cover"] = cover ?? NSNull()
+        if let cover { d["cover"] = cover } else { d["cover"] = NSNull() }
         return d
     }
 
