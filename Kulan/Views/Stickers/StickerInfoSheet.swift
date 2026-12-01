@@ -294,7 +294,6 @@ struct StickerInfoSheet: View {
         }
     }
 
-    /// A migrated sticker ("legacy": made or kept, the phone cannot tell) asks "I made it" first.
     /// The maker keeps this sticker out of Popular (or lets the owner consider it again).
     private func setNoPopular(_ off: Bool) {
         guard !working else { return }
