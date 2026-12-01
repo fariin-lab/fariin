@@ -4270,9 +4270,12 @@ struct StoryEditorView: View {
         s.reaction = recipe
         s.minScale = 0.59
         s.maxScale = 1.77
+        // It pops in (the reference app's insert: 0 -> 1.1 -> 1 in 0.35s, fading in over 0.2s), and
+        // the emoji row follows 0.2s after the sticker lands. See `StickerOverlayView.popIn`.
+        StickerOverlayView.popIn.insert(s.id)
         stickers.append(s)
         let id = s.id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             guard stickers.contains(where: { $0.id == id }) else { return }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { reactionPickerID = id }
         }
@@ -4306,7 +4309,8 @@ struct StoryEditorView: View {
         }
     }
 
-    /// Mirror the bubble's tail: a 0.25s turn about the vertical axis; the emoji is not mirrored.
+    /// Mirror the bubble's tail: a 0.25s turn about the vertical axis; the emoji is not mirrored, it
+    /// squeezes thin and comes back in the same 0.25s (`StickerOverlayView.squeeze`).
     @MainActor private func flipReaction(_ id: UUID) {
         closeStickerPopups()
         guard let i = stickers.firstIndex(where: { $0.id == id }), var r = stickers[i].reaction else { return }
@@ -5622,14 +5626,34 @@ enum StoryOverlayTouch {
 
 /// Shared sticker drawing — used BOTH on-screen and in `flatten()`, so what is exported is what was
 /// seen. Same contract as `storyStyledText` above it, for the same reason.
+///
+/// `emojiSqueezeX` and `moving` are the editor's alone (`StickerOverlayView`): the reaction emoji's
+/// squeeze during a flip, and the app's moving copy of it looping inside the bubble. Both bakes leave
+/// them out, so what is posted is always the still emoji.
 @ViewBuilder
-func storyStickerImage(_ s: StickerOverlay) -> some View {
+func storyStickerImage(_ s: StickerOverlay, emojiSqueezeX: CGFloat = 1, moving: AnyView? = nil) -> some View {
     // ⛔ THE TWO LIVE KINDS (2026-11-30) are drawn from their recipe, here and therefore in both
     // bakes too, so the posted type is glyphs at the canvas's resolution and the editor can animate
     // them. Same frame as the picture would have had, so geometry and tap targets do not change.
     if let r = s.reaction {
-        StoryReactionBubble(emoji: r.emoji, dark: r.dark, flipped: r.flipped)
-            .frame(width: s.drawnSize.width, height: s.drawnSize.height)
+        let side = min(s.drawnSize.width, s.drawnSize.height)
+        let c = StoryReactionBubble.emojiCentre(counted: false)
+        ZStack {
+            StoryReactionBubble(emoji: r.emoji, dark: r.dark, flipped: r.flipped,
+                                emojiOpacity: moving == nil ? 1 : 0, emojiSqueezeX: emojiSqueezeX)
+                .frame(width: s.drawnSize.width, height: s.drawnSize.height)
+            if let moving {
+                // In the emoji's own box, never bigger (owner 2026-12-01).
+                moving
+                    .id(r.emoji)
+                    .transition(.scale(scale: 0.1).combined(with: .opacity))
+                    .frame(width: side * StoryReactionBubble.emojiBox, height: side * StoryReactionBubble.emojiBox)
+                    .scaleEffect(x: emojiSqueezeX, y: 1)
+                    .position(x: s.drawnSize.width / 2 - side / 2 + side * c.x,
+                              y: s.drawnSize.height / 2 - side / 2 + side * c.y)
+            }
+        }
+        .frame(width: s.drawnSize.width, height: s.drawnSize.height)
     } else if let w = s.weather {
         let natural = w.naturalWidth > 1 ? w.naturalWidth : s.image.size.width
         StoryWeatherChip(recipe: w)
@@ -5702,6 +5726,51 @@ struct StickerOverlayView: View {
     /// turned dips from wherever it actually is.
     @State private var tapBounce: CGFloat = 1
 
+    /// ⛔ THE REACTION STICKER'S OWN MOTION IN THE EDITOR (2026-12-01, the reference app's numbers).
+    /// `popIn`: ids added a moment ago, which pop in the first time they appear (a draft reopened
+    /// later does not pop). `insertScale` / `insertOpacity` play that pop; `squeezeX` is the emoji's
+    /// squeeze during a flip; `moving` is the app's moving copy of the emoji for the bubble.
+    static var popIn: Set<UUID> = []
+    @State private var insertScale: CGFloat = 1
+    @State private var insertOpacity: Double = 1
+    @State private var squeezeX: CGFloat = 1
+    @State private var moving: AnyView?
+
+    /// The reference app's insert: scale keyframes [0, 1.1, 1] at [0, 0.67, 1] over 0.35s, linear
+    /// (0.2345s up, 0.1155s back), and the alpha 0 -> 1 in 0.2s.
+    private func popInIfNew() {
+        guard Self.popIn.remove(sticker.id) != nil else { return }
+        insertScale = 0.001
+        insertOpacity = 0
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.2)) { insertOpacity = 1 }
+            withAnimation(.linear(duration: 0.2345)) { insertScale = 1.1 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2345) {
+                withAnimation(.linear(duration: 0.1155)) { insertScale = 1 }
+            }
+        }
+    }
+
+    /// The flip: the emoji's width runs [1, 0.01, 1] at [0, 0.5, 1] over 0.25s, linear.
+    private func squeeze() {
+        withAnimation(.linear(duration: 0.125)) { squeezeX = 0.01 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.125) {
+            withAnimation(.linear(duration: 0.125)) { squeezeX = 1 }
+        }
+    }
+
+    /// The moving copy for the emoji now in the bubble, or nil (none named for it: the still stays).
+    private func refreshMoving(animated: Bool) {
+        guard let r = sticker.reaction else { moving = nil; return }
+        let side = min(sticker.drawnSize.width, sticker.drawnSize.height) * StoryReactionBubble.emojiBox
+        let next = StoryReactionEffectSeam.animated?(r.emoji, side)
+        if animated {
+            withAnimation(.easeInOut(duration: 0.2)) { moving = next }
+        } else {
+            moving = next
+        }
+    }
+
     /// ⛔ TRUE WHILE ANY FINGER OF THE TRANSFORM IS DOWN, AND THE BIN'S ONLY TRUSTWORTHY SIGNAL
     /// (owner 2026-08-22: hold with one finger, pinch with a second, lift both, and the delete
     /// button stayed).
@@ -5731,7 +5800,10 @@ struct StickerOverlayView: View {
     }
 
     var body: some View {
-        storyStickerImage(sticker)
+        // A dark bubble keeps the still emoji: the viewer cannot lay a moving one over a
+        // see-through bake (see `StoryReactionLive`), and the two should look alike.
+        storyStickerImage(sticker, emojiSqueezeX: squeezeX,
+                          moving: sticker.reaction?.dark == false ? moving : nil)
             // ⛔ THIS IS ALSO WHY PINCHING A STICKER USED TO ZOOM THE PHOTOGRAPH (owner 2026-08-22).
             // Without a content shape a SwiftUI view is touchable only where it is actually PAINTED
             // — the sticker's opaque pixels, or for a caption the glyph run itself. A pinch puts two
@@ -5745,9 +5817,16 @@ struct StickerOverlayView: View {
             // to. See `StoryOverlayTouch.pad`.
             .padding(StoryOverlayTouch.pad)
             .contentShape(Rectangle())
-            .scaleEffect(sticker.clampedScale(sticker.scale * gScale) * tapBounce)
+            .scaleEffect(sticker.clampedScale(sticker.scale * gScale) * tapBounce * insertScale)
             .rotationEffect(sticker.rotation + gRot)
             .position(liveCenter)
+            .opacity(insertOpacity)
+            .onAppear {
+                popInIfNew()
+                if sticker.reaction != nil { refreshMoving(animated: false) }
+            }
+            .onChange(of: sticker.reaction?.flipped) { _, _ in squeeze() }
+            .onChange(of: sticker.reaction?.emoji) { _, _ in refreshMoving(animated: true) }
             .allowsHitTesting(interactive)
             .gesture(transform, including: interactive ? .all : .none)
             // Every route out of a gesture comes through here, including the ones that never call
