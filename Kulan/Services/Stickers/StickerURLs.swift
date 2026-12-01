@@ -16,6 +16,19 @@ enum StickerURLs {
         return u.path.hasPrefix("/" + keyPrefix)
     }
 
+    /// A private video sticker's MP4 link from a MESSAGE (deep check M2): fetched on delivery without
+    /// a tap, so only places we run are taken. Our sticker host (exactly that host), or this chat's
+    /// own file (`r2:chat/{cid}/...` or our Storage under `chat/{cid}/`). Anything else (a sender's
+    /// own server) is never fetched: it would learn the reader's address and when the message arrived.
+    static func isTrustedPrivateVideoLink(_ link: String, cid: String) -> Bool {
+        if let path = ChatService.originPath(ofDownloadURL: link) {
+            return path.hasPrefix("chat/\(cid)/")
+        }
+        guard let u = URL(string: link), u.scheme?.lowercased() == "https",
+              let host = StickerConfig.shared.host, u.host?.lowercased() == host else { return false }
+        return u.path.hasPrefix("/" + keyPrefix + "u/")
+    }
+
     /// The https link of an R2 key on the sticker host. nil = no host named yet.
     static func url(forKey key: String) -> String? {
         guard let host = StickerConfig.shared.host, isSafeKey(key) else { return nil }

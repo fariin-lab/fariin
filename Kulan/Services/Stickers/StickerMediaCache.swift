@@ -84,8 +84,14 @@ final class StickerMediaCache: @unchecked Sendable {
            let mine = await MainActor.run(body: { StickerStore.shared.videoFileURL(for: s) }) {
             return mine
         }
-        guard let link = w.videoUrl else { return nil }
-        if s.isPublic { return await fetchVideo(key: link, link: link, via: (cid, m.id), open: nil) }
+        // A public sticker's MP4 is built from its sha on our host, never taken from the message: a
+        // sender could name any server there and every reader's phone would call it (deep check M2).
+        if s.isPublic {
+            guard PublicSticker.isSha(s.stickerId),
+                  let link = StickerURLs.publicMain(sha: s.stickerId, kind: .video) else { return nil }
+            return await fetchVideo(key: link, link: link, via: nil, open: nil)
+        }
+        guard let link = w.videoUrl, StickerURLs.isTrustedPrivateVideoLink(link, cid: cid) else { return nil }
         // A group that keeps its files in the clear: the MP4 is stored as it is (groups only, as
         // `Crypto.decryptBytes` rules for a plain file).
         if m.enc?.isPlain == true {
