@@ -17,13 +17,15 @@ import UIKit
         return { request in openWriter(request) }
     }
 
-    /// The reader's actions when its caller passed none and no host actions are set. Only what
-    /// needs no channel screen: Edit (through the writer door), and Share and Quote in chat
-    /// through the article's own sheets (owner 2026-12-01, SPEC 11.7, `ArticleShare`). Comments
-    /// and report need the channel's own sheets, so their rows stay hidden (nil) until the thread
-    /// passes them.
+    /// The reader's actions when its caller passed none and no host actions are set: Comments (n)
+    /// (the post's Replies sheet), Report (the post report sheet), Edit (through the writer door),
+    /// and Share and Quote in chat through the article's own sheets (owner 2026-12-01, SPEC 11.7,
+    /// `ArticleShare`). The reader already hides Comments when replies are off and Report for the
+    /// people who run the channel.
     static func defaultReaderActions(cid: String) -> ArticleReaderActions {
         ArticleReaderActions(
+            openComments: { cid, aid in openComments(cid: cid, aid: aid) },
+            report: { cid, aid in report(cid: cid, aid: aid) },
             edit: { cid, aid in
                 ArticleEntry.openWriter(.init(cid: cid, kind: .edit(aid: aid), source: nil),
                                         say: { ToastNotice.show($0) })
@@ -31,6 +33,50 @@ import UIKit
             share: { cid, aid in ArticleShare.share(cid: cid, aid: aid) },
             quoteInChat: { cid, aid, text in ArticleShare.quoteInChat(cid: cid, aid: aid, sentence: text) })
     }
+
+    /// The post's Replies sheet (SPEC 4.2.6 "Comments (n)"), the same sheet the channel opens. A
+    /// quote or the channel name in it opens that post through its link, once the sheet is down.
+    private static func openComments(cid: String, aid: String) {
+        guard let top = WebLink.topViewController() else { return }
+        let conv = ArticleOpener.knownConversation(cid)
+        let box = SheetBox()
+        let openPost: (String, String) -> Void = { c, m in
+            let target = ChannelPostLink.Target(name: nil, cid: c, mid: m)
+            let go = { Task { @MainActor in _ = await ChannelPostLink.open(target, push: false) } }
+            if let host = box.host { host.dismiss(animated: true) { _ = go() } } else { _ = go() }
+        }
+        var sheet = PostThreadSheet(cid: cid, mid: aid, post: nil,
+                                    repliesOff: conv?.repliesOff == true,
+                                    sourceTitle: conv?.title ?? "Channel", sourcePhoto: conv?.avatarUrl,
+                                    sourceVerified: conv?.groupVerified == true,
+                                    picture: { nil },
+                                    onOpen: { item in openPost(item.cid, item.mid) },
+                                    quotesOff: conv?.quotesOff == true)
+        sheet.onOpenPerson = { _, _ in box.host?.dismiss(animated: true) }
+        sheet.onOpenChannel = {
+            guard conv?.fariinLocked != true else { return }
+            openPost(cid, aid)
+        }
+        let host = UIHostingController(rootView: sheet)
+        box.host = host
+        if let s = host.sheetPresentationController {
+            s.detents = [.large()]
+            s.prefersGrabberVisible = false
+        }
+        top.present(host, animated: true)
+    }
+
+    /// The post's report sheet, kind "post" as on any channel post (SPEC 3.7: the server adds the
+    /// article's words and pins the reported version).
+    private static func report(cid: String, aid: String) {
+        guard let top = WebLink.topViewController() else { return }
+        let name = ArticleOpener.knownConversation(cid)?.title ?? ""
+        let host = UIHostingController(rootView: ReportSheet(target: ReportTarget(kind: .post, cid: cid, mid: aid,
+                                                                                  aid: aid, name: name)))
+        top.present(host, animated: true)
+    }
+
+    private final class SheetBox { weak var host: UIViewController? }
 
     /// The channel's tint, the same one the reader uses, so the editor's links, bullets and the
     /// Publish button match the article as it will be read.
