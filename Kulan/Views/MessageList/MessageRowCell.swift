@@ -822,7 +822,7 @@ final class MessageRowCell: UICollectionViewCell {
             // "Forwarded from <group or channel>" opens the source at the post (owner 2026-11-10).
             // Its rect sits in the header band and never overlaps the content.
             if rowView.hitsForwardSource(p) {
-                delegate?.rowCellDidTapForwardSource(self)
+                openForwardSourceWithFlash()
                 return
             }
             // The picture opens the viewer. Before the quote test, because a media bubble's quote
@@ -1002,9 +1002,18 @@ final class MessageRowCell: UICollectionViewCell {
             // as its "Forwarded from" block does (owner 2026-12-01). Last, so nothing above loses
             // its tap.
             if rowView.hitsForwardedBubble(p) {
-                delegate?.rowCellDidTapForwardSource(self)
+                openForwardSourceWithFlash()
                 return
             }
         }
+    }
+
+    /// The source opens with an answer the finger can feel and see: a light tap and the block's
+    /// tint, held a moment even after the quickest tap (owner 2026-12-01).
+    private func openForwardSourceWithFlash() {
+        liftFwdPress()
+        rowView.flashForwardSource()
+        Haptics.impact(.light)
+        delegate?.rowCellDidTapForwardSource(self)
     }
 }

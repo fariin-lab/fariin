@@ -52,7 +52,9 @@ enum BubbleMetrics {
     static let fwdLineGap: CGFloat = 3
     static let fwdPhoto: CGFloat = 20
     static let fwdPhotoGap: CGFloat = 6
-    static let fwdChevron: CGFloat = 14
+    /// 0: no arrow after the name (owner 2026-12-01, the reference app's plain block; the whole
+    /// bubble opens the source now, so the arrow pointed at nothing special).
+    static let fwdChevron: CGFloat = 0
     static let fwdBottomPad: CGFloat = 2
     /// owner 2026-10-18 ROLE: the chip after the name. The second reference app draws the member
     /// label as a capsule in the name's colour right after the name (CVComponentSenderName.swift:

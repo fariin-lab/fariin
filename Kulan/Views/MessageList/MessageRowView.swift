@@ -1983,6 +1983,7 @@ final class MessageRowView: UIView {
     var linkCardIsQuote: Bool { linkView.map { !$0.isHidden && $0.isQuoteCard } ?? false }
     /// The "Forwarded from" block's press tint, for the cell's touches (owner 2026-11-10).
     func setForwardSourcePressed(_ on: Bool) { forwardFromView?.setPressed(on) }
+    func flashForwardSource() { forwardFromView?.flashPressed() }
 
     func hitsLinkCard(_ point: CGPoint) -> Bool {
         guard let p = plan, case .bubble(let b) = p.body, let l = b.linkPlan else { return false }
@@ -3363,6 +3364,8 @@ private extension BubbleText {
 /// name; the cell's tap recogniser answers for it (`hitsForwardSource`), so it takes no touches.
 final class ForwardFromView: UIView {
     private let press = UIView()
+    private let pressTop = UIView()
+    private let pressBottom = UIView()
     private let line1 = UILabel()
     private let photo = RowAvatarView()
     private let title = UILabel()
@@ -3372,10 +3375,15 @@ final class ForwardFromView: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         // The pressed tint, 8pt corners, a little past the block so the words do not touch its edge.
-        press.layer.cornerRadius = 8
-        press.layer.cornerCurve = .continuous
+        // Two pieces that hug the two lines (owner 2026-12-01, the reference app's tap look).
+        for v in [pressTop, pressBottom] {
+            v.layer.cornerRadius = 6
+            v.layer.cornerCurve = .continuous
+            press.addSubview(v)
+        }
         press.alpha = 0
         addSubview(press)
+        chevron.isHidden = true   // no arrow (owner 2026-12-01); fwdChevron reserves no room
         line1.text = "Forwarded from"
         line1.lineBreakMode = .byTruncatingTail
         title.lineBreakMode = .byTruncatingTail
@@ -3405,8 +3413,29 @@ final class ForwardFromView: UIView {
         photo.placeholderSymbol = isChannel ? "megaphone.fill" : "person.2.fill"
         photo.frame = p.photo
         photo.configure(name: t, photoUrl: photoUrl)
-        press.backgroundColor = p.ink.withAlphaComponent(0.12)
-        press.frame = bounds.insetBy(dx: -4, dy: -2)
+        // The tint hugs each line's own words, a little past them so they do not touch its edge.
+        press.frame = bounds
+        let tint = p.ink.withAlphaComponent(0.16)
+        let line1W = ceil(("Forwarded from" as NSString)
+            .size(withAttributes: [.font: BubbleMetrics.fwdFromFont]).width)
+        pressTop.backgroundColor = tint
+        pressBottom.backgroundColor = tint
+        pressTop.frame = CGRect(x: p.line1.minX, y: p.line1.minY, width: min(line1W, p.line1.width),
+                                height: p.line1.height).insetBy(dx: -4, dy: -1)
+        let top2 = min(p.photo.minY, p.title.minY), bottom2 = max(p.photo.maxY, p.title.maxY)
+        pressBottom.frame = CGRect(x: p.photo.minX, y: top2, width: p.title.maxX - p.photo.minX,
+                                   height: bottom2 - top2).insetBy(dx: -4, dy: -1)
+    }
+
+    /// A tap that opened the source: the tint shows for a moment even when the touch was too quick
+    /// for the press to show (the list holds a touch back before the row sees it), so the finger
+    /// always gets an answer (owner 2026-12-01).
+    func flashPressed() {
+        press.layer.removeAllAnimations()
+        press.alpha = 1
+        UIView.animate(withDuration: 0.25, delay: 0.15, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.press.alpha = 0
+        }
     }
 
     /// A photo the app already holds for the source, for a message forwarded before the source had
