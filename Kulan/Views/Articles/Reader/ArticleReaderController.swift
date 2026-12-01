@@ -1320,7 +1320,8 @@ extension ArticleReaderController: ArticleReaderChromeDelegate, UIPopoverPresent
         }
         var admin: [UIMenuElement] = []
         if canEdit, phase == .ready {
-            admin.append(UIAction(title: "Edit article", image: ArticleIcons.image("ic_edit", system: "square.and.pencil")) { [weak self] _ in
+            let resume = ArticleDraftStore.hasWorkingCopy(uid: me, cid: cid, aid: aid)
+            admin.append(UIAction(title: resume ? "Continue editing" : "Edit article", image: ArticleIcons.image("ic_edit", system: "square.and.pencil")) { [weak self] _ in
                 self?.edit()
             })
         }

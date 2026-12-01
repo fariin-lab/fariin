@@ -178,6 +178,14 @@ enum ArticleDraftStore {
 
     static func hasUnsyncedDrafts(uid: String) -> Bool { !unsyncedDrafts(uid: uid).isEmpty }
 
+    /// This phone holds an unpublished working copy of a live article: its menus say "Continue
+    /// editing" instead of "Edit article" (SPEC 4.3.2, 4.4.1). Read when a menu opens, never from a
+    /// row's draw path.
+    static func hasWorkingCopy(uid: String, cid: String, aid: String) -> Bool {
+        guard !uid.isEmpty else { return false }
+        return localDrafts(uid: uid, cid: cid).contains { $0.mode == .edit && $0.aid == aid }
+    }
+
     /// All the words of the unsynced drafts, for the sign-out "Copy text" button.
     static func unsyncedText(uid: String) -> String {
         unsyncedDrafts(uid: uid).compactMap { d -> String? in

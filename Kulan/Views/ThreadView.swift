@@ -5575,7 +5575,8 @@ struct ThreadView: View {
         // A CHANNEL ARTICLE is edited in the article editor, by its author or the channel owner
         // (SPEC 0.2, 4.4.1); plain Edit is never offered for it (`canEdit`).
         if canEditArticle(m) {
-            out.append(CMAction(title: "Edit article", icon: "pencil") {
+            let resume = ArticleDraftStore.hasWorkingCopy(uid: me, cid: cid, aid: m.id)
+            out.append(CMAction(title: resume ? "Continue editing" : "Edit article", icon: "pencil") {
                 ArticleEntry.openWriter(.init(cid: cid, kind: .edit(aid: m.id), source: nil),
                                         say: { showJumpToast($0) })
             })
