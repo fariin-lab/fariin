@@ -401,6 +401,14 @@ final class StickerStore {
     /// The restore for `restoredUid` has finished. Until then nothing is uploaded, or an empty list on a
     /// fresh phone (a sticker used before the restore lands) would overwrite the account's copy.
     @ObservationIgnored private var backupReady = false
+    /// Account entries whose picture this phone could not fetch at sign-in: not shown, but kept in
+    /// every upload so the account's copy never gets shorter (2026-12-01).
+    @ObservationIgnored private var heldFromAccount: [Sticker] = []
+    /// What goes up as the account's list: Favorites, then the held entries not in it.
+    private var backupList: [Sticker] {
+        let shown = Set(favorites.map(\.id))
+        return favorites + heldFromAccount.filter { !shown.contains($0.id) }
+    }
 
     /// Signed in: bring back the account's Favorites, and the made stickers' pictures this phone does
     /// not hold. Merged, never replacing: anything already here stays, account entries this phone is
@@ -423,20 +431,37 @@ final class StickerStore {
             for (id, png) in got.pngs where Self.safeStem(id) {
                 try? png.write(to: dir.appendingPathComponent("\(id).png"), options: .atomic)
             }
-            let here = Set(favorites.map(\.id))
-            let usable = got.list.filter { s in
-                !here.contains(s.id) && (s.source == .bundled
-                    || FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(s.stickerId).png").path))
+            // ⛔ ONE MERGE RULE FOR BOTH APPS (2026-12-01, with the android session): the account's
+            // list in the account's order, then what only this phone had. Never shortened. An account
+            // entry whose picture could not be fetched now (a weak signal) is HELD, not dropped: it is
+            // not shown, but it stays in every upload, so the account never loses it; the next launch
+            // fetches it again. (Before, it was filtered out and the shorter list uploaded over the
+            // account's copy.)
+            var phoneOnly = Dictionary(favorites.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var merged: [Sticker] = []
+            var held: [Sticker] = []
+            for s in got.list {
+                if let here = phoneOnly.removeValue(forKey: s.id) {
+                    merged.append(here)
+                } else if s.source == .bundled
+                            || FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(s.stickerId).png").path) {
+                    merged.append(s)
+                } else {
+                    held.append(s)
+                }
             }
+            merged += favorites.filter { phoneOnly[$0.id] != nil }
             restoring = true
-            favorites += usable
+            favorites = merged
+            heldFromAccount = held
             save()
             restoring = false
-            lastBackedUp = got.list
+            lastBackedUp = favorites
             backupReady = true
             // Something here the account did not have yet (made on this phone while signed out of
-            // sync): send the merged list up.
-            if favorites != got.list { save() }
+            // sync), or a different order: send the merged list up, held entries included.
+            let upload = backupList
+            if upload != got.list { StickerBackup.writeIndex(upload, uid: uid) }
             NotificationCenter.default.post(name: Self.packsChanged, object: nil)
         }
     }
@@ -452,6 +477,7 @@ final class StickerStore {
         restoredUid = nil
         lastBackedUp = nil
         backupReady = false
+        heldFromAccount = []
         try? FileManager.default.removeItem(at: Self.rootDir)
     }
 
@@ -503,7 +529,7 @@ final class StickerStore {
         // it changed, so a recents-only save does not upload. Not while a restore is filling the list.
         if backupReady, favorites != lastBackedUp, !restoring, let uid = Auth.auth().currentUser?.uid, uid == restoredUid {
             lastBackedUp = favorites
-            StickerBackup.writeIndex(favorites, uid: uid)
+            StickerBackup.writeIndex(backupList, uid: uid)
         }
         let dir = Self.rootDir, url = Self.indexURL
         Self.saveQueue.async {
