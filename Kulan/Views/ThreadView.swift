@@ -9845,6 +9845,7 @@ struct ThreadView: View {
     @MainActor private func pendingQuoteFields(_ q: QuoteDraft, clientId: String) -> (qid: String, snap: QuoteCard?, hidden: Bool?) {
         let hidden: Bool? = q.hidesText ? true : nil
         guard q.qid.isEmpty else { return (q.qid, nil, hidden) }
+        QuoteWait.begin(clientId)   // `landMediaQuote` ends it (deep check QS1)
         var snap = q.card
         if snap.image.isEmpty, snap.kind != "text", let pic = q.picture {
             let key = "quote-draft-\(clientId)"
@@ -9888,6 +9889,7 @@ struct ThreadView: View {
     /// is sent (no send was registered yet, so Cancel had nothing else to stop).
     @MainActor private func landMediaQuote(_ q: QuoteDraft?, qid: String?, clientId: String) -> Bool {
         guard let q else { return true }
+        QuoteWait.end(clientId)
         if q.qid.isEmpty, SendCancel.isCancelled(clientId) || MediaSend.shared.wasCancelled(clientId) {
             MediaSend.shared.finish(clientId)
             repo.removePending(clientId: clientId)
@@ -10433,6 +10435,9 @@ struct ThreadView: View {
         sendTick &+= 1
         lastSendAt = Date()
         let mentions = resolveMentions(in: text).filter { groupMembers.contains($0) }
+        // Put back with the words if the quote can't be made (deep check QS3), so Send again
+        // still carries the @mentions.
+        let keptMentions = mentionMap
         // The composer clears NOW, quote bar included (2026-11-06 audit: a second tap while the quote
         // was still being made sent it twice); a refusal puts both back.
         mentionMap = [:]
@@ -10445,6 +10450,7 @@ struct ThreadView: View {
         var bubble = Message(localText: text, authorId: me, clientId: clientId, replyTo: nil, sendState: .sending)
         bubble.quoteId = q.qid
         if q.qid.isEmpty {
+            QuoteWait.begin(clientId)   // the task below ends it (deep check QS1)
             // The card as the composer's bar shows it. An older sealed post's picture is only the
             // bar's image: kept under this bubble's own key, so the card has it too.
             var snap = q.card
@@ -10474,9 +10480,14 @@ struct ThreadView: View {
         Task { @MainActor in
             var ready = q
             if q.qid.isEmpty {
-                guard !q.token.isEmpty, let made = try? await QuoteStore.shared.made(q.token) else {
+                var quoteMade: QuoteStore.Made?
+                if !q.token.isEmpty { quoteMade = try? await QuoteStore.shared.made(q.token) }
+                QuoteWait.end(clientId)
+                guard let made = quoteMade else {
                     turn.finish()   // the sends tapped after this one go on without it
                     repo.removePending(clientId: clientId)
+                    // Deleted while the quote was being made (deep check QS2): nothing comes back.
+                    if SendCancel.isCancelled(clientId) || MediaSend.shared.wasCancelled(clientId) { return }
                     // The failed attempt is dropped; Send again starts a fresh one (2026-11-06 audit:
                     // the same failed token was reused and every retry failed at once).
                     var again = q
@@ -10489,7 +10500,7 @@ struct ThreadView: View {
                         return shown
                     }
                     if quoting == nil { quoting = again; resolveQuote(again.token) }
-                    if input.isEmpty { input = text }
+                    if input.isEmpty { input = text; mentionMap = keptMentions }
                     showJumpToast("Couldn't quote this post. Try again.")
                     return
                 }
@@ -10679,6 +10690,8 @@ struct ThreadView: View {
     // single-branch retry re-sent that thumbnail as a photo, and audio/file/album retries sent nothing).
     private func resend(_ m: Message) {
         let clientId = m.clientId ?? UUID().uuidString
+        // Its quote is still being made (deep check QS1): the send that put it up goes on by itself.
+        if QuoteWait.isWaiting(clientId) { return }
         // The original send may have actually SUCCEEDED after the failure flip (slow network): if its
         // echo is already in the window, just drop the stale failed pending — never send a duplicate.
         if repo.messages.contains(where: { $0.clientId == clientId }) {

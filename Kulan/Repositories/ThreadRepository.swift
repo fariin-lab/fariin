@@ -241,6 +241,24 @@ enum HistoryCut {
     }
 }
 
+/// Bubbles that went up at the tap while the server was still making their quote (2026-12-01
+/// deep check QS1). The send task that put each one up always ends its wait by landing the quote's
+/// id on it or taking it down, so until then it is not stuck: the stuck-send sweep leaves it
+/// `.sending`, and Retry does nothing (a Retry here sent it once with no quote, then the task sent
+/// it again). Memory only: after a relaunch no task is left waiting, and the sweep treats the bubble
+/// like any other. Process wide, so a chat closed and opened again still sees the wait.
+enum QuoteWait {
+    private static let lock = NSLock()
+    private static var ids = Set<String>()
+
+    static func begin(_ clientId: String) { lock.withLock { _ = ids.insert(clientId) } }
+    static func end(_ clientId: String) { lock.withLock { _ = ids.remove(clientId) } }
+    static func isWaiting(_ clientId: String?) -> Bool {
+        guard let clientId else { return false }
+        return lock.withLock { ids.contains(clientId) }
+    }
+}
+
 /// Live messages for one conversation. Loads a bounded WINDOW (most-recent page)
 /// with a live listener, pages OLDER messages in on scroll-to-top, and reuses
 /// already-decrypted messages so each snapshot only decrypts new/changed docs.
@@ -2513,7 +2531,7 @@ final class ThreadRepository {
             return MainActor.assumeIsolated { MediaSend.shared.isInFlight(id) }
         }
         for i in pending.indices where pending[i].sendState == .sending && pending[i].createdAt < cutoff
-            && !uploading(pending[i].clientId) {
+            && !uploading(pending[i].clientId) && !QuoteWait.isWaiting(pending[i].clientId) {
             pending[i].sendState = .failed
             changed = true
         }
