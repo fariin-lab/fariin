@@ -281,7 +281,7 @@ enum ArticleCardLayout {
 /// touches: the cell's own tap opens the reader (one tap, no double-tap wait), as the other cards
 /// do, so the button and the rest of the card open it alike.
 final class ArticleCardView: UIView {
-    private let cover = RowImageView()
+    private let cover = RowImageView(frame: .zero)
     private let panel = UIView()
     private let fade = CAGradientLayer()
     private let eyebrow = UILabel()

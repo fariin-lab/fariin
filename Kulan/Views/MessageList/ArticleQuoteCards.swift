@@ -277,7 +277,7 @@ enum ArticleQuoteBoxLayout {
 final class ArticleQuoteBoxView: UIView {
     private let bar = UIView()
     private let sentence = UILabel()
-    private let thumb = RowImageView()
+    private let thumb = RowImageView(frame: .zero)
     private let title = UILabel()
     private let line = UILabel()
 
@@ -410,7 +410,7 @@ enum ArticleCompactLayout {
 
 /// Draws an `ArticleCompactPlan`. Takes no touches: the cell's tap opens the reader.
 final class ArticleCompactCardView: UIView {
-    private let thumb = RowImageView()
+    private let thumb = RowImageView(frame: .zero)
     private let photo = RowAvatarView()
     private let eyebrow = UILabel()
     private let title = UILabel()
