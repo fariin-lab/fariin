@@ -341,7 +341,8 @@ final class ThreadRepository {
     // conversation cannot throw away a send that is still owed — this repository is per-cid and dies when
     // you navigate away, which is why an offline message vanished on reopen.
     var pending: [Message] = [] {
-        didSet { ThreadMessageCache.shared.storePending(cid, pending) }
+        // Not from the replies screen (2026-12-01): the chat's own pending list is the one kept.
+        didSet { if threadRoot == nil { ThreadMessageCache.shared.storePending(cid, pending) } }
     }
     var canLoadOlder = true {
         // Only the flag here. The oldest message for the next open's seed is taken in `rebuild`,
@@ -383,6 +384,9 @@ final class ThreadRepository {
     /// `record`: also save the oldest message for the next open. Only from `rebuild`, where
     /// `messages` holds every page loaded so far, and never on the saved copy's word alone.
     private func refreshHistoryStart(record: Bool) {
+        // The replies screen holds part of the chat (owner 2026-12-01): it proves nothing about where
+        // the chat's history starts, and must never record it.
+        guard threadRoot == nil else { return }
         let proven = !canLoadOlder || holdsChannelStart || holdsConversationBirth || holdsJoinCut
             || holdsClearCut || (cacheLooksWhole && sawServerWindow)
         let reached = proven || cacheLooksWhole
@@ -1143,6 +1147,7 @@ final class ThreadRepository {
     /// message goes (a tombstone from the listener, a removal, a local delete, Delete for Me), the
     /// line may be its words, so it is dropped; a new message arriving on top leaves it alone.
     private func notePreviewNewest() {
+        guard threadRoot == nil else { return }   // the replies screen shows part of the chat only
         let alive: (Message) -> Bool = { $0.sendState == nil && !$0.deleted && !HiddenMessages.isHidden($0.id) }
         let newest = items.last(where: alive)?.id
         if let prev = previewNewestId, prev != newest,
@@ -1153,6 +1158,122 @@ final class ThreadRepository {
     }
 
     func addPending(_ m: Message) { pending.append(m); refreshItems() }
+
+    // MARK: - The replies screen (owner 2026-12-01: "on long press see replies")
+
+    /// The message whose replies this repository shows, or nil for a whole chat. Set once, at init.
+    @ObservationIgnored private(set) var threadRoot: String?
+    /// The root message as the chat showed it when its replies were opened (drawn on the first
+    /// frame, and kept when the phone's database does not hold it).
+    @ObservationIgnored private var threadRootSeed: Message?
+    /// The chat's own repository: held open while the replies are on screen, so new replies keep
+    /// arriving (and being filed) while the chat itself is covered.
+    @ObservationIgnored private var threadSource: ThreadRepository?
+    @ObservationIgnored private var threadHoldsSource = false
+    @ObservationIgnored private var threadObserver: NSObjectProtocol?
+    @ObservationIgnored private var threadLoadGen = 0
+    @ObservationIgnored private var threadLoadedOnce = false
+    /// The root message was deleted (or is gone from this phone and the chat): the screen says so
+    /// and closes.
+    private(set) var threadRootGone = false
+    /// How many replies the screen's title says: the larger of the server's and this phone's count.
+    private(set) var threadReplyTotal = 0
+
+    /// Words of the pill under the first message.
+    static let repliesStartText = "Start of replies"
+    static let repliesEmptyText = "No replies yet"
+    static let repliesPillId = "local-replies-start"
+
+    /// A repository for the replies of `root` in group `cid`. `source` is the chat's own one.
+    convenience init(cid: String, replyRoot root: Message, source: ThreadRepository?) {
+        self.init(cid: cid, visitor: true)   // nothing seeded: the thread fills itself
+        previewOnly = false
+        threadRoot = root.id
+        threadRootSeed = root
+        threadSource = source
+        canLoadOlder = false
+        threadReplyTotal = root.threadReplies
+        // The first message on the first frame; the replies follow from the database.
+        messages = [root]
+        byId[root.id] = root
+        didInitialLoad = true
+        refreshItems(reason: .initial)
+    }
+
+    private func startReplyThread() {
+        if !threadHoldsSource, let src = threadSource {
+            threadHoldsSource = true
+            src.open()
+        }
+        canLoadOlder = false
+        if threadObserver == nil {
+            let me = cid
+            threadObserver = NotificationCenter.default.addObserver(
+                forName: GroupReplyCounts.recounted, object: nil, queue: .main) { [weak self] note in
+                    guard (note.object as? String) == me else { return }
+                    self?.loadReplyThread()
+                }
+        }
+        GroupReplyCounts.shared.watch(cid)
+    }
+
+    private func stopReplyThread() {
+        if let threadObserver { NotificationCenter.default.removeObserver(threadObserver) }
+        threadObserver = nil
+        threadLoadGen += 1
+        if threadHoldsSource, let src = threadSource {
+            threadHoldsSource = false
+            src.close()
+            // Back on the chat, its screen takes the live slot again (`reclaimLive` on appear).
+        }
+    }
+
+    /// The root and every reply under it, as the phone's database holds them, oldest first.
+    private func loadReplyThread() {
+        guard let root = threadRoot, let me = Auth.auth().currentUser?.uid else { return }
+        threadLoadGen += 1
+        let gen = threadLoadGen
+        let ids = [root] + GroupReplyCounts.shared.replyIds(cid: cid, root: root)
+        LocalMessageDB.shared.messages(cid: cid, uid: me, ids: ids) { [weak self] rows in
+            guard let self, gen == self.threadLoadGen else { return }
+            self.applyReplyThread(rows, root: root)
+        }
+    }
+
+    private func applyReplyThread(_ rows: [Message], root: String) {
+        var list = rows.filter { $0.id != root }
+        let fromChat = threadSource?.items.first(where: { $0.id == root })
+        let rootRow = rows.first(where: { $0.id == root }) ?? fromChat ?? threadRootSeed
+        // Deleted for everyone (the database leaves it out, the chat holds its tombstone).
+        if rootRow?.deleted == true || (!rows.contains(where: { $0.id == root }) && fromChat?.deleted == true) {
+            if !threadRootGone { threadRootGone = true }
+            return
+        }
+        // The pill under the first message ("Start of replies" / "No replies yet"), one id for good.
+        if let r = rootRow {
+            threadRootSeed = r
+            let pill = Message(localNotice: list.isEmpty ? Self.repliesEmptyText : Self.repliesStartText,
+                               symbol: "", id: Self.repliesPillId, at: r.createdAt.addingTimeInterval(0.001))
+            list.insert(pill, at: 0)
+            list.insert(r, at: 0)
+        }
+        // Exactly these rows: a reply deleted or gone since must not come back on the next rebuild.
+        byId = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        dropEchoedPending()
+        // Ticks: what the chat's own repository knows about who has read what.
+        if let src = threadSource {
+            memberLastRead = src.memberLastRead
+            otherLastReadMillis = src.otherLastReadMillis
+            otherDeliveredMillis = src.otherDeliveredMillis
+        }
+        let total = max(rootRow?.threadReplies ?? 0, GroupReplyCounts.shared.localCount(cid: cid, messageId: root))
+        if total != threadReplyTotal { threadReplyTotal = total }
+        let first = !threadLoadedOnce
+        threadLoadedOnce = true
+        guard list != messages else { if first { refreshItems() }; return }
+        messages = list
+        refreshItems(reason: .live)
+    }
     /// A post link's bubble shows at once with a loading card; its quote id lands here when the
     /// server has made it (nil: the post could not be quoted, the bubble stays a plain link).
     func setPendingQuote(clientId: String, qid: String?) {
@@ -1473,6 +1594,9 @@ final class ThreadRepository {
     func forgetOrder(rowId: String) { stickyOrderKey[rowId] = nil }
 
     func start() {
+        // The replies screen of one group message (owner 2026-12-01): its rows come from the phone's
+        // own database, kept live by the chat's own repository. No listener of its own.
+        if threadRoot != nil { startReplyThread(); return }
         // Demo: serve the local conversation directly — no Firestore, no decryption. Keyed on the
         // conversation, not on a global flag, because a demo chat now opens from a list that also
         // holds real ones and only this one may skip the real path.
@@ -2967,10 +3091,14 @@ final class ThreadRepository {
         // read that cache, and showed deleted or stale posts while it froze (audit C9).
         if chMode == .synced, let box = chBox { box.scheduleSave() }
         // Not while a Clear Messages waits for its Undo: the cache keeps the rows the clear only hides.
-        if !Self.clearUndoWaiting.contains(cid) {
-            ThreadMessageCache.shared.store(cid, messages)   // keep the warm cache fresh for the next open (instant render)
+        // Never from the replies screen (2026-12-01): its rows are a slice of the chat, and the warm
+        // cache and the database belong to the chat's own repository.
+        if threadRoot == nil {
+            if !Self.clearUndoWaiting.contains(cid) {
+                ThreadMessageCache.shared.store(cid, messages)   // keep the warm cache fresh for the next open (instant render)
+            }
+            fileToLocalDB(messages)
         }
-        fileToLocalDB(messages)
         refreshItems(reason: reason)
         // The message set just changed, so the next expiry may have too. Cheap: one timer.
         scheduleNextBurn()
@@ -3525,6 +3653,7 @@ final class ThreadRepository {
     }
 
     func stop() {
+        if threadRoot != nil { stopReplyThread() }
         listener?.remove(); listener = nil
         localUnackedTask?.cancel(); localUnackedTask = nil   // F-2
         // Channel sync: its two other listeners, and any answer still on its way is let go.

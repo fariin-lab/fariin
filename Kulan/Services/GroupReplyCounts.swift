@@ -18,9 +18,14 @@ import FirebaseAuth
 ///
 /// One count per chat, read again 0.3 s after rows of that chat are written (any writer: the open
 /// chat, the inbox sync, the history pull). Only the last few chats opened are kept in memory.
-@MainActor @Observable
+/// Main thread only, like `ThreadRepository`.
+@Observable
 final class GroupReplyCounts {
     static let shared = GroupReplyCounts()
+
+    /// Posted on the main thread after every count of a chat, changed or not; `object` is the cid.
+    /// The replies screen reads its rows again from it.
+    static let recounted = Notification.Name("GroupReplyCounts.recounted")
 
     /// Moves whenever a watched chat's numbers change. The chat screen keys its rows on it.
     private(set) var tick = 0
@@ -83,20 +88,15 @@ final class GroupReplyCounts {
         guard !started else { return }
         started = true
         NotificationCenter.default.addObserver(forName: LocalMessageDB.messagesFiled, object: nil, queue: .main) { note in
-            let cid = note.object as? String
-            MainActor.assumeIsolated {
-                guard let cid else { return }
-                GroupReplyCounts.shared.noteFiled(cid)
-            }
+            guard let cid = note.object as? String else { return }
+            GroupReplyCounts.shared.noteFiled(cid)
         }
     }
 
     private func noteFiled(_ cid: String) {
         guard watched.contains(cid) else { return }
         waiting[cid]?.cancel()
-        let w = DispatchWorkItem {
-            MainActor.assumeIsolated { GroupReplyCounts.shared.recount(cid) }
-        }
+        let w = DispatchWorkItem { GroupReplyCounts.shared.recount(cid) }
         waiting[cid] = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: w)
     }
@@ -119,6 +119,7 @@ final class GroupReplyCounts {
                 NSLog("REPLYCNT# %@ replies=%ld roots=%ld", cid, edges.count, n.count)
                 #endif
             }
+            NotificationCenter.default.post(name: Self.recounted, object: cid)
             done?()
         }
     }
