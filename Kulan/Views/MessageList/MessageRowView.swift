@@ -1863,6 +1863,7 @@ final class MessageRowView: UIView {
                 let v = ArticleCardView(); bubbleBox.insertSubview(v, aboveSubview: fill); articleView = v; return v
             }()
             v.isHidden = false
+            bubbleBox.insertSubview(v, aboveSubview: fill)   // `liftArticle` puts it over a quote card
             v.frame = frame
             v.layer.mask = nil
             v.layer.cornerRadius = 14
@@ -1879,6 +1880,8 @@ final class MessageRowView: UIView {
             let v = ArticleCardView(); bubbleBox.insertSubview(v, aboveSubview: fill); articleView = v; return v
         }()
         v.isHidden = false
+        // Back just over the fill, where it was made: an earlier row may have lifted it (`liftArticle`).
+        bubbleBox.insertSubview(v, aboveSubview: fill)
         v.frame = CGRect(origin: .zero, size: b.bubble.size)
         v.layer.mask = bubbleMask(b, reusing: v.layer.mask)
         v.configure(a, plan: plan, cid: cid)
@@ -1901,11 +1904,12 @@ final class MessageRowView: UIView {
     }
 
     /// An article drawn inside a quote card sits over that card's own view, which is laid out
-    /// after it (2026-12-01).
+    /// after it (2026-12-01). ⛔ Only just over it, never to the front: a reused cell kept the
+    /// card above the time, the reactions, the rim and the jump flash of the next row it drew.
     private func liftArticle(_ b: BubblePlan) {
-        guard b.articleFrame != nil else { return }
-        if let v = articleView, !v.isHidden { bubbleBox.bringSubviewToFront(v) }
-        if let v = articleBoxView, !v.isHidden { bubbleBox.bringSubviewToFront(v) }
+        guard b.articleFrame != nil, let link = linkView, !link.isHidden, link.superview === bubbleBox else { return }
+        if let v = articleView, !v.isHidden { bubbleBox.insertSubview(v, aboveSubview: link) }
+        if let v = articleBoxView, !v.isHidden { bubbleBox.insertSubview(v, aboveSubview: link) }
     }
 
     private func applyPoll(_ b: BubblePlan, model m: MessageRowModel, cid: String) {
