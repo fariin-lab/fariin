@@ -10,7 +10,7 @@ import UIKit
 // Glint' + 'Spring Jiggle'). Build 1283's flat paper, sheen sweep, sparkles and wiggle are gone.
 // The art: red paper on a diagonal (#f2486c, #cf1f48, #9e0f33) with tiny embossed stars (a dark
 // star a hair below and right, a light one over it), a soft light from the top left and darker
-// corners, a thin rim light on the edge; gold satin ribbons (six-stop gradient across the band,
+// corners (no rim light of its own: see the end of `drawPaper`); gold satin ribbons (six-stop gradient across the band,
 // faint woven lines, a hard shadow on the paper); a bow of two curved loops with an inner fold, a
 // bright rim and a soft shadow, a round knot lit from the top left, two tails cut in a V.
 // The idle, one shared 4 s cycle so the two never fight:
@@ -171,17 +171,6 @@ enum GiftArt {
         drawSatin(c, in: hr, vertical: false)
     }
 
-    /// The thin rim light on the card's edge (a still layer over the moving paper, so it stays on
-    /// the edge while the paper squashes).
-    static func rimPath(_ size: CGSize) -> CGPath? {
-        let w = size.width, h = size.height
-        guard w > 4, h > 4 else { return nil }
-        let rr = min(w, h) * 0.09
-        return CGPath(roundedRect: CGRect(x: 0.5, y: 0.5, width: w - 1, height: h - 1),
-                      cornerWidth: rr, cornerHeight: rr, transform: nil)
-    }
-    static let rimColor = UIColor.white.withAlphaComponent(0.18)
-
     /// One satin ribbon band of `size`. `vertical`: the band goes top to bottom (its light runs
     /// across it, left to right).
     static func ribbonStrip(_ size: CGSize, vertical: Bool) -> UIImage {
@@ -274,7 +263,12 @@ enum GiftArt {
             c.drawRadialGradient(g, startCenter: p, startRadius: 0, endCenter: p, endRadius: h * 0.9,
                                  options: [.drawsAfterEndLocation])
         }
-        // (The rim light on the edge is its own still layer: `rimPath`.)
+        // ⛔ NO RIM LIGHT ON THE EDGE (owner 2026-12-02: the big card's corners "look not smooth").
+        // It was a 1 pt white stroke on a rounded rect of its own (circular, 9% of the short side),
+        // never the shape that clips the gift: the session card clips at 22 pt continuous, the chat
+        // bubble at its own per-corner radii, the picker tile at 16 pt. At every corner the stroke
+        // left the clip's curve, so a pale arc ran inside the corner with a red sliver outside it,
+        // which read as a jagged, light-fringed corner. The host's clip is the gift's only edge.
     }
 
     /// A five-point star of radius `r` at `p` (inner points at 45%).
@@ -483,13 +477,6 @@ enum GiftArt {
             c.translateBy(x: b.x, y: b.y)
             drawBow(c, s: bowSize(size))
             c.restoreGState()
-            // The rim light last, over everything (the bubble's rim layer sits on top too).
-            if let rim = rimPath(size) {
-                c.addPath(rim)
-                c.setStrokeColor(rimColor.cgColor)
-                c.setLineWidth(1)
-                c.strokePath()
-            }
         }
     }
 
@@ -539,9 +526,6 @@ final class GiftWrapView: UIView {
     private let flash = CALayer()
     private let flashGlow = CAGradientLayer()
     private let flashStar = CAShapeLayer()
-    /// The rim light on the card's edge: still, over the moving paper (the squash never pulls it
-    /// off the edge). Goes with the backing on the tear.
-    private let rimLight = CAShapeLayer()
     private var laidOut: CGSize = .zero
     private(set) var pull: CGFloat = 0
     private var unwrapped = false
@@ -603,11 +587,6 @@ final class GiftWrapView: UIView {
         flash.opacity = 0
         bow.addSublayer(flash)
         content.addSublayer(bow)
-        rimLight.fillColor = nil
-        rimLight.strokeColor = GiftArt.rimColor.cgColor
-        rimLight.lineWidth = 1
-        rimLight.contentsScale = scale
-        layer.addSublayer(rimLight)
         // Low Power Mode or Reduce Motion turned on while it plays: back to the still art at once.
         // (Turned off again, the next time the bubble comes on screen starts it.)
         let center = NotificationCenter.default
@@ -661,8 +640,6 @@ final class GiftWrapView: UIView {
         let still = GiftArt.backing(s)
         backing.contents = still.cgImage
         backing.contentsScale = still.scale
-        rimLight.frame = bounds
-        rimLight.path = GiftArt.rimPath(s)
         let img = GiftArt.paper(s)
         let c = crossing
         let w = s.width, h = s.height
@@ -973,11 +950,6 @@ final class GiftWrapView: UIView {
         still.fromValue = 1
         still.toValue = 0
         backing.add(GiftTimeline.wrap(still, start: Self.tearAt, duration: 0.12), forKey: "under")
-        rimLight.opacity = 0
-        let rimGo = CABasicAnimation(keyPath: "opacity")
-        rimGo.fromValue = 1
-        rimGo.toValue = 0
-        rimLight.add(GiftTimeline.wrap(rimGo, start: Self.tearAt, duration: 0.12), forKey: "under")
         let red = GiftArt.wrapBottom.cgColor
         backgroundColor = .clear
         let under = CABasicAnimation(keyPath: "backgroundColor")
