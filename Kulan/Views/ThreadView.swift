@@ -913,7 +913,7 @@ struct ThreadView: View {
             // The clock icon's answer: the saved list at once, the server's a moment later.
             .task(id: cid) {
                 ScheduledMessages.shared.warm()
-                await ScheduledMessages.shared.refresh(cid)
+                await refreshScheduledAfterFirstRows()   // speed item 9
             }
             .overlay {
                 if groupModHidesChat {
@@ -1964,7 +1964,7 @@ struct ThreadView: View {
         .navigationBarBackButtonHidden(hidesBackInChat)
         // Leaving the chat (swipe-back to the list, or any pop) closes the keyboard so it never
         // lingers over the chat list.
-        .onAppear { listenLive() }
+        .onAppear { listenLiveAfterFirstRows() }   // speed item 9
         .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { now in
             // Only while a live card can still be running here: a quiet chat never rebuilds for it.
             if repo.items.contains(where: { $0.liveCard.map { $0.until > now } ?? false }) { liveNow = now }
@@ -3145,7 +3145,7 @@ struct ThreadView: View {
                 drainGate.done = true
                 Task { await drainSendQueue() }          // re-drive any text send lost to an app kill
             }
-            watchReplyCounts()   // a group's reply counts (owner 2026-12-01)
+            afterFirstRows { watchReplyCounts() }   // a group's reply counts (owner 2026-12-01); speed item 9
             // No unconditional recorder.prepare() here: it triggered the mic-permission prompt the
             // moment ANY chat opened. Permission is asked on the first real hold (requestAndStart),
             // and the session re-warms itself after each record (AudioRecorder.reset → prepare).
@@ -3473,7 +3473,11 @@ struct ThreadView: View {
     /// What a member's open does beyond a visitor's: the call listener, banners, notifications and
     /// the read pass. Run from `onAppear`, and from `becameMember` when a visitor follows or joins.
     private func memberOpenPass() {
-        if isGroup || !cid.contains("_") { startGroupCallListener() }
+        // Speed item 9: after the first rows, and only while this screen still shows the chat (its
+        // onDisappear has already removed the listener otherwise).
+        if isGroup || !cid.contains("_") {
+            afterFirstRows { if ownGroupDocOnScreen { startGroupCallListener() } }
+        }
         claimActiveChat()                            // suppress this chat's own banners
         // The tapped message is ours now (`openMid`, read in init); spent once.
         if AppRouter.shared.pendingOpenMid?.cid == cid { AppRouter.shared.pendingOpenMid = nil }
@@ -3525,6 +3529,45 @@ struct ThreadView: View {
     private func showOwnGroupDoc() {
         ownGroupDocOnScreen = true
         startOwnGroupDoc()
+    }
+
+    /// ⛔ SPEED ITEM 9 (2026-12-02): THE SIDE LISTENERS WAIT FOR THE FIRST ROWS. The call bar's
+    /// document, the live-location docs, the reply counts and the scheduled list all started with the
+    /// open, so their first answers queued beside the message window's on a slow line. They start
+    /// once the chat has rows (`didInitialLoad`, at once on a warm open) or after 0.3 s, whichever
+    /// comes first. A function, not a modifier: the chains of this view stay as they are (builds
+    /// 1290/1293 crashed on their depth).
+    @MainActor
+    private func waitForFirstRows() async {
+        let r = repo
+        var waited = 0
+        while !r.didInitialLoad, waited < 10, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            waited += 1
+        }
+    }
+
+    /// `work` once the chat has rows or 0.3 s have passed (see `waitForFirstRows`).
+    private func afterFirstRows(_ work: @escaping () -> Void) {
+        Task { @MainActor in
+            await waitForFirstRows()
+            work()
+        }
+    }
+
+    /// The live-location listener (`listenLive`), after the first rows, and only while this screen
+    /// still shows the chat (its onDisappear has removed the listener otherwise).
+    private func listenLiveAfterFirstRows() {
+        afterFirstRows { if ownGroupDocOnScreen { listenLive() } }
+    }
+
+    /// The clock icon's server answer (`ScheduledMessages.refresh`), after the first rows. The saved
+    /// list (`warm`) is still read at once by the caller.
+    @MainActor
+    private func refreshScheduledAfterFirstRows() async {
+        await waitForFirstRows()
+        guard !Task.isCancelled else { return }
+        await ScheduledMessages.shared.refresh(cid)
     }
 
     private func startOwnGroupDoc() {
