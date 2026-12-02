@@ -977,7 +977,18 @@ enum ArticleDraftStore {
         guard !readOnly else { throw ArticleError(reason: .notWriter) }
         guard let aid = local.aid else { throw ArticleError(reason: .empty) }
         serverSaveTask?.cancel()
-        while saving { try await Task.sleep(nanoseconds: 100_000_000) }
+        // A draft save still on its way lands first (it moves drev). Bounded: a save that hangs must
+        // not keep the Publish spinner turning; the writer sees a reason and can tap again.
+        var waited = 0
+        while saving {
+            if waited >= 200 {
+                var e = ArticleError(reason: nil)
+                e.offline = true
+                throw e
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            waited += 1
+        }
         if picturesWaiting > 0 { throw ArticleError(reason: .imgMissing) }
         if let issue = ArticleValidator.firstIssue(doc, mode: mode, cid: cid, aid: aid) {
             var details: [String: Any] = ["reason": issue.reason.rawValue]

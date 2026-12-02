@@ -94,9 +94,16 @@ enum ArticleService {
     /// A fresh id for one attempt of a write (`saveId`, `opId`, `localId`).
     static func newOpId() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
 
-    private static func call(_ name: String, _ data: [String: Any]) async throws -> Any? {
+    /// Publish and Update wait at most this long: the sheet's spinner never turns forever. A call
+    /// that runs out comes back as deadline-exceeded; a retry reuses its opId (R12), so an answer
+    /// that was lost on the way is not a second post.
+    static let sendTimeout: TimeInterval = 40
+
+    private static func call(_ name: String, _ data: [String: Any], timeout: TimeInterval? = nil) async throws -> Any? {
         do {
-            return try await fn.httpsCallable(name).call(data).data
+            let callable = fn.httpsCallable(name)
+            if let timeout { callable.timeoutInterval = timeout }
+            return try await callable.call(data).data
         } catch {
             let e = ArticleError(error)
             DiagLog.add("ARTICLE# \(name) failed reason=\(e.reasonCode ?? "-") code=\(e.code?.rawValue ?? -1) offline=\(e.offline)")
@@ -191,7 +198,7 @@ enum ArticleService {
                         silent: Bool) async throws -> Int {
         let d = try map(try await call("articlePublish", [
             "cid": cid, "aid": aid, "drev": drev, "opId": opId, "doc": doc, "silent": silent,
-        ]))
+        ], timeout: sendTimeout))
         let rev = ArticleCoding.int(d["rev"], in: 1...1_000_000) ?? 1
         DiagLog.add("ARTICLE# publish cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) rev=\(rev)")
         return rev
@@ -216,7 +223,7 @@ enum ArticleService {
                        force: Bool = false) async throws -> Int {
         var data: [String: Any] = ["cid": cid, "aid": aid, "drev": drev, "opId": opId, "doc": doc]
         if force { data["force"] = true }
-        let d = try map(try await call("articleUpdate", data))
+        let d = try map(try await call("articleUpdate", data, timeout: sendTimeout))
         let rev = ArticleCoding.int(d["rev"], in: 1...1_000_000) ?? 1
         DiagLog.add("ARTICLE# update cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) rev=\(rev) force=\(force)")
         return rev

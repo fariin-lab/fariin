@@ -239,6 +239,10 @@ final class ArticleTests: XCTestCase {
         XCTAssertEqual(issue(doc([p("aaaaaaa1", "  ")]), .publish), .empty)
         XCTAssertEqual(issue(doc(title: "", [p("aaaaaaa1", "Hello")]), .publish), .title)
         XCTAssertNil(issue(doc(title: "", [p("aaaaaaa1", "")]), .draft))
+        // A keyboard suggestion leaves a space after the title: Publish sends it trimmed.
+        XCTAssertNil(issue(doc(title: " Title ", [p("aaaaaaa1", "Hello")]), .publish))
+        XCTAssertEqual(ArticleCodec.wireDoc(doc(title: " Title ", [p("aaaaaaa1", "Hello")]), forPublish: true)["title"] as? String, "Title")
+        XCTAssertEqual(ArticleCodec.wireDoc(doc(title: "Title ", [p("aaaaaaa1", "Hello")]), forPublish: false)["title"] as? String, "Title ")
         let pics = (1...31).map { img(String(format: "img%05d", $0), $0) }
         XCTAssertEqual(issue(doc(pics)), .tooManyImgs)
         let overlapLinks = p("aaaaaaa1", "abcdefgh", [ArticleSpan(start: 0, len: 4, kind: .link, url: "https://a.com"),

@@ -272,12 +272,20 @@ enum ArticleCodec {
     /// uploaded; Publish is not offered while any is pending). `forPublish` also drops text blocks
     /// that are empty after trimming, which the server would drop anyway (1.3).
     static func wireDoc(_ doc: ArticleDoc, forPublish: Bool) -> [String: Any] {
-        var out: [String: Any] = ["title": doc.title, "sum": doc.sum]
+        let title = forPublish ? publishTitle(doc.title) : doc.title
+        var out: [String: Any] = ["title": title, "sum": doc.sum]
         if let c = doc.cover, !c.isLocal { out["cover"] = encodeCover(c) } else { out["cover"] = NSNull() }
         var blocks = doc.blocks.filter { !($0.image?.isLocal ?? false) }
         blocks = canonicalBlocks(blocks, dropEmptyText: forPublish)
         out["blocks"] = blocks.map(encodeBlock)
         return out
+    }
+
+    /// The title as Publish / Update send it: no spaces or line breaks at either end. The server
+    /// refuses a published title that is not trimmed (ART_TITLE "spaces"), and a word picked from
+    /// the keyboard's suggestions leaves a space after the last word.
+    static func publishTitle(_ title: String) -> String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// The whole document as JSON for the local draft file or the pasteboard: local pictures kept,
@@ -913,6 +921,7 @@ enum ArticleValidator {
         blocks = ArticleCodec.canonicalBlocks(blocks, dropEmptyText: mode == .publish)
         var checked = doc
         checked.blocks = blocks
+        if mode == .publish { checked.title = ArticleCodec.publishTitle(doc.title) }
         if let c = doc.cover, c.isLocal { checked.cover = nil }
 
         // 6. size
