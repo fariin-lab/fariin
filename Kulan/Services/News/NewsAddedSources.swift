@@ -23,6 +23,9 @@ struct NewsChannelHead: Equatable {
     /// since the server began writing previews, 2026-11-06): its head is unknown, so the merge reads
     /// it like a channel without a live document, and it stays out of `newestKnown`.
     var topUnknown = false
+    /// Stage 2: the channel's copy protection as its document says it (Protect Content), so a
+    /// channel that is not in the chat list still keeps its rows from being shared or saved.
+    var restrictions: NewsRestrictions = .unrestricted
 
     static func parse(cid: String, data: [String: Any]) -> NewsChannelHead {
         let title = ((data["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -39,11 +42,13 @@ struct NewsChannelHead: Equatable {
         let count = SafeNum.count(data["postCount"]) ?? 0
         return NewsChannelHead(cid: cid, title: title.isEmpty ? "Channel" : String(title.prefix(128)), photoRef: photo,
                                verified: verified, top: top, deletedPostSeqs: Set(deleted),
-                               postCount: count, topUnknown: top == nil && count > 0)
+                               postCount: count, topUnknown: top == nil && count > 0,
+                               restrictions: NewsRestrictions.parse(doc: data))
     }
 
     var ref: NewsChannelRef {
-        NewsChannelRef(cid: cid, title: title, photoRef: photoRef, photoUrl: nil, verified: verified, colorIndex: nil)
+        NewsChannelRef(cid: cid, title: title, photoRef: photoRef, photoUrl: nil, verified: verified,
+                       colorIndex: NewsChannelRef.paletteIndex(for: cid))
     }
 }
 
