@@ -179,6 +179,25 @@ enum NewsListRow: Hashable {
     private var retractStart: CFTimeInterval = 0
     private var retractFrom: (hold: CGFloat, top: CGFloat, diameter: CGFloat, alpha: CGFloat) = (0, 0, 0, 0)
     private let pullHaptic = UIImpactFeedbackGenerator(style: .medium)
+    /// Stage 5 (ANIMATIONS 5.6-5.8): the loading drop moves to centre, bobs and wobbles on time, so
+    /// a display link poses it while loading. `loadingFromTop` = its pull pose when loading began.
+    private var loadingLink: CADisplayLink?
+    private var loadingFromTop: CGFloat = 0
+    private var dropRotation: CGFloat = 0
+    /// The last pull's answer, read when its posts go in (a fresh block only when posts came).
+    private var pullOutcome: NewsPullOutcome?
+
+    // Stage 5: fresh block after a pull (ANIMATIONS 7) and the loaded-rows cascade (9.5).
+    private var freshBlock: NewsFreshBlockView?
+    /// The block's first and last item on the list now (recomputed when the rows change).
+    private var freshItems: ClosedRange<Int>?
+    private var freshEndWork: DispatchWorkItem?
+    /// Fresh rows whose lens-in has played (once per reveal).
+    private var freshLensPlayed = Set<String>()
+    /// When the skeleton's rows arrived (cascade allowed for 0.6 s), and the first loaded row's item.
+    private var cascadeAt: CFTimeInterval?
+    private var cascadeFirst = 0
+    private var cascadePlayed = Set<String>()
 
     // Search fold registration (copied from ChatListTableController).
     private var ownsTopBar = false
@@ -432,6 +451,9 @@ enum NewsListRow: Hashable {
         ageTimer = nil
         retractLink?.invalidate()
         retractLink = nil
+        loadingLink?.invalidate()
+        loadingLink = nil
+        endFreshBlock()
         pullTask?.cancel()
         restoreGraceWork?.cancel()
         restoreGraceWork = nil
@@ -499,6 +521,9 @@ enum NewsListRow: Hashable {
     /// put back (the feed comes back where it was after search; a new search starts at the top).
     private func setContent(_ newContent: NewsListContent) {
         detachPull()
+        endFreshBlock()
+        cascadeAt = nil
+        pullOutcome = nil
         // Selecting a segment or searching closes an open swipe at once (SPEC 8.1).
         NewsSwipeController.openController?.close(animated: false)
         fadingIds.removeAll()
@@ -818,6 +843,14 @@ enum NewsListRow: Hashable {
         // A data change lands a running flight first: its pictures belong to the rows being replaced.
         if flight != nil { finishMorph() }
         let anchor = preserve ? captureAnchor() : nil
+        // Stage 5 (ANIMATIONS 9.5): the skeleton's first rows cascade in. Only a skeleton that was on
+        // screen (a network load, a reload, a jump); a cached open just shows its rows (8.5).
+        if case .feed = content, skeletonWanted, !skeleton.isHidden, ids.isEmpty, collectionView.window != nil,
+           let first = newIds.firstIndex(where: { newRows[$0]?.post != nil }) {
+            cascadeAt = CACurrentMediaTime()
+            cascadeFirst = first
+            cascadePlayed.removeAll()
+        }
 
         rows.merge(newRows) { _, new in new }
         ids = newIds
@@ -838,6 +871,7 @@ enum NewsListRow: Hashable {
         updateFloatingAvatars()
         updatePill()
         noteVisibleRows()
+        refreshFreshItems()
         if postCount > oldPosts { checkEdgesSoon() }
     }
 
@@ -882,7 +916,9 @@ enum NewsListRow: Hashable {
                             separatorFull: !followedByPost(ip.item, in: ids, rows), protected: protected)
                 wireExpanded(c, post: p)
                 c.accessibilityCustomActions = accessibilityActions(for: p, cell: c, cut: m.shape.isCut)
+                let plain = entranceAllowed(row.id)
                 wireTouch(c, id: row.id)
+                playEntrance(c.motionView, id: row.id, item: ip.item, protected: protected, allowed: plain)
                 return c
             }
             let c = cv.dequeueReusableCell(withReuseIdentifier: NewsCompactCell.reuse, for: ip) as! NewsCompactCell
@@ -890,7 +926,9 @@ enum NewsListRow: Hashable {
             c.configure(post: p, lines: m.lines, display: m.display, nowMs: NewsClock.nowMs(), unread: unread,
                         reaction: NewsReactionPick.forViewsLine(p.topReaction), protected: protected)
             c.accessibilityCustomActions = accessibilityActions(for: p, cell: c, cut: false)
+            let plain = entranceAllowed(row.id)
             wireTouch(c, id: row.id)
+            playEntrance(c.motionView, id: row.id, item: ip.item, protected: protected, allowed: plain)
             return c
         case .divider:
             let c = cv.dequeueReusableCell(withReuseIdentifier: NewsDividerCell.reuse, for: ip)
@@ -963,6 +1001,99 @@ enum NewsListRow: Hashable {
         } else if !fadingIds.contains(id) {
             v.alpha = 1
         }
+    }
+
+    // MARK: Row entrances (stage 5, ANIMATIONS 7.6, 9.5)
+
+    /// A row with its own motion (leaving, fading, back from Undo) gets no entrance. Read before
+    /// `wireTouch`, which takes the Undo mark.
+    private func entranceAllowed(_ id: String) -> Bool {
+        if returningIds.contains(id) || fadingIds.contains(id) { return false }
+        if surface == .feed, NewsForYouStore.shared.isLeaving(id) { return false }
+        return true
+    }
+
+    /// A fresh row made within 0.3 s of its reveal lenses in on the reveal's timeline; a row made
+    /// within 0.6 s of the skeleton's rows arriving cascades in. Each row once.
+    private func playEntrance(_ root: UIView, id: String, item: Int, protected: Bool, allowed: Bool) {
+        // A reused cell drops a blurred copy left from another post's lens-in.
+        if let cover = root.viewWithTag(NewsRowEntrance.lensCoverTag), cover.accessibilityIdentifier != id {
+            cover.removeFromSuperview()
+        }
+        guard allowed, collectionView.window != nil, flight == nil else { return }
+        let now = CACurrentMediaTime()
+        if let block = freshBlock, let i = block.ids.firstIndex(of: id) {
+            let since = now - block.revealAt
+            guard since <= NewsFreshMath.lensWindow, freshLensPlayed.insert(id).inserted else { return }
+            NewsRowEntrance.lensIn(root, delay: NewsFreshMath.lensDelay(index: i) - since, protected: protected)
+            root.viewWithTag(NewsRowEntrance.lensCoverTag)?.accessibilityIdentifier = id
+            return
+        }
+        if let at = cascadeAt {
+            let since = now - at
+            guard since <= NewsMotion.cascadeWindow else {
+                cascadeAt = nil
+                return
+            }
+            guard cascadePlayed.insert(id).inserted else { return }
+            NewsRowEntrance.cascadeIn(root, delay: NewsMotion.cascadeDelay(position: max(0, item - cascadeFirst)) - since)
+        }
+    }
+
+    // MARK: Fresh block (stage 5, ANIMATIONS 7)
+
+    /// Before a pull's posts go in: the new post rows at the top (above the first row already on the
+    /// list) become the block, revealed now. Nothing when the whole list is new (a new window).
+    private func prepareFreshBlock(oldIds: [String]) {
+        endFreshBlock()
+        guard !oldIds.isEmpty, collectionView.window != nil else { return }
+        let had = Set(oldIds)
+        let built = buildRows()
+        var fresh: [String] = []
+        for r in built {
+            guard r.post != nil, !had.contains(r.id) else { break }
+            fresh.append(r.id)
+        }
+        guard !fresh.isEmpty, built.contains(where: { had.contains($0.id) }) else { return }
+        let accent = UIColor.fariinAction.resolvedColor(with: traitCollection)
+        let b = NewsFreshBlockView(ids: fresh, revealAt: CACurrentMediaTime(), accent: accent)
+        freshBlock = b
+        freshLensPlayed.removeAll()
+        collectionView.addSubview(b.fill)
+        collectionView.addSubview(b.glow)
+        let work = DispatchWorkItem { [weak self] in self?.endFreshBlock() }
+        freshEndWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + NewsFreshMath.marksDropped, execute: work)
+    }
+
+    /// The marks drop (5.9 s), or the content / mode changed.
+    private func endFreshBlock() {
+        freshEndWork?.cancel()
+        freshEndWork = nil
+        freshBlock?.remove()
+        freshBlock = nil
+        freshItems = nil
+        freshLensPlayed.removeAll()
+    }
+
+    /// The block's first and last row on the list now; the block ends when none is left.
+    private func refreshFreshItems() {
+        guard let b = freshBlock else { return }
+        var at: [String: Int] = [:]
+        for (i, id) in ids.enumerated() where at[id] == nil { at[id] = i }
+        let present = b.ids.compactMap { at[$0] }
+        guard let lo = present.min(), let hi = present.max() else {
+            endFreshBlock()
+            return
+        }
+        freshItems = lo...hi
+        layoutFreshBlock()
+    }
+
+    private func layoutFreshBlock() {
+        guard let b = freshBlock, let r = freshItems,
+              let top = layout.frame(atItem: r.lowerBound), let bottom = layout.frame(atItem: r.upperBound) else { return }
+        b.pose(rows: top.union(bottom))
     }
 
     private func measure(_ p: NewsPost, width: CGFloat) -> Measure {
@@ -1585,6 +1716,9 @@ enum NewsListRow: Hashable {
         }
         let cv = collectionView
         finishMorph()
+        // The rows change shape: a fresh block and a cascade end here.
+        endFreshBlock()
+        cascadeAt = nil
         let canAnimate = animated && cv.window != nil && !ids.isEmpty
         // Stage 5: the full flight (ANIMATIONS 2.5-2.21); Reduce Motion keeps the 0.2 s crossfade.
         let useFlight = canAnimate && !NewsMotion.reduceMotion
@@ -2191,7 +2325,9 @@ enum NewsListRow: Hashable {
         // The search field's bottom edge in this view: the list's top inset without the hold.
         let fieldBottom = cv.frame.minY + cv.adjustedContentInset.top - hold
         dropClip.frame = CGRect(x: 0, y: fieldBottom, width: view.bounds.width, height: 240)
-        drop.pose(centerX: dropClip.bounds.midX, top: dropTop, diameter: dropDiameter, iconAlpha: dropAlpha)
+        drop.pose(centerX: dropClip.bounds.midX, top: dropTop, diameter: dropDiameter, iconAlpha: dropAlpha,
+                  rotation: dropRotation)
+        layoutFreshBlock()
         layoutPill()
     }
 
@@ -2643,16 +2779,35 @@ enum NewsListRow: Hashable {
                 setDrop(top: -NewsPullMath.dropMinDiameter, diameter: NewsPullMath.dropMinDiameter, alpha: 0)
             }
         case .loading:
-            // Rests 8 pt under the field inside the 60 pt hold; follows the list when it moves.
-            // Continuous with the idle pose at the threshold (top = restTop there), rests at restTop when
-            // held at `hold`, and follows the list 1:1 below the hold.
-            let top = g >= NewsPullMath.hold
-                ? NewsPullMath.restTop + max(0, g - NewsPullMath.threshold) * 0.45
-                : NewsPullMath.restTop + (g - NewsPullMath.hold)
-            setDrop(top: top, diameter: NewsPullMath.dropDiameter, alpha: 1)
+            poseLoadingDrop(gap: g)
         case .retracting:
             break   // the retract animation poses the drop
         }
+    }
+
+    /// Loading (ANIMATIONS 5.6-5.8): the place rests 8 pt under the field inside the 60 pt hold and
+    /// follows the list when it moves (continuous with the idle pose at the threshold, 1:1 below the
+    /// hold). The drop travels there from its pull pose over 0.3 s inOutCubic, then bobs 1.5 pt on
+    /// 1.6 s while the icon wobbles 4 deg on 1.5 s.
+    private func poseLoadingDrop(gap g: CGFloat) {
+        let place = g >= NewsPullMath.hold
+            ? NewsPullMath.restTop + max(0, g - NewsPullMath.threshold) * 0.45
+            : NewsPullMath.restTop + (g - NewsPullMath.hold)
+        let t = CGFloat(CACurrentMediaTime() - pullStartedAt)
+        let top = NewsPullMath.mix(loadingFromTop, place, NewsPullMath.centreProgress(t)) + NewsPullMath.bob(t)
+        dropRotation = NewsPullMath.wobble(t)
+        setDrop(top: top, diameter: NewsPullMath.dropDiameter, alpha: 1)
+    }
+
+    @objc private func loadingTick(_ link: CADisplayLink) {
+        guard pullPhase == .loading else {
+            link.invalidate()
+            if loadingLink === link { loadingLink = nil }
+            return
+        }
+        let cv = collectionView
+        let base = cv.adjustedContentInset.top - hold
+        poseLoadingDrop(gap: NewsPullMath.gap(offsetY: cv.contentOffset.y, restingTop: base))
     }
 
     private func setDrop(top: CGFloat, diameter: CGFloat, alpha: CGFloat) {
@@ -2662,7 +2817,8 @@ enum NewsListRow: Hashable {
         let visible = alpha > 0.001 || top > -diameter + 0.5
         dropClip.isHidden = !visible
         if visible {
-            drop.pose(centerX: dropClip.bounds.midX, top: top, diameter: diameter, iconAlpha: alpha)
+            drop.pose(centerX: dropClip.bounds.midX, top: top, diameter: diameter, iconAlpha: alpha,
+                      rotation: dropRotation)
         }
     }
 
@@ -2672,9 +2828,15 @@ enum NewsListRow: Hashable {
         pullNeedsRelease = true
         holdChanges = true
         pullStartedAt = CACurrentMediaTime()
+        loadingFromTop = dropTop
+        pullOutcome = nil
         pullHaptic.impactOccurred(intensity: NewsMotion.pullHapticIntensity)
         setHold(NewsPullMath.hold, keepTop: false)
         drop.setSpinning(true)
+        loadingLink?.invalidate()
+        let link = CADisplayLink(target: self, selector: #selector(loadingTick(_:)))
+        link.add(to: .main, forMode: .common)
+        loadingLink = link
         updatePill()
         pullTask?.cancel()
         pullTask = Task { @MainActor [weak self] in
@@ -2689,6 +2851,7 @@ enum NewsListRow: Hashable {
 
     private func pullFinished(_ outcome: NewsPullOutcome) {
         guard pullPhase == .loading else { return }   // detached: already retracting
+        pullOutcome = outcome
         let wait = max(0, NewsMotion.minLoading - (CACurrentMediaTime() - pullStartedAt))
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.beginRetract() }
     }
@@ -2709,6 +2872,8 @@ enum NewsListRow: Hashable {
     private func beginRetract() {
         guard pullPhase == .loading else { return }
         pullPhase = .retracting
+        loadingLink?.invalidate()
+        loadingLink = nil
         retractFrom = (hold, dropTop, dropDiameter, dropAlpha)
         retractStart = CACurrentMediaTime()
         retractLink?.invalidate()
@@ -2737,6 +2902,7 @@ enum NewsListRow: Hashable {
         setHold(0, keepTop: false)
         pullPhase = .idle
         drop.setSpinning(false)
+        dropRotation = 0
         setDrop(top: -NewsPullMath.dropMinDiameter, diameter: NewsPullMath.dropMinDiameter, alpha: 0)
         // New posts wait until the list has rested at its edge (finger up) 0.38 s, at most 0.9 s.
         DispatchQueue.main.asyncAfter(deadline: .now() + NewsMotion.insertWait) { [weak self] in
@@ -2755,7 +2921,11 @@ enum NewsListRow: Hashable {
         holdChanges = false
         let cv = collectionView
         let atTop = !cv.isTracking && cv.contentOffset.y <= -cv.adjustedContentInset.top + 1
+        let outcome = pullOutcome
+        pullOutcome = nil
         if pendingApply {
+            // Stage 5 (ANIMATIONS 7): a pull that brought posts reveals them as a fresh block.
+            if case .posts(_)? = outcome, case .feed = content { prepareFreshBlock(oldIds: ids) }
             applyFromSource(slide: atTop && !NewsMotion.reduceMotion)
         }
         updatePill()

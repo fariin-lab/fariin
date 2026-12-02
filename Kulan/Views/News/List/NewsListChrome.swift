@@ -32,6 +32,26 @@ enum NewsPullMath {
 
     static func mix(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
 
+    static func inOutCubic(_ t: CGFloat) -> CGFloat {
+        let x = min(1, max(0, t))
+        if x < 0.5 { return 4 * x * x * x }
+        let y = 2 - 2 * x
+        return 1 - y * y * y / 2
+    }
+
+    // Loading (ANIMATIONS 5.6-5.8), `t` = seconds since loading began.
+    /// The drop moves from its pull pose to its loading place over 0.3 s inOutCubic.
+    static let centreDuration: CGFloat = 0.3
+    static func centreProgress(_ t: CGFloat) -> CGFloat { inOutCubic(ramp(t, 0, centreDuration)) }
+    /// Bob: 1.5 pt on a 1.6 s sine, faded in between 0.2 and 0.6 s.
+    static func bob(_ t: CGFloat) -> CGFloat {
+        1.5 * sin(2 * .pi * t / 1.6) * smoothstep(ramp(t, 0.2, 0.6))
+    }
+    /// Wobble: the icon turns 4 deg on a 1.5 s sine, faded in between 0.3 and 0.8 s (radians).
+    static func wobble(_ t: CGFloat) -> CGFloat {
+        (4 * .pi / 180) * sin(2 * .pi * t / 1.5) * smoothstep(ramp(t, 0.3, 0.8))
+    }
+
     /// The pull: how far the list is below its resting top (0 when not pulled).
     static func gap(offsetY: CGFloat, restingTop: CGFloat) -> CGFloat { max(0, -(offsetY + restingTop)) }
 
@@ -195,13 +215,13 @@ final class NewsPullDropView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     /// `center x`, top (in the superview), diameter and spinner alpha.
-    func pose(centerX: CGFloat, top: CGFloat, diameter d: CGFloat, iconAlpha: CGFloat) {
+    func pose(centerX: CGFloat, top: CGFloat, diameter d: CGFloat, iconAlpha: CGFloat, rotation: CGFloat = 0) {
         frame = CGRect(x: centerX - d / 2, y: top, width: d, height: d)
         glass.frame = bounds
         let s = d / NewsMotion.dropDiameter
         spinner.bounds = CGRect(x: 0, y: 0, width: 28, height: 28)
         spinner.center = CGPoint(x: d / 2, y: d / 2)
-        spinner.transform = CGAffineTransform(scaleX: max(0.01, s), y: max(0.01, s))
+        spinner.transform = CGAffineTransform(rotationAngle: rotation).scaledBy(x: max(0.01, s), y: max(0.01, s))
         spinner.alpha = iconAlpha
         isHidden = d <= NewsMotion.dropMinDiameter + 0.01 && iconAlpha <= 0.001 && top < 0
     }
