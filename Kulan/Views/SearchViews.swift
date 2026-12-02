@@ -444,6 +444,9 @@ enum MessageSearch {
                         await withTaskGroup(of: Void.self) { keys in
                             for a in authors where a != me { keys.addTask { _ = await Crypto.shared.preloadKey(a) } }
                         }
+                        // Old sealed history whose keys were RELEASED to later members (`rk`): note
+                        // them first, as the thread does, or those messages never open here.
+                        for doc in snap.documents { Crypto.shared.noteReleased(cid: c.id, rk: doc.data()["rk"]) }
                     } else {
                         _ = await Crypto.shared.preloadKey(c.otherUid(me))
                     }
@@ -553,6 +556,8 @@ extension MessageSearch {
         if isGroup {
             let authors = Set(snap.documents.compactMap { $0.data()["authorId"] as? String })
             for a in authors where a != me { _ = await Crypto.shared.preloadKey(a) }
+            // Released keys of old sealed history (`rk`), noted before decrypting, as the thread does.
+            for doc in snap.documents { Crypto.shared.noteReleased(cid: cid, rk: doc.data()["rk"]) }
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != me } ?? ""
             _ = await Crypto.shared.preloadKey(other)
