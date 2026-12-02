@@ -38,6 +38,8 @@ struct StoryReactionBurst: View {
 
     @State private var plays: [BurstPlay] = []
     @State private var playSerial: Int = 0
+    /// Reduce Motion on: no burst at all (the tap still ticks and still reacts).
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let lifeMs: CGFloat = 1480
     static let hardCapMs: CGFloat = 2000
@@ -69,6 +71,7 @@ struct StoryReactionBurst: View {
     // MARK: Plays
 
     private func startPlay() {
+        guard !reduceMotion else { return }
         let now = Date()
         let life: TimeInterval = TimeInterval(Self.lifeMs / 1000)
         var list: [BurstPlay] = plays.filter { now.timeIntervalSince($0.start) < life }
