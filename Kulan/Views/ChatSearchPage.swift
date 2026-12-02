@@ -2950,8 +2950,11 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
             // Same rows. The headings' words may still have moved (a spinner, Show More).
             sections = new
             refreshHeaders()
-            // And what a chat row draws may have (an unread count, a mute, a new name).
-            if lookMoved, isViewLoaded, let visible = tableView.indexPathsForVisibleRows, !visible.isEmpty {
+            // And what a chat row draws may have (an unread count, a mute, a new name). The query
+            // too: the same message rows under "hel" then "hello" bold and cut in on the new word.
+            let queryMoved = query != shownQuery
+            shownQuery = query
+            if lookMoved || queryMoved, isViewLoaded, let visible = tableView.indexPathsForVisibleRows, !visible.isEmpty {
                 tableView.reconfigureRows(at: visible)
             }
             return
