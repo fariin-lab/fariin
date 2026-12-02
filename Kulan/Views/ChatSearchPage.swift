@@ -1494,13 +1494,14 @@ struct ChatSearchPage: View {
             messageHitsQuery = ""
             return
         }
-        // Catch the index up once per query (it re-reads only the chats that changed).
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        if Task.isCancelled { return }
+        // Catch the index up once per query (it re-reads only the chats that changed), AFTER the
+        // 0.2 s pause (Search fix #23): a letter typed within it no longer costs a catch-up.
         if memo.messagesStartedFor != key {
             memo.messagesStartedFor = key
             store.start(me: me)
         }
-        try? await Task.sleep(nanoseconds: 200_000_000)
-        if Task.isCancelled { return }
         // No words but a chip: every message the chips let through.
         let terms = ChatSearch.queryTerms(q)
         guard !terms.isEmpty || chips else {
@@ -1512,8 +1513,11 @@ struct ChatSearchPage: View {
         // here too, and so is everything up to my own Clear Chat.
         var floor: [String: Double] = [:]
         for c in MessageSearch.searchableConversations(me: me) { floor[c.id] = c.clearedAt[me] ?? 0 }
+        let now = ServerClock.now
         let found = store.corpus.filter { msg in
             guard let f = floor[msg.cid], msg.date.timeIntervalSince1970 * 1000 > f else { return false }
+            // A disappearing message whose time is up has left the chat (kept across top-ups).
+            if let e = msg.expiresAt, e <= now { return false }
             guard Self.chipsTake(msg, date: date, person: person) else { return false }
             return terms.isEmpty || ChatSearch.matches(tokens: msg.tokens, terms: terms)
         }.sorted { a, b in a.date != b.date ? a.date > b.date : a.id > b.id }
@@ -2055,58 +2059,162 @@ struct ChatSearchPage: View {
         return kept.corpus
     }
 
+    /// Chats indexed from the phone's own copy on the first build: the server may hold newer
+    /// messages, so the next catch-up reads only those for them.
+    @ObservationIgnored private var fromCache: Set<String> = []
+
+    /// A server read for one chat gives up after this long; that chat counts as failed and is
+    /// tried again on the next query, and the rest of the index does not wait for it.
+    private static let chatTimeout: Double = 10
+
     /// Build the index, or catch it up with the chats that changed. Free when nothing did.
+    ///
+    /// ⛔ SEARCH FIX #23 (2026-12-02): this used to read the newest 250 messages of every changed
+    /// chat from the server on every query, so a busy group cost 250 reads per letter and a cold
+    /// first build was one full server read per chat. Now:
+    /// - the first build reads the phone's own copy first and the server only for chats with
+    ///   nothing cached, shows hits as chats finish, then tops the cached chats up from the server
+    ///   with only what is newer;
+    /// - a changed chat whose clear point, block, name and photo did not move reads only messages
+    ///   newer than the newest it already has (nothing newer means an edit or a delete: read whole);
+    /// - a chat with a delete or edit made on this phone (`MessageSearch.invalidateChat`) is read whole;
+    /// - every server read has a time limit.
     func start(me: String) {
         guard !me.isEmpty, task == nil else { return }
         let live = Self.liveStamps(me: me)
         let warm = owner == me && MessageSearch.kept?.uid == me
+        let dirty = MessageSearch.takeDirtyChats()
         var only: Set<String>? = nil
         var gone = Set<String>()
-        if warm {
+        var newer: [String: MessageSearch.TopUp] = [:]
+        if warm, let kept = MessageSearch.kept {
             let changed = Set(live.filter { stamps[$0.key] != $0.value }.keys)
             gone = Set(stamps.keys).subtracting(live.keys)
-            guard !changed.isEmpty || !gone.isEmpty else { return }
-            only = changed
+            let topUp = fromCache.intersection(live.keys)
+            let redo = dirty.intersection(live.keys)
+            let read = changed.union(topUp).union(redo)
+            guard !read.isEmpty || !gone.isEmpty else { return }
+            // The newest and oldest message the index holds, and how many, for each chat to read.
+            var newest: [String: Date] = [:], oldest: [String: Date] = [:], count: [String: Int] = [:]
+            for m in kept.corpus where read.contains(m.cid) {
+                if m.date > newest[m.cid] ?? .distantPast { newest[m.cid] = m.date }
+                if m.date < oldest[m.cid] ?? .distantFuture { oldest[m.cid] = m.date }
+                count[m.cid, default: 0] += 1
+            }
+            for cid in read where !redo.contains(cid) {
+                guard let since = newest[cid] else { continue }
+                if !changed.contains(cid) {
+                    // Read from the phone's copy: the server's newer ones, and the older ones the
+                    // copy did not hold.
+                    let room = kept.capped.contains(cid) ? 0 : max(0, MessageSearch.perChatLimit - (count[cid] ?? 0))
+                    newer[cid] = MessageSearch.TopUp(since: since, orFull: false, before: oldest[cid], room: room)
+                } else if Self.sameFrame(stamps[cid], live[cid]), !fromCache.contains(cid) {
+                    // New messages; none newer means something else moved.
+                    newer[cid] = MessageSearch.TopUp(since: since, orFull: true)
+                }
+            }
+            only = read
         } else {
             stamps = [:]
+            fromCache = []
             loading = true
         }
         owner = me
         let reload = only
         let dropped = gone
+        let reads = newer
+        let feed: (@MainActor (SearchCorpus) -> Void)?
+        if reload == nil {
+            feed = { [weak self] part in self?.publish(me: me, part) }
+        } else {
+            feed = nil
+        }
         task = Task {
             var loaded = SearchCorpus()
             if reload.map({ !$0.isEmpty }) ?? true {
-                loaded = await MessageSearch.loadCorpus(me: me, only: reload)
+                loaded = await MessageSearch.loadCorpus(me: me, only: reload, newer: reads,
+                                                        cacheFirst: reload == nil, timeout: Self.chatTimeout,
+                                                        progress: feed)
             }
-            self.finish(me: me, live: live, only: reload, gone: dropped, loaded: loaded)
+            self.finish(me: me, live: live, only: reload, gone: dropped, dirty: dirty, loaded: loaded)
         }
     }
 
+    /// The first build's hits so far, while the slowest chats are still answering.
+    private func publish(me: String, _ part: SearchCorpus) {
+        guard task != nil, loading, AuthService.shared.uid == me, owner == me else { return }
+        MessageSearch.kept = (me, part.messages, part.capped)
+        version &+= 1
+    }
+
     private func finish(me: String, live: [String: String], only: Set<String>?, gone: Set<String>,
-                        loaded: SearchCorpus) {
+                        dirty: Set<String>, loaded: SearchCorpus) {
         task = nil
         loading = false
         // Signed out or switched meanwhile: nothing of this load is kept.
         guard AuthService.shared.uid == me, owner == me else { version &+= 1; return }
+        var topUpNext = false
         if let only {
-            let reloaded = only.subtracting(loaded.failed)
-            let drop = reloaded.union(gone)
+            let read = only.subtracting(loaded.failed)
+            let replaced = read.subtracting(loaded.topUp)
+            let drop = replaced.union(gone)
             if let kept = MessageSearch.kept, kept.uid == me {
-                MessageSearch.kept = (me, kept.corpus.filter { !drop.contains($0.cid) } + loaded.messages,
-                                      kept.capped.subtracting(drop).union(loaded.capped))
+                var corpus = kept.corpus.filter { !drop.contains($0.cid) }
+                var capped = kept.capped.subtracting(drop).union(loaded.capped)
+                if loaded.topUp.isEmpty {
+                    corpus += loaded.messages
+                } else {
+                    // A top-up adds to what the chat already has: no doubles, and still only the
+                    // newest `perChatLimit` per chat.
+                    let have = Set(corpus.lazy.filter { loaded.topUp.contains($0.cid) }.map { $0.cid + "/" + $0.id })
+                    corpus += loaded.messages.filter { !have.contains($0.cid + "/" + $0.id) }
+                    var counts: [String: Int] = [:]
+                    for m in corpus where loaded.topUp.contains(m.cid) { counts[m.cid, default: 0] += 1 }
+                    let over = Set(counts.filter { $0.value > MessageSearch.perChatLimit }.keys)
+                    if !over.isEmpty {
+                        var keep: [String: Set<String>] = [:]
+                        for cid in over {
+                            let newest = corpus.filter { $0.cid == cid }.sorted { $0.date > $1.date }
+                                .prefix(MessageSearch.perChatLimit)
+                            keep[cid] = Set(newest.map { $0.id })
+                        }
+                        corpus = corpus.filter { m in keep[m.cid].map { $0.contains(m.id) } ?? true }
+                        capped.formUnion(over)
+                    }
+                }
+                MessageSearch.kept = (me, corpus, capped)
             }
-            for cid in gone { stamps[cid] = nil }
+            for cid in gone { stamps[cid] = nil; fromCache.remove(cid) }
             // A chat with messages that did not open yet stays "changed": read again next query.
-            for cid in reloaded { stamps[cid] = loaded.retry.contains(cid) ? nil : live[cid] }
+            for cid in read {
+                stamps[cid] = loaded.retry.contains(cid) ? nil : live[cid]
+                fromCache.remove(cid)
+            }
+            // A chat with a delete or edit made here whose read failed: read whole next time.
+            for cid in dirty.intersection(loaded.failed) { stamps[cid] = nil }
         } else {
             MessageSearch.kept = (me, loaded.messages, loaded.capped)
             var s = live
             // A chat whose read failed counts as changed, so the next query tries it again.
             for cid in loaded.failed.union(loaded.retry) { s[cid] = nil }
             stamps = s
+            // Read from the phone's copy: top them up from the server now, newer messages only.
+            fromCache = loaded.fromCache.subtracting(loaded.failed)
+            topUpNext = !fromCache.isEmpty
         }
         version &+= 1
+        if topUpNext { start(me: me) }
+    }
+
+    /// Two stamps that differ only in the newest message (time, cipher): same clear point, block,
+    /// name and photo, so what the index holds for the chat is still right and only newer
+    /// messages need reading.
+    private static func sameFrame(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return false }
+        func frame(_ s: String) -> Substring? {
+            s.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).dropFirst(2).first
+        }
+        return frame(a) != nil && frame(a) == frame(b)
     }
 
     /// One comparable value per searchable chat, the message search screen's rule: it moves when
