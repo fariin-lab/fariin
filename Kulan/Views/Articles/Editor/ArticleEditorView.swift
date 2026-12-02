@@ -106,6 +106,11 @@ import UIKit
             openEdit(cid: ctx.cid, me: me, aid: aid, ctx: ctx)
             return
         }
+        // On this phone too: open it now and check the server behind it (no wait on a callable).
+        if let s = ArticleDraftSession.openLocalFirst(cid: ctx.cid, uid: me, aid: aid) {
+            present(session: s, context: ctx)
+            return
+        }
         Task { @MainActor in
             do {
                 let s = try await ArticleDraftSession.open(cid: ctx.cid, uid: me, aid: aid)

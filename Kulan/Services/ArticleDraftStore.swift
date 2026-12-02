@@ -338,6 +338,51 @@ enum ArticleDraftStore {
         }
     }
 
+    /// The fast way in for a server draft that is also on this phone ("On this phone" in the
+    /// list): the phone copy opens at once, and `checkServer()` runs behind it. Nil = no phone copy
+    /// of this new-article draft, so `open` (which waits for the server) is the way in.
+    static func openLocalFirst(cid: String, uid: String, aid: String) -> ArticleDraftSession? {
+        guard let mine = ArticleDraftStore.localDrafts(uid: uid, cid: cid).first(where: { $0.aid == aid && $0.mode == .new })
+        else { return nil }
+        let s = resume(mine)
+        Task { @MainActor [weak s] in await s?.checkServer() }
+        return s
+    }
+
+    /// `open`'s server check for a session already on screen, with the same rules: newer server
+    /// text and nothing changed here = take it (the editor reloads); both changed = the conflict
+    /// alert; someone else holds it = read only; gone = restored from this phone; offline = "Saved
+    /// on this phone". "Changed here" is read when the answer lands, so typing done meanwhile counts.
+    func checkServer() async {
+        guard let aid = local.aid, !readOnly, !deleted else { return }
+        let base = local.drev ?? 0
+        do {
+            let (draft, canWrite) = try await ArticleService.draftGet(cid: cid, aid: aid)
+            guard !deleted, !readOnly, local.aid == aid, conflict == nil else { return }
+            if !canWrite {
+                readOnly = true
+                isOthersDraft = true
+                readOnlyNote = "Someone else is writing this"
+                serverSaveTask?.cancel()
+                onEvent?(.takenOver(name: nil))
+                return
+            }
+            guard draft.drev > base else { return }
+            if local.hasChangesOnlyHere || saving {
+                raiseConflict(ArticleConflict(savedAt: draft.savedAt, savedByName: nil, dev: draft.dev))
+            } else {
+                adoptServer(draft)
+                writeLocal()
+                onEvent?(.reloaded)
+            }
+        } catch let e as ArticleError {
+            guard !deleted else { return }
+            if e.reason == .gone { await restoreAfterGone() } else if e.offline { status = .savedOnPhone }
+        } catch {
+            status = .savedOnPhone
+        }
+    }
+
     enum EditOpen {
         case session(ArticleDraftSession)
         case editingBy(uid: String, name: String?, savedAt: Date?)
