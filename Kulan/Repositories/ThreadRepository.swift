@@ -315,6 +315,11 @@ final class ThreadRepository {
     /// leaving and quickly reopening the same chat used to leave the old run alive with a strong
     /// `self`, and it could land after the new screen's cache was fresh and overwrite it.
     private var keyPreloadTask: Task<Void, Never>?
+    /// Speed plan 2026-12-02 (GOPEN#): when this open began, for the open's timing lines. Set when
+    /// the repository is made (the tap makes it) and again when a held one is opened anew.
+    @ObservationIgnored private var gopenT0 = Date()
+    /// The first cache window of this open has been logged (GOPEN# cacheWindow, once per open).
+    @ObservationIgnored private var gopenSawCache = false
     let cid: String
     /// Where each group's chat starts for me (Conversation.historyStart), kept by the chat screen.
     /// Read and written through `cutLock` (a chat can be rebuilt off the main thread).
@@ -930,6 +935,7 @@ final class ThreadRepository {
                 #if DEBUG
                 NSLog("[REOPEN] repo seed from DISK rows=%ld", cold.count)
                 #endif
+                self.gopen("seed", "src=disk rows=\(cold.count)")
                 self.seed(cold)
             }
         }
@@ -944,8 +950,17 @@ final class ThreadRepository {
             #if DEBUG
             NSLog("[REOPEN] repo seed from LOCAL DB rows=%ld", rows.count)
             #endif
+            self.gopen("seed", "src=db rows=\(rows.count)")
             self.seed(rows)
         }
+    }
+
+    /// One GOPEN# timing line (speed plan 2026-12-02): the chat id's tail and the milliseconds since
+    /// the open, never message content or keys. Warm-ups (the preloader) write none.
+    private func gopen(_ mark: String, _ extra: String = "") {
+        guard !warmOnly else { return }
+        let ms = Int(Date().timeIntervalSince(gopenT0) * 1000)
+        DiagLog.add("GOPEN# \(mark) cid=\(cid.suffix(5)) ms=\(ms)" + (extra.isEmpty ? "" : " " + extra))
     }
 
     private func seed(_ cached: [Message]) {
@@ -2571,7 +2586,12 @@ final class ThreadRepository {
         // channel whose 60 newest docs are mostly deleted posts reaches its start inside one full
         // window, and this used to clear the seed's `cacheLooksWhole` on the first cache snapshot.
         if fromCache && !sawServerWindow { cacheLooksWhole = docs.count < pageSize || holdsSavedStart(docs) }
+        if fromCache && !sawServerWindow && !gopenSawCache {
+            gopenSawCache = true
+            gopen("cacheWindow", "docs=\(docs.count)")
+        }
         if !fromCache && !sawServerWindow {
+            gopen("serverWindow", "docs=\(docs.count)")
             // The server's window decides from here (`canLoadOlder`); one that holds the oldest
             // message of a past whole visit is whole too.
             cacheLooksWhole = holdsSavedStart(docs)
@@ -3693,7 +3713,13 @@ final class ThreadRepository {
         holders += 1
         // The thin-history top-up's budget is per OPEN, not per re-attach: `start()` also runs on
         // every retry and network recovery, which gave a flapping network a fresh 10 pages each time.
-        if holders == 1 { topUpPages = 0; windowLogs = 0; chSyncLogs = 0 }
+        if holders == 1 {
+            topUpPages = 0; windowLogs = 0; chSyncLogs = 0
+            // GOPEN#: a repository made more than a moment ago (a held one) times from this open.
+            if Date().timeIntervalSince(gopenT0) > 1.5 { gopenT0 = Date() }
+            gopenSawCache = false
+            gopen("open", "rows=\(messages.count)")
+        }
         start()
         // ⛔ THE NET UNDER THE TOP-UP (owner 2026-11-09, VE3 again: one open showed only the newest
         // post for 5 s and more, LISTGEO# rows=1 throughout, while the next open paged "Hello Guys"
