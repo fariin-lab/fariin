@@ -1916,7 +1916,7 @@ struct ThreadView: View {
             openInfoPage(toggle: true)
         }, onPullDown: sheetPullDown, hidesBackAlways: inSplitDetail)))
         .toolbar(tabBarInChat, for: .tabBar)
-        .background(TabBarReturnsWithPop())   // back with the slide, not after it (owner 2026-11-12)
+        .background(TabBarReturnsWithPop(active: !inSplitDetail))   // back with the slide, not after it (owner 2026-11-12, 2026-12-02)
         // ⛔ THE CHAT NAMES ITS OWN BAR SCHEME — owner, 2026-09-29, phone switched to dark with a
         // chat open: Back and the call capsule stayed light-mode glass until the chat was reopened.
         // The bar's scheme came from the chat LIST under this page (`MainShell`, path.count <= 1),
