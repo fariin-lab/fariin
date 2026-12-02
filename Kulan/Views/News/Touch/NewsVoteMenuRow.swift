@@ -7,21 +7,29 @@ import UIKit
 ///
 /// Interesting runs at once. Not Interested waits 0.25 s so the menu is gone before the row fades
 /// into the "Post hidden" panel; it plays the light impact (ANIMATIONS 12.1) as it runs.
+///
+/// The row shows the post's current vote (`NewsForYouStore.voteState(post)`): the chosen side gets the
+/// filled glyph and the checked state, so a second "Interesting" on a liked post reads as taking the
+/// like back (the store's `vote(post, like: true)` toggles it off).
 @MainActor enum NewsVoteMenuRow {
     /// ANIMATIONS 10.10.
     static let notInterestedDelay: TimeInterval = 0.25
 
-    static func menu(onVote: @escaping (Bool) -> Void) -> UIMenu {
-        let like = UIAction(title: "Interesting", image: UIImage(systemName: "hand.thumbsup")) { _ in
+    static func menu(liked: Bool = false, disliked: Bool = false, onVote: @escaping (Bool) -> Void) -> UIMenu {
+        let like = UIAction(title: "Interesting",
+                            image: UIImage(systemName: liked ? "hand.thumbsup.fill" : "hand.thumbsup")) { _ in
             onVote(true)
         }
-        let dislike = UIAction(title: "Not Interested", image: UIImage(systemName: "hand.thumbsdown")) { _ in
+        like.state = liked ? .on : .off
+        let dislike = UIAction(title: "Not Interested",
+                               image: UIImage(systemName: disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")) { _ in
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(notInterestedDelay * 1_000_000_000))
                 Haptics.impact(.light)
                 onVote(false)
             }
         }
+        dislike.state = disliked ? .on : .off
         return UIMenu(title: "", options: .displayInline, preferredElementSize: .medium, children: [like, dislike])
     }
 }

@@ -12,6 +12,9 @@ import UIKit
 ///     wins), when the row is leaving or mid-morph; otherwise return `configuration(...)`.
 ///   • `onVote(true)` -> `NewsForYouStore.vote(post, like: true)`; `onVote(false)` -> the Not Interested
 ///     flow (`notInterested(post)`, then the panel). The light impact is already played here.
+///   • Pass the post's vote: `let v = NewsForYouStore.shared.voteState(post)`, then
+///     `liked: v == .liked, disliked: v == .disliked`, so the row shows it (a second Interesting on
+///     a liked post takes the like back, and the checked row says so).
 ///   • `onShare` -> `NewsOpenRouter.share(post, from: cell)`.
 ///   • In `willPerformPreviewActionForMenuWith`, call `commitPreview(animator, post:, surface:, push:)`.
 @MainActor enum NewsPostMenu {
@@ -19,11 +22,12 @@ import UIKit
     static let shareDelay: TimeInterval = 0.25
 
     static func configuration(for post: NewsPost, surface: NewsSurface, mode: NewsDisplayMode,
-                              restrictions: NewsRestrictions, previewProvider: @escaping () -> UIViewController?,
+                              restrictions: NewsRestrictions, liked: Bool = false, disliked: Bool = false,
+                              previewProvider: @escaping () -> UIViewController?,
                               onVote: @escaping (Bool) -> Void, onShare: @escaping () -> Void) -> UIContextMenuConfiguration? {
         var children: [UIMenuElement] = []
         if surface == .feed {
-            children.append(NewsVoteMenuRow.menu(onVote: onVote))
+            children.append(NewsVoteMenuRow.menu(liked: liked, disliked: disliked, onVote: onVote))
         }
         if !restrictions.noForwarding {
             let share = UIAction(title: "Share", image: UIImage(systemName: "arrowshape.turn.up.right")) { _ in
@@ -41,12 +45,13 @@ import UIKit
                                           actionProvider: { _ in UIMenu(title: "", children: elements) })
     }
 
-    /// A tap on the preview opens the post the ordinary way (`open_post`, swipes closed, jump target),
-    /// as the menu dismisses.
+    /// A tap on the preview opens the post the ordinary way (`open_post`, swipes closed, jump target)
+    /// once the menu has dismissed: the push runs in the completion, never inside the menu's own
+    /// dismiss animation (a navigation push nested in that animation block rides its timing).
     static func commitPreview(_ animator: UIContextMenuInteractionCommitAnimating, post: NewsPost,
                               surface: NewsSurface, push: @escaping (NewsRoute) -> Void) {
         animator.preferredCommitStyle = .dismiss
-        animator.addAnimations {
+        animator.addCompletion {
             NewsOpenRouter.openPost(post, surface: surface, push: push)
         }
     }
@@ -106,7 +111,10 @@ import UIKit
 
         fadeView.isUserInteractionEnabled = false
         paintFade()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (vc: NewsPostPreviewController, _: UITraitCollection) in
+        // The preview is shown at the elevated level (dark systemBackground = #1C1C1E there), so the
+        // stops follow the level as well as light/dark, and are repainted when it appears and lays out.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitUserInterfaceLevel.self]) {
+            (vc: NewsPostPreviewController, _: UITraitCollection) in
             vc.paintFade()
         }
         fade.startPoint = CGPoint(x: 0.5, y: 0)
@@ -121,12 +129,22 @@ import UIKit
         let h = Self.fadeHeight
         fadeView.frame = CGRect(x: 0, y: view.bounds.height - h, width: view.bounds.width, height: h)
         fade.frame = fadeView.bounds
+        paintFade()
         updateFade()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        paintFade()
+    }
+
+    /// The fade's stops in the card's own background as it is drawn now (style AND level).
     private func paintFade() {
-        let bg = UIColor.systemBackground.resolvedColor(with: traitCollection)
+        let bg = (view.backgroundColor ?? .systemBackground).resolvedColor(with: view.traitCollection)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         fade.colors = [bg.withAlphaComponent(0).cgColor, bg.cgColor]
+        CATransaction.commit()
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { updateFade() }

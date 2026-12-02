@@ -7,8 +7,9 @@ import UIKit
 /// A choice plays the success haptic and switches to the done phase AT ONCE (the store's answer later
 /// sets the same phase, which is then a no-op). Undo plays the selection tap and calls `onUndo`.
 ///
-/// The panel is one fixed height in both phases (`panelHeight`), so the list never re-lays it out when the
-/// phase changes. L2 places it in the row slot of `NewsItem.hidden` and calls:
+/// The panel is one height in both phases (`height(width:)`: 192 pt at the default text size, taller
+/// with larger Dynamic Type, capped at 1.6x), so the list never re-lays it out when the phase changes;
+/// it does re-measure on a text size change. L2 places it in the row slot of `NewsItem.hidden` and calls:
 ///   • `playLensIn()` right after the row swap (it waits the 0.08 s itself);
 ///   • `update(_:animated:)` when the store's state for this row changes;
 ///   • `playLeave(completion:)` at `NewsHiddenMotion.panelLeaveDelay(otherRows:)` after a choice.
@@ -19,9 +20,36 @@ final class NewsHiddenPanelView: UIView {
     private let onHidePost: () -> Void
     private let onUndo: () -> Void
 
-    /// Row height of the panel, both phases (8 + card 176 + 8).
+    /// Row height of the panel at the default text size, both phases (8 + card 176 + 8).
     static let panelHeight: CGFloat = 192
-    static func height(width: CGFloat) -> CGFloat { panelHeight }
+    /// Row height for the current text size (both phases).
+    static func height(width: CGFloat) -> CGFloat { 16 + Metrics(scale: textScale()).cardHeight }
+
+    /// Dynamic Type factor for the panel's text and rows, 1 at the default size, at most 1.6.
+    static func textScale(_ traits: UITraitCollection? = nil) -> CGFloat {
+        let m = UIFontMetrics(forTextStyle: .subheadline)
+        let v = traits.map { m.scaledValue(for: 100, compatibleWith: $0) } ?? m.scaledValue(for: 100)
+        return max(1, min(1.6, v / 100))
+    }
+
+    /// The card's vertical layout at a text scale; at 1 it is 14 + 20 + 2 + 18 + 10 + 44 + 8 + 44 + 16 = 176.
+    fileprivate struct Metrics {
+        let title: CGFloat, subtitle: CGFloat, choice: CGFloat
+        init(scale s: CGFloat) {
+            title = ceil(20 * s)
+            subtitle = ceil(18 * s)
+            choice = ceil(44 * s)
+        }
+        var subtitleY: CGFloat { 14 + title + 2 }
+        var firstChoiceY: CGFloat { subtitleY + subtitle + 10 }
+        var secondChoiceY: CGFloat { firstChoiceY + choice + 8 }
+        var cardHeight: CGFloat { secondChoiceY + choice + 16 }
+    }
+
+    private static func font(_ size: CGFloat, _ weight: UIFont.Weight) -> UIFont {
+        UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: size, weight: weight),
+                                                             maximumPointSize: size * 1.6)
+    }
 
     private let card = UIView()
     private let asking = UIView()
@@ -60,18 +88,20 @@ final class NewsHiddenPanelView: UIView {
         card.addSubview(doneView)
 
         titleLabel.text = "Post hidden"
-        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.font = Self.font(15, .semibold)
         titleLabel.textColor = .label
-        titleLabel.adjustsFontForContentSizeCategory = false
+        titleLabel.adjustsFontForContentSizeCategory = true
         asking.addSubview(titleLabel)
 
         subtitleLabel.text = "Tell us more?"
-        subtitleLabel.font = .systemFont(ofSize: 13, weight: .regular)
+        subtitleLabel.font = Self.font(13, .regular)
+        subtitleLabel.adjustsFontForContentSizeCategory = true
         subtitleLabel.textColor = .secondaryLabel
         asking.addSubview(subtitleLabel)
 
         undoButton.setTitle("Undo", for: .normal)
-        undoButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        undoButton.titleLabel?.font = Self.font(15, .semibold)
+        undoButton.titleLabel?.adjustsFontForContentSizeCategory = true
         undoButton.setTitleColor(.fariinAction, for: .normal)
         undoButton.contentHorizontalAlignment = .right
         undoButton.accessibilityLabel = "Undo, show the post again"
@@ -92,7 +122,8 @@ final class NewsHiddenPanelView: UIView {
         checkmark.contentMode = .center
         doneView.addSubview(checkmark)
 
-        doneLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        doneLabel.font = Self.font(15, .semibold)
+        doneLabel.adjustsFontForContentSizeCategory = true
         doneLabel.textColor = .label
         doneLabel.textAlignment = .center
         doneLabel.numberOfLines = 2
@@ -100,6 +131,12 @@ final class NewsHiddenPanelView: UIView {
         doneView.addSubview(doneLabel)
         doneView.isAccessibilityElement = true
         doneView.accessibilityTraits = .staticText
+
+        // A text size change re-lays the rows out (the list re-measures `height(width:)` itself).
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+            (v: NewsHiddenPanelView, _: UITraitCollection) in
+            v.setNeedsLayout()
+        }
     }
 
     override func layoutSubviews() {
@@ -112,15 +149,19 @@ final class NewsHiddenPanelView: UIView {
         doneView.bounds = card.bounds
         doneView.center = CGPoint(x: card.bounds.midX, y: card.bounds.midY)
 
-        titleLabel.frame = CGRect(x: 16, y: 14, width: max(0, cw - 32 - 80), height: 20)
-        undoButton.frame = CGRect(x: cw - 16 - 80, y: 2, width: 80, height: 44)
-        subtitleLabel.frame = CGRect(x: 16, y: 36, width: max(0, cw - 32), height: 18)
-        channelChoice.frame = CGRect(x: 12, y: 64, width: max(0, cw - 24), height: 44)
-        postChoice.frame = CGRect(x: 12, y: 116, width: max(0, cw - 24), height: 44)
+        let s = Self.textScale(traitCollection)
+        let m = Metrics(scale: s)
+        let undoW = ceil(80 * s)
+        titleLabel.frame = CGRect(x: 16, y: 14, width: max(0, cw - 32 - undoW), height: m.title)
+        undoButton.frame = CGRect(x: cw - 16 - undoW, y: 2, width: undoW, height: max(44, m.title + 24))
+        subtitleLabel.frame = CGRect(x: 16, y: m.subtitleY, width: max(0, cw - 32), height: m.subtitle)
+        channelChoice.frame = CGRect(x: 12, y: m.firstChoiceY, width: max(0, cw - 24), height: m.choice)
+        postChoice.frame = CGRect(x: 12, y: m.secondChoiceY, width: max(0, cw - 24), height: m.choice)
 
         let ch = card.bounds.height
-        checkmark.frame = CGRect(x: 0, y: ch / 2 - 34, width: cw, height: 32)
-        doneLabel.frame = CGRect(x: 24, y: ch / 2 + 4, width: max(0, cw - 48), height: 40)
+        let doneH = ceil(40 * s)
+        checkmark.frame = CGRect(x: 0, y: ch / 2 - 34 - (doneH - 40) / 2, width: cw, height: 32)
+        doneLabel.frame = CGRect(x: 24, y: ch / 2 + 4 - (doneH - 40) / 2, width: max(0, cw - 48), height: doneH)
     }
 
     // MARK: State
@@ -140,7 +181,7 @@ final class NewsHiddenPanelView: UIView {
         state.phase = phase
         render(animated: true)
         if phase == .channelHidden {
-            NewsHiddenChannelNames.remember(cid: state.post.channel.cid, title: state.post.channel.title)
+            // The store records the channel's title for the Hidden Channels page (hiddenChannelList).
             onHideChannel()
         } else {
             onHidePost()
@@ -198,6 +239,7 @@ final class NewsHiddenPanelView: UIView {
 
     /// ANIMATIONS 12.4: 0.08 s after the rows change, opacity 0 -> 1 and scale 0.94 -> 1 on the lens
     /// spring (0.5 s, bounce 0.3). Reduce Motion: no scale. Call once, right after the swap.
+    /// VoiceOver: the row that had focus is gone, so focus moves to "Post hidden" as the panel lands.
     func playLensIn() {
         let rm = NewsMotion.reduceMotion
         card.alpha = 0
@@ -207,13 +249,22 @@ final class NewsHiddenPanelView: UIView {
                        options: [.allowUserInteraction], animations: {
             self.card.alpha = 1
             self.card.transform = .identity
-        }, completion: nil)
+        }, completion: { [weak self] _ in
+            guard let self, self.window != nil, self.state.phase == .asking else { return }
+            UIAccessibility.post(notification: .layoutChanged, argument: self.titleLabel)
+        })
     }
 
-    /// ANIMATIONS 12.12 / 12.13: the card fades from where it is over 0.16 s easeOut, then `completion`
-    /// (the list removes the row on `NewsMotion.rows`).
+    /// ANIMATIONS 12.12 / 12.13: the card fades from where it is NOW (its presented opacity and scale,
+    /// even mid lens-in) over 0.16 s easeOut, then `completion` (the list removes the row on
+    /// `NewsMotion.rows`).
     func playLeave(completion: @escaping () -> Void) {
+        let shown = card.layer.presentation()
+        let alphaNow = CGFloat(shown?.opacity ?? Float(card.alpha))
+        let transformNow = shown.map { CATransform3DGetAffineTransform($0.transform) } ?? card.transform
         card.layer.removeAllAnimations()
+        card.alpha = alphaNow
+        card.transform = transformNow
         UIView.animate(withDuration: NewsHiddenMotion.fadeDuration, delay: 0,
                        options: [.curveEaseOut, .beginFromCurrentState]) {
             self.card.alpha = 0
@@ -239,7 +290,9 @@ private final class NewsHiddenChoiceButton: UIControl {
         icon.tintColor = .label
         icon.contentMode = .center
         addSubview(icon)
-        title.font = .systemFont(ofSize: 15, weight: .regular)
+        title.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .regular),
+                                                                          maximumPointSize: 15 * 1.6)
+        title.adjustsFontForContentSizeCategory = true
         title.textColor = .label
         title.lineBreakMode = .byTruncatingMiddle
         addSubview(title)
@@ -275,6 +328,14 @@ private final class NewsHiddenChoiceButton: UIControl {
 
 /// The steps of the Not Interested flow around the panel (newsfeed SPEC 6.4, ANIMATIONS 12), for the
 /// list (L2) to run on its rows. Times in seconds.
+///
+/// `fadeOut` and `undoReturn` take a view INSIDE the swipe controller's `content` wrapper (never the
+/// wrapper itself: `NewsSwipeController` owns its transform and its close spring keeps ticking for
+/// about 0.5 s after a Not Interested swipe, which would wipe the +12 pt rise).
+///
+/// The "<channel> hidden" toast with Undo (SPEC 6.4 step 4) is the STORE's toast (`NewsForYouStore.toast`,
+/// set by `hideChannel(from:)` after the panel leaves). Draw only that one, with `NewsUndoToast.show`
+/// and Undo -> `performToastAction`; this file shows no toast of its own (one hide, one toast).
 @MainActor enum NewsHiddenMotion {
     /// 12.2: the post row's content fades 1 -> 0 over 0.16 s easeOut.
     static let fadeDuration: TimeInterval = 0.16
@@ -291,7 +352,7 @@ private final class NewsHiddenChoiceButton: UIControl {
     /// 12.13: the returning post rises from +12 pt.
     static let undoRise: CGFloat = 12
 
-    /// 12.2 on any row content view: alpha to 0 over 0.16 s easeOut, then `completion`.
+    /// 12.2 on a row's inner content view: alpha to 0 over 0.16 s easeOut, then `completion`.
     static func fadeOut(_ view: UIView, completion: (() -> Void)? = nil) {
         UIView.animate(withDuration: fadeDuration, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
             view.alpha = 0
@@ -311,37 +372,5 @@ private final class NewsHiddenChoiceButton: UIControl {
             view.alpha = 1
             view.transform = .identity
         }, completion: nil)
-    }
-
-    /// After "Don't show posts from": the 5 s toast with Undo (SPEC 6.4 step 4). Undo calls
-    /// `NewsForYouStore.unhideChannel(cid)`; rows already removed stay removed.
-    static func showChannelHiddenToast(in host: UIView, post: NewsPost, onUndo: @escaping () -> Void) {
-        NewsUndoToast.show(in: host, text: "\(post.channel.title) hidden", onUndo: onUndo)
-    }
-}
-
-/// Titles of channels hidden from For you, so the Hidden Channels page can name them (the store keeps
-/// only ids). Per uid, in UserDefaults; `NewsSession.wipe(uid:)` should call `wipe(uid:)`.
-enum NewsHiddenChannelNames {
-    private static func key(_ uid: String) -> String { "news.hiddenChannelNames.v1.\(uid)" }
-
-    @MainActor static func remember(cid: String, title: String) {
-        guard let uid = AuthService.shared.uid, !uid.isEmpty, !cid.isEmpty else { return }
-        var map = all(uid: uid)
-        map[cid] = title
-        UserDefaults.standard.set(map, forKey: key(uid))
-    }
-
-    static func all(uid: String) -> [String: String] {
-        (UserDefaults.standard.dictionary(forKey: key(uid)) as? [String: String]) ?? [:]
-    }
-
-    @MainActor static func title(for cid: String) -> String? {
-        guard let uid = AuthService.shared.uid, !uid.isEmpty else { return nil }
-        return all(uid: uid)[cid]
-    }
-
-    static func wipe(uid: String) {
-        UserDefaults.standard.removeObject(forKey: key(uid))
     }
 }

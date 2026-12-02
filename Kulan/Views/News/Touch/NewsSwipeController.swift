@@ -7,7 +7,15 @@ import UIKit.UIGestureRecognizerSubclass
 ///
 /// HOW A CELL USES IT (lane L2):
 ///   • `content` is a wrapper view the controller moves with `transform`; nothing else may set that
-///     view's transform (the cascade rise and the hidden-panel fade use the cell's other views).
+///     view's transform or alpha. The cascade rise, `NewsHiddenMotion.fadeOut` and
+///     `NewsHiddenMotion.undoReturn` must target a view INSIDE `content`, never `content` itself (the
+///     close spring keeps writing its transform for about 0.5 s after a Not Interested swipe).
+///   • `content` must have a CLEAR background (put the row's colour on the cell behind it): the grey
+///     plate that tracks the row (ANIMATIONS 11.4 / 11.5) sits right under `content`. The tinted
+///     underlay pinned to the row (the revealed gap) shows either way.
+///   • `onInteresting` must only ever ADD the like (the swipe shows no vote state, so it never takes
+///     one back): `if store.voteState(post) != .liked { store.vote(post, like: true) }`. Taking a like
+///     back is the long-press menu's job, where the checked "Interesting" row shows it.
 ///   • `separator` fades with the swipe surface and is hidden under an open row.
 ///   • `canBegin(point)` (point in `host`) returns false over an Expanded gallery that can scroll and
 ///     for a row that is leaving (`NewsForYouStore.isLeaving`).
@@ -46,10 +54,14 @@ import UIKit.UIGestureRecognizerSubclass
     private let pan = NewsSwipeGesture()
     private let tap = NewsSwipeTap()
     private let surface = UIView()
-    private let leftButton = NewsSwipeButton(symbol: "hand.thumbsup.fill", tint: .fariinAction,
-                                             label: "Interesting")
-    private let rightButton = NewsSwipeButton(symbol: "hand.thumbsdown.fill", tint: .systemRed,
-                                              label: "Not Interested")
+    /// The revealed gap's tint, pinned to the row (approved stage 3 phone: the side's colour at 18 %).
+    private let underlay = UIView()
+    /// #ff453a, the approved phone's Not Interested red.
+    private static let rightTint = UIColor(red: 1, green: 69 / 255.0, blue: 58 / 255.0, alpha: 1)
+    private let leftButton = NewsSwipeButton(symbol: "hand.thumbsup.fill", fill: .fariinAction,
+                                             glyph: .onFariinAction, label: "Interesting")
+    private let rightButton = NewsSwipeButton(symbol: "hand.thumbsdown.fill", fill: NewsSwipeController.rightTint,
+                                              glyph: .white, label: "Not Interested")
     private let ticker = NewsSwipeTicker()
 
     // MARK: Motion state (ANIMATIONS 11.1 - 11.8)
@@ -83,6 +95,8 @@ import UIKit.UIGestureRecognizerSubclass
         surface.backgroundColor = .tertiarySystemFill
         surface.alpha = 0
         surface.layer.cornerCurve = .continuous
+        underlay.isUserInteractionEnabled = false
+        underlay.alpha = 0
         for b in [leftButton, rightButton] {
             b.alpha = 0
             b.isUserInteractionEnabled = false
@@ -92,6 +106,7 @@ import UIKit.UIGestureRecognizerSubclass
         } else {
             host.insertSubview(surface, at: 0)
         }
+        host.insertSubview(underlay, belowSubview: surface)
         host.insertSubview(leftButton, aboveSubview: surface)
         host.insertSubview(rightButton, aboveSubview: surface)
 
@@ -123,7 +138,11 @@ import UIKit.UIGestureRecognizerSubclass
         armed = false
         springTracking = false
         setTargets(body: 0, surface: 0, settle: true)
-        if !animated || NewsMotion.reduceMotion { snapAll() }
+        if !animated {
+            snapAll()
+        } else if NewsMotion.reduceMotion {
+            snapWithFade()
+        }
         setOpen(false)
         run()
     }
@@ -245,7 +264,7 @@ import UIKit.UIGestureRecognizerSubclass
             let target = NewsSwipeMath.openDistance * side.sign
             body.velocity = NewsSwipeMath.transferredVelocity(g.velocity.x, remaining: target - body.value)
             setTargets(body: target, surface: 1, settle: true)
-            if NewsMotion.reduceMotion { snapAll() }
+            if NewsMotion.reduceMotion { snapWithFade() }
             setOpen(true)
             run()
         case .close:
@@ -308,6 +327,15 @@ import UIKit.UIGestureRecognizerSubclass
         apply()
     }
 
+    /// Reduce Motion, finger up or a tap (SPEC 8.7): the row snaps to where it settles under a 0.15 s
+    /// cross-fade, so it does not jump. While dragging it still follows the finger 1:1 with no fade.
+    private func snapWithFade() {
+        guard let host, host.window != nil else { snapAll(); return }
+        UIView.transition(with: host, duration: 0.15,
+                          options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState],
+                          animations: { self.snapAll() }, completion: nil)
+    }
+
     private func setOpen(_ open: Bool) {
         isOpen = open
         tap.isEnabled = open
@@ -361,6 +389,13 @@ import UIKit.UIGestureRecognizerSubclass
         let b = host.bounds
         let progress = max(0, min(1, surfaceSpring.value))
         surface.frame = b.offsetBy(dx: x, dy: 0)
+        underlay.frame = b
+        let tintSide: NewsSwipeSide? = x > 0.5 ? .left : (x < -0.5 ? .right : side)
+        if let tintSide {
+            let tint: UIColor = tintSide == .left ? .fariinAction : Self.rightTint
+            underlay.backgroundColor = tint.withAlphaComponent(0.18)
+        }
+        underlay.alpha = tintSide == nil ? 0 : progress
         surface.layer.cornerRadius = NewsSwipeMath.surfaceCorner(height: b.height, progress: progress)
         surface.alpha = max(highlight, progress)
         separator?.alpha = 1 - progress
@@ -497,17 +532,23 @@ import UIKit.UIGestureRecognizerSubclass
 
 // MARK: - Button and ticker
 
-/// One revealed swipe button: SF Symbol 22 semibold in its tint, 50 pt wide.
+/// One revealed swipe button (approved stage 3 phone): a 50 pt circle filled with its colour and the
+/// glyph (SF Symbol 20 semibold) on it in the ink colour, centred in the row's height.
 private final class NewsSwipeButton: UIView {
+    private let circle = UIView()
     private let icon = UIImageView()
 
-    init(symbol: String, tint: UIColor, label: String) {
+    init(symbol: String, fill: UIColor, glyph: UIColor, label: String) {
         super.init(frame: .zero)
-        let cfg = UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
+        circle.backgroundColor = fill
+        circle.isUserInteractionEnabled = false
+        circle.layer.cornerCurve = .circular
+        addSubview(circle)
+        let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
         icon.image = UIImage(systemName: symbol, withConfiguration: cfg)
-        icon.tintColor = tint
+        icon.tintColor = glyph
         icon.contentMode = .center
-        addSubview(icon)
+        circle.addSubview(icon)
         isAccessibilityElement = false
         accessibilityLabel = label
     }
@@ -516,7 +557,10 @@ private final class NewsSwipeButton: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        icon.frame = bounds
+        let d = min(NewsSwipeMath.buttonWidth, bounds.width, bounds.height)
+        circle.frame = CGRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2, width: d, height: d)
+        circle.layer.cornerRadius = d / 2
+        icon.frame = circle.bounds
     }
 }
 
@@ -530,6 +574,9 @@ private final class NewsSwipeButton: UIView {
     func start() {
         guard link == nil else { return }
         let l = CADisplayLink(target: self, selector: #selector(step(_:)))
+        // ProMotion: tick at up to 120 Hz like the UIKit springs (the app sets
+        // CADisableMinimumFrameDurationOnPhone).
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         l.add(to: .main, forMode: .common)
         link = l
         last = 0
