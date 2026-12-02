@@ -1847,6 +1847,11 @@ struct Conversation: Identifiable, Equatable, Hashable {
     /// The newest message is a forward (owner 2026-11-14, shared with Android and the server): a clear
     /// line's mark is read in `init`; a sealed line's mark is read off the opened words by the row.
     var lastForwarded = false
+    /// A follower's channel row: the server's `postPreview.kind` ("article" for an article post, ""
+    /// when the preview carries no kind). nil = not a follower preview (an admin's row reads
+    /// `lastMessage`), or the preview is not known. The list shows the article look only on
+    /// "article" here, so a plain post whose words start "Article: " stays a plain post.
+    var postPreviewKind: String? = nil
     /// "↪ " starts the chat-list line of a forwarded message.
     static let forwardMark = "\u{21AA} "
     /// The line without the mark, or nil when it has none. The mark alone = a forward with no words.
@@ -2135,6 +2140,7 @@ struct Conversation: Identifiable, Equatable, Hashable {
             }()
             self.lastMessageCipher = !text.isEmpty ? text : label
             self.lastForwarded = false   // a follower's line is the post preview, never marked
+            self.postPreviewKind = pv.map { ($0["kind"] as? String) ?? "" }
         }
         self.lastImageUrl = data["lastImageUrl"] as? String
         self.lastImageEnc = (data["lastImageEnc"] as? [String: Any]).flatMap(EncMeta.init(map:))
