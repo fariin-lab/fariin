@@ -273,7 +273,6 @@ final class ArticleLayoutFragment: NSTextLayoutFragment {
     var blockType = "p"
     var level = 0
     var listLabel: String?
-    var headIndent: CGFloat = 0
     var linePadding: CGFloat = 0
     var containerWidth: CGFloat = 0
     var rtl = false
@@ -289,9 +288,17 @@ final class ArticleLayoutFragment: NSTextLayoutFragment {
         textLineFragments.reduce(CGRect.null) { $0.union($1.typographicBounds) }
     }
 
-    /// Where the first line's text starts (left edge LTR, right edge RTL).
+    /// The fragment's x in the text container. TextKit 2 already places an indented paragraph's
+    /// fragment (and its lines) at the indent, so every container-space value (the column centre,
+    /// the code panel's edge) is moved into fragment space by subtracting this.
+    private var ox: CGFloat { layoutFragmentFrame.minX }
+
+    /// Where the first line's text starts (left edge LTR, right edge RTL), in fragment space, taken
+    /// from the laid-out line so the indent is never counted twice.
     private var textStart: CGFloat {
-        rtl ? containerWidth - linePadding - headIndent : linePadding + headIndent
+        guard let line = textLineFragments.first else { return rtl ? containerWidth - linePadding - ox : linePadding - ox }
+        let b = line.typographicBounds
+        return rtl ? b.maxX : b.minX
     }
 
     override var renderingSurfaceBounds: CGRect {
@@ -306,9 +313,10 @@ final class ArticleLayoutFragment: NSTextLayoutFragment {
             r = r.union(codePanelRect)
         case "pull":
             let top = (firstLine?.top ?? 0) - ArticleMetrics.pullLineGap - ArticleMetrics.pullLineSize.height
-            r = r.union(CGRect(x: 0, y: top - 2, width: containerWidth, height: ArticleMetrics.pullLineGap + 8))
+            r = r.union(CGRect(x: -ox, y: top - 2, width: containerWidth, height: ArticleMetrics.pullLineGap + 8))
         case "ul", "ol":
-            r = r.union(CGRect(x: 0, y: firstLine?.top ?? 0, width: containerWidth, height: firstLine?.height ?? 0))
+            // From the column's left edge, so a marker at a negative fragment x is not clipped.
+            r = r.union(CGRect(x: -ox, y: firstLine?.top ?? 0, width: containerWidth, height: firstLine?.height ?? 0))
         default:
             break
         }
@@ -317,7 +325,7 @@ final class ArticleLayoutFragment: NSTextLayoutFragment {
 
     private var codePanelRect: CGRect {
         let lines = linesRect.isNull ? CGRect(x: 0, y: 0, width: containerWidth, height: 0) : linesRect
-        return CGRect(x: linePadding, y: lines.minY - ArticleMetrics.codeInset,
+        return CGRect(x: linePadding - ox, y: lines.minY - ArticleMetrics.codeInset,
                       width: max(0, containerWidth - 2 * linePadding),
                       height: lines.height + 2 * ArticleMetrics.codeInset)
     }
@@ -347,7 +355,7 @@ final class ArticleLayoutFragment: NSTextLayoutFragment {
             ArticleDecor.drawQuoteMark(in: ctx, textStart: textStart, lineTop: line.top, rtl: rtl, theme: theme)
         case "pull":
             let top = line.top - ArticleMetrics.pullLineGap - ArticleMetrics.pullLineSize.height
-            ArticleDecor.drawPullLine(in: ctx, centerX: containerWidth / 2, top: top, theme: theme)
+            ArticleDecor.drawPullLine(in: ctx, centerX: containerWidth / 2 - ox, top: top, theme: theme)
         case "ul":
             let x = rtl ? textStart + ArticleMetrics.listColumn / 2 : textStart - ArticleMetrics.listColumn / 2
             ArticleDecor.drawBullet(in: ctx, level: level, center: CGPoint(x: x, y: line.baseline - xHeight(theme) / 2),
@@ -388,9 +396,6 @@ final class ArticleTextLayoutDelegate: NSObject, NSTextLayoutManagerDelegate {
         fragment.blockType = attr.type
         fragment.level = attr.level
         fragment.listLabel = text.attribute(.fariinListLabel, at: 0, effectiveRange: nil) as? String
-        if let p = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle {
-            fragment.headIndent = p.firstLineHeadIndent
-        }
         let container = textLayoutManager.textContainer
         fragment.linePadding = container?.lineFragmentPadding ?? 0
         fragment.containerWidth = container?.size.width ?? 0
