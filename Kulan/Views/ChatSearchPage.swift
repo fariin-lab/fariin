@@ -1924,6 +1924,8 @@ struct ChatSearchPage: View {
         // straight away; otherwise the phone's own copy of the profile, and only then the server.
         let existing = ChatService.convId(me, uid)
         if let c = repo.conversations.first(where: { $0.id == existing }) {
+            // Recorded as the chat, so it moves to the top of Recent (and replaces the person row).
+            recents.record(chat: c, me: me)
             onOpenChat(c)
             dismissSearch()
             return
@@ -1962,6 +1964,7 @@ struct ChatSearchPage: View {
             await MainActor.run {
                 let cid = ChatService.convId(me, uid)
                 if let c = repo.conversations.first(where: { $0.id == cid }) {
+                    recents.record(chat: c, me: me)
                     onOpenChat(c)
                     dismissSearch()
                 } else {
