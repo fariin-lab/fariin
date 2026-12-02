@@ -433,7 +433,13 @@ final class ProfileStore {
         AvatarVideoIndex.record(uid: p.id, video: p.avatarVideo)
         // And the @username, kept on disk, so the chat list's search finds "@name" in a chat this
         // run has not opened yet (the reference app indexes every username locally).
-        HandleIndex.record(uid: p.id, handle: p.handle)
+        // A server read with no @username means it was removed: the old one must stop finding
+        // this chat. Only a fresh read, so an old cached copy never drops a newer name.
+        if p.handle.isEmpty {
+            if fresh { HandleIndex.remove(uid: p.id) }
+        } else {
+            HandleIndex.record(uid: p.id, handle: p.handle)
+        }
         return p
     }
 
@@ -1397,6 +1403,17 @@ enum HandleIndex {
         saveQueued = true
         lock.unlock()
         // Many profiles arrive together (a member list, a search answer): one write for all of them.
+        if schedule { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { save() } }
+    }
+
+    /// The account no longer has a @username (removed, or the account deleted it with itself).
+    static func remove(uid: String) {
+        guard !uid.isEmpty else { return }
+        lock.lock()
+        guard map.removeValue(forKey: uid) != nil else { lock.unlock(); return }
+        let schedule = !saveQueued
+        saveQueued = true
+        lock.unlock()
         if schedule { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { save() } }
     }
 

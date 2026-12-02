@@ -2116,7 +2116,9 @@ struct ChatsView: View {
         var names = [c.displayName(me)]
         if c.isGroup {
             if !c.publicName.isEmpty { names.append(c.publicName) }
-        } else {
+        } else if !c.isDeletedAccount(c.otherUid(me)) {
+            // A deleted account answers only to "Deleted Account": its old name and @username
+            // belong to nobody now (the @username may already be someone else's).
             let other = c.otherUid(me)
             if let own = c.names[other], !own.isEmpty { names.append(own) }
             // This run's copy first, then the on-disk map of every @username ever read here.
