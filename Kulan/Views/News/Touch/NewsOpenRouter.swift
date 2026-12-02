@@ -9,16 +9,57 @@ enum NewsRoute: Hashable {
     case publicChannel(PublicGroupTarget, mid: String)
 }
 
-/// Opening things from a News row (newsfeed SPEC 8.7). STEP 0.5 STUB: exact signatures; lane L4 fills
-/// the bodies (stage 1: `route` and `openPost`; the rest later).
+/// Opening things from a News row (newsfeed SPEC 8.7). Stage 1 fills `route` and `openPost`; the rest
+/// stay stubs until stages 2 and 3.
 @MainActor enum NewsOpenRouter {
+    /// A channel I follow (the listener's entry, or the server's yes just now), run or belong to opens as
+    /// its chat, the way a post link or a found message opens it; any other opens its guest page, whose
+    /// Follow swaps the chat in (`openInStack`, L3). The tapped row's name and photo go with it as a hint,
+    /// so the page draws its header on the first frame.
     static func route(for post: NewsPost) -> NewsRoute {
-        .publicChannel(PublicGroupTarget(cid: post.channel.cid, name: nil), mid: post.pos.mid)
+        let cid = post.channel.cid
+        let mid = post.pos.mid
+        let me = AuthService.shared.uid ?? ""
+        let mine = ConversationsRepository.shared.conversations.first {
+            $0.id == cid && ($0.users.contains(me) || $0.isFollower(me))
+        } ?? ChannelFollows.shared.conversations.first { $0.id == cid }
+        let photo = post.channel.photoUrl?.absoluteString
+        if let mine {
+            return .followed(ChatTarget(id: cid, name: mine.title, photo: mine.avatarUrl ?? photo), mid: mid)
+        }
+        if ChannelFollows.shared.followsNow(cid) {
+            return .followed(ChatTarget(id: cid, name: post.channel.title, photo: photo), mid: mid)
+        }
+        return .publicChannel(PublicGroupTarget(cid: cid, name: nil, title: post.channel.title, photo: photo,
+                                                isChannel: true, verified: post.channel.verified),
+                              mid: mid)
     }
 
     /// Reports `open_post`, closes swipes, sets the jump target and pushes `route(for:)`.
+    ///
+    /// The jump goes through `AppRouter.pendingMessageId`, read by the chat's ThreadView as it is built
+    /// and by `PublicGroupSheet.init` (`focusMid`), so it is set BEFORE the push. One that is never spent
+    /// (a refused or private page) is cleared after 10 s, the same clear ChannelService and
+    /// PublicGroupSheet use, so it cannot land the next chat on a stranger's post. Back is the stack's own
+    /// pop: the list under it is not rebuilt, so it returns where it was.
     static func openPost(_ post: NewsPost, surface: NewsSurface, push: (NewsRoute) -> Void) {
-        push(route(for: post))
+        let dest = route(for: post)
+        NewsEvents.shared.report(NewsEvent(cid: post.channel.cid, mid: post.pos.mid, action: .open_post,
+                                           surface: surface, recId: post.rec?.recId, rank: post.rec?.rank,
+                                           t: Int64(Date().timeIntervalSince1970 * 1000),
+                                           rid: UUID().uuidString))
+        NewsSwipeController.openController?.close(animated: false)
+        let mid = post.pos.mid
+        if mid.isEmpty {
+            AppRouter.shared.pendingMessageId = nil
+        } else {
+            AppRouter.shared.pendingMessageId = mid
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                if AppRouter.shared.pendingMessageId == mid { AppRouter.shared.pendingMessageId = nil }
+            }
+        }
+        push(dest)
     }
 
     static func openMedia(_ post: NewsPost, index: Int, from: UIView) {}
