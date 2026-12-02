@@ -173,31 +173,22 @@ public struct StoryReactionBubble: View {
 /// app, why using something ugly"). A copy of the bubble laid exactly over the baked one, because the
 /// baked emoji cannot move.
 ///
-/// - Up only while it has something to do: a count to carry, a press playing, or (white only) the
-///   app's moving version of the emoji (`StoryReactionEffectSeam`), which loops INSIDE the bubble in
-///   the emoji's own box, the way the reference app plays its reaction there. Never bigger than the
-///   box, never over the bubble's edge. Otherwise the baked bubble alone shows (a story baked before
-///   2026-12-01 has the older tail, which a live copy would not hide).
+/// - Up only while it has something to do: a count to carry, or (white only) the app's moving
+///   version of the emoji (`StoryReactionEffectSeam`), which loops INSIDE the bubble in the emoji's
+///   own box, the way the reference app plays its reaction there. Never bigger than the box, never
+///   over the bubble's edge. Otherwise the baked bubble alone shows (a story baked before 2026-12-01
+///   has the older tail, which a live copy would not hide).
 /// - Dark: the baked bubble is half see-through, which an opaque copy would not be, so no moving
-///   emoji on a dark one; its copy is up only for a count or a press.
-/// - A tap (`taps` going up by one): the emoji dips to 0.9 and springs back past 1 (the reference
-///   app's press: 0.9 over a short ease, then a stiff spring, damping ratio 0.66), and the moving
-///   emoji starts again from its first frame. Nothing is drawn outside the bubble.
+///   emoji on a dark one; its copy is up only for a count.
+/// - A tap does nothing here: no dip and no restart (owner recording 2026-12-02, measured at 60 fps:
+///   the sticker never scales and the moving emoji keeps its loop in phase). The tap's effect is the
+///   burst drawn above this copy by `StoryReactionBurst` in StoryDetailView.
 /// Not hit-testable.
 struct StoryReactionLive: View {
     let reaction: StoryTapReaction
     let size: CGSize
     let rotation: Double
-    /// Goes up by one on every tap of this sticker.
-    let taps: Int
 
-    @State private var emojiScale: CGFloat = 1
-    /// The copy is up while this is set, whatever else it carries (see above).
-    @State private var pressing = false
-    /// Which press is the latest: an earlier one's timer must not end a later one.
-    @State private var pressGen = 0
-    /// Bumped on a tap: a new player, so the moving emoji starts from its first frame.
-    @State private var playID = 0
     @State private var moving: AnyView?
     @State private var askedForMoving = false
 
@@ -205,20 +196,19 @@ struct StoryReactionLive: View {
         let w = min(size.width, size.height)
         let counted = reaction.count > 0
         let animated: AnyView? = reaction.dark ? nil : moving
-        let up = counted || pressing || animated != nil
+        let up = counted || animated != nil
         let centre = StoryReactionBubble.emojiCentre(counted: counted)
         ZStack {
             if up {
                 StoryReactionBubble(emoji: reaction.emoji, dark: reaction.dark, flipped: reaction.flipped,
                                     count: reaction.count, opaqueDark: true,
-                                    emojiScale: emojiScale, emojiOpacity: animated == nil ? 1 : 0,
+                                    emojiScale: 1, emojiOpacity: animated == nil ? 1 : 0,
                                     drawsShadow: false)
                     .frame(width: size.width, height: size.height)
                 if let animated {
                     animated
-                        .id(playID)
                         .frame(width: w * StoryReactionBubble.emojiBox, height: w * StoryReactionBubble.emojiBox)
-                        .scaleEffect(emojiScale * (counted ? 0.8 : 1))
+                        .scaleEffect(counted ? 0.8 : 1)
                         .position(x: size.width / 2 - w / 2 + w * centre.x,
                                   y: size.height / 2 - w / 2 + w * centre.y)
                         .animation(.easeInOut(duration: 0.18), value: counted)
@@ -234,7 +224,6 @@ struct StoryReactionLive: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { askForMoving() }
         }
         .onChange(of: size) { _ in askForMoving() }
-        .onChange(of: taps) { _ in press() }
     }
 
     /// Until there is an answer, and only with a real size: a zero box would make a zero player.
@@ -245,23 +234,5 @@ struct StoryReactionLive: View {
         guard let next = StoryReactionEffectSeam.animated?(reaction.emoji, w * StoryReactionBubble.emojiBox) else { return }
         askedForMoving = true
         moving = next
-    }
-
-    private func press() {
-        pressGen += 1
-        let gen = pressGen
-        pressing = true
-        playID += 1
-        // One main turn later, so a dark copy that was not up yet is on screen at 1 before it dips.
-        DispatchQueue.main.async {
-            withAnimation(.easeInOut(duration: 0.1)) { emojiScale = 0.9 }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.66)) { emojiScale = 1 }
-            }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-            guard pressGen == gen else { return }
-            pressing = false
-        }
     }
 }
