@@ -4780,14 +4780,24 @@ enum ChatService {
             // nothing, which keeps the 2026-09-24 audit rule (preview only when the reaction itself
             // landed: a message deleted meanwhile fails both, and the list never says "Reacted 🙏"
             // about nothing).
-            let batch = db.batch()
-            batch.updateData(reaction, forDocument: ref)
-            batch.updateData(preview, forDocument: convRef)
-            if (try? await batch.commit()) != nil {
-                DiagLog.add("SENDT# react on cid=\(cid.suffix(5)) mid=\(messageId.suffix(5)) ms=\(Int(Date().timeIntervalSince(started) * 1000)) batch=1")
-                return true
+            // Speed review (regression): only where the rules accept the preview. A channel
+            // follower may not write the chat doc, and a group's non-admin member may not write
+            // `lastReactionToImages` (not in the member list of firestore.rules). There the preview
+            // was always refused on its own; inside a batch it would take the reaction down with
+            // it (a local add, a rollback, then the fallback re-adding it: a flicker and an extra
+            // round trip). Those keep the old two-step order below.
+            let isChannel = await MainActor.run { Conversation.Right.isChannel(cid) }
+            let previewAccepted = cid.contains("_") || (!isChannel && images.isEmpty)
+            if previewAccepted {
+                let batch = db.batch()
+                batch.updateData(reaction, forDocument: ref)
+                batch.updateData(preview, forDocument: convRef)
+                if (try? await batch.commit()) != nil {
+                    DiagLog.add("SENDT# react on cid=\(cid.suffix(5)) mid=\(messageId.suffix(5)) ms=\(Int(Date().timeIntervalSince(started) * 1000)) batch=1")
+                    return true
+                }
             }
-            // Refused. The old two-step order, so the result is exactly what it always was: the
+            // Refused, or not batched (see above). The old two-step order, so the result is exactly what it always was: the
             // reaction alone (false when it cannot land, e.g. the message is gone), then the preview
             // as a best-effort write, so a refused preview never costs the reaction itself.
             guard (try? await ref.updateData(reaction)) != nil else { return false }
