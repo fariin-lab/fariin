@@ -24,14 +24,17 @@ final class ArticleEditorTopBar: UIView {
     private let undoButton: UIButton
     private let redoButton: UIButton
     private var accent: UIColor = ArticleColor.fariinAccent
+    private var ink: UIColor = .label
+    private var canUndo = false
+    private var canRedo = false
     private var statusTappable = false
 
     override init(frame: CGRect) {
         closeButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_close", system: "xmark", size: 17, weight: .semibold),
                                                  label: "Save and close", action: nil)
-        undoButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_undo", system: "arrow.uturn.backward", size: 17),
+        undoButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_undo", system: "arrow.uturn.backward", size: 20),
                                                 label: "Undo", action: nil)
-        redoButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_redo", system: "arrow.uturn.forward", size: 17),
+        redoButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_redo", system: "arrow.uturn.forward", size: 20),
                                                 label: "Redo", action: nil)
         super.init(frame: frame)
         closeButton.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .primaryActionTriggered)
@@ -56,8 +59,14 @@ final class ArticleEditorTopBar: UIView {
         statusButton.alpha = 0
         addSubview(statusButton)
 
-        undoButton.addAction(UIAction { [weak self] _ in self?.onUndo?() }, for: .primaryActionTriggered)
-        redoButton.addAction(UIAction { [weak self] _ in self?.onRedo?() }, for: .primaryActionTriggered)
+        undoButton.addAction(UIAction { [weak self] _ in
+            guard let self, self.canUndo else { return }
+            self.onUndo?()
+        }, for: .primaryActionTriggered)
+        redoButton.addAction(UIAction { [weak self] _ in
+            guard let self, self.canRedo else { return }
+            self.onRedo?()
+        }, for: .primaryActionTriggered)
         undoGlass.contentView.addSubview(undoButton)
         undoGlass.contentView.addSubview(redoButton)
         addSubview(undoGlass)
@@ -75,17 +84,24 @@ final class ArticleEditorTopBar: UIView {
 
     func apply(theme: ArticleTheme) {
         accent = theme.accent
+        ink = theme.palette.text
         titleLabel.textColor = theme.palette.text
         closeButton.tintColor = theme.palette.text
-        undoButton.tintColor = theme.palette.text
-        redoButton.tintColor = theme.palette.text
+        paintUndo()
     }
 
+    /// Off = the page's text colour at 30% (what tertiaryLabel is to label), on = the text colour.
+    /// The buttons stay enabled and refuse the tap themselves: a disabled UIButton dims its glyph
+    /// again on top of any colour, which made the off state nearly invisible.
     func setUndo(canUndo: Bool, canRedo: Bool) {
-        undoButton.isEnabled = canUndo
-        redoButton.isEnabled = canRedo
-        undoButton.alpha = canUndo ? 1 : 0.35
-        redoButton.alpha = canRedo ? 1 : 0.35
+        self.canUndo = canUndo
+        self.canRedo = canRedo
+        paintUndo()
+    }
+
+    private func paintUndo() {
+        undoButton.tintColor = canUndo ? ink : ink.withAlphaComponent(0.3)
+        redoButton.tintColor = canRedo ? ink : ink.withAlphaComponent(0.3)
         undoButton.accessibilityTraits = canUndo ? .button : [.button, .notEnabled]
         redoButton.accessibilityTraits = canRedo ? .button : [.button, .notEnabled]
     }
@@ -171,15 +187,15 @@ final class ArticleWritingIsland: UIView {
         aaCfg.attributedTitle = aaTitle
         aaButton = UIButton(configuration: aaCfg)
         aaButton.accessibilityLabel = "Text style"
-        plusButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_composer_plus", system: "plus", size: 18),
+        plusButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_composer_plus", system: "plus", size: 20),
                                                 label: "Insert", action: nil)
-        listButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_list_bullet", system: "list.bullet", size: 18),
+        listButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_list_bullet", system: "list.bullet", size: 20),
                                                 label: "List", action: nil)
-        quoteButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_quote", system: "text.quote", size: 18),
+        quoteButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_quote", system: "text.quote", size: 20),
                                                  label: "Quote", action: nil)
-        linkButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_link", system: "link", size: 18),
+        linkButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_link", system: "link", size: 20),
                                                 label: "Link", action: nil)
-        emojiButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_sticker", system: "face.smiling", size: 18),
+        emojiButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_sticker", system: "face.smiling", size: 20),
                                                  label: "Emoji keyboard", action: nil)
         publishButton = ArticleEditorUI.iconButton(UIImage(systemName: "arrow.up",
                                                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .bold)),
@@ -228,8 +244,8 @@ final class ArticleWritingIsland: UIView {
         mark(quoteButton, on: s.quoteOn)
         mark(linkButton, on: s.linkOn)
         let emojiImage = s.emojiOn || !s.keyboardShown
-            ? ArticleEditorUI.icon("ic_keyboard", system: "keyboard", size: 18)
-            : ArticleEditorUI.icon("ic_sticker", system: "face.smiling", size: 18)
+            ? ArticleEditorUI.icon("ic_keyboard", system: "keyboard", size: 20)
+            : ArticleEditorUI.icon("ic_sticker", system: "face.smiling", size: 20)
         emojiButton.configuration?.image = emojiImage
         emojiButton.accessibilityLabel = s.keyboardShown ? (s.emojiOn ? "Letters keyboard" : "Emoji keyboard") : "Show keyboard"
         publishFill.backgroundColor = s.publishActive ? accent : UIColor.systemGray3

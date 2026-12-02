@@ -19,15 +19,21 @@ import UIKit
     }
 
     /// Our own `ic_*` drawing when the asset exists, else the system glyph of the same meaning.
-    /// The own drawing is scaled aspect-fit into a `size` x `size` box: the ic_* files come at
-    /// different native sizes (most 24, ic_sticker / ic_camera 64), and the buttons use zero
-    /// content insets, so the native size would otherwise spill out of the capsule.
+    /// Own drawings show on their full 24 pt canvas, padding included (the iOS toolbar icon size,
+    /// as everywhere else in the app); `size` and `weight` are the system glyph's point size only.
+    /// Most ic_* files ARE that 24 x 24 canvas and are used as they are. A file exported at another
+    /// size (ic_sticker and ic_camera are 64 x 64) has its whole canvas drawn into 24 x 24, so it
+    /// matches its neighbours instead of spilling out of the capsule (the buttons use zero insets).
     nonisolated static func icon(_ asset: String, system: String, size: CGFloat = 20,
                                  weight: UIImage.SymbolWeight = .medium) -> UIImage? {
         if let own = UIImage(named: asset) {
-            let box = CGSize(width: size, height: size)
+            let canvas: CGFloat = 24
             let src = own.size
-            guard src.width > 0, src.height > 0 else { return own.withRenderingMode(.alwaysTemplate) }
+            guard src.width > 0, src.height > 0,
+                  abs(src.width - canvas) > 0.5 || abs(src.height - canvas) > 0.5 else {
+                return own.withRenderingMode(.alwaysTemplate)
+            }
+            let box = CGSize(width: canvas, height: canvas)
             let scale = min(box.width / src.width, box.height / src.height)
             let fit = CGSize(width: src.width * scale, height: src.height * scale)
             let rect = CGRect(x: (box.width - fit.width) / 2, y: (box.height - fit.height) / 2,
