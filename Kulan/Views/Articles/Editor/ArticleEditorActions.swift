@@ -611,6 +611,9 @@ extension ArticleEditorController {
                                         summaryEdited: doc.state.sumEdited, isUpdate: session.mode == .edit,
                                         showCoverNudge: d.cover == nil && !coverNudgeShown)
         coverNudgeShown = true
+        model.followers = context.followers
+        model.blocker = publishBlocker()
+        model.checkBlocker = { [weak self] in self?.publishBlocker() }
         model.coverTint = ArticleColor.hex(d.cover?.tint)
         model.coverFocus = d.cover?.focus ?? CGPoint(x: 0.5, y: 0.5)
         if let k = d.cover?.k {
@@ -620,6 +623,7 @@ extension ArticleEditorController {
             }
         }
         model.onPublish = { [weak self] in self?.runPublish() }
+        model.onCancel = { [weak self] in self?.publishHost?.dismiss(animated: true) }
         model.onShow = { [weak self] id in
             self?.dismiss(animated: true) { self?.jump(to: id) }
         }
@@ -653,6 +657,13 @@ extension ArticleEditorController {
 
     private func runPublish() {
         guard let model = publishModel, !model.publishing else { return }
+        // Something changed since the sheet opened (offline, a picture failed): grey the button and
+        // show the reason instead of sending.
+        if let why = publishBlocker() {
+            Haptics.notify(.error)
+            model.blocker = why
+            return
+        }
         doc.setSummary(model.summary.trimmingCharacters(in: .whitespaces), edited: model.summaryEdited)
         // The document on screen, with the summary as the sheet shows it (R10).
         session.setDoc(doc.makeDoc())
