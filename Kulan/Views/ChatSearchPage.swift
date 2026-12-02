@@ -2097,12 +2097,13 @@ struct ChatSearchPage: View {
                                       kept.capped.subtracting(drop).union(loaded.capped))
             }
             for cid in gone { stamps[cid] = nil }
-            for cid in reloaded { stamps[cid] = live[cid] }
+            // A chat with messages that did not open yet stays "changed": read again next query.
+            for cid in reloaded { stamps[cid] = loaded.retry.contains(cid) ? nil : live[cid] }
         } else {
             MessageSearch.kept = (me, loaded.messages, loaded.capped)
             var s = live
             // A chat whose read failed counts as changed, so the next query tries it again.
-            for cid in loaded.failed { s[cid] = nil }
+            for cid in loaded.failed.union(loaded.retry) { s[cid] = nil }
             stamps = s
         }
         version &+= 1
