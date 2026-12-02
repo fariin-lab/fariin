@@ -1589,9 +1589,9 @@ struct ChatSearchPage: View {
     /// ⚠️ BUILT AT `cellForRowAt`, NOT UP FRONT. The table calls this for the rows it is about to
     /// show, so a hundred remembered names cost a handful of SwiftUI views.
     ///
-    /// ⛔ ONE COMPACT ROW FOR EVERY PEER (2026-12-01, the reference app's search rows): a 40 pt
-    /// face, the name, one grey line. The full chat row stays only for Messages, where the
-    /// message is the point.
+    /// ⛔ ONE ROW SIZE FOR EVERY ROW (owner 2026-12-02, `SearchRowMetrics`): a peer is the face,
+    /// the name and one grey line; a message adds the date and two lines of the message, at the
+    /// same face size, insets and fonts.
     @ViewBuilder private func content(_ row: SearchPageRow, _ m: PageModel) -> some View {
         switch row.kind {
         case .recentChat, .chat, .group:
@@ -1634,28 +1634,28 @@ struct ChatSearchPage: View {
                 SearchPeerRow(name: p.title, photo: p.photo, line: "Open post", squircle: true)
             }
         case .invitePhone:
-            HStack(spacing: SearchPeerRow.textInset - SearchPeerRow.leading - SearchPeerRow.avatar) {
+            HStack(spacing: SearchRowMetrics.gap) {
                 Image(systemName: "person.badge.plus")
-                    .font(.system(size: 17, weight: .medium))
+                    .font(SearchRowMetrics.iconFont)
                     .foregroundStyle(Color.onFariinAction)
-                    .frame(width: SearchPeerRow.avatar, height: SearchPeerRow.avatar)
+                    .frame(width: SearchRowMetrics.avatar, height: SearchRowMetrics.avatar)
                     .background(Circle().fill(Color.fariinAction))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(row.key).font(.system(size: 17, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
-                    Text("Invite to Fariin").font(.system(size: 13)).foregroundStyle(Color.fariinAction).lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.key).font(SearchRowMetrics.titleFont).foregroundStyle(.primary).lineLimit(1)
+                    Text("Invite to Fariin").font(SearchRowMetrics.lineFont).foregroundStyle(Color.fariinAction).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.leading, SearchPeerRow.leading)
-            .padding(.trailing, 10)
-            .padding(.vertical, 4)
-            .frame(minHeight: SearchPeerRow.minHeight)
+            .padding(.leading, SearchRowMetrics.leading)
+            .padding(.trailing, SearchRowMetrics.trailing)
+            .padding(.vertical, SearchRowMetrics.verticalPad)
+            .frame(minHeight: SearchRowMetrics.minHeight)
             .contentShape(Rectangle())
         case .dateSuggest:
             if let r = m.dates[row.key] {
                 suggestionRow(title: r.rowTitle) {
                     Image(systemName: "calendar")
-                        .font(.system(size: 17, weight: .medium))
+                        .font(SearchRowMetrics.iconFont)
                         .foregroundStyle(Color.fariinAction)
                         .frame(width: SearchPeerRow.avatar, height: SearchPeerRow.avatar)
                         .background(Circle().fill(Color.fariinAction.opacity(0.14)))
@@ -1674,7 +1674,8 @@ struct ChatSearchPage: View {
                 SearchMessageRow(hit: h, query: query,
                                  uid: c?.isGroup == false ? c?.otherUid(me) : nil,
                                  groupBadge: c?.showsGroupBadge ?? false,
-                                 groupLabel: c?.groupMod.label ?? "")
+                                 groupLabel: c?.groupMod.label ?? "",
+                                 squircle: c?.isChannel ?? false)
             }
         case .messageLoading:
             // The Messages placeholder: its own row shape, with one shine running down all six.
@@ -1682,19 +1683,22 @@ struct ChatSearchPage: View {
                 .frame(height: SearchShimmer.rowHeight)
                 .allowsHitTesting(false)
         case .findChannels:
-            HStack(spacing: 12) {
-                Image(systemName: "megaphone.fill").font(.system(size: 17, weight: .medium))
+            HStack(spacing: SearchRowMetrics.gap) {
+                Image(systemName: "megaphone.fill").font(SearchRowMetrics.iconFont)
                     .foregroundStyle(Color.onFariinAction)
-                    .frame(width: 40, height: 40)
+                    .frame(width: SearchRowMetrics.avatar, height: SearchRowMetrics.avatar)
                     .background(SquircleShape().fill(Color.fariinAction))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Find Channels").font(.body.weight(.semibold)).foregroundStyle(.primary)
-                    Text("Public channels to follow").font(.subheadline).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Find Channels").font(SearchRowMetrics.titleFont).foregroundStyle(.primary)
+                    Text("Public channels to follow").font(SearchRowMetrics.lineFont).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 16).padding(.vertical, 8)
+            .padding(.leading, SearchRowMetrics.leading)
+            .padding(.trailing, SearchRowMetrics.trailing)
+            .padding(.vertical, SearchRowMetrics.verticalPad)
+            .frame(minHeight: SearchRowMetrics.minHeight)
             .contentShape(Rectangle())
         }
     }
@@ -1702,10 +1706,10 @@ struct ChatSearchPage: View {
     /// A date or person suggestion: the icon or face where a peer's photo goes, one line of words,
     /// and the filter mark at the end so it reads as "narrow the results", not "open this".
     private func suggestionRow<Icon: View>(title: String, @ViewBuilder icon: () -> Icon) -> some View {
-        HStack(spacing: SearchPeerRow.textInset - SearchPeerRow.leading - SearchPeerRow.avatar) {
+        HStack(spacing: SearchRowMetrics.gap) {
             icon()
             Text(title)
-                .font(.system(size: 17, weight: .medium))
+                .font(SearchRowMetrics.titleFont)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
             Spacer(minLength: 8)
@@ -1713,10 +1717,10 @@ struct ChatSearchPage: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.tertiary)
         }
-        .padding(.leading, SearchPeerRow.leading)
-        .padding(.trailing, 16)
-        .padding(.vertical, 4)
-        .frame(minHeight: SearchPeerRow.minHeight)
+        .padding(.leading, SearchRowMetrics.leading)
+        .padding(.trailing, SearchRowMetrics.trailing)
+        .padding(.vertical, SearchRowMetrics.verticalPad)
+        .frame(minHeight: SearchRowMetrics.minHeight)
         .contentShape(Rectangle())
     }
 
@@ -2070,15 +2074,18 @@ struct SearchMessageRow: View {
     var uid: String? = nil
     var groupBadge: Bool = false
     var groupLabel: String = ""
+    /// A channel's photo is the channel shape, as on every other row of the page.
+    var squircle: Bool = false
 
-    /// The reference app's message row: a 60 pt face at 16, the text from 86, the chat's name
-    /// 16 semibold with its mark, the date 14.
+    /// The reference app's message row, and the size every search row takes (`SearchRowMetrics`):
+    /// a 60 pt face at 16, the text from 86, the chat's name 16 semibold with its mark, the date 14.
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            AvatarView(name: hit.chatName, photoUrl: hit.photoUrl, size: 60)
+        HStack(alignment: .top, spacing: SearchRowMetrics.gap) {
+            AvatarView(name: hit.chatName, photoUrl: hit.photoUrl, size: SearchRowMetrics.avatar)
+                .avatarSquircle(squircle)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text(hit.chatName).font(.system(size: 16, weight: .semibold))
+                    Text(hit.chatName).font(SearchRowMetrics.titleFont)
                         .foregroundStyle(.primary).lineLimit(1)
                     if let uid, !uid.isEmpty {
                         VerifiedMark(uid: uid, size: 14)
@@ -2090,13 +2097,14 @@ struct SearchMessageRow: View {
                         .foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 }
                 Text(Self.preview(hit.text, query: query))
-                    .font(.system(size: 15))
+                    .font(SearchRowMetrics.lineFont)
                     .lineLimit(2)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .frame(minHeight: 76)
+        .padding(.leading, SearchRowMetrics.leading)
+        .padding(.trailing, SearchRowMetrics.trailing)
+        .padding(.vertical, SearchRowMetrics.verticalPad)
+        .frame(minHeight: SearchRowMetrics.minHeight)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -2241,11 +2249,32 @@ private struct RecentPersonRow: View {
     var uid: String?
 }
 
-/// ⛔ THE SEARCH PAGE'S PEER ROW (2026-12-01, the reference app's search rows, owner: "copy the
-/// search"): a 40 pt face 15 pt from the edge, the text from 65 pt, 10 pt clear of the right edge,
-/// about 48 pt tall. Name 17 medium, one line under it 13 regular grey. A global result writes its
-/// @name in the accent colour, then ", 12 members". Every peer on the page uses it: Recent, my chats
-/// found by name, people and public groups; only Messages keeps the full chat row.
+/// ⛔ ONE ROW SIZE FOR THE WHOLE SEARCH PAGE (owner 2026-12-02, circling a small Recent row next
+/// to a big Messages row: "size is different"). Every row on the page, Recent, chats, contacts,
+/// people, channels and groups, suggestions and messages, uses these numbers, taken from the
+/// Messages row and its placeholder (`SearchShimmerRow`): a 60 pt face 16 pt from the edge, the
+/// text from 86, at least 76 tall, the title 16 semibold, the line under it 15, the hairline from
+/// the text's start to 16 short of the right edge. Channels and groups keep their squircle.
+enum SearchRowMetrics {
+    static let avatar: CGFloat = 60
+    static let leading: CGFloat = 16
+    /// Where the text starts, and where the separator under the row starts.
+    static let textInset: CGFloat = 86
+    static let trailing: CGFloat = 16
+    static let minHeight: CGFloat = 76
+    static let verticalPad: CGFloat = 8
+    /// The gap between the face and the text.
+    static var gap: CGFloat { textInset - leading - avatar }
+    static var titleFont: Font { .system(size: 16, weight: .semibold) }
+    static var lineFont: Font { .system(size: 15) }
+    /// An icon drawn where a face goes (invite, date, Find Channels).
+    static var iconFont: Font { .system(size: 24, weight: .medium) }
+}
+
+/// ⛔ THE SEARCH PAGE'S PEER ROW: the face, the name, one grey line, sized by `SearchRowMetrics`
+/// like every other row on the page. A global result writes its @name in the accent colour, then
+/// ", 12 members". Every peer on the page uses it: Recent, my chats found by name, people and
+/// public groups; Messages uses `SearchMessageRow` with the same numbers.
 ///
 /// A person's line, when nothing else is given and `lastSeen` is on, is their last seen, read
 /// once per person (`RecentLastSeen`); "online" in the accent colour.
@@ -2266,15 +2295,15 @@ struct SearchPeerRow: View {
     /// My chat's unread count, drawn at the end of the row (grey when muted), as in the chat list.
     var unread: Int
     var muted: Bool
-    /// A person's name: the first word medium, the rest regular (the reference app's people rows).
+    /// A person's name. No longer changes the drawing (one title font on every row, 2026-12-02).
     var personName: Bool
     @State private var seen: RecentLastSeen.Line?
 
-    static let avatar: CGFloat = 40
-    static let leading: CGFloat = 15
+    static let avatar: CGFloat = SearchRowMetrics.avatar
+    static let leading: CGFloat = SearchRowMetrics.leading
     /// Where the text starts, and where the separator under the row starts.
-    static let textInset: CGFloat = 65
-    static let minHeight: CGFloat = 48
+    static let textInset: CGFloat = SearchRowMetrics.textInset
+    static let minHeight: CGFloat = SearchRowMetrics.minHeight
 
     /// ⚠️ SPELLED OUT: the private `@State` above would make the synthesised one private, and
     /// the chat list (another file) builds this row for found people.
@@ -2299,9 +2328,9 @@ struct SearchPeerRow: View {
         HStack(spacing: Self.textInset - Self.leading - Self.avatar) {
             AvatarView(name: name, photoUrl: photo, size: Self.avatar)
                 .avatarSquircle(squircle)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    nameText.font(.system(size: 17)).foregroundStyle(.primary).lineLimit(1)
+                    nameText.font(SearchRowMetrics.titleFont).foregroundStyle(.primary).lineLimit(1)
                     if let uid { VerifiedMark(uid: uid, size: 14) } else { GroupVerifiedMark(on: groupBadge, size: 14, label: groupLabel) }
                 }
                 subtitle
@@ -2310,8 +2339,8 @@ struct SearchPeerRow: View {
             if unread > 0 { unreadPill }
         }
         .padding(.leading, Self.leading)
-        .padding(.trailing, 10)
-        .padding(.vertical, 4)
+        .padding(.trailing, SearchRowMetrics.trailing)
+        .padding(.vertical, SearchRowMetrics.verticalPad)
         .frame(minHeight: Self.minHeight)
         .contentShape(Rectangle())
         // VoiceOver: one stop per row (name, mark, line, count), not four.
@@ -2323,12 +2352,10 @@ struct SearchPeerRow: View {
         }
     }
 
-    /// A person's first name medium and the rest regular; a group's or channel's name all medium.
+    /// The whole name in the page's title font (owner 2026-12-02: one title font on every row, the
+    /// Messages row's). `personName` no longer splits the weight; kept so callers stay unchanged.
     private var nameText: Text {
-        guard personName, let cut = name.firstIndex(of: " ") else {
-            return Text(name).fontWeight(.medium)
-        }
-        return Text(String(name[..<cut])).fontWeight(.medium) + Text(String(name[cut...]))
+        Text(name)
     }
 
     /// The chat list's count: 20 pt tall, at least round, 14 pt figures, grey when muted.
@@ -2347,10 +2374,10 @@ struct SearchPeerRow: View {
         if let handle, !handle.isEmpty {
             (Text("@" + handle).foregroundStyle(Color.fariinAction)
              + Text(line.map { ", " + $0 } ?? "").foregroundStyle(.secondary))
-                .font(.system(size: 13))
+                .font(SearchRowMetrics.lineFont)
                 .lineLimit(1)
         } else if let text = line ?? (lastSeen ? seen?.text : nil) {
-            Text(text).font(.system(size: 13))
+            Text(text).font(SearchRowMetrics.lineFont)
                 .foregroundStyle(line == nil && seen?.online == true ? Color.fariinAction : .secondary)
                 .lineLimit(1)
         }
@@ -2815,10 +2842,10 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
         // ⚠️ SELF-SIZING ROWS, WHICH IS A DELIBERATE DIFFERENCE FROM THE CHAT LIST. That table
         // computes an exact height because a self-sized row inside a `beginUpdates`/`endUpdates`
         // block corrects itself against offsets the same transaction is moving. The rows here are
-        // two fixed shapes (48 for a peer, 76 for a message) so the estimate is close and the
+        // one size (`SearchRowMetrics.minHeight`, 76) so the estimate is close and the
         // short fades below do not travel far.
         t.rowHeight = UITableView.automaticDimension
-        t.estimatedRowHeight = SearchPeerRow.minHeight
+        t.estimatedRowHeight = SearchRowMetrics.minHeight
         // ⛔ HIS 28pt OF CLEARANCE, the same number the chat list carries: the floating tab bar's
         // margins are transparent, so without it the last row shows through and takes the tap.
         t.contentInset.bottom = 28
@@ -2991,18 +3018,18 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     // MARK: Separators
 
     /// ⛔ A HAIRLINE UNDER EVERY ROW BUT A SECTION'S LAST (2026-12-01, the reference app's search):
-    /// from the text's start (65) to the right edge under a peer, from 86 to 16 short of the right
-    /// edge under a message.
+    /// from the text's start (86) to 16 short of the right edge, under every kind of row alike
+    /// (`SearchRowMetrics`, owner 2026-12-02).
     private func configureSeparator(_ c: SearchResultCell, at ip: IndexPath) {
         guard let r = row(at: ip), let count = sections[safe: ip.section]?.rows.count else { return }
         let last = ip.row == count - 1
         switch r.kind {
         case .message:
-            c.setSeparator(hidden: last, leading: 86, trailing: 16)
+            c.setSeparator(hidden: last, leading: SearchRowMetrics.textInset, trailing: SearchRowMetrics.trailing)
         case .messageLoading, .findChannels:
             c.setSeparator(hidden: true, leading: 0, trailing: 0)
         default:
-            c.setSeparator(hidden: last, leading: SearchPeerRow.textInset, trailing: 0)
+            c.setSeparator(hidden: last, leading: SearchRowMetrics.textInset, trailing: SearchRowMetrics.trailing)
         }
     }
 
