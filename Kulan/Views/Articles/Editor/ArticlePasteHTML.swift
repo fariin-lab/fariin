@@ -900,7 +900,9 @@ struct ArticleHTMLConverter {
             preFresh = false
             guard !t.isEmpty else { return }
             ensure(.code)
-            cur?.append(t, marks())
+            // Marks first: `marks()` reads self while `cur?.append` mutates it (exclusive access).
+            let m = marks()
+            cur?.append(t, m)
             return
         }
         preFresh = false
@@ -923,7 +925,8 @@ struct ArticleHTMLConverter {
         if leading { cur?.request(.space) }
         guard sawText else { return }
         ensure(kind)
-        cur?.append(String(words), marks())
+        let m = marks()
+        cur?.append(String(words), m)
         if trailing { cur?.request(.space) }
     }
 
