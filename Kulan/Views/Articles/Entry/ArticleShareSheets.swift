@@ -19,18 +19,25 @@ import UIKit
 @MainActor enum ArticleShare {
 
     /// "Quote in chat" from the reader's text menu.
-    static func quoteInChat(cid: String, aid: String, sentence: String) {
+    /// - channel: the channel as the reader loaded it; used when this phone does not hold it
+    ///   (a channel I do not follow), so its name and photo still show.
+    static func quoteInChat(cid: String, aid: String, sentence: String, channel: Conversation? = nil) {
         let s = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return }
-        present(cid: cid, aid: aid, sentence: String(s.prefix(600)))
+        present(cid: cid, aid: aid, sentence: String(s.prefix(600)), channel: channel)
     }
 
     /// "Share" from the reader.
-    static func share(cid: String, aid: String) {
-        present(cid: cid, aid: aid, sentence: nil)
+    static func share(cid: String, aid: String, channel: Conversation? = nil) {
+        present(cid: cid, aid: aid, sentence: nil, channel: channel)
     }
 
-    private static func present(cid: String, aid: String, sentence: String?) {
+    /// The channel of `cid`: the one this phone holds (I run or follow it), else the one passed in.
+    static func channel(_ cid: String, fallback: Conversation?) -> Conversation? {
+        ArticleOpener.knownConversation(cid) ?? fallback.flatMap { $0.id == cid ? $0 : nil }
+    }
+
+    private static func present(cid: String, aid: String, sentence: String?, channel: Conversation?) {
         // Protect Content (SPEC 4.4.2): nothing leaves a channel that turned sharing off.
         if ChatRestrictions.isOn(.noForwarding, cid: cid) {
             ToastNotice.show("This channel doesn't allow sharing")
@@ -38,7 +45,7 @@ import UIKit
         }
         guard let top = WebLink.topViewController() else { return }
         let box = HostBox()
-        let sheet = ArticleSendSheet(cid: cid, aid: aid, sentence: sentence,
+        let sheet = ArticleSendSheet(cid: cid, aid: aid, sentence: sentence, sourceChannel: channel,
                                      close: { box.host?.dismiss(animated: true) })
         let host = UIHostingController(rootView: sheet)
         box.host = host
@@ -76,9 +83,12 @@ import UIKit
     }
 
     /// The article to each chat as a forward (F1), then my words as their own message.
-    static func sendArticle(words: String, cid: String, aid: String, to targets: [String]) {
+    /// - channel: the channel as the reader loaded it, for "Forwarded from <channel>" when this
+    ///   phone does not hold it.
+    static func sendArticle(words: String, cid: String, aid: String, to targets: [String],
+                            channel: Conversation? = nil) {
         let me = AuthService.shared.uid ?? ""
-        let source: ForwardSource? = ArticleOpener.knownConversation(cid).flatMap { conv in
+        let source: ForwardSource? = Self.channel(cid, fallback: channel).flatMap { conv in
             ForwardSource(cid: conv.id, mid: aid, title: conv.displayName(me), photo: conv.displayPhoto(me),
                           isPublic: conv.isPublic, isChannel: conv.isChannel)
         }
@@ -149,6 +159,8 @@ private struct ArticleSendSheet: View {
     let aid: String
     /// The quoted words; nil = sharing the article itself.
     let sentence: String?
+    /// The channel as the reader loaded it; used when this phone does not hold the channel.
+    let sourceChannel: Conversation?
     let close: () -> Void
 
     @State private var entry: ArticleSourceCards.Entry?
@@ -158,7 +170,7 @@ private struct ArticleSendSheet: View {
     @State private var query = ""
 
     private var me: String { AuthService.shared.uid ?? "" }
-    private var channel: Conversation? { ArticleOpener.knownConversation(cid) }
+    private var channel: Conversation? { ArticleShare.channel(cid, fallback: sourceChannel) }
     private var channelName: String { channel?.title ?? "Channel" }
 
     private var list: [Conversation] {
@@ -287,7 +299,7 @@ private struct ArticleSendSheet: View {
         if let s = sentence {
             ArticleShare.sendSentence(s, words: words, cid: cid, aid: aid, to: targets)
         } else {
-            ArticleShare.sendArticle(words: words, cid: cid, aid: aid, to: targets)
+            ArticleShare.sendArticle(words: words, cid: cid, aid: aid, to: targets, channel: channel)
         }
         close()
     }

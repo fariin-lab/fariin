@@ -27,17 +27,19 @@ struct ArticleReaderActions {
     /// "Edit article" / "Continue editing" for the author or the channel owner.
     var edit: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil
     /// The channel's own Share sheet for this post. nil = the system share sheet with the post link.
-    var share: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil
+    /// `channel` = the channel as the reader loaded it (nil when not loaded), for a channel this
+    /// phone does not follow: its name and photo, and "Forwarded from <channel>".
+    var share: (@MainActor (_ cid: String, _ aid: String, _ channel: Conversation?) -> Void)? = nil
     /// "Quote in chat" on selected text: the forward picker, then a quote of the post with `text`.
-    var quoteInChat: (@MainActor (_ cid: String, _ aid: String, _ text: String) -> Void)? = nil
+    var quoteInChat: (@MainActor (_ cid: String, _ aid: String, _ text: String, _ channel: Conversation?) -> Void)? = nil
     /// The channel itself (byline and end card). nil = the channel opens at this post.
     var openChannel: (@MainActor (_ cid: String) -> Void)? = nil
 
     init(openComments: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil,
          report: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil,
          edit: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil,
-         share: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil,
-         quoteInChat: (@MainActor (_ cid: String, _ aid: String, _ text: String) -> Void)? = nil,
+         share: (@MainActor (_ cid: String, _ aid: String, _ channel: Conversation?) -> Void)? = nil,
+         quoteInChat: (@MainActor (_ cid: String, _ aid: String, _ text: String, _ channel: Conversation?) -> Void)? = nil,
          openChannel: (@MainActor (_ cid: String) -> Void)? = nil) {
         self.openComments = openComments
         self.report = report

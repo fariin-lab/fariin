@@ -30,8 +30,10 @@ import UIKit
                 ArticleEntry.openWriter(.init(cid: cid, kind: .edit(aid: aid), source: nil),
                                         say: { ToastNotice.show($0) })
             },
-            share: { cid, aid in ArticleShare.share(cid: cid, aid: aid) },
-            quoteInChat: { cid, aid, text in ArticleShare.quoteInChat(cid: cid, aid: aid, sentence: text) })
+            share: { cid, aid, channel in ArticleShare.share(cid: cid, aid: aid, channel: channel) },
+            quoteInChat: { cid, aid, text, channel in
+                ArticleShare.quoteInChat(cid: cid, aid: aid, sentence: text, channel: channel)
+            })
     }
 
     /// The post's Replies sheet (SPEC 4.2.6 "Comments (n)"), the same sheet the channel opens. A

@@ -1146,8 +1146,8 @@ final class ArticleReaderController: UIViewController {
     private func share() {
         guard !readerProtected else { chrome.showToast(Self.protectedLine); return }
         if let s = actions.share {
-            let c = cid, a = aid
-            closeThen { s(c, a) }
+            let c = cid, a = aid, ch = conversation
+            closeThen { s(c, a, ch) }
             return
         }
         presentShare([Self.shareItem(postLink)], from: chrome.moreButton)
@@ -1548,9 +1548,9 @@ extension ArticleReaderController: ArticleReaderCellHost {
         var ours: [UIMenuElement] = []
         let text = selected.replacingOccurrences(of: "\u{2028}", with: "\n")
         if let quote = actions.quoteInChat {
-            let c = cid, a = aid
+            let c = cid, a = aid, ch = conversation
             ours.append(UIAction(title: "Quote in chat", image: ArticleIcons.image("ic_quote", system: "quote.opening")) { [weak self] _ in
-                self?.closeThen { quote(c, a, text) }
+                self?.closeThen { quote(c, a, text, ch) }
             })
         }
         // Mockup step 9: "Copy | Quote in chat | Share".
