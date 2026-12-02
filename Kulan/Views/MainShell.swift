@@ -2246,7 +2246,7 @@ struct ChatsView: View {
                 myPeople: { myHits },
                 groups: { groupHits },
                 globalOrder: { globalOrder },
-                chatMenu: { chatMenuElements($0) },
+                chatMenu: { chatMenuElements($0, fromSearch: true) },
                 chatPeek: { chatPeek($0) },
                 personRow: { AnyView(searchPersonRow($0)) },
                 onOpenChat: { conv in
@@ -2941,7 +2941,10 @@ struct ChatsView: View {
         return vc
     }
 
-    private func chatMenuElements(_ conv: Conversation) -> [UIMenuElement] {
+    /// `fromSearch`: the menu is on a search result or a top face of the search page. There it has
+    /// no "Select": select mode belongs to the chat list hidden under the opaque search page, so it
+    /// showed nothing until Cancel, and then the list sat in select mode with the tab bar gone.
+    private func chatMenuElements(_ conv: Conversation, fromSearch: Bool = false) -> [UIMenuElement] {
         let nowMs = Date().timeIntervalSince1970 * 1000
         var out: [UIMenuElement] = []
 
@@ -3015,9 +3018,11 @@ struct ChatsView: View {
         // ⛔ SELECT FROM THE LONG PRESS — owner, 2026-11-09. The long press already opens this menu
         // over the chat's preview, so select mode is one row in it (the Calls page's own "Select"),
         // with this chat ticked, rather than taking the press away from the preview.
-        out.append(UIAction(title: "Select", image: ChatListIcon.symbol("checkmark.circle")) { _ in
-            withAnimation(.smooth(duration: 0.35)) { selecting = true; selection = [conv.id] }
-        })
+        if !fromSearch {
+            out.append(UIAction(title: "Select", image: ChatListIcon.symbol("checkmark.circle")) { _ in
+                withAnimation(.smooth(duration: 0.35)) { selecting = true; selection = [conv.id] }
+            })
+        }
         out.append(contentsOf: folderMenuElements(conv))
         // `.destructive` reddens the row itself, which is what `MenuIcon(ink: .systemRed)` was doing
         // by hand on the SwiftUI side. The delete still goes through the app's own alert.
