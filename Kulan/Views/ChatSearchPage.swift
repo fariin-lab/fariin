@@ -876,13 +876,21 @@ struct ChatSearchPage: View {
         self.onSuggest = onSuggest
     }
 
-    /// Every chat's name and @name on this phone: what a typo is most likely aiming at.
+    /// Every name and @name search could show on this phone: what a typo is most likely aiming at.
+    /// Only chats the page can list (no pending request, nothing cleared, no 1:1 nobody wrote in,
+    /// no groups while they are off), so "Did you mean" never offers a dead end or a request
+    /// sender's name; plus the people I saved a name for. None for a "#" tag: a chat name is not
+    /// what a mistyped tag is aiming at.
     private var knownNames: [String] {
-        repo.conversations.flatMap { c -> [String] in
-            var out = [c.displayName(me)]
+        guard !query.hasPrefix("#") else { return [] }
+        var out: [String] = []
+        for c in repo.conversations where listable(c) && (Flags.groupsEnabled || !c.isGroup) {
+            if !c.isGroup, c.lastMessageCipher.isEmpty, !c.hasUnreadMark(me), !c.isPinned(me) { continue }
+            out.append(c.displayName(me))
             if c.isGroup, !c.publicName.isEmpty { out.append(c.publicName) }
-            return out
         }
+        for p in ContactNames.shared.named where !BlockList.shared.contains(p.uid) { out.append(p.name) }
+        return out
     }
 
     static let chipSpring = Animation.spring(response: 0.35, dampingFraction: 0.8)
