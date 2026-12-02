@@ -3397,6 +3397,8 @@ enum ChatService {
         let upTok = capture == nil ? UploadActivity.begin(cid, .file) : nil
         defer { if let upTok { UploadActivity.end(cid, upTok) } }   // "sending a file…"
         let clientTs = Date().timeIntervalSince1970 * 1000   // captured BEFORE the upload
+        let fT0 = Date()   // FILE# (Speed 2026-12-02): milliseconds and sizes only
+        func fms(_ d: Date) -> Int { Int(d.timeIntervalSince(fT0) * 1000) }
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
         let convRef = db.collection("conversations").document(cid)
@@ -3409,6 +3411,13 @@ enum ChatService {
         // Held back behind `sealsFileNames` until the Android app reads the sealed name.
         var plainName = fileName
         var sealedName: String?
+        // THE CONVERSATION TOUCH IS NOT A PREREQUISITE OF THE UPLOAD (Speed plan item 5, as in
+        // sendImage). It only makes sure the 1:1 doc carries `users`, which the message write needs,
+        // not the Storage put. It was awaited here, so a full round trip stood between the sealed
+        // bytes and the first byte leaving the phone. Started here, awaited just before anything
+        // that needs it (the scheduled hand-over and the message batch), so a failure still stops
+        // the send before any message exists.
+        var ensureConv: Task<Void, Error>?
         if let members {
             (cipher, meta) = try await Crypto.shared.sealBytesForGroup(rawData, members: members, cid: cid)
         } else {
@@ -3418,8 +3427,11 @@ enum ChatService {
                 plainName = Self.fileNameStandIn(fileName)
             }
             let other = cid.split(separator: "_").map(String.init).first { $0 != uid } ?? ""
-            try await convRef.setData(["users": [uid, other]], merge: true)   // no `updatedAt` until the message lands (audit H4)
+            ensureConv = Task {
+                try await convRef.setData(["users": [uid, other]], merge: true)   // no `updatedAt` until the message lands (audit H4)
+            }
         }
+        let tSealed = Date()
         // The send sheet's words, sealed exactly like a text message (see the doc comment above).
         func sealWords(_ s: String) async throws -> String {
             if let members { return try await Crypto.shared.sealForGroup(s, members: members, cid: cid) }
@@ -3488,6 +3500,8 @@ enum ChatService {
             msg["forwarded"] = true
             if let fwd = await sealedForwardSource(cid: cid, members: members) { msg["fwd"] = fwd }
         }
+        try await ensureConv?.value
+        let tConv = Date()
         if let capture {   // Schedule Message (owner 2026-11-28): the file is all there before it is handed over
             var whole = msg
             whole.removeValue(forKey: "uploading")
@@ -3511,6 +3525,7 @@ enum ChatService {
         }
         batch.updateData(FirestorePayload.update(convUpdate, "conv"), forDocument: convRef)
         try await commitMediaMessage(batch, cid: cid, msgRef: msgRef, clientId: clientId, whole: false)
+        let tCommitted = Date()
 
         let url: String
         do { url = try await uploadedURL }
@@ -3518,7 +3533,11 @@ enum ChatService {
             try await takeDownIfCancelled(cid: cid, messageId: msgRef.documentID, clientId: clientId)
             url = try await retryUpload(cipher, to: "chat/\(cid)/\(msgRef.documentID).file.enc", after: error)
         }
+        let tUploaded = Date()
         try await attachMedia(["fileUrl": url], to: msgRef, cid: cid, clientId: clientId)
+        DiagLog.add("FILE# sealed=\(fms(tSealed)) conv=\(fms(tConv)) committed=\(fms(tCommitted)) "
+                    + "uploaded=\(fms(tUploaded)) attached=\(fms(Date())) "
+                    + "kb=\(rawData.count / 1024) group=\(members == nil ? 0 : 1)")
     }
 
     /// One song of a playlist send: its bytes and the name it was picked under.
