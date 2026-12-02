@@ -177,7 +177,7 @@ final class ArticleWritingIsland: UIView {
                                                 label: "List", action: nil)
         quoteButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_quote", system: "text.quote", size: 18),
                                                  label: "Quote", action: nil)
-        linkButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_link_copy", system: "link", size: 18),
+        linkButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_link", system: "link", size: 18),
                                                 label: "Link", action: nil)
         emojiButton = ArticleEditorUI.iconButton(ArticleEditorUI.icon("ic_sticker", system: "face.smiling", size: 18),
                                                  label: "Emoji keyboard", action: nil)
@@ -316,7 +316,7 @@ final class ArticleStyleTray: UIView {
             case .underline: return ArticleEditorUI.icon("ic_underline", system: "underline", size: 17)
             case .strike: return ArticleEditorUI.icon("ic_strike", system: "strikethrough", size: 17)
             case .code: return ArticleEditorUI.icon("ic_code_inline", system: "chevron.left.forwardslash.chevron.right", size: 15)
-            case .link: return ArticleEditorUI.icon("ic_link_copy", system: "link", size: 17)
+            case .link: return ArticleEditorUI.icon("ic_link", system: "link", size: 17)
             }
         }
     }
