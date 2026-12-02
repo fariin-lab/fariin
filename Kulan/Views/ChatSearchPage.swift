@@ -1480,7 +1480,8 @@ struct ChatSearchPage: View {
         // row). Fariin has no phone numbers (accounts are username-based), so nobody can be found
         // by one; what the row offers is the app's own invite, the share sheet Settings and New
         // Chat open.
-        if Self.phoneNumber(in: query) != nil, kindFilter == nil || kindFilter == .chats {
+        // Not for a date: "2025-03-05" reads as eight digits too, and it already has its date row.
+        if dateRows.isEmpty, Self.phoneNumber(in: query) != nil, kindFilter == nil || kindFilter == .chats {
             out.append(SearchPageSection(title: "Phone Number",
                                          rows: [SearchPageRow(kind: .invitePhone, key: query)]))
         }
@@ -1841,7 +1842,7 @@ struct ChatSearchPage: View {
         .contentShape(Rectangle())
     }
 
-    /// The query read as a phone number ("+252 61 234 5678", "(555) 123-4567"): 5 to 15 digits,
+    /// The query read as a phone number ("+252 61 234 5678", "(555) 123-4567"): 7 to 15 digits,
     /// an optional + first, and only spaces, dashes, dots and brackets between. Nil otherwise.
     static func phoneNumber(in q: String) -> String? {
         var digits = 0
@@ -1851,7 +1852,8 @@ struct ChatSearchPage: View {
             if " -.()".contains(ch) { continue }
             return nil
         }
-        return (5...15).contains(digits) ? q : nil
+        // 7 at least: the shortest local numbers; fewer is a code, a year or a count.
+        return (7...15).contains(digits) ? q : nil
     }
 
     /// "12 members" / "40 followers" for a public group's row; nil when nobody knows the count
