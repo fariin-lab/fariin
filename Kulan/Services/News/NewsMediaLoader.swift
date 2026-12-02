@@ -86,6 +86,7 @@ import FirebaseAuth
     private func load(ref: String, direct: URL?, size: CGSize, cid: String, mid: String?) async -> UIImage? {
         let k = key(ref, size)
         if let hit = memory.object(forKey: k as NSString) { return hit }
+        let direct = direct ?? NewsCoverLinks.fresh(ref)
         if let running = inFlight[k] { return await running.value }
         guard let uid = Auth.auth().currentUser?.uid else { return nil }
         let px = CGFloat(max(1, Int((max(size.width, size.height) * Self.screenScale).rounded(.up))))
