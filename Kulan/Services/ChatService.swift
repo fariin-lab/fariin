@@ -1751,6 +1751,26 @@ enum ChatService {
            Date().timeIntervalSince(hit.at) < 10 {
             return hit.users
         }
+        // Speed (plan item 12): a group that sends in the clear seals nothing for its members, so
+        // the list only feeds the unread fan-out, and the list already on this phone (the caller's,
+        // else the chat list's) is enough: no server round trip before every send. An ENCRYPTED
+        // group keeps the server read below, because a stale list would seal for the wrong people.
+        // "Plain" only ever goes one way (groupIsPlain), so it never goes stale. A local list
+        // without me falls through to the server read, which is what decides a removal.
+        if !GroupCrypto.sealNewMessages, await groupIsPlain(cid) {
+            var local = cached.map(SafeId.members) ?? []
+            if local.isEmpty {
+                let listed = await MainActor.run {
+                    ConversationsRepository.shared.conversations.first { $0.id == cid }?.users
+                }
+                local = listed.map(SafeId.members) ?? []
+            }
+            if !local.isEmpty, local.contains(uid) {
+                DiagLog.add("SENDT# members cid=\(cid.suffix(5)) src=local n=\(local.count)")
+                return local
+            }
+        }
+        let readStart = Date()
         guard let snap = try? await db.collection("conversations").document(cid).getDocument(source: .server),
               let users = (snap.data()?["users"] as? [String]).map(SafeId.members) else { return cached.map(SafeId.members) }   // H-44
         let plain = (snap.data()?["e2ee"] as? Bool) == false
@@ -1758,6 +1778,7 @@ enum ChatService {
             sealMembersConfirmed[cid] = (users, Date())
             if plain { plainGroups.insert(cid) }
         }
+        DiagLog.add("SENDT# members cid=\(cid.suffix(5)) src=server ms=\(Int(Date().timeIntervalSince(readStart) * 1000)) n=\(users.count)")
         return users
     }
 
