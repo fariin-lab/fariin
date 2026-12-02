@@ -4688,11 +4688,16 @@ enum ChatService {
         let ref = db.collection("conversations").document(cid)
             .collection("messages").document(messageId)
         let convRef = db.collection("conversations").document(cid)
+        let started = Date()   // SENDT# react timing (speed plan, ids and ms only)
         guard let emoji else {
-            guard (try? await ref.updateData(FirestorePayload.update(["reactions.\(uid)": FieldValue.delete()], "react"))) != nil else { return false }
+            // Speed (plan item 11): the chat doc is read WHILE the reaction is removed, not after,
+            // so the retraction no longer waits one round trip for the other. Its answer is still
+            // only used once the removal landed, exactly as before.
+            let me = uid
+            async let previewIsMine: Bool = ((try? await convRef.getDocument())?.data()?["lastReactionBy"] as? String) == me
+            guard (try? await ref.updateData(FirestorePayload.update(["reactions.\(me)": FieldValue.delete()], "react"))) != nil else { return false }
             // If MY reaction was the one being previewed in the chat list, retract it.
-            let cs = try? await convRef.getDocument()
-            if (cs?.data()?["lastReactionBy"] as? String) == uid {
+            if await previewIsMine {
                 try? await convRef.updateData([
                     "lastReactionEnc": FieldValue.delete(), "lastReactionBy": FieldValue.delete(),
                     "lastReactionToAuthor": FieldValue.delete(), "lastReactionAt": FieldValue.delete(),
@@ -4700,6 +4705,7 @@ enum ChatService {
                     "lastReactionToImages": FieldValue.delete(),
                 ])
             }
+            DiagLog.add("SENDT# react off cid=\(cid.suffix(5)) mid=\(messageId.suffix(5)) ms=\(Int(Date().timeIntervalSince(started) * 1000))")
             return true
         }
         // Group reactions are sealed for ALL members (so everyone sees the emoji); 1:1 to the other.
@@ -4711,13 +4717,9 @@ enum ChatService {
         // Dotted field update — only touches my own key, so concurrent reactions never clobber.
         guard let enc else { return false }
         do {
-            // Preview only once the reaction itself landed (2026-09-24 audit): reacting to a message
-            // deleted meanwhile failed here, and the chat list still said "Reacted 🙏" about nothing.
-            guard (try? await ref.updateData(FirestorePayload.update(["reactions.\(uid)": enc], "react"))) != nil else { return false }
-            // Surface it in the chat list ("Reacted 🙏") — a separate best-effort write, so the
-            // reaction itself still lands even if this one is rejected. Deliberately does NOT
-            // bump updatedAt: a reaction shouldn't reorder chats or re-arm unread; the list
-            // preview just changes in place while the reaction is the newest event.
+            // Surface it in the chat list ("Reacted 🙏"). Deliberately does NOT bump updatedAt: a
+            // reaction shouldn't reorder chats or re-arm unread; the list preview just changes in
+            // place while the reaction is the newest event.
             // ⛔ AND WHAT IT WAS ON, SEALED THE SAME WAY — owner, 2026-09-26: 'You reacted 😎 to
             // "Voice message"', as the reference app's list says it. Sealed like the emoji, so the
             // server never has the words. Deleted when absent so a stale one never outlives it.
@@ -4736,13 +4738,32 @@ enum ChatService {
                 if let e = t.enc { row["enc"] = e.asDict }
                 return row
             }
-            try? await convRef.updateData([
+            let preview: [String: Any] = [
                 "lastReactionEnc": enc, "lastReactionBy": uid,
                 "lastReactionToAuthor": toAuthor,
                 "lastReactionAt": FieldValue.serverTimestamp(),
                 "lastReactionToEnc": targetEnc.map { $0 as Any } ?? FieldValue.delete(),
                 "lastReactionToImages": images.isEmpty ? FieldValue.delete() : images,
-            ])
+            ]
+            let reaction = FirestorePayload.update(["reactions.\(uid)": enc], "react")
+            // Speed (plan item 11): the reaction and the chat-list preview go in ONE batch, so the
+            // preview no longer waits a server round trip behind the reaction. A batch is all or
+            // nothing, which keeps the 2026-09-24 audit rule (preview only when the reaction itself
+            // landed: a message deleted meanwhile fails both, and the list never says "Reacted 🙏"
+            // about nothing).
+            let batch = db.batch()
+            batch.updateData(reaction, forDocument: ref)
+            batch.updateData(preview, forDocument: convRef)
+            if (try? await batch.commit()) != nil {
+                DiagLog.add("SENDT# react on cid=\(cid.suffix(5)) mid=\(messageId.suffix(5)) ms=\(Int(Date().timeIntervalSince(started) * 1000)) batch=1")
+                return true
+            }
+            // Refused. The old two-step order, so the result is exactly what it always was: the
+            // reaction alone (false when it cannot land, e.g. the message is gone), then the preview
+            // as a best-effort write, so a refused preview never costs the reaction itself.
+            guard (try? await ref.updateData(reaction)) != nil else { return false }
+            try? await convRef.updateData(preview)
+            DiagLog.add("SENDT# react on cid=\(cid.suffix(5)) mid=\(messageId.suffix(5)) ms=\(Int(Date().timeIntervalSince(started) * 1000)) batch=0")
         }
         return true
     }
