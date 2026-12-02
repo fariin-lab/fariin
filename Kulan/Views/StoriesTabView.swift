@@ -66,6 +66,10 @@ struct StoriesTabView: View {
     @State private var minuteTick = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    /// NEWS (owner-only, newsfeed SPEC 8.1): the News page shows only at compact width.
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    /// NEWS: the wire to the News list (tab re-tap scrolls it to the top). Unused off the News page.
+    @State private var newsRouter = NewsListRouter()
     /// The person a long press asked to hide, and the alert that asks before it happens. The strip
     /// puts up a `UIAlertController` from its own presenter; a SwiftUI grid says it this way, with
     /// the same title, the same message and the same destructive button.
@@ -152,7 +156,9 @@ struct StoriesTabView: View {
                 // Second tap on Stories (TabReselect): back to the root, then to the top.
                 .onReceive(NotificationCenter.default.publisher(for: TabReselect.note)) { note in
                     guard (note.object as? Int) == 0 else { return }
-                    if !path.isEmpty { path = NavigationPath() } else { TabReselect.popOrScrollToTop() }
+                    if !path.isEmpty { path = NavigationPath() }
+                    else if newsActive { newsRouter.scrollToTop() }   // News page (SPEC 8.1 [m7])
+                    else { TabReselect.popOrScrollToTop() }
                 }
                 // A story's "View post" opened from this tab: the channel goes on THIS stack, under
                 // the story viewer, so Back returns here (StoryUnderPush, owner 2026-11-15).
@@ -198,7 +204,8 @@ struct StoriesTabView: View {
                     ToolbarItem(placement: .topBarLeading) { moreMenu }
                     // Owner 2026-11-30: Public stories, for the owner account only. Nobody else
                     // gets the button, so nobody else can reach the page.
-                    if ChatService.iAmOwnerAccount {
+                    // On the News page the compass moves into the ••• menu (SPEC 8.1 [m31]).
+                    if ChatService.iAmOwnerAccount && !newsActive {
                         ToolbarItem(placement: .topBarTrailing) { publicStoriesButton }
                     }
                     // Owner 2026-10-11: bell and add-story taken off the header ("I don't need
@@ -260,7 +267,8 @@ struct StoriesTabView: View {
         // only thing that showed this alert, and with Glow hidden the strip is not on screen, so a
         // failure was dead silent. Same words and buttons as the strip's; only when it is not here.
         .alert("Couldn't post story", isPresented: Binding(
-            get: { !hasGlowGrid && storyBudget.uploadError != nil },
+            // The News page's strip presents this alert itself (SPEC 8.1 [m30]).
+            get: { !hasGlowGrid && !newsShowsStrip && storyBudget.uploadError != nil },
             set: { if !$0 { storyBudget.uploadError = nil } })) {
             if StoryOutbox.hasWaiting(for: AuthService.shared.uid ?? "") {
                 Button("Try Again") {
@@ -338,7 +346,12 @@ struct StoriesTabView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if storiesOptedOut {
+        if newsActive {
+            // ⛔ NEWS FIRST, AND ONLY FOR THE GATE (owner-only, newsfeed SPEC 8.1 [M56]). Its own view
+            // type in an `AnyView` slice, so the long chain in `body` gains no modifier and no depth.
+            // Every other account takes the branches below, which are today's page unchanged.
+            newsPage
+        } else if storiesOptedOut {
             // Stories switched off in Settings. The tab still exists — a tab that vanishes and
             // returns rearranges the bar under someone's thumb — and says why it is empty.
             ContentUnavailableView("Stories are off",
@@ -432,6 +445,47 @@ struct StoriesTabView: View {
             // is simply the first thing on the page, and all of that machinery is gone rather than
             // ported.
         }
+    }
+
+    // MARK: News (owner-only, newsfeed SPEC 8.1, stage 1)
+
+    /// The gate (`config/features.newsFeedUsers`, read live; `newsFeedOff` turns it off) and compact
+    /// width. False for everyone else, and then nothing below is ever built.
+    private var newsActive: Bool {
+        NewsPageRules.showsNews(isOn: NewsFeature.isOn, sizeClass: horizontalSizeClass)
+    }
+
+    /// The News page is drawing the stories strip (it presents its own upload alert).
+    private var newsShowsStrip: Bool { newsActive && NewsPageRules.showsStrip(storiesOptedOut: storiesOptedOut) }
+
+    /// The News page, as a slice of its own type. Search in stage 1 is today's friend-story search,
+    /// laid over the feed so the feed stays mounted (post search is stage 3).
+    private var newsPage: AnyView {
+        let showsStrip = NewsPageRules.showsStrip(storiesOptedOut: storiesOptedOut)
+        let searching = !search.trimmingCharacters(in: .whitespaces).isEmpty
+        return AnyView(NewsStoriesPage(
+            router: newsRouter,
+            path: $path,
+            showsStrip: showsStrip,
+            searchOverlay: searching && showsStrip ? AnyView(searchResults) : nil,
+            actions: NewsStripActions(
+                onCompose: { composeStory() },
+                onOpen: { g, order in openStoryFromStrip(g, order: order) },
+                onMessage: { g in openStoryChat(g) },
+                onProfile: { g in profileGroup = g },
+                onOpenUploading: { openUploadingStory() },
+                onPostedStories: { g in path.append(GlowRoute.postedStories(g.name)) },
+                onFriends: { path.append(GlowRoute.friends) })))
+    }
+
+    /// A strip card's door on the News page: the viewer walks the strip as it is drawn, so next is the
+    /// card to the right (owner 2026-10-11). Same door and arguments as `openStoryFromRow` otherwise.
+    private func openStoryFromStrip(_ g: StoryGroup, order: [StoryGroup]) {
+        let among = NewsPageRules.storyOrder(tapped: g, isMine: g.isMine, displayed: order, id: { $0.id })
+        StoryDoor.open(g, among: among, from: g.id,
+                       pinned: false,
+                       deliveredToMe: true,
+                       onProfile: { grp in profileGroup = grp })
     }
 
     /// WHAT THE SEARCH FIELD FINDS: people with a live story, by name, across both sections.
@@ -1369,6 +1423,12 @@ struct StoriesTabView: View {
         Menu {
             NavigationLink(value: GlowRoute.storyPrivacy) {
                 Label("Story privacy", systemImage: "lock")
+            }
+            // News page only: the owner's compass lives here instead of in the bar (SPEC 8.1 [m31]).
+            if newsActive && ChatService.iAmOwnerAccount {
+                NavigationLink(value: GlowRoute.publicStories) {
+                    Label("Public Stories", systemImage: "safari")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")
