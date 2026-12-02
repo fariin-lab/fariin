@@ -6671,7 +6671,9 @@ enum ChatService {
     static func searchGlobal(prefix: String, groups: Bool) async -> GlobalAnswer {
         var q = prefix.trimmingCharacters(in: .whitespaces).lowercased()
         let typedAt = q.hasPrefix("@")
-        if typedAt { q.removeFirst() }
+        // "@ abdi": the keyboard often puts a space after "@". Drop it (and any extra "@") too, or
+        // the server gets "@ abdi", which no handle matches (search fix #27).
+        if typedAt { q = String(q.drop(while: { $0 == "@" || $0.isWhitespace })) }
         guard !q.isEmpty else { return GlobalAnswer() }
         // An "@" asks for a username only: the server does name search only without it.
         let sent = typedAt ? "@" + q : q
