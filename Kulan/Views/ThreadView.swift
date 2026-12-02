@@ -1979,6 +1979,16 @@ struct ThreadView: View {
             // the chat is the same moment for the same reason, and it was simply never wired.
             if recordLocked { parkRecordingDraft() }
         }
+    }
+
+    /// The second half of `threadCovers`: the pushed pages, the info panel and the alerts.
+    ///
+    /// ⛔ AND FOR THE TYPE, NOT ONLY THE CALLS (2026-12-01, builds 1290 and 1293: opening a chat
+    /// closed the app, "stack guard region", the Swift runtime reading this view's nested type back
+    /// one layer per call). Every modifier is one more layer of that type. An `AnyView` ends it, so
+    /// each slice stays short: add a new slice, never a long tail on an old one.
+    private var threadCoversB: some View {
+        AnyView(threadCovers)
         .navigationDestination(isPresented: $showContactInfo) {
             contactInfoPage
         }
@@ -2110,7 +2120,7 @@ struct ThreadView: View {
     // First half of the picker chain (story/image/video viewers, camera source, etc.).
     private var threadPickersA: some View {
         // Split point (see `SplitBody`): the covers and the navigation bar are built in their own update.
-        SplitBody { threadCovers }
+        SplitBody { threadCoversB }
         // (No story cover here any more: a reply quote opens through `StoryDoor`, on the app's own
         // presentation, so the scroll-down close is the same gesture here as everywhere else. It was
         // the last of the six doors still running Apple's zoom.)
@@ -2729,6 +2739,16 @@ struct ThreadView: View {
                  ? "Every message here will be removed from your side. Everyone else keeps their copy."
                  : "Every message here will be removed from your side. The other person keeps their copy.")
         }
+    }
+
+    /// The second half of `threadContent`: the top bars, the tasks and the reply-thread hooks.
+    ///
+    /// ⛔ AND FOR THE TYPE, NOT ONLY THE CALLS (2026-12-01, builds 1290 and 1293: opening a chat
+    /// closed the app, "stack guard region", the Swift runtime reading this view's nested type back
+    /// one layer per call). Every modifier is one more layer of that type. An `AnyView` ends it, so
+    /// each slice stays short: add a new slice, never a long tail on an old one.
+    private var threadContentB: some View {
+        AnyView(threadContent)
         // Pinned-message bar: docked at the top via safeAreaInset (the SAME reliable mechanism the search
         // bar uses) so it ALWAYS sits right below the nav bar — never mid-screen. The old approach placed it
         // as an overlay padded by a controller-reported navBarHeight, which repeatedly came back wrong and
@@ -2868,7 +2888,7 @@ struct ThreadView: View {
         // full reload. This body-level read makes the tick flip to ✓✓ the moment the other person reads.
         let _ = repo.otherLastReadMillis
         let _ = repo.otherDeliveredMillis   // 2026-09-25: two grey ticks arrive live too
-        threadContent
+        AnyView(threadContentB)
         // ⛔ THE SECOND OF THE THREE DARK-MODE LEVERS — see the long note on `dark`.
         //
         // `dark` answers for everything this view passes a `dark:` argument to. It cannot answer for
