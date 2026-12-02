@@ -139,6 +139,10 @@ struct VideoPlayerScreen: View {
         /// 2026-12-02). Removed on close and on fallback.
         var stallObserver: NSObjectProtocol?
         var stalls = 0
+        /// This stream started without the player's own "enough buffered" wait (speed plan item 16,
+        /// remote switch `videoFastStart`, off unless the admin panel turns it on). The first frame
+        /// or the first stall hands the wait back to the player.
+        var fastStart = false
         /// The audio session is up, so `play()` may run (see `startPlayer`).
         var audioReady = false
         /// The controller presenting this viewer, for the PiP close's UIKit fallback (`closeForPiP`).
@@ -1301,7 +1305,8 @@ struct VideoPlayerScreen: View {
         life.mode = "stream"
         streaming = true
         let mid = message.id
-        ChatVideoStream.diag("open id=\(mid) held=\(made.held) ms=\(Int(Date().timeIntervalSince(life.openedAt) * 1000))")
+        life.fastStart = Self.fastStartEnabled
+        ChatVideoStream.diag("open id=\(mid) held=\(made.held) fast=\(life.fastStart) ms=\(Int(Date().timeIntervalSince(life.openedAt) * 1000))")
         let item = AVPlayerItem(asset: asset)
         life.itemStatus = item.observe(\.status, options: [.new]) { item, _ in
             if item.status == .readyToPlay {
@@ -1316,8 +1321,14 @@ struct VideoPlayerScreen: View {
             forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { _ in
             life.stalls += 1
             ChatVideoStream.diag("stall id=\(mid) n=\(life.stalls) ms=\(Int(Date().timeIntervalSince(life.openedAt) * 1000))")
+            // Fast start: from the first stall on the player waits for enough data by itself again,
+            // and carries on playing once it has it (a stall with the wait off can leave it stopped).
+            guard life.fastStart, let p = player, p.currentItem === item,
+                  !p.automaticallyWaitsToMinimizeStalling else { return }
+            p.automaticallyWaitsToMinimizeStalling = true
+            if isPlaying, life.audioReady, !life.closed, !scrubbing, !dismissing { p.play() }
         }
-        startPlayer(item: item)
+        startPlayer(item: item, fastStart: life.fastStart)
         // The watchdog: a stream that shows nothing in 8 s is not going to beat a plain download.
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 8_000_000_000)
@@ -1326,6 +1337,11 @@ struct VideoPlayerScreen: View {
         }
         return true
     }
+
+    /// Remote switch for plan item 16: a streamed clip starts playing as soon as it can, instead of
+    /// waiting for the player's estimate that it will not stall. Off by default; keep it only if
+    /// the VSTREAM# stall lines do not rise.
+    private static var fastStartEnabled: Bool { RemoteFeatures.value("videoFastStart", default: false) }
 
     private static func removeStallObserver(_ life: Lifetime) {
         if let o = life.stallObserver { NotificationCenter.default.removeObserver(o) }
@@ -1372,6 +1388,10 @@ struct VideoPlayerScreen: View {
         guard !life.firstFrameLogged else { return }
         life.firstFrameLogged = true
         streaming = false
+        // Fast start (item 16): playing now, so later stalls wait and resume the player's own way.
+        if life.fastStart, let p = player, !p.automaticallyWaitsToMinimizeStalling {
+            p.automaticallyWaitsToMinimizeStalling = true
+        }
         refreshLocalURL()
         let ms = Int(Date().timeIntervalSince(life.openedAt) * 1000)
         ChatVideoStream.diag("firstframe id=\(message.id) mode=\(life.mode) ms=\(ms) preloaded=\(life.streamHeld)")
@@ -1381,7 +1401,7 @@ struct VideoPlayerScreen: View {
         startPlayer(item: AVPlayerItem(url: url))
     }
 
-    @MainActor private func startPlayer(item: AVPlayerItem) {
+    @MainActor private func startPlayer(item: AVPlayerItem, fastStart: Bool = false) {
         // ⛔ ONE THING PLAYS AT A TIME. This screen sets the category and activates the session
         // directly, with no call check and no handover — and only ONE place in the whole app ever
         // pauses the voice player, which is not this one. So a note playing on the floating bar kept
@@ -1399,6 +1419,8 @@ struct VideoPlayerScreen: View {
         // waits for the session exactly as the voice player's does.
         let p = AVPlayer(playerItem: item)
         p.defaultRate = speed   // a reload keeps the chosen speed
+        // Speed plan item 16 (remote switch, off by default): start as soon as frames can play.
+        if fastStart { p.automaticallyWaitsToMinimizeStalling = false }
         // Reopened from the floating window: carry on where it was (owner 2026-11-28).
         if let t = pip.takeResume(for: message.id) {
             p.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
