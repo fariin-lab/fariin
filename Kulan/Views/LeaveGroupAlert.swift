@@ -370,14 +370,16 @@ struct LeaveUndoBar: View {
         case .deleteChannel: return "Channel deleted."
         case .clearAll: return leave.barIsChannel ? "All posts cleared." : "History cleared."
         case .leave, .unfollow: return leave.barIsChannel ? "You left the channel." : "You left the group."
+        case .newsUnfollow: return "Removed from Chats"   // News channel bar (newsfeed SPEC 8.8)
         }
     }
 
     /// An open chat shows only its own clear. Every other place shows the rest, and a clear only
     /// while its chat is not the one on screen (a wide window shows the list and the chat together).
+    /// News' "Remove from Chats" keeps its page open too, so it is said there the same way.
     private func barShown(_ leave: LeaveGroupUndo) -> Bool {
-        if let onlyChat { return leave.barKind.isClear && leave.barCid == onlyChat }
-        guard leave.barKind.isClear, let cid = leave.barCid else { return true }
+        if let onlyChat { return leave.barKind.keepsChat && leave.barCid == onlyChat }
+        guard leave.barKind.keepsChat, let cid = leave.barCid else { return true }
         return cid != AppRouter.shared.activeChatId
     }
 
