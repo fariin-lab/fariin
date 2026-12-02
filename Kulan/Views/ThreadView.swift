@@ -11508,8 +11508,8 @@ struct ThreadView: View {
                 if hd, let big = exported, big.data.count > Limits.videoMessageBytes {
                     exported = await VideoTranscoder.prepare(url, hd: false)
                 }
-                guard let exported else { break }
-                done[at] = exported
+                guard let ready = exported else { break }
+                done[at] = ready
             }
             return done
         }
