@@ -296,8 +296,8 @@ struct StoryDetailView: View {
     /// The link area waiting for its second tap, or nil. See `armTapArea` — the first tap on a link
     /// asks, it does not leave the app.
     @State private var armedTapID: String?
-    /// Taps per reaction sticker (tap area id), counted up: each new one plays that sticker's press
-    /// once in its `StoryReactionLive`. See `tapReaction`.
+    /// Taps per reaction sticker (tap area id), only ever counted up: each new one plays that
+    /// sticker's burst once (`StoryReactionBurst` in `tapAreas`). Never reset. See `tapReaction`.
     @State private var reactionTaps: [String: Int] = [:]
     @State private var isHolding: Bool = false  // TRUE only after the long-press engages → drives the
                                                 // chrome fade, so a quick tap doesn't flicker the header/bars
@@ -1501,13 +1501,25 @@ private extension StoryDetailView {
             GeometryReader { geo in
                 ZStack {
                     // ⛔ EVERY REACTION STICKER'S LIVE COPY (2026-12-01): laid exactly over the baked
-                    // one (same rectangle, turn and flip). It carries the owner's count, the moving
-                    // emoji inside the bubble and the press. See `StoryReactionLive`.
+                    // one (same rectangle, turn and flip). It carries the owner's count and the moving
+                    // emoji inside the bubble. A tap does not move it. See `StoryReactionLive`.
                     ForEach(story.taps.filter { $0.reaction != nil }) { t in
                         if let r = t.reaction {
                             let rect = tapRect(t, in: geo.size)
-                            StoryReactionLive(reaction: r, size: rect.size, rotation: t.rotation,
-                                              taps: reactionTaps[t.id] ?? 0)
+                            StoryReactionLive(reaction: r, size: rect.size, rotation: t.rotation)
+                                .position(x: rect.midX, y: rect.midY)
+                        }
+                    }
+                    // ⛔ THE TAP'S BURST (owner recording 2026-12-02): drawn ABOVE the live copies,
+                    // centred on the sticker, NOT turned with it, 3.4x its side, never hit-testable.
+                    // It plays on each change of `reactionTaps`, which only ever goes up, so a story
+                    // change or a first appear never fires one. Not clipped by the sticker or by this
+                    // reader; only the page's own edge cuts it, so it moves with the page in the cube.
+                    ForEach(story.taps.filter { $0.reaction != nil }) { t in
+                        if let r = t.reaction {
+                            let rect = tapRect(t, in: geo.size)
+                            StoryReactionBurst(emoji: r.emoji, side: min(rect.width, rect.height),
+                                               fire: reactionTaps[t.id] ?? 0)
                                 .position(x: rect.midX, y: rect.midY)
                         }
                     }
@@ -1720,12 +1732,13 @@ private extension StoryDetailView {
     /// viewer's reaction (`.storyReactionStickerTap`; it sends nothing on the viewer's own story and
     /// always SETS, never toggles off); the press plays here either way.
     ///
-    /// The press itself is the sticker's live copy (`StoryReactionLive`, owner 2026-12-01): its emoji
-    /// dips and springs back and the moving emoji restarts, all inside the bubble. The bubble never
-    /// shrinks, because a smaller live bubble would show the baked one behind it.
+    /// The press itself (owner recording 2026-12-02): a selection tick and the burst around the
+    /// sticker (`StoryReactionBurst` in `tapAreas`, fired by `reactionTaps`). The sticker and its
+    /// moving emoji do not move or restart. `reactionTaps` only ever goes up: never reset it, a drop
+    /// would count as a change and fire a burst nobody tapped.
     private func tapReaction(_ t: StoryTapArea, story: Story) {
         guard let r = t.reaction, r.canReact else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        UISelectionFeedbackGenerator().selectionChanged()
         reactionTaps[t.id, default: 0] += 1
         NotificationCenter.default.post(name: .storyReactionStickerTap, object: story.id,
                                         userInfo: ["emoji": r.emoji])
