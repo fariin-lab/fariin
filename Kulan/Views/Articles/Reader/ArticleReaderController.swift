@@ -506,8 +506,10 @@ final class ArticleReaderController: UIViewController {
 
     private var me: String { AuthService.shared.uid ?? "" }
 
+    /// Any follow, a News-only one included (newsfeed SPEC 6.8): a light follower reads and reacts as
+    /// a follower, not as a guest. `follows` means "in Chats" and would drop them while News is on.
     private var iFollow: Bool {
-        ChannelFollows.shared.follows(cid) || (conversation?.users.contains(me) ?? false)
+        ChannelFollows.shared.entry(cid) != nil || (conversation?.users.contains(me) ?? false)
     }
 
     private var iRunIt: Bool {

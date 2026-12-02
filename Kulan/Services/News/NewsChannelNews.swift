@@ -42,9 +42,17 @@ extension NewsError {
             case "NEWS_BANNED": return .banned
             case "NEWS_GONE": return .gone
             case "NEWS_RATE": return .rate
+            case "NEWS_RETRY": return .retry
             default:
-                let c = FunctionsErrorCode(rawValue: ns.code)
-                return c == .unavailable || c == .deadlineExceeded ? .network : .retry
+                // No reason named: the same mapping as `NewsError(_:)` (lane D3, NewsAPI), so the bar
+                // and the feed say the same thing for the same refusal.
+                switch FunctionsErrorCode(rawValue: ns.code) {
+                case .unavailable?, .deadlineExceeded?, .internal?, .unknown?, .aborted?, .cancelled?: return .network
+                case .resourceExhausted?: return .rate
+                case .permissionDenied?, .unauthenticated?: return .off
+                case .notFound?: return .gone
+                default: return .retry
+                }
             }
         }
         return ns.domain == NSURLErrorDomain ? .network : .retry
@@ -79,27 +87,43 @@ extension NewsError {
         return e.news ? .newsOnly : .chats
     }
 
-    /// `on`: Add to News (not following), or Move to News (a normal follower: demote). Off: Remove from
-    /// News (a News-only follower only; the server leaves a racing Add to Chats alone).
+    /// `on`: Move to News (a normal follower: demote). Off: Remove from News (a News-only follower
+    /// only; the server leaves a racing Add to Chats alone). "+ Add to News" goes through
+    /// `addToNews` instead, which can never demote.
     /// Throws `NewsError`. The follow list's listener brings the change; the bar waits for it
     /// (`NewsBarState`).
     func setNews(cid: String, on: Bool) async throws -> NewsChannelStatus {
+        let before = status(cid)
+        // A removed follower is one less; a demote moves nobody.
+        let delta = on ? (before == .none ? 1 : 0) : (before == .newsOnly ? -1 : 0)
+        let s = try await call("setChannelNews", ["cid": cid, "news": on], cid: cid, delta: delta)
+        return NewsChannelStatus.fromServer(s, on: on) ?? (on ? .newsOnly : NewsChannelStatus.none)
+    }
+
+    /// "+ Add to News" (SPEC 5.1): `followChannel {cid, news: true}`, a new light follow or nothing.
+    /// Unlike `setChannelNews` it never demotes: a follower the listener has not shown yet (the
+    /// Follow went through, its entry is still on the way) is "already" and stays in Chats.
+    /// Nil: "already" (any follow or a member; the listener says which). Throws `NewsError`.
+    func addToNews(cid: String) async throws -> NewsChannelStatus? {
+        let delta = status(cid) == .none ? 1 : 0
+        let s = try await call("followChannel", ["cid": cid, "news": true], cid: cid, delta: delta)
+        return s == "news" ? .newsOnly : nil
+    }
+
+    /// One gated call. A brand-new follower is one more on the channel's count, a removed one is one
+    /// less: shown at once the way Follow does it, taken back on a failure; the answer's own numbers
+    /// (`countNow`) replace the guess, an "already" included.
+    private func call(_ name: String, _ payload: [String: Any], cid: String, delta: Int) async throws -> String {
         guard NewsFeature.isOn else { throw NewsError(reason: .off) }
         guard NetworkState.shared.isOnline else { throw NewsError(reason: .network) }
-        let before = status(cid)
-        // A brand-new follower is one more on the channel's count, a removed one is one less; a demote
-        // moves nobody. Shown at once the way Follow does it, taken back on a failure.
-        let delta = on ? (before == .none ? 1 : 0) : (before == .newsOnly ? -1 : 0)
         let base = ChannelFollows.shared.liveDoc(cid)?.followerCount
             ?? GroupDirectory.cachedPreview(name: nil, cid: cid)?.followerCount
         if delta != 0 { ChannelCountBias.note(cid, base: base, delta: delta) }
         do {
-            let payload: [String: Any] = ["cid": cid, "news": on]
-            let r = try await fn.httpsCallable("setChannelNews").call(payload)
+            let r = try await fn.httpsCallable(name).call(payload)
             let data = r.data as? [String: Any] ?? [:]
             await ChannelService.adoptServerCount(cid, r: data)
-            let s = (data["status"] as? String) ?? ""
-            return NewsChannelStatus.fromServer(s, on: on) ?? (on ? .newsOnly : NewsChannelStatus.none)
+            return (data["status"] as? String) ?? ""
         } catch {
             if delta != 0 { ChannelCountBias.note(cid, base: base, delta: -delta) }
             throw NewsError(channelError: error)

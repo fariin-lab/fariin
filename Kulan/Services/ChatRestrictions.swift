@@ -53,6 +53,15 @@ enum ChatRestriction: String, CaseIterable, Identifiable {
             case .noScreenshots: return false
             }
         }
+        // Nothing on the phone knows this channel's settings. A News-only follow fails CLOSED for
+        // forwarding and saving (SPEC 6.8: light follows are allowed on protected public channels);
+        // anything else keeps today's answer.
+        if ChannelFollows.shared.isNewsOnly(cid) {
+            switch r {
+            case .noForwarding, .noSaving: return true
+            case .noScreenshots: return false
+            }
+        }
         return false
     }
 }

@@ -40,7 +40,8 @@ struct NewsChannelIsland: View {
     @State private var token = 0
     @State private var started = false
 
-    private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
+    /// Read from the environment so a change in Settings redraws the island at once.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var animating: Bool { rollStart != nil || paintStart != nil }
 
     var body: some View {
@@ -77,8 +78,15 @@ struct NewsChannelIsland: View {
         guard started, new != toText else { return }
         // A change mid-roll rolls on from the label that was arriving (17.1).
         fromText = toText
-        toText = new
         rollStart = reduceMotion ? nil : Date()
+        if reduceMotion {
+            // SPEC 8.8: Reduce Motion is a label crossfade only. The transaction carries the fade to
+            // the swapped Text (its `.transition(.opacity)`); the width's own `.animation(nil)` keeps
+            // the capsule still.
+            withAnimation(.easeInOut(duration: 0.25)) { toText = new }
+        } else {
+            toText = new
+        }
         token &+= 1
     }
 
@@ -96,8 +104,9 @@ struct NewsChannelIsland: View {
     @ViewBuilder private func island(at now: Date) -> some View {
         let p = paintValue(at: now)
         ZStack {
-            // Inner paint, inset 3 (17.7).
-            Capsule().fill(Color.primary)
+            // Inner paint, inset 3 (17.7): the app's action colour (black / white), today's Follow
+            // button's, which DECISIONS' "blue + Add to News" names (PublicGroupSheet).
+            Capsule().fill(Color.fariinAction)
                 .padding(3)
                 .opacity(p)
             if !reduceMotion, let shine = shineProgress(at: now) {
@@ -108,13 +117,15 @@ struct NewsChannelIsland: View {
         .frame(maxWidth: .infinity)
         .frame(height: Self.height)
         .clipShape(Capsule())
-        .liquidGlass(Capsule(), interactive: true)
+        // Not interactive: the press scale (17.5/17.6) is the only touch response; the system's
+        // interactive glass would add a second bounce on top of it.
+        .liquidGlass(Capsule(), interactive: false)
         .contentShape(Capsule())
     }
 
     @ViewBuilder private func label(at now: Date, paint p: Double) -> some View {
         // The words go from the control colour to the paint's ground with the fill (17.9).
-        let ink = Color.primary.mix(with: Color(.systemBackground), by: p)
+        let ink = Color.fariinAction.mix(with: Color.onFariinAction, by: p)
         let shown = started ? toText : text
         if let start = rollStart, !reduceMotion, fromText != toText {
             let u = min(1, max(0, now.timeIntervalSince(start) / Self.rollDuration))
@@ -124,14 +135,19 @@ struct NewsChannelIsland: View {
                 glyphs(toText, progress: prog, incoming: true)
             }
             .foregroundStyle(ink)
+        } else if !reduceMotion {
+            // Settled, drawn with the roll's own glyph row (each glyph at its end), so the words do
+            // not shift by the kerning when the roll hands over to a still label.
+            glyphs(shown, progress: 1, incoming: true)
+                .foregroundStyle(ink)
         } else {
+            // Reduce Motion: one Text whose swap crossfades (`change` animates it).
             Text(shown)
                 .font(.system(size: 17, weight: .semibold))
                 .lineLimit(1)
                 .foregroundStyle(ink)
                 .id(shown)
                 .transition(.opacity)
-                .animation(reduceMotion ? .easeInOut(duration: 0.25) : nil, value: shown)
         }
     }
 

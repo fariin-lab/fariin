@@ -1,9 +1,10 @@
 import SwiftUI
+import UIKit
 
 /// THE CHANNEL PAGE'S NEWS BAR (newsfeed SPEC 8.8, owner-only). Drawn in place of today's bar by
 /// `ChannelFollowerBar` (a followed page) and by `PublicJoinBar` (a channel's guest page, the main road
 /// in from For you and search) when `takesOver` says so; with News off both draw exactly today's bar.
-///   • Not following a public channel: "+ Add to News" (`setChannelNews` on). The guest page stays the
+///   • Not following a public channel: "+ Add to News" (`followChannel` news: never a demote). The guest page stays the
 ///     guest page: a News-only follow is not a chat.
 ///   • News-only: "Added to News ›" -> Add to Chats (`ChannelService.follow`, lands muted with no unread
 ///     backlog) / Remove from News.
@@ -63,6 +64,9 @@ struct NewsChannelBar: View {
         .frame(maxWidth: .infinity)
         .systemBarChrome()
         .onChange(of: f) { _, next in state.observe(next, now: Date()) }
+        // The press style's Button leaves with the label it drew (a tap on "+ Add to News" swaps it
+        // for a Menu at once), so its release never arrives: let go of the scale here.
+        .onChange(of: label) { _, _ in pressed = false }
         .task(id: state.nextDeadline) {
             // The listener never agreed: show its truth once the 5 s wait is over.
             guard let at = state.nextDeadline else { return }
@@ -91,9 +95,12 @@ struct NewsChannelBar: View {
                 Button("Add to Chats") { addToChats() }
                 Button("Remove from News", role: .destructive) { removeFromNews() }
             } label: { hitArea }
+            // While a request runs taps do nothing: say so (VoiceOver reads them dimmed).
+            .disabled(state.isBusy)
             .accessibilityLabel("Added to News")
         case .addedToChats:
             Menu { chatsMenu(f) } label: { hitArea }
+                .disabled(state.isBusy)
                 .accessibilityLabel("Added to Chats")
         case .legacy:
             EmptyView()
@@ -123,6 +130,7 @@ struct NewsChannelBar: View {
     // MARK: Actions
 
     private func addToNews(_ f: NewsBarFacts) {
+        pressed = false
         // "Remove from Chats" still inside its 5 s: take it back and move the channel to News instead.
         if undo.newsUnfollowWaiting(cid) {
             undo.undo()
@@ -131,8 +139,12 @@ struct NewsChannelBar: View {
         }
         // Its unfollow is already on the way: wait for it (the bar stays "+ Add to News").
         guard !f.removingFromChats else { return }
-        let words = f.follow == .chats ? "Moved to News" : "Added to News"
-        run(.addNews, done: words) { _ = try await NewsChannelNews.shared.setNews(cid: cid, on: true) }
+        // `followChannel` news, never `setChannelNews`: with the listener behind (a Follow whose entry
+        // has not come yet) the bar reads "not following", and a demote there would be wrong. The
+        // server says "already" and nothing changes; the listener's truth is drawn again.
+        run(.addNews, done: "Added to News") {
+            guard try await NewsChannelNews.shared.addToNews(cid: cid) != nil else { throw NewsBarAlready() }
+        }
     }
 
     private func moveToNews() {
@@ -144,7 +156,7 @@ struct NewsChannelBar: View {
     }
 
     private func addToChats() {
-        guard NetworkState.shared.isOnline else { ToastNotice.show(NewsError(reason: .network).barWords); return }
+        guard NetworkState.shared.isOnline else { Self.say(NewsError(reason: .network).barWords); return }
         let handOver = onJoinedChats
         run(.addChats, done: "Added to Chats", failWords: { $0.localizedDescription }) {
             let status = try await ChannelService.follow(cid: cid)
@@ -160,14 +172,25 @@ struct NewsChannelBar: View {
     private func mute(_ until: Double) {
         let on = until > Date().timeIntervalSince1970 * 1000
         let id = cid
-        Task { _ = await ChatService.setMute(id, until: until) }
-        ToastNotice.show(on ? "Notifications off" : "Notifications on")
+        // The toast after the write says yes, not before.
+        Task { @MainActor in
+            if await ChatService.setMute(id, until: until) { Self.say(on ? "Notifications off" : "Notifications on") }
+            else { Self.say("Couldn't change that. Try again.") }
+        }
     }
 
     private func archive(_ on: Bool) {
         let id = cid
-        Task { _ = await ChatService.setArchived(id, on) }
-        ToastNotice.show(on ? "Archived" : "Unarchived")
+        Task { @MainActor in
+            if await ChatService.setArchived(id, on) { Self.say(on ? "Archived" : "Unarchived") }
+            else { Self.say("Couldn't change that. Try again.") }
+        }
+    }
+
+    /// The outcome's toast, also spoken: the island is hidden from VoiceOver, so nothing else says it.
+    @MainActor static func say(_ words: String) {
+        ToastNotice.show(words)
+        UIAccessibility.post(notification: .announcement, argument: words)
     }
 
     /// One request through the state machine: ignored while another runs; the toast says the outcome.
@@ -179,13 +202,16 @@ struct NewsChannelBar: View {
             do {
                 try await work()
                 state.answered(ok: true, facts: facts, now: Date())
-                ToastNotice.show(done)
+                Self.say(done)
             } catch is NewsBarRequested {
                 state.answered(ok: false, facts: facts, now: Date())
-                ToastNotice.show(ChannelFollowerBar.requestSent)
+                Self.say(ChannelFollowerBar.requestSent)
+            } catch is NewsBarAlready {
+                // Nothing changed: the listener's truth, no toast.
+                state.answered(ok: false, facts: facts, now: Date())
             } catch {
                 state.answered(ok: false, facts: facts, now: Date())
-                ToastNotice.show(failWords(error))
+                Self.say(failWords(error))
             }
         }
     }
@@ -193,6 +219,9 @@ struct NewsChannelBar: View {
 
 /// Add to Chats only filed a join request (a channel that turned approval-only meanwhile).
 private struct NewsBarRequested: Error {}
+
+/// "+ Add to News" found a follow already there (the listener was behind): nothing to say.
+private struct NewsBarAlready: Error {}
 
 /// Reports the press so the island under the Button scales (ANIMATIONS 17.5/17.6).
 private struct NewsIslandPressStyle: ButtonStyle {
