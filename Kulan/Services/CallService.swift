@@ -208,6 +208,7 @@ final class CallService: NSObject {
                 // which is the worst kind of bug to chase.
                 acceptChannel?.close(); acceptChannel = nil
                 pendingOffer = nil
+                earlyOffer = nil   // speed 2026-12-02: belongs to that call's ring
                 sealSignalling = false   // #27: each call decides its own sealing
                 pendingRemoteCandidates = []; localCandidateBuffer = []; callDocCreated = false
                 stopRingback(); stopTone(); cancelTimers()
@@ -6251,6 +6252,9 @@ final class CallService: NSObject {
         // signature — ring-then-instant-decline when my app is killed, versus a silent 45s ring-out
         // when it is open — which is exactly the tell silent blocking exists to avoid.
         watchRingingCancel(callId)   // tear down if the caller cancels before I answer
+        // Speed (2026-12-02): the offer read starts now, beside the privacy read below, instead of
+        // after it. Only the READ runs early; nothing in the reply is used until the gate allows.
+        startEarlyOfferRead(callId)
         // BLOCKED / PRIVACY. The Firestore listener path gates on both; this PUSH path gated on
         // NEITHER, so with the app killed a blocked caller — or one excluded by "No One" / "My
         // Contacts" — rang straight through, which is the exact situation blocking is for.
@@ -6305,7 +6309,14 @@ final class CallService: NSObject {
             //
             // Nothing here is new work: it is the same read, moved into the ring, where the phone
             // is awake and doing nothing anyway. By pickup the fast path applies to both routes in.
-            self.prefetchOffer(callId: callId, attempt: 1)
+            // Speed (2026-12-02): the read started beside the gate is used when it is for this
+            // call; its reply is handled here, or the moment it lands if it is still out.
+            if let early = self.earlyOffer, early.callId == callId {
+                early.gateOpen = true
+                if early.landed { self.useEarlyOffer(early) }
+            } else {
+                self.prefetchOffer(callId: callId, attempt: 1)
+            }
         }
         return true
     }
@@ -6375,7 +6386,50 @@ final class CallService: NSObject {
     private func prefetchOffer(callId: String, attempt: Int) {
         guard attempt <= 4, pendingOffer == nil else { return }
         db.collection("calls").document(callId).getDocument(source: .server) { [weak self] snap, _ in
-            guard let self else { return }
+            self?.applyPrefetchedOffer(snap, callId: callId, attempt: attempt)
+        }
+    }
+
+    /// Speed (2026-12-02): the first offer read of a pushed ring, sent at the same moment as the
+    /// privacy/block read instead of after it. Held until BOTH have answered: the reply is only
+    /// handed to `applyPrefetchedOffer` (which may build the connection and publish the early
+    /// answer) once the gate has said allowed, so a refused caller sees exactly what it saw before.
+    /// A read nobody uses (refused, cancelled) is simply dropped.
+    fileprivate final class EarlyOfferRead {
+        let callId: String
+        let startedAt = Date()
+        var snap: DocumentSnapshot?
+        var landed = false
+        var gateOpen = false
+        init(callId: String) { self.callId = callId }
+    }
+    @ObservationIgnored private var earlyOffer: EarlyOfferRead?
+
+    private func startEarlyOfferRead(_ callId: String) {
+        guard pendingOffer == nil else { earlyOffer = nil; return }
+        let read = EarlyOfferRead(callId: callId)
+        earlyOffer = read
+        db.collection("calls").document(callId).getDocument(source: .server) { [weak self] snap, _ in
+            guard let self, self.earlyOffer === read else { return }
+            read.snap = snap
+            read.landed = true
+            DiagLog.add("CALLTIME# offerRead call=\(callId) \(Int(Date().timeIntervalSince(read.startedAt) * 1000))ms "
+                + "gate=\(read.gateOpen ? "first" : "pending")")
+            if read.gateOpen { self.useEarlyOffer(read) }
+        }
+    }
+
+    /// Both answers are in (main thread): the held reply goes through the normal prefetch path as
+    /// its first attempt, so its checks, its retries (up to 4 reads in all) and its effects are
+    /// the ones the prefetch always had.
+    private func useEarlyOffer(_ read: EarlyOfferRead) {
+        guard earlyOffer === read else { return }
+        earlyOffer = nil
+        applyPrefetchedOffer(read.snap, callId: read.callId, attempt: 1)
+    }
+
+    /// The reply of one offer read during the ring. Main thread.
+    private func applyPrefetchedOffer(_ snap: DocumentSnapshot?, callId: String, attempt: Int) {
             // Still the same call, still ringing. A late reply must not write over a call that has
             // since been answered, cancelled or replaced by a different one.
             guard self.state == .incoming, self.callId == callId, self.pendingOffer == nil else { return }
@@ -6407,7 +6461,6 @@ final class CallService: NSObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 self?.prefetchOffer(callId: callId, attempt: attempt + 1)
             }
-        }
     }
 
     /// THE CALLER'S COPY OF THE CALLEE'S CONTACT TEST, and it must stay identical to the one in
