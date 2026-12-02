@@ -467,7 +467,10 @@ struct StoriesTabView: View {
             router: newsRouter,
             path: $path,
             showsStrip: showsStrip,
-            searchOverlay: searching && showsStrip ? AnyView(searchResults) : nil,
+            // Stories off: the field still takes text, so it answers "No Results" instead of nothing.
+            searchOverlay: searching
+                ? (showsStrip ? AnyView(searchResults) : AnyView(ContentUnavailableView.search(text: search)))
+                : nil,
             actions: NewsStripActions(
                 onCompose: { composeStory() },
                 onOpen: { g, order in openStoryFromStrip(g, order: order) },

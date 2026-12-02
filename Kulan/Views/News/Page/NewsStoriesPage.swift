@@ -33,7 +33,6 @@ struct NewsStoriesPage: View {
     let searchOverlay: AnyView?
     let actions: NewsStripActions
 
-    @Environment(\.scenePhase) private var scenePhase
     /// Stage 1 has one segment; kept as state so stage 3 only has to add the second one.
     @State private var segment: NewsSegment = .added
 
@@ -65,14 +64,17 @@ struct NewsStoriesPage: View {
             .sharedBackgroundVisibility(.hidden)
         }
         .navigationDestination(for: NewsRoute.self) { route in destination(route) }
+        // appear() restores the disk copy once, then revalidates; it is also what sets the store's uid
+        // (account switch) and its `visible` flag. A bare revalidate() here did nothing at all.
         .onAppear {
             wireRouter()
-            NewsAddedStore.shared.revalidate()
+            NewsAddedStore.shared.appear()
         }
-        // SPEC 6.2 [M20]: revalidate on app foreground while the feed is the visible page.
-        .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, path.isEmpty else { return }
-            NewsAddedStore.shared.revalidate()
+        // A push, a tab switch or the page going away (flag off) all land here: the store stops its
+        // foreground revalidation until the page is back. SPEC 6.2 [M20]'s foreground revalidate is
+        // the store's own willEnterForeground observer, which only runs while `visible`.
+        .onDisappear {
+            NewsAddedStore.shared.disappear()
         }
     }
 

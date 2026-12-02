@@ -1,11 +1,12 @@
 import SwiftUI
+import UIKit
 
 /// THE SEGMENT ISLAND in the Stories bar (newsfeed SPEC 8.1): a glass capsule 40 tall with equal
 /// halves, "For you" | "Added". The selected half is a filled pill inset 3; tap only. Stage 1 passes
 /// `[.added]`, so the capsule holds the one half (For you hidden until stage 3).
 ///
-/// The selected pill slides with `NewsMotion.lens` (ANIMATIONS 1.5 rides the header transition); under
-/// Reduce Motion it moves without the slide.
+/// The selected pill slides on the 0.4 s bezier (ANIMATIONS 1.5 rides the header transition), the
+/// same under Reduce Motion.
 struct NewsSegmentIsland: View {
     let segments: [NewsSegment]
     let selected: NewsSegment
@@ -13,7 +14,6 @@ struct NewsSegmentIsland: View {
     let showsUnreadDot: Bool
     let onTap: (NewsSegment) -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var lens
 
     /// Two halves make the spec's 228 minimum width; one half is half of it.
@@ -36,8 +36,15 @@ struct NewsSegmentIsland: View {
             }
         }
         .liquidGlass(Capsule())
-        .animation(reduceMotion ? nil : NewsMotion.lens, value: selected)
+        // ANIMATIONS 1.4/1.5: the pill rides the header transition, the 0.4 s bezier (not a spring),
+        // and the same under Reduce Motion.
+        .animation(NewsMotion.curve(0.4), value: selected)
     }
+
+    /// Screen 9: the selected half is solid white in light mode, a soft white lift in dark mode.
+    private static let pillFill = Color(UIColor { t in
+        t.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.16) : UIColor.systemBackground
+    })
 
     private func half(_ s: NewsSegment) -> some View {
         let isSelected = s == selected
@@ -60,7 +67,7 @@ struct NewsSegmentIsland: View {
             .background {
                 if isSelected {
                     Capsule()
-                        .fill(Color(.tertiarySystemFill))
+                        .fill(Self.pillFill)
                         .padding(Self.pillInset)
                         .matchedGeometryEffect(id: "newsIslandLens", in: lens)
                 }

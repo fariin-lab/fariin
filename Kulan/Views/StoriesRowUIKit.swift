@@ -1231,6 +1231,18 @@ final class StoryCardUIView: UIControl {
         publishRect()
     }
 
+    /// NEWS PAGE ONLY: with the circle on the bottom edge, the lower half of the "+" badge hangs below
+    /// `heroBox`, and UIKit never asks a subview about a point outside its parent. So the card asks the
+    /// badge itself first. Off the News page (`cornerOverlaps` false) this is exactly `super`.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if cornerOverlaps, !isHidden, alpha > 0.01, isUserInteractionEnabled,
+           let b = smallBadge, !b.isHidden, b.isUserInteractionEnabled,
+           b.point(inside: b.convert(point, from: self), with: event) {
+            return b
+        }
+        return super.hitTest(point, with: event)
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         // Re-registered on every window change: a card is reused as the row re-orders, and "it was
