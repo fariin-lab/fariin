@@ -165,6 +165,41 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         root.layer.removeAllAnimations()
         root.alpha = 1
         root.transform = .identity
+        endMorph()
+    }
+
+    // MARK: Mode morph (ANIMATIONS 2.8-2.18, stage 5)
+
+    /// The gallery's first photo when the gallery shows.
+    private var firstItem: NewsGalleryItemView? {
+        guard !gallery.isHidden, let f = items.first, !f.isHidden else { return nil }
+        return f
+    }
+
+    /// The views each shared piece is drawn with (`NewsMorphFlight`). No avatar: the list floats it.
+    func morphViews(_ part: NewsMorphPart) -> [UIView] {
+        switch part {
+        case .avatar: return []
+        case .name: return [nameLabel]
+        case .age: return [timeLabel]
+        case .views: return [eyeView, viewsLabel]
+        case .text: return textLabel.isHidden ? [] : [textLabel]
+        case .picture:
+            guard let f = firstItem else { return [] }
+            return [f]
+        case .video:
+            guard let f = firstItem, let l = f.videoLabelView else { return [] }
+            return [l]
+        }
+    }
+
+    var morphPictureImage: UIImage? { firstItem?.pictureImage }
+    var morphGalleryAtRest: Bool { galleryScrollX < 1 }
+
+    func endMorph() {
+        var pieces: [UIView] = [nameLabel, timeLabel, eyeView, viewsLabel, textLabel]
+        if let f = items.first { pieces.append(f) }
+        NewsMorphRender.reset(root: root, pieces: pieces)
     }
 
     // MARK: Content
@@ -473,6 +508,10 @@ final class NewsGalleryItemView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func tapped() { onTap?() }
+
+    /// The mode morph flies these (ANIMATIONS 2.15-2.17).
+    var pictureImage: UIImage? { image.image }
+    var videoLabelView: UIView? { videoLabel.isHidden ? nil : videoLabel }
 
     func reset() {
         task?.cancel()

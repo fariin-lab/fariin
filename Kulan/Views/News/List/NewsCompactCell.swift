@@ -129,6 +129,30 @@ final class NewsCompactCell: UICollectionViewCell {
         root.layer.removeAllAnimations()
         root.alpha = 1
         root.transform = .identity
+        endMorph()
+    }
+
+    // MARK: Mode morph (ANIMATIONS 2.8-2.18, stage 5)
+
+    /// The views each shared piece is drawn with (`NewsMorphFlight`).
+    func morphViews(_ part: NewsMorphPart) -> [UIView] {
+        switch part {
+        case .avatar: return [avatarView]
+        case .name: return [nameLabel]
+        case .age: return [ageLabel]
+        case .views: return [viewsLine]
+        case .text: return (bodyLabel.attributedText?.length ?? 0) > 0 ? [bodyLabel] : []
+        case .picture: return thumbView.isHidden ? [] : [thumbView]
+        case .video: return thumbView.isHidden || videoLabel.isHidden ? [] : [videoLabel]
+        }
+    }
+
+    var morphPictureImage: UIImage? { thumbView.isHidden ? nil : thumbView.image }
+    var morphGalleryAtRest: Bool { true }
+
+    func endMorph() {
+        NewsMorphRender.reset(root: root, pieces: [avatarView, nameLabel, ageLabel, viewsLine, bodyLabel,
+                                                   thumbView, videoLabel])
     }
 
     // MARK: Content

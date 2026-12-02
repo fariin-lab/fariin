@@ -44,7 +44,7 @@ enum NewsListRow: Hashable {
 /// reader stopped, unread dots and the "You stopped here" divider; the "N new posts" pill with the
 /// newest channels' avatars; Expanded rows (gallery, cards, Show more, one floating avatar per run);
 /// the mode change as a crossfade with the anchor rule on the 0.5 s system spring; pinch with the
-/// rubber band; copy protection; VoiceOver actions. The full mode flight is stage 5.
+/// rubber band; copy protection; VoiceOver actions. Stage 5: the full mode flight (`NewsMorphFlight`).
 /// Stages 3 + 4: For you (its "New posts" pill, caught-up buttons, the interests block, the hidden
 /// panel with leaving fades and the Undo return, the store's toast), the long-press menus (For you:
 /// vote row + Share; Added and search: Share), the For you swipes (`NewsSwipeController` per cell),
@@ -136,6 +136,10 @@ enum NewsListRow: Hashable {
     private var morphOverlay: UIView?
     /// The pinch scale the crossfade's picture was taken at: the picture follows the fingers from it.
     private var morphSnapScale: CGFloat = 1
+    /// Stage 5: the full flight while it runs (nil for the Reduce Motion crossfade).
+    private var flight: NewsMorphFlight?
+    /// Floating avatars a flying avatar stands in for, and where that flyer lands (ANIMATIONS 2.8, 2.9).
+    private var flightAvatars: [String: CGPoint] = [:]
     private let modeHaptic = UIImpactFeedbackGenerator(style: .medium)
 
     // Pinch (SPEC 8.5 [M50], ANIMATIONS 3).
@@ -298,6 +302,7 @@ enum NewsListRow: Hashable {
         guard let ds = dataSource else { return }
         var snap = ds.snapshot()
         guard !snap.itemIdentifiers.isEmpty else { return }
+        if flight != nil { finishMorph() }
         snap.reconfigureItems(snap.itemIdentifiers)
         layout.invalidateLayout()
         ds.apply(snap, animatingDifferences: false)
@@ -810,6 +815,8 @@ enum NewsListRow: Hashable {
                 changed.append(id)
             }
         }
+        // A data change lands a running flight first: its pictures belong to the rows being replaced.
+        if flight != nil { finishMorph() }
         let anchor = preserve ? captureAnchor() : nil
 
         rows.merge(newRows) { _, new in new }
@@ -886,9 +893,13 @@ enum NewsListRow: Hashable {
             wireTouch(c, id: row.id)
             return c
         case .divider:
-            return cv.dequeueReusableCell(withReuseIdentifier: NewsDividerCell.reuse, for: ip)
+            let c = cv.dequeueReusableCell(withReuseIdentifier: NewsDividerCell.reuse, for: ip)
+            // A row a flight slid and the list reused at once starts home.
+            if flight != nil { c.contentView.transform = .identity }
+            return c
         case .status(let s):
             let c = cv.dequeueReusableCell(withReuseIdentifier: NewsStatusCell.reuse, for: ip) as! NewsStatusCell
+            if flight != nil { c.contentView.transform = .identity }
             c.configure(s)
             c.onButton = { [weak self] in self?.statusAction(s) }
             c.onSecondButton = { [weak self] in self?.statusSecondAction(s) }
@@ -1561,8 +1572,11 @@ enum NewsListRow: Hashable {
     /// kept by the anchor rule (at the top the first row stays; else the row crossing the viewport
     /// centre keeps its centre, from exact heights), and the old picture fades out over the new on the
     /// 0.5 s system spring (Reduce Motion: a 0.2 s crossfade). Rows ignore touches until it lands;
-    /// open swipes close in the same pass; a medium haptic marks every animated change. The full
-    /// flight (avatar, name, text, thumbnail into the gallery) is stage 5.
+    /// open swipes close in the same pass; a medium haptic marks every animated change.
+    /// Stage 5: instead of the crossfade, the full flight (`startFlight`, `NewsMorphFlight`): rows
+    /// travel from their old places, the avatar flies into the floating one (and back), name / time /
+    /// views restyle and travel, the text scales into the bubble, the thumbnail becomes gallery photo 1
+    /// (and back), leaving parts fade and blur out, arriving parts fade and blur in.
     func switchMode(_ newMode: NewsDisplayMode, animated: Bool) {
         guard newMode != mode else { return }
         guard isViewLoaded, dataSource != nil else {
@@ -1571,8 +1585,13 @@ enum NewsListRow: Hashable {
         }
         let cv = collectionView
         finishMorph()
-        NewsSwipeController.openController?.close(animated: animated)
         let canAnimate = animated && cv.window != nil && !ids.isEmpty
+        // Stage 5: the full flight (ANIMATIONS 2.5-2.21); Reduce Motion keeps the 0.2 s crossfade.
+        let useFlight = canAnimate && !NewsMotion.reduceMotion
+        // The old rows are read before an open swipe closes: its content flies back from its offset.
+        let before = useFlight ? captureMorphBefore() : nil
+        // The flight closes an open swipe at once (2.21: surface and button gone in the same commit).
+        NewsSwipeController.openController?.close(animated: useFlight ? false : animated)
 
         let visibleTop = cv.contentOffset.y + cv.adjustedContentInset.top
         let visibleHeight = cv.bounds.height - cv.adjustedContentInset.top - cv.adjustedContentInset.bottom
@@ -1585,7 +1604,7 @@ enum NewsListRow: Hashable {
         let topOffset = cv.contentOffset
 
         var overlay: UIView?
-        if canAnimate, let snap = cv.snapshotView(afterScreenUpdates: false) {
+        if canAnimate, !useFlight, let snap = cv.snapshotView(afterScreenUpdates: false) {
             snap.frame = cv.frame
             snap.isUserInteractionEnabled = false
             view.insertSubview(snap, aboveSubview: cv)
@@ -1606,11 +1625,19 @@ enum NewsListRow: Hashable {
         } else if atTop {
             cv.contentOffset = topOffset
         }
+        if useFlight { cv.layoutIfNeeded() }
         updateFloatingAvatars()
         updatePill()
         noteVisibleRows()
         reportReadSoon()
 
+        if let before {
+            modeHaptic.impactOccurred()
+            morphing = true
+            morphToken += 1
+            startFlight(before, token: morphToken)
+            return
+        }
         guard canAnimate, let overlay else { return }
         modeHaptic.impactOccurred()
         morphing = true
@@ -1632,17 +1659,301 @@ enum NewsListRow: Hashable {
         guard morphToken == token else { return }
         morphing = false
         morphOverlay = nil
+        if let f = flight {
+            flight = nil
+            f.finish()
+            landFlightAvatars(catchUp: true)
+            // The raised margin ends 0.1 s after the pass (2.7): the edges are checked again then.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self, self.flight == nil else { return }
+                self.checkEdges(recheck: true)
+            }
+        }
     }
 
-    /// A mode change still fading: end it at once (a new change, teardown).
+    /// A mode change still running: end it at once (a new change, a data update, teardown).
     private func finishMorph() {
         if let o = morphOverlay {
             o.layer.removeAllAnimations()
             o.removeFromSuperview()
         }
         morphOverlay = nil
+        if let f = flight {
+            flight = nil
+            f.finish()
+            landFlightAvatars(catchUp: false)
+        }
         morphing = false
         morphToken += 1
+    }
+
+    /// The floating avatars come back once their flyers are gone. `catchUp`: one that a scroll moved
+    /// while its flyer travelled closes the gap on the 0.3 s curve (ANIMATIONS 2.9).
+    private func landFlightAvatars(catchUp: Bool) {
+        let landed = flightAvatars
+        flightAvatars.removeAll()
+        guard !landed.isEmpty else { return }
+        updateFloatingAvatars()
+        for (key, point) in landed {
+            guard let v = avatarViews[key] else { continue }
+            v.alpha = 1
+            let dx = point.x - v.center.x
+            let dy = point.y - v.center.y
+            guard catchUp, abs(dx) > 0.5 || abs(dy) > 0.5 else { continue }
+            v.transform = CGAffineTransform(translationX: dx, y: dy)
+            NewsMotion.curveAnimator(0.3) { v.transform = .identity }.startAnimation()
+        }
+    }
+
+    // MARK: The flight (stage 5, ANIMATIONS 2.5-2.21)
+
+    /// The list before a mode change.
+    private struct MorphBefore {
+        let offsetY: CGFloat
+        /// Every row's frame in the old layout.
+        let frames: [String: CGRect]
+        /// The post rows on screen, as pictures (No Screenshots rows and rows on their way out left out).
+        let rows: [String: NewsMorphOldRow]
+        /// Expanded: the floating avatars on screen by run head, and each post's run head.
+        let avatars: [String: (frame: CGRect, image: UIImage?)]
+        let runHead: [String: String]
+    }
+
+    private func captureMorphBefore() -> MorphBefore {
+        let cv = collectionView
+        var frames: [String: CGRect] = [:]
+        frames.reserveCapacity(ids.count)
+        for (i, id) in ids.enumerated() {
+            if let f = layout.frame(atItem: i) { frames[id] = f }
+        }
+        var old: [String: NewsMorphOldRow] = [:]
+        for ip in cv.indexPathsForVisibleItems where ip.section == 0 && ip.item < ids.count {
+            let id = ids[ip.item]
+            guard let cell = cv.cellForItem(at: ip), let row = cell as? NewsMorphRow, let p = row.post,
+                  !NewsRestrictions.lookup(cid: p.channel.cid).noScreenshots, !isLeavingRow(id) else { continue }
+            old[id] = NewsMorphCapture.old(row, cell: cell)
+        }
+        var avatars: [String: (frame: CGRect, image: UIImage?)] = [:]
+        var heads: [String: String] = [:]
+        if mode == .expanded {
+            for (key, v) in avatarViews where !v.isHidden && v.alpha > 0.01 {
+                avatars[key] = (frame: v.frame, image: v.image)
+            }
+            for run in runs where run.upperBound < ids.count {
+                let head = ids[run.lowerBound]
+                for i in run { heads[ids[i]] = head }
+            }
+        }
+        return MorphBefore(offsetY: cv.contentOffset.y, frames: frames, rows: old, avatars: avatars, runHead: heads)
+    }
+
+    /// A stand-in for a row the change takes off screen while it still travels across it (the raised
+    /// preload margin, ANIMATIONS 2.7), configured as `cell(for:)` configures a real one.
+    private func morphGhost(_ p: NewsPost, unread: Bool, item: Int, width: CGFloat) -> UICollectionViewCell? {
+        guard !NewsRestrictions.lookup(cid: p.channel.cid).noScreenshots else { return nil }
+        if mode == .expanded {
+            let c = NewsExpandedCell(frame: .zero)
+            let m = expandedMeasure(p, width: width)
+            c.configure(post: p, shape: m.shape, text: m.text, nowMs: NewsClock.nowMs(), unread: unread,
+                        separatorFull: !followedByPost(item, in: ids, rows), protected: false)
+            return c
+        }
+        let c = NewsCompactCell(frame: .zero)
+        let m = measure(p, width: width)
+        c.configure(post: p, lines: m.lines, display: m.display, nowMs: NewsClock.nowMs(), unread: unread,
+                    reaction: NewsReactionPick.forViewsLine(p.topReaction), protected: false)
+        return c
+    }
+
+    /// Builds and plays the flight from the old rows to the rows now in place (the list already
+    /// switched and kept its anchor).
+    private func startFlight(_ before: MorphBefore, token: Int) {
+        let cv = collectionView
+        let toExpanded = mode == .expanded
+        // Old content coordinates -> new: the screen position is what stays.
+        let shift = cv.contentOffset.y - before.offsetY
+        let f = NewsMorphFlight(in: cv)
+        flight = f
+        flightAvatars.removeAll()
+
+        var targets: [(item: Int, id: String, cell: UICollectionViewCell)] = []
+        var onScreen = Set<String>()
+        for ip in cv.indexPathsForVisibleItems where ip.section == 0 && ip.item < ids.count {
+            guard let c = cv.cellForItem(at: ip) else { continue }
+            targets.append((item: ip.item, id: ids[ip.item], cell: c))
+            onScreen.insert(ids[ip.item])
+        }
+        // Rows that were on screen and land off it keep a stand-in for the pass (2.7).
+        let width = cv.bounds.width
+        for id in before.rows.keys where !onScreen.contains(id) {
+            guard let i = ids.firstIndex(of: id), let nf = layout.frame(atItem: i),
+                  case .post(let p, let unread)? = rows[id],
+                  let g = morphGhost(p, unread: unread, item: i, width: width) else { continue }
+            f.addGhost(g, frame: nf)
+            targets.append((item: i, id: id, cell: g))
+        }
+        targets.sort { $0.item < $1.item }
+
+        let mx = NewsExpandedMetrics.self
+        let k = BubbleMetrics.bodyFont.pointSize / NewsRowMetrics.textFont.pointSize
+        var usedHeads = Set<String>()
+        for t in targets {
+            let oldFrame = before.frames[t.id]?.offsetBy(dx: 0, dy: shift)
+            guard let row = t.cell as? NewsMorphRow, let p = row.post else {
+                // Dividers, status rows, the interests block, hidden panels: they only travel.
+                if let o = oldFrame { f.slide(t.cell.contentView, dy: o.minY - t.cell.frame.minY) }
+                continue
+            }
+            let leavingRow = isLeavingRow(t.id)
+            let home = NewsMorphRender.frame(of: row.motionView, in: t.cell)
+            guard let old = before.rows[t.id]?.shifted(shift) else {
+                // Not on screen before, No Screenshots, or on its way out: it travels and fades (the
+                // crossfade fallback); a No Screenshots row is never drawn outside its secure canvas.
+                let protected = NewsRestrictions.lookup(cid: p.channel.cid).noScreenshots
+                f.arrive(row, cell: t.cell, from: oldFrame ?? home, fade: !leavingRow,
+                         cover: !leavingRow && !protected)
+                continue
+            }
+            let d = CGVector(dx: home.minX - old.root.minX, dy: home.minY - old.root.minY)
+            var pieces = old.pieces
+            var hide: [UIView] = []
+
+            // Name, time, views: the same views restyled at once, their frames travel (2.11).
+            for part in [NewsMorphPart.name, .age, .views] {
+                let views = row.morphViews(part).filter { !$0.isHidden && $0.bounds.width >= 1 }
+                guard let o = pieces[part], !views.isEmpty else { continue }
+                let frames = views.map { NewsMorphRender.frame(of: $0, in: t.cell) }
+                let u = NewsMorphRender.union(frames)
+                let dx = o.frame.minX - u.minX
+                let dy = o.frame.midY - u.midY
+                for (v, nf) in zip(views, frames) {
+                    f.fly(NewsMorphRender.image(of: v), from: nf.offsetBy(dx: dx, dy: dy), to: nf)
+                }
+                hide.append(contentsOf: views)
+                pieces[part] = nil
+            }
+
+            // Text (2.12): Compact text into the bubble, scaled by bubble font / 15 about its top-left
+            // corner, fading on the pass and blurring out; back to Compact the reverse.
+            let newText = row.morphViews(.text).first(where: { !$0.isHidden && $0.bounds.width >= 1 })
+            let newTextFrame = newText.map { NewsMorphRender.frame(of: $0, in: t.cell) }
+            if toExpanded {
+                if let o = pieces[.text], let img = o.images.first?.image {
+                    let origin = newTextFrame?.origin ?? CGPoint(x: o.frame.minX + d.dx, y: o.frame.minY + d.dy)
+                    let to = CGRect(x: origin.x, y: origin.y, width: o.frame.width * k, height: o.frame.height * k)
+                    f.fly(img, from: o.frame, to: to, alpha: (from: 1, to: 0), blur: .out)
+                    pieces[.text] = nil
+                }
+            } else if let v = newText, let nf = newTextFrame {
+                let origin = pieces[.text]?.frame.origin ?? CGPoint(x: nf.minX - d.dx, y: nf.minY - d.dy)
+                let from = CGRect(x: origin.x, y: origin.y, width: nf.width * k, height: nf.height * k)
+                if f.fly(NewsMorphRender.image(of: v), from: from, to: nf, alpha: (from: 0, to: 1),
+                         blur: .into) != nil {
+                    hide.append(v)
+                }
+            }
+
+            // The avatar (2.8, 2.10): into the run's floating one and back. The first post of a run on
+            // screen carries it; a later post's own avatar fades out into it (or in from it).
+            if toExpanded {
+                if let o = pieces[.avatar], let img = old.avatarImage, let head = runHead(of: t.item),
+                   let to = floatingFrame(head: head) {
+                    let first = usedHeads.insert(head).inserted
+                    f.fly(img, from: o.frame, to: to, fill: true, alpha: (from: 1, to: first ? 1 : 0),
+                          corner: (from: o.frame.width / 2, to: mx.avatar / 2))
+                    if first { flightAvatars[head] = CGPoint(x: to.midX, y: to.midY) }
+                    pieces[.avatar] = nil
+                }
+            } else if let av = row.morphViews(.avatar).first as? UIImageView, !av.isHidden,
+                      let head = before.runHead[t.id], let a = before.avatars[head] {
+                let from = a.frame.offsetBy(dx: 0, dy: shift)
+                let to = NewsMorphRender.frame(of: av, in: t.cell)
+                let first = usedHeads.insert(head).inserted
+                if f.fly(a.image ?? av.image, from: from, to: to, fill: true, alpha: (from: first ? 1 : 0, to: 1),
+                         corner: (from: mx.avatar / 2, to: to.width / 2)) != nil {
+                    hide.append(av)
+                }
+            }
+
+            // The first picture (2.15-2.18): the thumbnail becomes gallery photo 1 and back, the video
+            // label riding its corner. Fallback (no picture yet, a panorama wider than 4:1, the gallery
+            // scrolled off photo 1, no gallery): both fade in place.
+            let wholeShape = p.media.first.map { Double($0.w) <= 4 * Double(max(1, $0.h)) } ?? false
+            if wholeShape, let o = pieces[.picture], let img = old.pictureImage, old.galleryAtRest,
+               let np = row.morphViews(.picture).first {
+                let to = NewsMorphRender.frame(of: np, in: t.cell)
+                let fromCorner = toExpanded ? NewsRowMetrics.thumbCorner : mx.galleryCorner
+                let toCorner = toExpanded ? mx.galleryCorner : NewsRowMetrics.thumbCorner
+                if toExpanded {
+                    // The photo travels beneath; the thumbnail over it goes after 55 % of the pass.
+                    f.fly(row.morphPictureImage ?? img, from: o.frame, to: to, fill: true,
+                          corner: (from: fromCorner, to: toCorner))
+                    let top = f.fly(img, from: o.frame, to: to, fill: true, corner: (from: fromCorner, to: toCorner))
+                    f.keyframes(top, values: [1, 1, 0], times: [0, 0.55, 1])
+                } else {
+                    // The photo's pixels stand in as the thumbnail, opaque, and travel home.
+                    f.fly(img, from: o.frame, to: to, fill: true, corner: (from: fromCorner, to: toCorner))
+                }
+                hide.append(np)
+                pieces[.picture] = nil
+                if let ov = pieces[.video], let vimg = ov.images.first?.image,
+                   let nv = row.morphViews(.video).first {
+                    let label = f.fly(vimg, from: ov.frame, to: NewsMorphRender.frame(of: nv, in: t.cell))
+                    f.keyframes(label, values: [1, 1, 0], times: [0, 0.97, 1])
+                    pieces[.video] = nil
+                }
+            }
+
+            // Pieces only the old row had travel with it and fade (and blur) out.
+            for (part, o) in pieces {
+                for im in o.images {
+                    let to = im.frame.offsetBy(dx: d.dx, dy: d.dy)
+                    switch part {
+                    case .avatar:
+                        let r = im.frame.width / 2
+                        f.fly(old.avatarImage, from: im.frame, to: to, fill: true, alpha: (from: 1, to: 0),
+                              corner: (from: r, to: r))
+                    case .picture:
+                        let r = toExpanded ? NewsRowMetrics.thumbCorner : mx.galleryCorner
+                        f.fly(old.pictureImage, from: im.frame, to: to, fill: true, alpha: (from: 1, to: 0),
+                              corner: (from: r, to: r))
+                    default:
+                        f.fly(im.image, from: im.frame, to: to, alpha: (from: 1, to: 0), blur: .out)
+                    }
+                }
+            }
+
+            f.leave(old, by: d)
+            f.hide(hide)
+            let fromRoot = CGRect(x: old.root.minX, y: old.root.minY, width: old.root.width,
+                                  height: oldFrame?.height ?? old.root.height)
+            f.arrive(row, cell: t.cell, from: fromRoot, fade: !leavingRow, cover: !leavingRow)
+        }
+        // Floating avatars a flyer stands in for stay hidden until it lands.
+        updateFloatingAvatars()
+        f.run { [weak self] in self?.morphLanded(token) }
+    }
+
+    /// The run head of row `item` (Expanded floats one avatar per run).
+    private func runHead(of item: Int) -> String? {
+        guard let r = runs.first(where: { $0.contains(item) }), r.lowerBound < ids.count else { return nil }
+        return ids[r.lowerBound]
+    }
+
+    /// Where the list places a run's floating avatar now (content coordinates).
+    private func floatingFrame(head: String) -> CGRect? {
+        let m = NewsExpandedMetrics.self
+        if let v = avatarViews[head] {
+            return CGRect(x: v.center.x - m.avatar / 2, y: v.center.y - m.avatar / 2, width: m.avatar, height: m.avatar)
+        }
+        guard let i = ids.firstIndex(of: head), let r = runs.first(where: { $0.lowerBound == i }),
+              r.upperBound < ids.count,
+              let top = layout.frame(atItem: r.lowerBound)?.minY,
+              let bottom = layout.frame(atItem: r.upperBound)?.maxY else { return nil }
+        let cv = collectionView
+        let y = NewsFloatMath.avatarY(runTop: top, runBottom: bottom,
+                                      visibleTop: cv.contentOffset.y + cv.adjustedContentInset.top)
+        return CGRect(x: m.avatarX, y: y, width: m.avatar, height: m.avatar)
     }
 
     // MARK: Pinch (SPEC 8.5 [M50], ANIMATIONS 3)
@@ -2127,6 +2438,12 @@ enum NewsListRow: Hashable {
             // Bounds and center, not frame: the Undo rise animates this view's transform.
             v.bounds = CGRect(x: 0, y: 0, width: m.avatar, height: m.avatar)
             v.center = CGPoint(x: m.avatarX + dx + m.avatar / 2, y: y + m.avatar / 2)
+            if flightAvatars[key] != nil {
+                // A flying avatar stands in for it until the morph lands (ANIMATIONS 2.8).
+                v.alpha = 0
+                used.insert(key)
+                continue
+            }
             if !avatarReturnIds.isEmpty, run.upperBound < ids.count {
                 let back = run.filter { avatarReturnIds.contains(ids[$0]) }
                 if !back.isEmpty {
@@ -2272,7 +2589,9 @@ enum NewsListRow: Hashable {
 
     /// Fires a load when an edge is ENTERED (or rechecked after the list grew).
     private func checkEdges(recheck: Bool) {
-        guard isViewLoaded, case .feed(let seg) = content, shutterTarget == nil, !holdChanges, postCount > 0 else {
+        // A morph's rows keep still for its pass (ANIMATIONS 2.7): the edges are checked when it lands.
+        guard isViewLoaded, case .feed(let seg) = content, shutterTarget == nil, !holdChanges, postCount > 0,
+              flight == nil else {
             atTopEdge = false
             atBottomEdge = false
             return

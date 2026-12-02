@@ -242,12 +242,17 @@ final class NewsCardView: UIView {
         layout(root: root, host: host)
     }
 
+    /// Bounds and centre, never `frame`: the Undo rise and the mode morph move `root` by its
+    /// transform, and a frame set under a transform is undefined.
     func layout(root: UIView, host: UIView) {
+        let area: CGRect
         if isOn, let c = canvas {
             c.frame = host.bounds
-            root.frame = c.bounds
+            area = c.bounds
         } else {
-            root.frame = host.bounds
+            area = host.bounds
         }
+        root.bounds = CGRect(origin: .zero, size: area.size)
+        root.center = CGPoint(x: area.midX, y: area.midY)
     }
 }
