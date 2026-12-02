@@ -98,6 +98,21 @@ enum AutoDownloadPrefs {
                                   isConstrained: NetworkState.shared.isConstrained)
     }
 
+    /// ⛔ THE START OF A VIDEO ON MOBILE DATA (speed plan item 14, 2026-12-02). With videos on
+    /// "Wi-Fi" a row on screen over mobile data fetched nothing before the tap, so every tap waited
+    /// for the network. Now it fetches a small opening (about 0.5 MB, `ChatVideoStream`) unless this
+    /// switch is off (Settings > Storage and Data > Videos), Low Data Mode is on, or videos are set
+    /// to "Never". On by default.
+    static let videoStartsKey = "autodl.videoStartsCellular"
+    static var videoStartsOnCellular: Bool {
+        UserDefaults.standard.object(forKey: videoStartsKey) as? Bool ?? true
+    }
+    /// Whether that small opening may load right now.
+    static var smallVideoStartAllowedNow: Bool {
+        videoStartsOnCellular && policy(.videos) != "never"
+            && NetworkState.shared.isOnline && !NetworkState.shared.isConstrained
+    }
+
     static var voicePolicy: VoiceAutoDownload.Policy {
         VoiceAutoDownload.Policy(rawValue: policy(.audio)) ?? .always
     }

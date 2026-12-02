@@ -626,7 +626,16 @@ final class MediaDownloadOverlay {
         default: break
         }
         let cellularOK = AutoDownloadPrefs.policy(.videos) == "always"
-        guard AutoDownloadPrefs.currentNetwork == .wifi || cellularOK else { return }
+        guard AutoDownloadPrefs.currentNetwork == .wifi || cellularOK else {
+            // Mobile data with videos on Wi-Fi only: a small opening of a plain clip, so Play still
+            // starts at once (speed plan item 14). Never in Low Data Mode; sealed clips wait.
+            guard AutoDownloadPrefs.smallVideoStartAllowedNow,
+                  ChatVideoStream.canStream(enc: t.enc, cid: t.cid, url: t.url) else { return }
+            preloadingId = t.itemId
+            ChatVideoStream.preload(itemId: t.itemId, url: t.url, allowCellular: true,
+                                    bytes: ChatVideoStream.cellularPreloadBytes, allowConstrained: false)
+            return
+        }
         preloadingId = t.itemId
         if let enc = t.enc, EncVideoStream.canStream(enc: enc, url: t.url) {
             EncVideoStream.preload(itemId: t.itemId, url: t.url, enc: enc, allowCellular: cellularOK)

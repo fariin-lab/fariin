@@ -124,6 +124,9 @@ struct StorageDataView: View {
 struct AutoDownloadPage: View {
     let kind: AutoDownloadPrefs.Kind
     @State private var selection: String
+    /// Videos only: the small opening on mobile data (speed plan item 14). Same key as
+    /// `AutoDownloadPrefs.videoStartsKey`.
+    @AppStorage("autodl.videoStartsCellular") private var videoStarts = true
 
     init(kind: AutoDownloadPrefs.Kind) {
         self.kind = kind
@@ -153,6 +156,13 @@ struct AutoDownloadPage: View {
                 Text(kind == .photos
                      ? "When off, photos show a blurred preview until you tap them."
                      : "When allowed, \(kind.label.lowercased()) download in the background as chats open, so they play instantly.")
+            }
+            if kind == .videos {
+                Section {
+                    Toggle("Load Video Starts on Cellular", isOn: $videoStarts).tint(.green)
+                } footer: {
+                    Text("Loads the first moments of videos you scroll past, about 0.5 MB each, so they start faster. Never in Low Data Mode.")
+                }
             }
         }
         .navigationTitle(kind.label)

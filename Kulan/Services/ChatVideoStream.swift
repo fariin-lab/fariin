@@ -68,6 +68,9 @@ final class ChatVideoStream: NSObject {
     private static let readAheadPieces = 4
     /// What a row on screen fetches before the tap: the index plus the first seconds.
     static let preloadBytes: Int64 = 1536 * 1024
+    /// The smaller opening fetched on mobile data when the videos setting is Wi-Fi only (speed
+    /// plan item 14): the index and the first second or two, so Play still starts at once.
+    static let cellularPreloadBytes: Int64 = 512 * 1024
     private static let maxPreloads = 2
     private static let maxQueuedPreloads = 6
     private static let metaSaveEvery: Int64 = 512 * 1024
@@ -138,6 +141,8 @@ final class ChatVideoStream: NSObject {
         /// A preload wants the clip up to here.
         var preloadEnd: Int64?
         var preloadCellular = false
+        /// The preload may also run in Low Data Mode (only when the videos setting allows mobile).
+        var preloadConstrained = false
         var holdsPreloadSlot = false
         /// The "r2:" reference when the clip is on R2: every range fetch goes to `signed` instead
         /// of `remote`, and one signing call (`signing`) serves all the pieces waiting on it.
@@ -243,8 +248,14 @@ final class ChatVideoStream: NSObject {
     }
 
     /// Fetch the opening of a clip whose row came on screen. No-op when it is here already.
-    static func preload(itemId: String, url: String, allowCellular: Bool) {
-        shared.queue.async { shared.enqueuePreload(itemId, url, cellular: allowCellular) }
+    /// `bytes`: how much of the opening. `allowConstrained` (Low Data Mode) follows
+    /// `allowCellular` unless given.
+    static func preload(itemId: String, url: String, allowCellular: Bool,
+                        bytes: Int64 = ChatVideoStream.preloadBytes, allowConstrained: Bool? = nil) {
+        let constrained = allowConstrained ?? allowCellular
+        shared.queue.async {
+            shared.enqueuePreload(itemId, url, cellular: allowCellular, constrained: constrained, bytes: bytes)
+        }
     }
 
     /// The row left the screen: drop its preload, unless a player is now reading the clip.
@@ -489,7 +500,7 @@ final class ChatVideoStream: NSObject {
         if isPreload {
             // Mobile data only when the videos setting allows it there; Low Data Mode counts as mobile.
             req.allowsExpensiveNetworkAccess = e.preloadCellular
-            req.allowsConstrainedNetworkAccess = e.preloadCellular
+            req.allowsConstrainedNetworkAccess = e.preloadConstrained
         }
         let task = session.dataTask(with: req)
         task.priority = urgent ? URLSessionTask.highPriority
@@ -547,14 +558,16 @@ final class ChatVideoStream: NSObject {
 
     // MARK: - Preload
 
-    private func enqueuePreload(_ id: String, _ url: String, cellular: Bool) {
+    private func enqueuePreload(_ id: String, _ url: String, cellular: Bool, constrained: Bool, bytes: Int64) {
         if VideoCache.url(for: id) != nil { return }
         guard let e = entry(id, url) else { return }
-        let want = min(Self.preloadBytes, e.total ?? Self.preloadBytes)
+        let size = max(Self.pieceSize, bytes)
+        let want = min(size, e.total ?? size)
         if e.promoted || e.map.contains(0 ..< want) || e.watchers > 0 { settle(e); return }
         if e.preloadEnd != nil { return }   // running or queued already
-        e.preloadEnd = Self.preloadBytes
+        e.preloadEnd = size
         e.preloadCellular = cellular
+        e.preloadConstrained = constrained
         if runningPreloads < Self.maxPreloads {
             runningPreloads += 1
             e.holdsPreloadSlot = true
