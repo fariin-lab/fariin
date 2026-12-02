@@ -1284,7 +1284,11 @@ struct VideoPlayerScreen: View {
             made = EncVideoStream.asset(itemId: message.id, url: s, enc: enc, key: encKey,
                                         via: (cid: cid, mid: message.id), fillAll: !userDownload)
         } else {
-            made = ChatVideoStream.asset(itemId: message.id, url: s)
+            // The length, when the bubble already asked for it or a download learnt it: the first
+            // pieces then go out together (speed plan item 13).
+            var hint = MediaDownloads.shared.knownSize(for: s)
+            if hint == nil, case .downloading(_, let total?) = state { hint = total }
+            made = ChatVideoStream.asset(itemId: message.id, url: s, sizeHint: hint)
         }
         guard let made else { return false }
         // One transfer for these bytes: the stream takes over from an AUTOMATIC full download still

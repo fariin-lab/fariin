@@ -59,6 +59,9 @@ final class ChatVideoStream: NSObject {
     /// The fetch unit. 512 KB is about 2 s of our 2 Mbps clips: big enough that a request's round
     /// trip is small beside it, small enough that a seek wastes little.
     static let pieceSize: Int64 = 512 * 1024
+    /// The first piece of an opening burst (see `startOpeningBurst`): small, so the bytes the
+    /// player reads first (the mp4 header and index) are a request of their own.
+    private static let firstPieceSize: Int64 = 128 * 1024
     /// Transfers per clip at once (the player's, the read-ahead and the fill together).
     private static let maxFetches = 4
     /// How far past the offset the player is waiting on counts as urgent.
@@ -151,6 +154,12 @@ final class ChatVideoStream: NSObject {
         var openedAt: UInt64?
         var ttfbLogged = false
         var infoLogged = false
+        /// The clip's length as the app already knew it before any range came back (the size the
+        /// bubble asked for, or a download's total). Only for scheduling the opening burst: the
+        /// player is told the length the server sends, never this.
+        var sizeHint: Int64?
+        /// The opening burst went out for the current player (one per open).
+        var burstDone = false
         init(id: String, urlString: String, remote: URL, dataURL: URL, metaURL: URL) {
             self.id = id; self.urlString = urlString; self.remote = remote
             self.dataURL = dataURL; self.metaURL = metaURL
@@ -167,6 +176,9 @@ final class ChatVideoStream: NSObject {
         let isPreload: Bool
         /// The entry's `signGen` when this piece was sent.
         var gen = 0
+        /// One of the opening burst's later pieces, sent before the length was confirmed. A 416
+        /// (past the end) or a 200 (a server that ignored the range) only drops it.
+        var burst = false
         init(entryId: String, range: Range<Int64>, task: URLSessionDataTask, isPreload: Bool) {
             self.entryId = entryId; self.start = range.lowerBound; self.cursor = range.lowerBound
             self.end = range.upperBound; self.task = task; self.isPreload = isPreload
@@ -217,8 +229,10 @@ final class ChatVideoStream: NSObject {
 
     /// An asset that plays `url` through the partial file of `itemId`, and the bytes already held
     /// (for the diag line). Nil: play it the old way. Call `release` with the asset when done.
-    static func asset(itemId: String, url: String) -> (asset: AVURLAsset, held: Int64)? {
-        shared.makeAsset(itemId, url)
+    /// `sizeHint`: the clip's length if the app already knows it; the first pieces then go out
+    /// together instead of one, then the rest after its answer.
+    static func asset(itemId: String, url: String, sizeHint: Int64? = nil) -> (asset: AVURLAsset, held: Int64)? {
+        shared.makeAsset(itemId, url, sizeHint: sizeHint)
     }
 
     /// The player is gone: stop its transfers, keep what arrived.
@@ -245,7 +259,7 @@ final class ChatVideoStream: NSObject {
 
     // MARK: - Assets
 
-    private func makeAsset(_ id: String, _ url: String) -> (asset: AVURLAsset, held: Int64)? {
+    private func makeAsset(_ id: String, _ url: String, sizeHint: Int64?) -> (asset: AVURLAsset, held: Int64)? {
         var comps: URLComponents
         if R2Media.isRef(url) {
             // "r2:chat/<cid>/<file>" has no host; the player's url gets one so it is a plain
@@ -271,6 +285,8 @@ final class ChatVideoStream: NSObject {
             e.openedAt = DispatchTime.now().uptimeNanoseconds
             e.ttfbLogged = false
             e.infoLogged = false
+            if let sizeHint, sizeHint > 0 { e.sizeHint = sizeHint }
+            e.burstDone = false
             loaders[key] = loader
             // A preload still waiting for a slot is not needed any more: the player fetches now.
             if !e.holdsPreloadSlot {
@@ -378,9 +394,17 @@ final class ChatVideoStream: NSObject {
         let mine = fetches.values.filter { $0.entryId == e.id }
         guard let total = e.total else {
             // The first response tells us the length; until it does, one piece from the start.
+            // ⛔ UNLESS THE LENGTH IS KNOWN ALREADY (speed plan item 13, 2026-12-02): then the first
+            // pieces go out together, saving the round trip before the rest could start. Only once
+            // the link is in hand (an R2 clip signs first; the pump comes back here after).
             if mine.isEmpty {
                 let from = e.map.contiguous(from: 0)
-                startFetch(e, from ..< from + Self.pieceSize, urgent: true, isPreload: false)
+                if let hint = e.sizeHint, !e.burstDone, from < hint, link(e) != nil {
+                    e.burstDone = true
+                    startOpeningBurst(e, from: from, size: hint)
+                } else {
+                    startFetch(e, from ..< from + Self.pieceSize, urgent: true, isPreload: false)
+                }
             }
             return
         }
@@ -424,6 +448,23 @@ final class ChatVideoStream: NSObject {
         }
     }
 
+    /// Up to `maxFetches` pieces from `from` at once: a small urgent first one, then whole pieces
+    /// on the usual piece boundaries (so the fill that follows lines up with them), none past
+    /// `size`. The length the player gets still comes from the first answer.
+    private func startOpeningBurst(_ e: Entry, from: Int64, size: Int64) {
+        var lo = from
+        var n = 0
+        while lo < size, n < Self.maxFetches {
+            let hi = n == 0
+                ? min(size, lo + Self.firstPieceSize)
+                : min(size, (lo / Self.pieceSize + 1) * Self.pieceSize)
+            startFetch(e, lo ..< hi, urgent: n == 0, isPreload: false, burst: n > 0)
+            lo = hi
+            n += 1
+        }
+        Self.diag("burst id=\(e.id) pieces=\(n) from=\(from)")
+    }
+
     /// The missing stretch of each piece from `from` up to `upTo`, at most `max` of them.
     private func missingPieces(_ e: Entry, from: Int64, upTo: Int64, max n: Int) -> [Range<Int64>] {
         guard from < upTo, n > 0 else { return [] }
@@ -439,7 +480,7 @@ final class ChatVideoStream: NSObject {
         return out
     }
 
-    private func startFetch(_ e: Entry, _ r: Range<Int64>, urgent: Bool, isPreload: Bool) {
+    private func startFetch(_ e: Entry, _ r: Range<Int64>, urgent: Bool, isPreload: Bool, burst: Bool = false) {
         guard !r.isEmpty else { return }
         // An R2 clip waits for its signed link; the pump runs again when it comes.
         guard let remote = link(e) else { sign(e); return }
@@ -455,6 +496,7 @@ final class ChatVideoStream: NSObject {
             : (isPreload ? URLSessionTask.lowPriority : URLSessionTask.defaultPriority)
         let f = Fetch(entryId: e.id, range: r, task: task, isPreload: isPreload)
         f.gen = e.signGen
+        f.burst = burst
         fetches[task.taskIdentifier] = f
         task.resume()
     }
@@ -759,6 +801,12 @@ extension ChatVideoStream: URLSessionDataDelegate {
                 learnTotal(e, t)
                 f.end = min(f.end, t)
             }
+        case 200 where f.burst:
+            // The server ignored the range: the burst's first piece, now the whole file from 0,
+            // brings these bytes too. This one would only fetch the same file a second time.
+            fetches.removeValue(forKey: dataTask.taskIdentifier)
+            completionHandler(.cancel)
+            return
         case 200:
             f.cursor = 0
             if let t = Self.totalLength(http) {
@@ -768,6 +816,13 @@ extension ChatVideoStream: URLSessionDataDelegate {
         default:
             fetches.removeValue(forKey: dataTask.taskIdentifier)
             completionHandler(.cancel)
+            // A burst piece past the real end (the known size was larger): nothing is wrong
+            // with the clip, the piece just was not needed.
+            if f.burst, http.statusCode == 416 {
+                Self.diag("burst past end id=\(e.id) start=\(f.start)")
+                pump(e)
+                return
+            }
             // An R2 403 is first an expired link (as in MediaDownloads): signed again once, and the
             // pump fetches this piece again on the new link (a preload keeps its slot meanwhile).
             // A 403 from a piece sent on an older link just waits for, or uses, the newer one.
