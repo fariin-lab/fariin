@@ -2288,7 +2288,9 @@ struct ChatSearchPage: View {
         let account = me
         Task { @MainActor in
             // Still this tap, this search and this account.
-            func current() -> Bool {
+            // A closure, not a nested func: a nested func is not main-actor isolated even inside
+            // a `Task { @MainActor in }`, and it reads main-actor state (CI 2026-12-02).
+            let current: @MainActor () -> Bool = {
                 opening.token == token && opening.uid == uid && AuthService.shared.uid == account
             }
             defer { if opening.token == token, opening.uid == uid { opening.uid = nil } }
