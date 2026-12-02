@@ -1525,6 +1525,15 @@ struct ChatSearchPage: View {
         if messageHitsQuery != key { messagePage = Self.messagesFirstPage }
         messageHits = found
         messageHitsQuery = key
+        // Search fix #22: chats still paging in (the whole list) when this query began are indexed
+        // once the list is complete, so their messages show for the query on screen. The index's
+        // news re-runs this (its version is in the task id); by then nothing is paging.
+        guard repo.loadingWholeList else { return }
+        while repo.loadingWholeList {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return }
+        }
+        store.start(me: me)
     }
 
     // MARK: Suggestions
@@ -2048,6 +2057,8 @@ struct ChatSearchPage: View {
     @ObservationIgnored private var stamps: [String: String] = [:]
     @ObservationIgnored private var owner = ""
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// Asked to catch up while a build was running: run once more when it ends (Search fix #22).
+    @ObservationIgnored private var pending = false
 
     private init() {}
 
@@ -2080,7 +2091,9 @@ struct ChatSearchPage: View {
     /// - a chat with a delete or edit made on this phone (`MessageSearch.invalidateChat`) is read whole;
     /// - every server read has a time limit.
     func start(me: String) {
-        guard !me.isEmpty, task == nil else { return }
+        guard !me.isEmpty else { return }
+        // A build is running: chats that arrived since (paging) are read when it ends.
+        guard task == nil else { pending = true; return }
         let live = Self.liveStamps(me: me)
         let warm = owner == me && MessageSearch.kept?.uid == me
         let dirty = MessageSearch.takeDirtyChats()
@@ -2151,9 +2164,11 @@ struct ChatSearchPage: View {
                         dirty: Set<String>, loaded: SearchCorpus) {
         task = nil
         loading = false
+        let again = pending
+        pending = false
         // Signed out or switched meanwhile: nothing of this load is kept.
         guard AuthService.shared.uid == me, owner == me else { version &+= 1; return }
-        var topUpNext = false
+        var topUpNext = again
         if let only {
             let read = only.subtracting(loaded.failed)
             let replaced = read.subtracting(loaded.topUp)
