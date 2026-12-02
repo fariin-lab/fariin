@@ -701,6 +701,33 @@ service cloud.firestore {
           && request.resource.data.get('read', 0) is int && request.resource.data.get('muted', false) is bool
           && request.resource.data.get('pinned', false) is bool && request.resource.data.get('archived', false) is bool;
       }
+      // NEWS, the "Added" read mark (2026-12-02, newsfeed SPEC 4.4). One document per person,
+      // users/{uid}/news/added = {pk, at, updatedAt, v}: the newest post read in the Added list, so a
+      // second phone opens where the first one stopped. pk = 13-digit createdAt ms + "!" + cid + "!" +
+      // mid, so string order is time order. Mine only, both ways. Writes need the News switch
+      // (config/features newsFeedUsers, not newsFeedOff), move forward only, and may not point more
+      // than 2 minutes into the future (a future mark would hide every post until that time).
+      // Delete is the reset path. users/{uid}/news/foryou is server-only: nothing here matches it.
+      match /news/{doc} {
+        function newsUser() {
+          let f = get(/databases/$(database)/documents/config/features).data;
+          return !(f.get('newsFeedOff', false) == true) && request.auth.uid in f.get('newsFeedUsers', []);
+        }
+        function markOk() {
+          let d = request.resource.data;
+          return d.keys().hasOnly(['pk', 'at', 'updatedAt', 'v'])
+            && d.pk is string && d.pk.size() <= 200
+            && d.pk.matches('^[0-9]{13}![A-Za-z0-9_-]{1,128}![A-Za-z0-9_-]{1,128}$')
+            && d.at is timestamp && d.at.toMillis() == int(d.pk.split('!')[0])
+            && int(d.pk.split('!')[0]) <= request.time.toMillis() + 120000
+            && d.updatedAt == request.time && d.v == 1;
+        }
+        allow read: if signedIn() && request.auth.uid == uid && doc == 'added';
+        allow create: if signedIn() && request.auth.uid == uid && doc == 'added' && newsUser() && markOk();
+        allow update: if signedIn() && request.auth.uid == uid && doc == 'added' && newsUser() && markOk()
+          && request.resource.data.pk > resource.data.pk;
+        allow delete: if signedIn() && request.auth.uid == uid && doc == 'added';
+      }
       match /blockedGroups/{gid} {
         allow read, delete: if signedIn() && request.auth.uid == uid;
         allow create, update: if signedIn() && request.auth.uid == uid
