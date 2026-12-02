@@ -2137,7 +2137,7 @@ final class ThreadRepository {
                 }
                 self.listenerRetries = 0   // a live snapshot landed: the next error starts backoff over
                 self.listenerFailed = false
-                if !snap.metadata.isFromCache { RecvTiming.note(snap, cid: self.cid) }   // RECVT# (speed plan)
+                if !snap.metadata.isFromCache, self.sawServerWindow { RecvTiming.note(snap, cid: self.cid) }   // RECVT# (speed plan); not the first server window
                 // Don't blank an open thread on an empty offline snapshot.
                 if snap.metadata.isFromCache && snap.documents.isEmpty && !self.messages.isEmpty { return }
                 // Pass whether this is a cache/local snapshot — deletes are only trusted from the SERVER
