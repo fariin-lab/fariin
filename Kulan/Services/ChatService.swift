@@ -1514,6 +1514,13 @@ enum ChatService {
         let clientTs = tapTs ?? Date().timeIntervalSince1970 * 1000
         let turn = turn ?? SendTurn.take(cid)
         defer { turn.finish() }   // every exit, thrown or returned, lets the next send go
+        // SENDT# (speed plan, chat): tap to the member lookup, and tap to the server's answer (or the
+        // refusal). Short ids and milliseconds only, never the text.
+        var lookupMs = -1
+        defer {
+            let endMs = Int(Date().timeIntervalSince1970 * 1000 - clientTs)
+            DiagLog.add("SENDT# text cid=\(cid.suffix(5)) id=\((clientId ?? "-").suffix(5)) lookup=\(lookupMs) end=\(endMs)")
+        }
         // My bubble style, taken now (after the stamp above) unless the composer already took it
         // when the message was written.
         let style: BubbleStyles.Snapshot
@@ -1528,6 +1535,7 @@ enum ChatService {
         // is a random id with no "_", so that distinguishes it from a 1:1 "uidA_uidB" cid.
         var members = await freshGroupMembers(cid, group)   // 2026-09-24 fix-all #111
         if members == nil, !cid.contains("_") { members = try await groupDocMembers(cid) }
+        lookupMs = Int(Date().timeIntervalSince1970 * 1000 - clientTs)
         if let members {
             try await sendGroupText(cid: cid, members: members, text: t, replyTo: replyTo, clientId: clientId, mentions: mentions, preview: preview, forwarded: forwarded,
                                     countsAsUnread: countsAsUnread,
