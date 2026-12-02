@@ -103,8 +103,12 @@ final class RemoteFeatures {
                     if LiveFeatures.shared.chatCards != cards { LiveFeatures.shared.chatCards = cards }
                     if LiveFeatures.shared.trustedLinkChannels != trusted { LiveFeatures.shared.trustedLinkChannels = trusted }
                     if LiveFeatures.shared.articlesChannels != artChannels { LiveFeatures.shared.articlesChannels = artChannels }
+                    // News-only follows leave or rejoin Chats with the flag (newsfeed SPEC 6.8, M37): the
+                    // chat list and the live slots follow it now, not at the next snapshot.
+                    let newsWasOn = ChannelFollows.shared.newsSplitOn
                     if LiveFeatures.shared.newsFeedUsers != newsUsers { LiveFeatures.shared.newsFeedUsers = newsUsers }
                     if LiveFeatures.shared.newsFeedOff != newsOff { LiveFeatures.shared.newsFeedOff = newsOff }
+                    if ChannelFollows.shared.newsSplitOn != newsWasOn { ChannelFollows.shared.newsGateChanged() }
                 }
             }
     }
