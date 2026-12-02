@@ -683,11 +683,38 @@ enum PlusBadgeStyle {
 
     /// The star as a flat picture in the badge colour, for UIKit places a navigation bar might
     /// recolour (the chat header, see `ChatHeaderModel.verifiedMark`).
-    /// ⛔ The star's art is wide and short inside its square, so at the tick's size it read clearly
-    /// smaller than the round verified tick beside it (owner 2026-11-20, chat list, chat header,
-    /// profile). Every name badge draws the art this much larger in the same slot, so the star and
-    /// the tick read as one size and nothing beside them moves.
-    static let artScale: CGFloat = 1.35
+    /// ⛔ ONE SIZE WITH THE VERIFIED TICK (owner 2026-11-20, again 2026-12-02: "plus badge looks
+    /// small, make it the size you already used for the verify badge"). The star's art is wide and
+    /// short inside its 24pt square (22 x 15.04, centred, see ic_plus_badge.svg), so drawn in the
+    /// tick's square it stood a third shorter than the seal, and a fixed 1.35x was still short.
+    /// Now the star's own height IS the seal's drawn height in the same slot
+    /// (`VerifiedMark.drawnHeight`), and its row space is the art's width, so the gap after it
+    /// matches the gap after the tick. Every name badge (SwiftUI `PlusBadge`, the UIKit chat
+    /// header) reads these, so they cannot drift.
+    static let artWidth: CGFloat = 22.0 / 24
+    static let artHeight: CGFloat = 15.04 / 24
+
+    /// The side of the star's square picture for a name badge in a `slot`-point slot.
+    static func side(slot: CGFloat) -> CGFloat { VerifiedMark.drawnHeight(slot: slot) / artHeight }
+
+    /// The width the star takes beside a name: its art, without the square's empty sides.
+    static func width(slot: CGFloat) -> CGFloat { (side(slot: slot) * artWidth).rounded(.up) }
+
+    /// The star cropped to its art, flat in the badge colour, for a UIKit name badge (the chat
+    /// header): `width(slot:)` wide and the seal's height tall.
+    static func nameImage(slot: CGFloat) -> UIImage? {
+        guard let star = UIImage(named: "ic_plus_badge") else { return nil }
+        let square = side(slot: slot)
+        let size = CGSize(width: width(slot: slot), height: (square * artHeight).rounded(.up))
+        let fmt = UIGraphicsImageRendererFormat.preferred()
+        fmt.opaque = false
+        let tinted = star.withTintColor(uiColor, renderingMode: .alwaysOriginal)
+        let rect = CGRect(x: (size.width - square) / 2, y: (size.height - square) / 2,
+                          width: square, height: square)
+        return UIGraphicsImageRenderer(size: size, format: fmt)
+            .image { _ in tinted.draw(in: rect) }
+            .withRenderingMode(.alwaysOriginal)
+    }
 
     static func flatImage(side: CGFloat) -> UIImage? {
         guard let star = UIImage(named: "ic_plus_badge") else { return nil }
@@ -713,10 +740,10 @@ struct PlusBadge: View {
 
     var body: some View {
         if PlusStore.shared.showsBadge(uid) {
-            // The verified mark's measure: the picture at `VerifiedMark.scale` of the slot, the
-            // slot itself `size`, so the star and the tick beside it read as one size.
-            PlusBadgeImage(size: size * VerifiedMark.scale * PlusBadgeStyle.artScale)
-                .frame(width: size, height: size)
+            // The verified mark's measure: the star as tall as the seal in a `size` slot, centred
+            // on the same line, and as wide as its art (see `PlusBadgeStyle.side(slot:)`).
+            PlusBadgeImage(size: PlusBadgeStyle.side(slot: size))
+                .frame(width: PlusBadgeStyle.width(slot: size), height: size)
                 .accessibilityLabel("Fariin Plus")
                 .accessibilityAddTraits(opensPage ? .isButton : [])
                 .contentShape(Rectangle())

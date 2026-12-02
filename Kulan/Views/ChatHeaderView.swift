@@ -222,7 +222,8 @@ final class ChatHeaderView: UIView {
             titleIconView.heightAnchor.constraint(equalToConstant: 16),
             titleIconView.widthAnchor.constraint(equalTo: titleIconView.heightAnchor),
             plusIconView.heightAnchor.constraint(equalToConstant: 16),
-            plusIconView.widthAnchor.constraint(equalTo: plusIconView.heightAnchor),
+            // The star is wider than tall (`ChatHeaderModel.plusMark`): its art's width, not 16.
+            plusIconView.widthAnchor.constraint(equalToConstant: PlusBadgeStyle.width(slot: 15)),
             secondaryIconView.heightAnchor.constraint(equalToConstant: 16),
             secondaryIconView.widthAnchor.constraint(equalTo: secondaryIconView.heightAnchor),
 
@@ -470,8 +471,9 @@ struct ChatHeaderModel: Equatable {
     }
 
     /// The Fariin Plus star, flat in the Plus colour so the bar cannot recolour it (see `flat`).
-    /// Drawn at the verified mark's measure (`15 * VerifiedMark.scale`, see `verifiedMark`).
-    static func plusMark() -> UIImage? { PlusBadgeStyle.flatImage(side: 15 * VerifiedMark.scale * PlusBadgeStyle.artScale) }
+    /// As tall as the verified mark's 15pt slot (see `verifiedMark`), cropped to the star's art so
+    /// its icon view (`plusIconView`, the same width) keeps the row's 5pt gaps.
+    static func plusMark() -> UIImage? { PlusBadgeStyle.nameImage(slot: 15) }
 
     /// The official channel's tick: the SAME badge as everybody's since 2026-10-13 (owner: two sizes
     /// and two blues side by side). Kept as its own name so the call sites read as they did.
