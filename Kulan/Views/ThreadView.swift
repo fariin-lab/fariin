@@ -11491,6 +11491,29 @@ struct ThreadView: View {
             }
         }
 
+        // THE VIDEOS START COMPRESSING NOW, with the bubble up (Speed plan item 3, album form). They
+        // used to wait for the quote and for every photo's encode first. Still one after another, in
+        // the album's order, with the same HD-then-standard rule; the first one that cannot be
+        // prepared stops the rest, as the loop below always did. Results are keyed by album index.
+        var videoJobsBuild: [(Int, URL)] = []
+        for (at, item) in ordered.enumerated() {
+            if case .video(let url, _, _) = item { videoJobsBuild.append((at, url)) }
+        }
+        let videoJobs = videoJobsBuild
+        let albumExports = Task { () -> [Int: VideoTranscoder.Prepared] in
+            var done: [Int: VideoTranscoder.Prepared] = [:]
+            for (at, url) in videoJobs {
+                if Task.isCancelled { break }
+                var exported = await VideoTranscoder.prepare(url, hd: hd)
+                if hd, let big = exported, big.data.count > Limits.videoMessageBytes {
+                    exported = await VideoTranscoder.prepare(url, hd: false)
+                }
+                guard let exported else { break }
+                done[at] = exported
+            }
+            return done
+        }
+
         if let reply { await MainActor.run { repo.setPendingReply(clientId: clientId, reply) } }
         // The bar's card on the bubble now; its id once the server has made it (2026-12-01).
         if let draft {
@@ -11501,7 +11524,12 @@ struct ThreadView: View {
         }
         let quote = await resolveMediaQuote(draft)
         guard await landMediaQuote(draft, qid: quote, clientId: clientId) else {
-            for case .video(let url, _, _) in ordered { try? FileManager.default.removeItem(at: url) }
+            // Stop the encodes, and remove the picked clips only once they have let go of them.
+            albumExports.cancel()
+            Task.detached {
+                _ = await albumExports.value
+                for (_, url) in videoJobs { try? FileManager.default.removeItem(at: url) }
+            }
             return
         }
 
@@ -11513,6 +11541,7 @@ struct ThreadView: View {
         // `ordered`; a video's slot is unused.
         let photoJPEGs = await Self.jpegsOffMain(ordered.map { if case .image(let ui) = $0 { ui } else { UIImage() } },
                                                  quality: hd ? 0.95 : 0.85)
+        let exportedVideos = await albumExports.value
         for (at, item) in ordered.enumerated() {
             switch item {
             case .image:
@@ -11524,12 +11553,8 @@ struct ThreadView: View {
             case .video(let url, let thumb, let duration):
                 // Same size check + standard-quality retry as the single-video path (audit): without
                 // it a mixed album could ship a video the server would refuse, or refuse the whole
-                // group for no visible reason.
-                var exported = await VideoTranscoder.prepare(url, hd: hd)
-                if hd, let big = exported, big.data.count > Limits.videoMessageBytes {
-                    exported = await VideoTranscoder.prepare(url, hd: false)
-                }
-                guard let prepared = exported else {
+                // group for no visible reason. The encode itself ran above (`albumExports`).
+                guard let prepared = exportedVideos[at] else {
                     try? FileManager.default.removeItem(at: url)   // audit: else left this temp file behind
                     await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't process one of the videos. Remove it, or try a shorter clip." }
                     return
