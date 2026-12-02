@@ -2349,6 +2349,15 @@ struct ChatsView: View {
         defer { if chatSearch.trimmingCharacters(in: .whitespaces) == q { remoteLoading = false } }
         try? await Task.sleep(nanoseconds: 400_000_000)
         if Task.isCancelled { return }
+        // Answered while this one waited: the same text typed again ("abdi", "abdis", "abdi")
+        // while its first request was still out. No second request (it counts against the
+        // server's per-minute budget).
+        if let cached = globalCache[key] {
+            userHits = cached.people; myHits = cached.myPeople; groupHits = cached.groups
+            globalOrder = cached.order
+            remoteAnswered = key
+            return
+        }
         // A pasted fariin.com/<name> link asks for the name in it (its owner comes first: the
         // server sorts the exact name to the top).
         let answer = await ChatService.searchGlobal(prefix: ChatSearch.linkName(q) ?? q, groups: Flags.groupsEnabled)
@@ -2359,6 +2368,14 @@ struct ChatsView: View {
         // the lookup that replaced it is still out, so its rows and its waiting stay as they are.
         if answer.failed && Task.isCancelled { return }
         guard chatSearch.trimmingCharacters(in: .whitespaces) == q else { return }
+        // A failed second call for text that already has a good answer (the first call landed
+        // meanwhile) keeps the good rows rather than the failure's exact-handle fallback.
+        if answer.failed, let cached = globalCache[key] {
+            userHits = cached.people; myHits = cached.myPeople; groupHits = cached.groups
+            globalOrder = cached.order
+            remoteAnswered = key
+            return
+        }
         userHits = answer.people
         myHits = answer.myPeople
         globalOrder = answer.order
