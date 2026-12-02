@@ -22,6 +22,8 @@ const pubE2ee = { ...pub, e2ee: true };
 const pubBanned = { ...pub, bannedUids: [X] };
 const tagged = { ...pub, newsCategory: 3 };
 const msg = { authorId: OWNER, text: 'hi', createdAt: T };
+// As ChatService.createGroup writes a self-only group (Skip on New Group).
+const newGroup = { type: 'group', title: 'Plans', users: [OWNER], admins: [OWNER], createdBy: OWNER, createdAt: T, names: { [OWNER]: OWNER }, photos: {}, unreadCount: { [OWNER]: 0 }, typing: { [OWNER]: false }, updatedAt: T };
 const lightEntry = { at: T, read: 4, muted: true, news: true };
 const normalEntry = { at: T, read: 4, muted: false };
 
@@ -71,6 +73,9 @@ const cases = [
   ['admin removes the server topic tag', 'DENY', OWNER, 'update', `conversations/${CID}`, tagged, pub, tagged, false, 'listed'],
   ['admin renames a tagged channel (tag kept)', 'ALLOW', OWNER, 'update', `conversations/${CID}`, tagged, { ...tagged, title: 'News 3' }, tagged, false, 'listed'],
   ['stranger tags a channel', 'DENY', X, 'update', `conversations/${CID}`, pub, { ...pub, newsCategory: 3 }, pub, false, 'listed'],
+  // review 2026-12-02: the create rule refuses the tag too (makeChannel later keeps the field).
+  ['I create a group (control)', 'ALLOW', OWNER, 'create', 'conversations/grpNew1', null, newGroup, pub, false, 'listed', true],
+  ['I create a group already tagged with a topic', 'DENY', OWNER, 'create', 'conversations/grpNew1', null, { ...newGroup, newsCategory: 3 }, pub, false, 'listed', true],
   // Open the full post from For you (fullPost(for:)): public preview.
   ['stranger opens a public channel post', 'ALLOW', X, 'get', `conversations/${CID}/messages/m1`, msg, null, pub, false, 'listed'],
   ['stranger opens a private channel post', 'DENY', X, 'get', `conversations/${CID}/messages/m1`, msg, null, chan, false, 'listed'],
@@ -101,10 +106,13 @@ const cases = [
 (async () => {
   const t = await token();
   let bad = 0;
-  for (const [name, exp, uid, method, path, res, after, conv, fol, feat] of cases) {
+  for (const [name, exp, uid, method, path, res, after, conv, fol, feat, anyFalse] of cases) {
     const request = { auth: { uid, token: { firebase: { sign_in_provider: 'password' } } }, path: `${D}/${path}`, method, time: T };
     if (after) request.resource = { data: after };
-    const testCase = { expectation: 'ALLOW', request, functionMocks: mocks(conv, fol, feat) };
+    const fm = mocks(conv, fol, feat);
+    // Create cases: every other lookup (blocks, staff) answers as production does for a plain user.
+    if (anyFalse) fm.push({ function: 'exists', args: [{ anyValue: {} }], result: { value: false } });
+    const testCase = { expectation: 'ALLOW', request, functionMocks: fm };
     if (res) testCase.resource = { data: res };
     const r = await fetch('https://firebaserules.googleapis.com/v1/projects/kulan-2ef85:test', { method: 'POST', headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ source: { files: [{ name: 'firestore.rules', content: SRC }] }, testSuite: { testCases: [testCase] } }) });
