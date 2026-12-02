@@ -1646,6 +1646,8 @@ struct ChatSearchPage: View {
     /// query, or under the Channels or Groups filter.
     private func personSuggestionRows(_ m: inout PageModel, from found: [Conversation]) -> [SearchPageRow] {
         guard personChip == nil, !query.isEmpty, !query.hasPrefix("#") else { return [] }
+        // "@", an emoji or punctuation alone has no words to be a name: no "Messages from" rows.
+        guard ChatSearch.normalize(query).contains(where: { !$0.isWhitespace }) else { return [] }
         if let f = kindFilter, f != .chats { return [] }
         let newestFirst = found.filter { !$0.isGroup && $0.id.contains("_") }
             .sorted { $0.updatedAtMillis > $1.updatedAtMillis }
