@@ -481,7 +481,16 @@ struct ArticleEditorContext {
     private func sessionEvent(_ event: ArticleDraftSession.Event) {
         switch event {
         case .pictureUploaded(let key, let ref):
-            doc.silentlyReplaceImageKey(ArticleImage.localPrefix + key, with: ref)
+            let old = ArticleImage.localPrefix + key
+            doc.silentlyReplaceImageKey(old, with: ref)
+            // The model changed without a re-render: hand the new key to the views, or the upload
+            // ring stays (refreshUploads reads the key from the view). update() keeps the bitmap.
+            if let c = doc.state.cover, let v = coverRow?.content as? ArticleCoverSegment, v.cover.k == old { v.update(c) }
+            for (rowKey, row) in rows where rowKey.hasPrefix("o:") {
+                guard let v = row.content as? ArticleImageSegment, v.image.k == old,
+                      let img = doc.block(String(rowKey.dropFirst(2)))?.image else { continue }
+                v.update(img)
+            }
             refreshUploads()
         case .pictureFailed:
             refreshUploads()
