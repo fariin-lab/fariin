@@ -85,7 +85,10 @@ struct ArticlePublishSheet: View {
 
     /// Fariin blue for every control on this sheet (owner 2026-12-02: the app's colour, never the
     /// channel's accent).
-    private let blue = Color(uiColor: ArticleColor.fariinAccent)
+    /// The app action colour (Theme.swift, owner "we stay black"): black in light, white in dark.
+    private let blue = Color.fariinAction
+    /// Text/spinner on the filled button: the opposite of `fariinAction`.
+    private let onBlue = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .black : .white })
 
     private var canPublish: Bool { model.blocker == nil && !model.publishing }
 
@@ -298,12 +301,12 @@ struct ArticlePublishSheet: View {
         } label: {
             ZStack {
                 if model.publishing {
-                    ProgressView().tint(.white)
+                    ProgressView().tint(onBlue)
                 } else {
                     Text(publishTitle)
                         .font(.headline)
                         .lineLimit(1)
-                        .foregroundStyle(canPublish ? Color.white : Color(uiColor: .secondaryLabel))
+                        .foregroundStyle(canPublish ? onBlue : Color(uiColor: .secondaryLabel))
                 }
             }
             .padding(.horizontal, 16)
