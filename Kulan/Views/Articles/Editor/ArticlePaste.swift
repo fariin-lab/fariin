@@ -18,8 +18,9 @@ struct ArticlePasteResult {
 }
 
 enum ArticlePaste {
-    /// Reads the general pasteboard. `ownPicture` says whether a picture key may come along
-    /// (it belongs to this article and is not in it already).
+    /// Reads the general pasteboard, richest form first: our own blocks, HTML (or a web archive),
+    /// RTFD / RTF, plain text. `ownPicture` says whether a picture key may come along (it belongs
+    /// to this article and is not in it already).
     @MainActor static func read(_ pb: UIPasteboard, ownPicture: (String) -> Bool) -> ArticlePasteResult {
         if let data = pb.data(forPasteboardType: ArticleContract.pasteboardType),
            let doc = ArticleCodec.decodeDoc(json: data, context: .local) {
@@ -36,19 +37,21 @@ enum ArticlePaste {
             return out
         }
         let hasImages = pb.hasImages
-        if let html = pb.data(forPasteboardType: UTType.html.identifier),
-           let attr = try? NSAttributedString(data: html, options: [.documentType: NSAttributedString.DocumentType.html,
-                                                                   .characterEncoding: String.Encoding.utf8.rawValue],
-                                              documentAttributes: nil) {
+        if let html = htmlString(pb) {
+            let converted = ArticlePasteHTML.convert(html)
+            if !converted.blocks.isEmpty {
+                return ArticlePasteResult(blocks: converted.blocks, droppedPictures: false,
+                                          droppedRemotePictures: converted.droppedPictures || hasImages)
+            }
+        }
+        let rich: [(String, NSAttributedString.DocumentType)] = [(UTType.flatRTFD.identifier, .rtfd),
+                                                                 (UTType.rtf.identifier, .rtf)]
+        for (type, docType) in rich {
+            guard let data = pb.data(forPasteboardType: type),
+                  let attr = try? NSAttributedString(data: data, options: [.documentType: docType],
+                                                     documentAttributes: nil) else { continue }
             var out = ArticlePasteResult(blocks: blocks(fromRich: attr))
             out.droppedRemotePictures = hasImages || attr.containsAttachments(in: NSRange(location: 0, length: attr.length))
-            if !out.blocks.isEmpty { return out }
-        }
-        if let rtf = pb.data(forPasteboardType: UTType.rtf.identifier),
-           let attr = try? NSAttributedString(data: rtf, options: [.documentType: NSAttributedString.DocumentType.rtf],
-                                              documentAttributes: nil) {
-            var out = ArticlePasteResult(blocks: blocks(fromRich: attr))
-            out.droppedRemotePictures = hasImages
             if !out.blocks.isEmpty { return out }
         }
         if let s = pb.string {
@@ -59,6 +62,38 @@ enum ArticlePaste {
         return ArticlePasteResult(blocks: [], droppedPictures: false, droppedRemotePictures: hasImages)
     }
 
+    /// The HTML another app put on the pasteboard: as text, as data, or inside a web archive.
+    @MainActor private static func htmlString(_ pb: UIPasteboard) -> String? {
+        let type = UTType.html.identifier
+        if pb.contains(pasteboardTypes: [type]) {
+            if let s = pb.value(forPasteboardType: type) as? String, !s.isEmpty { return s }
+            if let d = pb.data(forPasteboardType: type), let s = decodeHTML(d), !s.isEmpty { return s }
+        }
+        for type in [UTType.webArchive.identifier, "Apple Web Archive pasteboard type"] {
+            guard let d = pb.data(forPasteboardType: type), let s = webArchiveHTML(d) else { continue }
+            return s
+        }
+        return nil
+    }
+
+    static func decodeHTML(_ d: Data) -> String? {
+        guard !d.isEmpty else { return nil }
+        if d.starts(with: [0xFF, 0xFE]) || d.starts(with: [0xFE, 0xFF]) { return String(data: d, encoding: .utf16) }
+        return String(data: d, encoding: .utf8) ?? String(data: d, encoding: .isoLatin1)
+    }
+
+    /// The main page of a web archive (a property list): its HTML, nothing it links to.
+    static func webArchiveHTML(_ d: Data) -> String? {
+        guard let plist = try? PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any],
+              let main = plist["WebMainResource"] as? [String: Any],
+              let body = main["WebResourceData"] as? Data else { return nil }
+        if let mime = main["WebResourceMIMEType"] as? String, !mime.lowercased().contains("html") { return nil }
+        if (main["WebResourceTextEncodingName"] as? String)?.lowercased().hasPrefix("utf-16") == true {
+            return String(data: body, encoding: .utf16)
+        }
+        return decodeHTML(body)
+    }
+
     // MARK: Plain text
 
     static func blocks(fromPlain raw: String) -> [ArticleBlock] {
@@ -66,7 +101,7 @@ enum ArticlePaste {
         let lines = text.components(separatedBy: CharacterSet(charactersIn: "\n\u{2028}\u{2029}"))
         if looksLikeMarkdown(lines) { return markdownBlocks(lines) }
         return lines.compactMap { line in
-            let t = cleanLine(line)
+            let t = cleanLine(cellJoined(line))
             return t.trimmingCharacters(in: .whitespaces).isEmpty ? nil : ArticleBlock.paragraph(t)
         }
     }
@@ -74,6 +109,13 @@ enum ArticlePaste {
     static func cleanLine(_ s: String, allowTab: Bool = false) -> String {
         let stripped = ArticleHygiene.stripRefused(s, allowNewline: false, allowTab: allowTab)
         return stripped.precomposedStringWithCanonicalMapping
+    }
+
+    /// Table cells copied as text are split by tabs: they are joined with " \u{00B7} " instead of
+    /// being glued together (a tab is refused outside code).
+    static func cellJoined(_ s: String) -> String {
+        guard s.contains("\t") else { return s }
+        return s.replacingOccurrences(of: "(?<=\\S)[ ]*\\t[\\t ]*(?=\\S)", with: " \u{00B7} ", options: .regularExpression)
     }
 
     private static func looksLikeMarkdown(_ lines: [String]) -> Bool {
@@ -105,7 +147,7 @@ enum ArticlePaste {
                 code?.append(raw)
                 continue
             }
-            let line = cleanLine(raw)
+            let line = cleanLine(cellJoined(raw))
             if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
             let level = min(ArticleContract.maxListLevel, (line.prefix { $0 == " " }.count) / 2)
             let t = line.trimmingCharacters(in: .whitespaces)
@@ -134,10 +176,12 @@ enum ArticlePaste {
         return ArticleCodec.canonicalBlocks(out, dropEmptyText: false)
     }
 
-    // MARK: Rich text
+    // MARK: Rich text (RTF, RTFD)
 
     static func blocks(fromRich attr: NSAttributedString) -> [ArticleBlock] {
         let ns = attr.string as NSString
+        let base = bodySize(attr)
+        let marker = try? NSRegularExpression(pattern: "^\\t?([\\u2022\\u25E6\\u25AA\\u2023\\u2043\\-*]|[0-9]{1,4}[.)]|[a-z][.)])\\t")
         var out: [ArticleBlock] = []
         for range in ArticleText.paragraphRanges(ns) where range.length > 0 {
             let raw = ns.substring(with: range)
@@ -146,15 +190,14 @@ enum ArticlePaste {
             let font = attr.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont
             let style = attr.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
             let traits = font?.fontDescriptor.symbolicTraits ?? []
-            let size = font?.pointSize ?? 17
+            let size = font?.pointSize ?? base
 
             // List items arrive with their marker in the text ("\t\u{2022}\t", "\t1.\t").
             var textStart = range.location
             var kind: ArticleBlock.Kind = .paragraph
-            let marker = try? NSRegularExpression(pattern: "^\\t?([\\u2022\\u25E6\\u25AA\\u2023\\u2043\\-*]|[0-9]{1,4}[.)]|[a-z][.)])\\t")
             if let m = marker?.firstMatch(in: raw, range: NSRange(location: 0, length: (raw as NSString).length)) {
                 let sym = (raw as NSString).substring(with: m.range(at: 1))
-                // Nesting from the indent (about 36 pt a level in imported HTML).
+                // Nesting from the indent (about 36 pt a level).
                 let indent = style?.headIndent ?? 0
                 let depth = min(ArticleContract.maxListLevel, max(0, Int(indent / 36) - 1))
                 kind = sym.first?.isNumber == true || sym.first?.isLetter == true
@@ -162,55 +205,62 @@ enum ArticlePaste {
                 textStart += m.range.length
             } else if traits.contains(.traitMonoSpace) {
                 kind = .code
-            } else if size >= 22 {
+            } else if size >= max(base * 1.4, base + 5) {
                 kind = .heading
-            } else if size >= 18, traits.contains(.traitBold) {
+            } else if size >= base * 1.15, traits.contains(.traitBold) {
                 kind = .subheading
             } else if let style, style.headIndent >= 20, style.firstLineHeadIndent >= 20 {
                 kind = .quote(by: nil)
             }
             let body = NSRange(location: textStart, length: range.location + range.length - textStart)
-            var block = ArticleBlock(id: ArticleContract.newBlockId(), kind: kind)
-            let rawText = ns.substring(with: body)
-            block.text = cleanLine(rawText, allowTab: kind == .code)
-            guard !block.text.isEmpty else { continue }
-            if block.takesSpans, block.text == rawText {
-                block.spans = richSpans(attr, body)
+            let isCode = kind == .code
+            var builder = ArticlePasteBuilder(kind: kind)
+            attr.enumerateAttributes(in: body, options: []) { a, r, _ in
+                let marks = ArticlePaste.richMarks(a)
+                let piece = ns.substring(with: r).replacingOccurrences(of: "\u{FFFC}", with: "")
+                if isCode {
+                    builder.append(piece, marks)
+                    return
+                }
+                // Table cells come tab-separated: " \u{00B7} " between them, never glued.
+                for (i, cell) in piece.components(separatedBy: "\t").enumerated() {
+                    if i > 0 { builder.request(.cell) }
+                    if !cell.isEmpty { builder.append(cell, marks) }
+                }
             }
-            out.append(block)
+            out += builder.blocks()
         }
         return out
     }
 
-    /// Bold, italic, underline, strike, monospace and web links of one paragraph (block-relative).
-    private static func richSpans(_ attr: NSAttributedString, _ range: NSRange) -> [ArticleSpan] {
-        var spans: [ArticleSpan] = []
-        attr.enumerateAttributes(in: range, options: []) { a, r, _ in
-            let start = r.location - range.location
-            if let f = a[.font] as? UIFont {
-                let t = f.fontDescriptor.symbolicTraits
-                if t.contains(.traitBold) { spans.append(ArticleSpan(start: start, len: r.length, kind: .bold)) }
-                if t.contains(.traitItalic) { spans.append(ArticleSpan(start: start, len: r.length, kind: .italic)) }
-                if t.contains(.traitMonoSpace) { spans.append(ArticleSpan(start: start, len: r.length, kind: .code)) }
-            }
-            if let u = a[.underlineStyle] as? Int, u != 0, a[.link] == nil {
-                spans.append(ArticleSpan(start: start, len: r.length, kind: .underline))
-            }
-            if let s = a[.strikethroughStyle] as? Int, s != 0 {
-                spans.append(ArticleSpan(start: start, len: r.length, kind: .strike))
-            }
-            var link: String?
-            if let url = a[.link] as? URL { link = url.absoluteString } else if let s = a[.link] as? String { link = s }
-            let web = link.map { $0.lowercased().hasPrefix("http://") || $0.lowercased().hasPrefix("https://") } ?? false
-            if web, let link, let clean = ArticleLinks.clean(link) {
-                spans.append(ArticleSpan(start: start, len: r.length, kind: .link, url: clean))
-            }
+    /// The size most of the text has (headings are measured against it, not a fixed size).
+    private static func bodySize(_ attr: NSAttributedString) -> CGFloat {
+        var weights: [CGFloat: Int] = [:]
+        attr.enumerateAttribute(.font, in: NSRange(location: 0, length: attr.length), options: []) { v, r, _ in
+            guard let f = v as? UIFont else { return }
+            weights[f.pointSize.rounded(), default: 0] += r.length
         }
-        // Links win over inline code (they may not overlap).
-        let links = spans.filter { $0.kind == .link }
-        var out = spans
-        for l in links { out = ArticleEdits.subtract(out, kind: .code, range: l.range) }
-        return ArticleCodec.canonicalSpans(out, dropOverlappingLinks: true)
+        return weights.max { $0.value < $1.value }?.key ?? 17
+    }
+
+    /// Bold, italic, underline, strike, monospace and web / mail links of one attribute run.
+    private static func richMarks(_ a: [NSAttributedString.Key: Any]) -> ArticlePasteMarks {
+        var m = ArticlePasteMarks()
+        if let f = a[.font] as? UIFont {
+            let t = f.fontDescriptor.symbolicTraits
+            m.bold = t.contains(.traitBold)
+            m.italic = t.contains(.traitItalic)
+            m.code = t.contains(.traitMonoSpace)
+        }
+        if let s = a[.strikethroughStyle] as? Int, s != 0 { m.strike = true }
+        var link: String?
+        if let url = a[.link] as? URL { link = url.absoluteString } else if let s = a[.link] as? String { link = s }
+        if let link, let clean = ArticlePasteHTML.link(link) {
+            m.link = clean
+            m.linkId = 1
+        }
+        if m.link == nil, let u = a[.underlineStyle] as? Int, u != 0 { m.underline = true }
+        return m
     }
 }
 
@@ -218,7 +268,7 @@ enum ArticlePaste {
 
 extension ArticleEditorController {
 
-    /// Copy inside the editor: our blocks (lossless) plus plain text for other apps.
+    /// Copy inside the editor: our blocks (lossless) plus plain text and HTML for other apps.
     func segmentCopy(_ seg: ArticleTextSegment) {
         let sel = seg.selectedRange
         guard sel.length > 0 else { return }
@@ -237,6 +287,8 @@ extension ArticleEditorController {
         var copy = ArticleDoc()
         copy.blocks = blocks
         if let json = ArticleCodec.localJSON(copy) { item[ArticleContract.pasteboardType] = json }
+        // Other apps (Notes, Mail, a web form) get the headings, lists, marks and links as HTML.
+        item[UTType.html.identifier] = ArticleCopyHTML.html(blocks)
         UIPasteboard.general.setItems([item], options: [:])
     }
 
@@ -312,7 +364,9 @@ extension ArticleEditorController {
 
         // One plain paragraph into a text block: inline, marks kept.
         if blocks.count == 1, case .paragraph = blocks[0].kind, target.isText {
-            let piece = blocks[0]
+            var piece = blocks[0]
+            // A heading or list item takes no soft break: a space instead (same length, marks stay put).
+            if !target.takesSoftBreaks { piece.text = piece.text.replacingOccurrences(of: "\n", with: " ") }
             let n = (piece.text as NSString).length
             doc.perform("Paste", caret: nil) { st in
                 guard let i = st.blocks.firstIndex(where: { $0.id == id }) else { return }
