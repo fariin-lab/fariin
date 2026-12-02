@@ -12372,6 +12372,9 @@ struct ThreadView: View {
     private var showsSkeleton: Bool {
         guard repo.items.isEmpty else { return false }
         guard repo.didInitialLoad else { return repo.skeletonArmed }
+        // Emptied by a clear (owner 2026-12-02, a channel after Delete all messages): nothing is
+        // coming, so it is the empty chat with its card, never the loading state.
+        if repo.clearExplainsEmpty { return false }
         if repo.historyTopUpRunning { return true }
         guard conversation?.isChannel == true, !repo.previewOnly, !repo.lockedGuest, !repo.moderationLocked else { return false }
         return !repo.serverWindowSettled && !repo.listenerFailed

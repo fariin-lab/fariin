@@ -259,6 +259,37 @@ enum QuoteWait {
     }
 }
 
+/// ⛔ THE SERVER'S "NOTHING CHANGED" MUST STILL ARRIVE (owner 2026-12-02: a channel he had just
+/// emptied with Delete all messages sat on the loading skeleton and "Still loading. Your connection
+/// looks slow." for good, under its own welcome card). A listener made without
+/// `includeMetadataChanges` is never told when the server CONFIRMS what the local cache already
+/// said: an empty (or unchanged) answer from the cache is the last callback it gets. A channel waits
+/// for the server's first answer (`serverWindowSettled`) before it calls an empty chat empty, so a
+/// quiet channel, or one whose history is now gone, waited forever. (ConnectionStatus.swift has the
+/// same lesson from build 747.)
+///
+/// The message listeners now ask for metadata changes and pass each answer through this gate, which
+/// lets through exactly what they got before plus ONE more: the first answer from the server for
+/// this attach, even when nothing in it changed. Every other metadata-only answer (a write being
+/// acknowledged, going offline and back) is dropped as it always was. One gate per attach; the
+/// listeners call back on the main thread.
+final class ServerAnswerGate {
+    private var delivered = false
+    private var heardServer = false
+
+    /// True when this snapshot should be applied.
+    func admit(_ snap: QuerySnapshot) -> Bool {
+        // `documentChanges` leaves out metadata-only changes, so empty after the first answer
+        // means the documents are exactly those of the last answer.
+        let metadataOnly = delivered && snap.documentChanges.isEmpty
+        delivered = true
+        if snap.metadata.isFromCache { return !metadataOnly }
+        if metadataOnly && heardServer { return false }
+        heardServer = true
+        return true
+    }
+}
+
 /// Live messages for one conversation. Loads a bounded WINDOW (most-recent page)
 /// with a live listener, pages OLDER messages in on scroll-to-top, and reuses
 /// already-decrypted messages so each snapshot only decrypts new/changed docs.
@@ -2073,11 +2104,14 @@ final class ThreadRepository {
     private func attachWindowListener() {
         listener?.remove()
         windowBound = HistoryCut.stamp(cid)
+        // The server's first answer arrives even when it changes nothing (`ServerAnswerGate`).
+        let gate = ServerAnswerGate()
         listener = HistoryCut.bound(db.collection("conversations").document(cid).collection("messages")
             .order(by: "createdAt", descending: true), cid: cid)
             .limit(to: pageSize)
-            .addSnapshotListener { [weak self] snap, error in
+            .addSnapshotListener(includeMetadataChanges: true) { [weak self] snap, error in
                 guard let self else { return }
+                if let snap, !gate.admit(snap) { return }
                 guard let snap else {
                     // Listener ERROR (seen in the wild: a brand-new chat opened from search sat on
                     // the skeleton FOREVER). A dead listener must never freeze the screen — reveal
@@ -3288,6 +3322,12 @@ final class ThreadRepository {
     /// Hidden by either clear: my Clear Chat or the owner's Clear Messages (the pin bar asks this).
     func isClearedHere(_ m: Message) -> Bool { isClearedForMe(m) || hiddenByClear(m) }
 
+    /// A clear accounts for the empty list (owner 2026-12-02): a Clear Messages from this phone
+    /// (waiting for its Undo, or run), or a Clear Chat whose cut the held window already reaches.
+    /// The chat is then empty, not loading, whatever the server has or has not said yet: ThreadView
+    /// shows no skeleton for it.
+    var clearExplainsEmpty: Bool { Self.pendingClearCuts[cid] != nil || holdsClearCut }
+
     /// Clear Chat from this phone: hide at once, before the chat document's echo comes back.
     @MainActor
     static func clearedForMe(_ cid: String, atMillis ms: Double) {
@@ -3892,11 +3932,15 @@ extension ThreadRepository {
         let token = chChgToken
         if !fresh { chFirstServer = false }
         FirestoreHub.drop([listener])
+        // A quiet channel's answer is usually "no changes": the server's must still arrive, or the
+        // chat never learns the server has answered (`ServerAnswerGate`, `serverWindowSettled`).
+        let gate = ServerAnswerGate()
         listener = db.collection("conversations").document(cid).collection("messages")
             .whereField("chg", isGreaterThan: from)
             .order(by: "chg")
             .limit(to: Self.chLimit)
-            .addSnapshotListener { [weak self] snap, error in
+            .addSnapshotListener(includeMetadataChanges: true) { [weak self] snap, error in
+                if let snap, !gate.admit(snap) { return }
                 self?.onChgSnapshot(snap, error, token: token)
             }
     }
