@@ -484,6 +484,15 @@ struct SearchPersonPick: Equatable {
     let uid: String
     let name: String
     let photo: String?
+    /// Their @name, set only when another offered person has the same name, so two rows never
+    /// read the same. Empty otherwise.
+    var handle: String = ""
+
+    /// "Kasim", or "Kasim (@kasim882)" when the name alone is not enough.
+    var label: String {
+        guard !handle.isEmpty else { return name }
+        return "\(name) (\(handle.hasPrefix("@") ? handle : "@" + handle))"
+    }
 }
 
 /// Reads a typed query as a date. Same rules as the reference app's date suggestions, in our
@@ -1063,9 +1072,14 @@ struct ChatSearchPage: View {
         var look = 0
         /// The Find Channels door does not count: with nothing else, the empty state still shows.
         var isEmpty: Bool { sections.allSatisfy { $0.rows.allSatisfy { $0.kind == .findChannels } } }
-        /// Something real to show: a placeholder row for the message index is not a result.
+        /// Something real to show: a placeholder row for the message index is not a result, and
+        /// neither is a date or "Messages from" suggestion (2026-12-02: three suggestion rows took
+        /// the placeholder away while the server was still answering, and the page looked final).
         var hasResults: Bool {
-            sections.contains { $0.rows.contains { $0.kind != .findChannels && $0.kind != .messageLoading } }
+            sections.contains { $0.rows.contains { r in
+                r.kind != .findChannels && r.kind != .messageLoading
+                    && r.kind != .dateSuggest && r.kind != .personSuggest
+            } }
         }
     }
 
@@ -1181,13 +1195,16 @@ struct ChatSearchPage: View {
 
     private func resultsModel() -> PageModel {
         var m = PageModel()
-        let suggestions = suggestionSection(&m)
+        let dateRows = dateSuggestionRows(&m)
+        let suggestions: SearchPageSection? = dateRows.isEmpty ? nil : SearchPageSection(title: nil, rows: dateRows)
         // ⛔ A CHIP ON MEANS MESSAGES ONLY (the reference app drops its peer rows once a date or a
-        // person token is set): the suggestion rows still on offer, then the Messages they narrow.
+        // person token is set): the date rows still on offer, then the Messages they narrow, led
+        // by the people still on offer (only a date chip can be on here).
         if hasChips {
             var out: [SearchPageSection] = []
             if let suggestions { out.append(suggestions) }
-            if let messages = messageSection(&m) { out.append(messages) }
+            let personRows = personSuggestionRows(&m, from: chats())
+            if let messages = messageSection(&m, lead: personRows) { out.append(messages) }
             m.sections = out
             return m
         }
@@ -1341,6 +1358,14 @@ struct ChatSearchPage: View {
             }
             globalRows = indexed.sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }.map { $0.2 }
         }
+        // ⛔ "MESSAGES FROM" ONLY FOR A PERSON WHOSE CHAT IS ON THIS PAGE (owner 2026-12-02, "kasi"
+        // showed three "Messages from kasim" rows and nothing else). The rows came from every 1:1
+        // chat this phone holds, requests, cleared and never-written chats too, so old empty chats
+        // with three other "kasim" accounts filled the page while the real chat was not offered.
+        let pageChats: [Conversation] = (recentRows + localRows).compactMap { r in
+            (r.kind == .chat || r.kind == .recentChat) ? m.chats[r.key] : nil
+        }
+        let personRows = personSuggestionRows(&m, from: pageChats)
         // The filter bar: every kind counted first, then only the picked kind kept.
         var counts: [SearchKindFilter: Int] = [:]
         for r in recentRows + localRows + globalRows {
@@ -1361,7 +1386,8 @@ struct ChatSearchPage: View {
         }
 
         var out: [SearchPageSection] = []
-        // The date and person suggestions come first, above everything the query found.
+        // A date the query reads as comes first. The people ("Messages from") lead the Messages
+        // section below, after the chats and people the query found, never in their place.
         if let suggestions { out.append(suggestions) }
         if !recentRows.isEmpty {
             out.append(SearchPageSection(title: "Recent", isRecent: true, rows: recentRows))
@@ -1381,7 +1407,7 @@ struct ChatSearchPage: View {
         // arrive above them. With nothing local yet, the placeholder covers the wait. Held
         // `messagesHeldMax` at most: a server that is slow or out of reach does not hide them.
         let held = searching && messagesHoldOver != query
-        if !held, let messages = messageSection(&m) { out.append(messages) }
+        if !held, let messages = messageSection(&m, lead: personRows) { out.append(messages) }
         // A pasted post link: the post itself, after Global Search (the reference app resolves
         // a pasted message link to that one message).
         if !held, let p = linkedPost, p.query == query {
@@ -1402,7 +1428,9 @@ struct ChatSearchPage: View {
 
     /// 4. Messages: what this phone's own index finds, newest first. Until the index has been
     /// built once, six placeholder rows under the heading instead (never the whole page).
-    private func messageSection(_ m: inout PageModel) -> SearchPageSection? {
+    /// `lead`: the "Messages from" rows, first under the heading, shown even with no hits (a tap
+    /// lists everything that person wrote).
+    private func messageSection(_ m: inout PageModel, lead: [SearchPageRow] = []) -> SearchPageSection? {
         // In the 0.2 s before the index answers a NEW query, the hits on hand belong to the old
         // one: only those that also match what is typed now stay (typing on narrows them, a
         // different word shows none), so a message never sits under a query it does not match.
@@ -1435,11 +1463,13 @@ struct ChatSearchPage: View {
             }
         }
         if messageHits.isEmpty {
-            guard SearchMessageStore.shared.loading else { return nil }
+            guard SearchMessageStore.shared.loading else {
+                return lead.isEmpty ? nil : SearchPageSection(title: "Messages", rows: lead)
+            }
             let rows = (0..<6).map { SearchPageRow(kind: .messageLoading, key: "\($0)") }
-            return SearchPageSection(title: "Messages", rows: rows)
+            return SearchPageSection(title: "Messages", rows: lead + rows)
         }
-        var rows: [SearchPageRow] = []
+        var rows: [SearchPageRow] = lead
         for h in messageHits.prefix(messagePage) {
             let k = h.cid + "/" + h.id
             guard m.messages[k] == nil else { continue }
@@ -1495,40 +1525,63 @@ struct ChatSearchPage: View {
 
     // MARK: Suggestions
 
-    /// The rows that turn into chips: a date the query reads as, then people in my chats whose
-    /// name it matches. None for a "#" query, and none of a kind whose chip is already on.
-    private func suggestionSection(_ m: inout PageModel) -> SearchPageSection? {
-        guard !query.isEmpty, !query.hasPrefix("#") else { return nil }
+    /// The date rows that turn into a chip: the dates the query reads as. None for a "#" query or
+    /// while a date chip is on.
+    private func dateSuggestionRows(_ m: inout PageModel) -> [SearchPageRow] {
+        guard !query.isEmpty, !query.hasPrefix("#"), dateChip == nil else { return [] }
+        if memo.dateSuggestFor != query {
+            memo.dateSuggestFor = query
+            memo.dateSuggest = SearchDateSuggest.suggestions(for: query)
+        }
         var rows: [SearchPageRow] = []
-        if dateChip == nil {
-            if memo.dateSuggestFor != query {
-                memo.dateSuggestFor = query
-                memo.dateSuggest = SearchDateSuggest.suggestions(for: query)
-            }
-            for r in memo.dateSuggest where m.dates[r.key] == nil {
-                m.dates[r.key] = r
-                rows.append(SearchPageRow(kind: .dateSuggest, key: r.key))
-            }
+        for r in memo.dateSuggest where m.dates[r.key] == nil {
+            m.dates[r.key] = r
+            rows.append(SearchPageRow(kind: .dateSuggest, key: r.key))
         }
-        if personChip == nil {
-            // People I have a 1:1 chat with, in the chat list's order, matched by the same rule
-            // as the Chats and Contacts rows.
-            for c in repo.conversations where !c.isGroup && c.id.contains("_") {
-                let uid = c.otherUid(me)
-                guard !uid.isEmpty, uid != me, m.suggestPeople[uid] == nil,
-                      !BlockList.shared.contains(uid) else { continue }
-                let handle = ProfileStore.shared.known(uid)?.handle ?? HandleIndex.handle(uid) ?? ""
-                guard ChatSearch.peerMatch(query: query, names: [c.displayName(me), handle]) else { continue }
-                m.suggestPeople[uid] = SearchPersonPick(uid: uid, name: c.displayName(me), photo: c.displayPhoto(me))
-                rows.append(SearchPageRow(kind: .personSuggest, key: uid))
-                if m.suggestPeople.count >= Self.personSuggestMax { break }
-            }
-        }
-        return rows.isEmpty ? nil : SearchPageSection(title: nil, rows: rows)
+        return rows
     }
 
-    /// "Messages from" rows offered at most for one query.
-    static let personSuggestMax = 3
+    /// ⛔ "MESSAGES FROM" ROWS (owner 2026-12-02): one per PERSON (by uid, never by name), only
+    /// for people whose 1:1 chat `found` holds (the chats the query found on this page, so never
+    /// a request, a cleared chat or one nobody ever wrote in), the most recent chat first,
+    /// `personSuggestMax` at most. The name is the chat row's name; two people with one name get
+    /// their @name too. The photo is the chat row's, or their profile's when the chat's own copy
+    /// is empty, through the Profile Picture audience. None while a person chip is on, for a "#"
+    /// query, or under the Channels or Groups filter.
+    private func personSuggestionRows(_ m: inout PageModel, from found: [Conversation]) -> [SearchPageRow] {
+        guard personChip == nil, !query.isEmpty, !query.hasPrefix("#") else { return [] }
+        if let f = kindFilter, f != .chats { return [] }
+        let newestFirst = found.filter { !$0.isGroup && $0.id.contains("_") }
+            .sorted { $0.updatedAtMillis > $1.updatedAtMillis }
+        var picked: [Conversation] = []
+        var uids = Set<String>()
+        for c in newestFirst {
+            let uid = c.otherUid(me)
+            guard !uid.isEmpty, uid != me, !uids.contains(uid), !c.isDeletedAccount(uid),
+                  !BlockList.shared.contains(uid) else { continue }
+            uids.insert(uid)
+            picked.append(c)
+            if picked.count >= Self.personSuggestMax { break }
+        }
+        var rows: [SearchPageRow] = []
+        for c in picked {
+            let uid = c.otherUid(me)
+            let name = c.displayName(me)
+            let sameName = picked.contains { other in
+                other.id != c.id && other.displayName(me).lowercased() == name.lowercased()
+            }
+            let handle = sameName ? (ProfileStore.shared.known(uid)?.handle ?? HandleIndex.handle(uid) ?? "") : ""
+            let mirror: String? = c.displayPhoto(me).flatMap { $0.isEmpty ? nil : $0 }
+            let photo: String? = mirror ?? ProfilePhotoIndex.header(uid: uid, fallbackPhoto: nil, fallbackPoster: nil,
+                                                                     iAmContact: PrivacyPrefs.mayViewPhotoOf(uid)).photoUrl
+            m.suggestPeople[uid] = SearchPersonPick(uid: uid, name: name, photo: photo, handle: handle)
+            rows.append(SearchPageRow(kind: .personSuggest, key: uid))
+        }
+        return rows
+    }
+
+    /// "Messages from" rows offered at most for one query (owner 2026-12-02).
+    static let personSuggestMax = 2
 
     /// A suggestion row tapped: it becomes a chip. A date's words leave the field (the rest of
     /// the query stays); a person's name leaves it whole, since the whole query was their name.
@@ -1663,7 +1716,7 @@ struct ChatSearchPage: View {
             }
         case .personSuggest:
             if let p = m.suggestPeople[row.key] {
-                suggestionRow(title: "Messages from \(p.name)") {
+                suggestionRow(title: "Messages from \(p.label)") {
                     AvatarView(name: p.name, photoUrl: p.photo, size: SearchPeerRow.avatar)
                 }
             }
