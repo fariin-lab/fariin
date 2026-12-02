@@ -56,6 +56,8 @@ targets:
           - "Resources/CustomReactions/**"
           - "Resources/BubbleArt"
           - "Resources/BubbleArt/**"
+          - "Resources/NotoEmoji"
+          - "Resources/NotoEmoji/**"
       - path: Kulan/Resources/Stickers/packs
         type: folder
         buildPhase: resources
@@ -65,6 +67,11 @@ targets:
         buildPhase: resources
       # 2026-11-07 picture bubble styles: one folder of webp pictures, looked up by style id (`PictureStyles.url`).
       - path: Kulan/Resources/BubbleArt
+        type: folder
+        buildPhase: resources
+      # 2026-12-02 story sticker: normal animated emoji (Noto Emoji Animation, CC BY 4.0), looked up
+      # by codepoint (`NotoEmoji.url`), plus the codepoint index and NOTICE.txt.
+      - path: Kulan/Resources/NotoEmoji
         type: folder
         buildPhase: resources
       # 2026-10-08 screen share v3: the shared-memory channel with the BroadcastUpload extension.

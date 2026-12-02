@@ -1,0 +1,6 @@
+Animated emoji: Noto Emoji Animation by Google, licensed CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ . Files unmodified, fetched 2026-12-02.
+
+The files here are gzipped copies (compression only, the JSON inside is unchanged) of
+https://fonts.gstatic.com/s/e/notoemoji/latest/<codepoint>/lottie.json .
+index.txt lists the codepoints of
+https://googlefonts.github.io/noto-emoji-animation/data/api.json .

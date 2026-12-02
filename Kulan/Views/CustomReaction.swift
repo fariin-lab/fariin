@@ -406,13 +406,33 @@ final class LoopingEmojiStrip: ObservableObject {
         let id = "\(key)#\(px)"
         guard id != wanted else { return }
         wanted = id
-        if let hit = Self.cache.object(forKey: id as NSString) {
-            fps = hit.fps
-            frames = hit.frames
-            return
-        }
+        if takeCached(id) { return }
         // Asked for on the main thread: an uploaded emoji's file may not be here yet.
         guard let url = CustomReaction.url(key) else { return }
+        render(url: url, id: id, px: px)
+    }
+
+    /// The same strip for any Lottie file on disk (plain or gzipped JSON), e.g. a normal animated
+    /// emoji (`LoopingNotoEmoji`, 2026-12-02). `id` names the file; keep it apart from custom keys
+    /// (a prefix such as "noto:"). Same cache, budget, 240 px cap and background render.
+    func load(url: URL, id: String, px requested: Int) {
+        let px = min(240, max(16, requested))
+        let full = "\(id)#\(px)"
+        guard full != wanted else { return }
+        wanted = full
+        if takeCached(full) { return }
+        render(url: url, id: full, px: px)
+    }
+
+    /// A strip already drawn at this size: shown at once, nothing rendered.
+    private func takeCached(_ id: String) -> Bool {
+        guard let hit = Self.cache.object(forKey: id as NSString) else { return false }
+        fps = hit.fps
+        frames = hit.frames
+        return true
+    }
+
+    private func render(url: URL, id: String, px: Int) {
         Self.queue.async { [weak self] in
             guard let raw = try? Data(contentsOf: url), let doc = TGSDoc(raw) else { return }
             let (w, h) = doc.box(px)

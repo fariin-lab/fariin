@@ -2123,6 +2123,9 @@ struct AboutView: View {
                     .textSelection(.enabled)
                 outLink("Privacy Policy", URL(string: "https://fariin.com/privacy")!, badge: "help.privacyPolicy")
                 outLink("Terms & Conditions", URL(string: "https://fariin.com/terms")!, badge: "help.terms")
+                // The licence credit for the story sticker's moving emoji (2026-12-02).
+                outLink("Animated emoji: Noto Emoji Animation by Google, CC BY 4.0",
+                        URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
             } header: {
                 Text("About")
             } footer: {

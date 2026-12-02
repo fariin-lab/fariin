@@ -64,14 +64,12 @@ struct KulanApp: App {
                     }
                     StoryPosterSource.fullMedia = { DiskImageCache.shared.memoryImage($0) }
                     // The reaction sticker's emoji, moving, INSIDE its bubble (2026-12-01, the
-                    // reference app loops it there): the same player as custom reactions, looping,
-                    // at the emoji's own box. Only the one the panel names as exactly this emoji, so
-                    // the bubble never shows a different picture from the one that was picked.
-                    // 2026-12-02: `LoopingCustomEmoji`, not the UIKit tile, which stayed on its still
-                    // inside the story screens (owner: "still no animation").
-                    StoryReactionEffectSeam.animated = { emoji, side in
-                        guard let key = EmojiSuggest.animatedKey(for: emoji, exactOnly: true) else { return nil }
-                        return AnyView(LoopingCustomEmoji(key: key, side: side))
+                    // reference app loops it there), at the emoji's own box.
+                    // Owner 2026-12-02: a NORMAL animated emoji (Noto Emoji Animation, CC BY 4.0),
+                    // looping with no pause; no custom emoji here any more. An emoji Noto does not
+                    // have keeps the still glyph (nil).
+                    StoryReactionEffectSeam.animated = { (emoji: String, side: CGFloat) -> AnyView? in
+                        NotoEmoji.isAvailable(emoji) ? AnyView(LoopingNotoEmoji(emoji: emoji, side: side)) : nil
                     }
                     // STORYIMG# lines from the story viewer's photo loads (owner 2026-11-29).
                     StoryDiagSeam.log = { DiagLog.add($0) }
