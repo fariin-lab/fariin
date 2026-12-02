@@ -11491,6 +11491,29 @@ struct ThreadView: View {
             }
         }
 
+        // THE VIDEOS START COMPRESSING NOW, with the bubble up (Speed plan item 3, album form). They
+        // used to wait for the quote and for every photo's encode first. Still one after another, in
+        // the album's order, with the same HD-then-standard rule; the first one that cannot be
+        // prepared stops the rest, as the loop below always did. Results are keyed by album index.
+        var videoJobsBuild: [(Int, URL)] = []
+        for (at, item) in ordered.enumerated() {
+            if case .video(let url, _, _) = item { videoJobsBuild.append((at, url)) }
+        }
+        let videoJobs = videoJobsBuild
+        let albumExports = Task { () -> [Int: VideoTranscoder.Prepared] in
+            var done: [Int: VideoTranscoder.Prepared] = [:]
+            for (at, url) in videoJobs {
+                if Task.isCancelled { break }
+                var exported = await VideoTranscoder.prepare(url, hd: hd)
+                if hd, let big = exported, big.data.count > Limits.videoMessageBytes {
+                    exported = await VideoTranscoder.prepare(url, hd: false)
+                }
+                guard let ready = exported else { break }
+                done[at] = ready
+            }
+            return done
+        }
+
         if let reply { await MainActor.run { repo.setPendingReply(clientId: clientId, reply) } }
         // The bar's card on the bubble now; its id once the server has made it (2026-12-01).
         if let draft {
@@ -11501,7 +11524,12 @@ struct ThreadView: View {
         }
         let quote = await resolveMediaQuote(draft)
         guard await landMediaQuote(draft, qid: quote, clientId: clientId) else {
-            for case .video(let url, _, _) in ordered { try? FileManager.default.removeItem(at: url) }
+            // Stop the encodes, and remove the picked clips only once they have let go of them.
+            albumExports.cancel()
+            Task.detached {
+                _ = await albumExports.value
+                for (_, url) in videoJobs { try? FileManager.default.removeItem(at: url) }
+            }
             return
         }
 
@@ -11513,6 +11541,7 @@ struct ThreadView: View {
         // `ordered`; a video's slot is unused.
         let photoJPEGs = await Self.jpegsOffMain(ordered.map { if case .image(let ui) = $0 { ui } else { UIImage() } },
                                                  quality: hd ? 0.95 : 0.85)
+        let exportedVideos = await albumExports.value
         for (at, item) in ordered.enumerated() {
             switch item {
             case .image:
@@ -11524,12 +11553,8 @@ struct ThreadView: View {
             case .video(let url, let thumb, let duration):
                 // Same size check + standard-quality retry as the single-video path (audit): without
                 // it a mixed album could ship a video the server would refuse, or refuse the whole
-                // group for no visible reason.
-                var exported = await VideoTranscoder.prepare(url, hd: hd)
-                if hd, let big = exported, big.data.count > Limits.videoMessageBytes {
-                    exported = await VideoTranscoder.prepare(url, hd: false)
-                }
-                guard let prepared = exported else {
+                // group for no visible reason. The encode itself ran above (`albumExports`).
+                guard let prepared = exportedVideos[at] else {
                     try? FileManager.default.removeItem(at: url)   // audit: else left this temp file behind
                     await MainActor.run { repo.markFailed(clientId: clientId); sendError = "Couldn't process one of the videos. Remove it, or try a shorter clip." }
                     return
@@ -12766,6 +12791,7 @@ struct ThreadView: View {
         // A poster is one decoded frame, tens of milliseconds. Everything expensive now happens with
         // the bubble already on screen and its ring already turning, which is what every other send
         // path in this file does and the video path never did.
+        let vsT0 = Date()   // VSEND# (Speed 2026-12-02): ids and milliseconds only
         guard let poster = await VideoTranscoder.poster(url) else {
             try? FileManager.default.removeItem(at: url)
             await MainActor.run { sendError = "Couldn't process this video. Try a shorter clip or a different video." }
@@ -12783,10 +12809,65 @@ struct ThreadView: View {
             pending.viewOnce = viewOnce   // the optimistic bubble draws the pill, as for a photo
             repo.addPending(pending)
         }
+        let vsPoster = Int(Date().timeIntervalSince(vsT0) * 1000)
+
+        // THE COMPRESSION STARTS HERE, WITH THE BUBBLE UP (Speed 2026-12-02, plan item 3).
+        //
+        // It used to start only after the quote was resolved AND the announcement (a poster upload
+        // plus a message write, two round trips) had finished, so every video paid those round trips
+        // on top of the encode. Nothing in the encode depends on them: it reads the picked file and
+        // nothing else. So it runs beside them now, and the wait is the slower of the two instead of
+        // their sum. Same settings, same HD-then-standard rule, same result, only started sooner.
+        //
+        // Every exit that ends up NOT sending goes through `dropExport`: it stops the encode and
+        // removes the picked clip only once the encode has let go of it.
+        //
+        // Per-send HD button OR the global Sent Media Quality "High" -> 1080p.
+        //
+        // AND IF THAT COMES OUT TOO BIG, GO AGAIN AT STANDARD RATHER THAN REFUSING TO SEND.
+        //
+        // Our "compression" can make a file BIGGER than the one it started with. A modern iPhone
+        // records HEVC; the export writes H.264, which is roughly half as efficient. So at 1080p the
+        // output can exceed the input — the owner's 18 second clip was a 23.7 MB HEVC source at 60fps
+        // and came back over the 25 MB storage limit, which refused it with a message about
+        // "permission" that named neither size nor quality.
+        //
+        // Telling somebody their video is too large when we could simply have sent it smaller is a
+        // bad answer. Standard is 540p, which for the same clip is a few megabytes.
+        let wantHD = hd || ChatService.highQualitySends
+        // The ring fills from the first second (owner 2026-11-12): compressing is its first 30%,
+        // the upload the rest (`UploadProgress.stage`).
+        await MainActor.run { UploadProgress.shared.stage(clientId, from: 0, span: 0.3) }
+        let compressing: @Sendable (Double) -> Void = { f in
+            Task { @MainActor in UploadProgress.shared.report(clientId, f) }
+        }
+        // VIDEO TIMINGS (owner 2026-11-12, "why is the reference app faster"): how long the compress and the
+        // upload each take, as info telemetry, so the slow step is measured instead of guessed.
+        let compressStart = Date()
+        // The retry copy of the transcoded clip (see below). The export's own output file is MOVED
+        // here (Speed plan item 4) instead of being deleted and the same bytes written out again.
+        let retryURL = FileManager.default.temporaryDirectory.appendingPathComponent("pending-video-\(clientId).mp4")
+        let exportTask = Task { () -> VideoTranscoder.Prepared? in
+            var exported = await VideoTranscoder.prepare(url, hd: wantHD, keepFileAt: retryURL, progress: compressing)
+            if wantHD, !Task.isCancelled, let big = exported, big.data.count > Limits.videoMessageBytes {
+                debugLog("sendVideo: HD export was \(big.data.count / 1_048_576)MB, over the limit — retrying at standard")
+                exported = await VideoTranscoder.prepare(url, hd: false, keepFileAt: retryURL, progress: compressing)
+            }
+            return exported
+        }
+        let dropExport: () -> Void = {
+            exportTask.cancel()
+            Task.detached {
+                _ = await exportTask.value
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(at: retryURL)
+            }
+        }
+
         // The quote's id after the bubble is up (2026-12-01): the server may still be making it.
         let quote = await resolveMediaQuote(draft)
         guard await landMediaQuote(draft, qid: quote, clientId: clientId) else {
-            try? FileManager.default.removeItem(at: url)
+            dropExport()
             return
         }
 
@@ -12820,7 +12901,7 @@ struct ThreadView: View {
             // The announcement itself failing is a dead send: nothing was written, so there is
             // nothing to clean up, and the transcode below would only be wasted work.
             debugLog("announceVideo failed:", error)
-            try? FileManager.default.removeItem(at: url)
+            dropExport()
             let cancelled = await MediaSend.shared.wasCancelled(clientId)
             await MainActor.run {
                 repo.markFailed(clientId: clientId)
@@ -12829,33 +12910,15 @@ struct ThreadView: View {
             return
         }
 
-        // Per-send HD button OR the global Sent Media Quality "High" → 1080p.
-        //
-        // AND IF THAT COMES OUT TOO BIG, GO AGAIN AT STANDARD RATHER THAN REFUSING TO SEND.
-        //
-        // Our "compression" can make a file BIGGER than the one it started with. A modern iPhone
-        // records HEVC; the export writes H.264, which is roughly half as efficient. So at 1080p the
-        // output can exceed the input — the owner's 18 second clip was a 23.7 MB HEVC source at 60fps
-        // and came back over the 25 MB storage limit, which refused it with a message about
-        // "permission" that named neither size nor quality.
-        //
-        // Telling somebody their video is too large when we could simply have sent it smaller is a
-        // bad answer. Standard is 540p, which for the same clip is a few megabytes.
-        let wantHD = hd || ChatService.highQualitySends
-        // The ring fills from the first second (owner 2026-11-12): compressing is its first 30%,
-        // the upload the rest (`UploadProgress.stage`).
-        await MainActor.run { UploadProgress.shared.stage(clientId, from: 0, span: 0.3) }
-        let compressing: @Sendable (Double) -> Void = { f in
-            Task { @MainActor in UploadProgress.shared.report(clientId, f) }
+        let vsAnnounced = Int(Date().timeIntervalSince(vsT0) * 1000)
+        // The encode started beside the announcement (above). A Cancel Sending cancels this send's
+        // registered task, and the handler passes that on to the encode, as when it ran inline.
+        let exported = await withTaskCancellationHandler {
+            await exportTask.value
+        } onCancel: {
+            exportTask.cancel()
         }
-        // VIDEO TIMINGS (owner 2026-11-12, "why is the reference app faster"): how long the compress and the
-        // upload each take, as info telemetry, so the slow step is measured instead of guessed.
-        let compressStart = Date()
-        var exported = await VideoTranscoder.prepare(url, hd: wantHD, progress: compressing)
-        if wantHD, let big = exported, big.data.count > Limits.videoMessageBytes {
-            debugLog("sendVideo: HD export was \(big.data.count / 1_048_576)MB, over the limit — retrying at standard")
-            exported = await VideoTranscoder.prepare(url, hd: false, progress: compressing)
-        }
+        let vsCompressed = Int(Date().timeIntervalSince(vsT0) * 1000)
         // ⛔ NO SECOND ENCODE (owner 2026-11-13): a long clip is sent as the export made it, up to
         // Limits.videoMessageBytes (100 MB). His 10 minute clip (68.2 MB) failed at the old 64 MB cap.
         await MainActor.run { UploadProgress.shared.stage(clientId, from: 0.3, span: 0.7) }
@@ -12868,6 +12931,7 @@ struct ThreadView: View {
         }
         guard let prepared = exported else {
             try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: retryURL)   // an HD file kept before a failed standard retry
             await ChatService.cancelAnnounced(cid: cid, messageId: announcedId)
             // The bubble is already on screen, so a failure has to be shown ON it. Before this the
             // function could return with only an alert, which would have been correct when nothing
@@ -12881,6 +12945,7 @@ struct ThreadView: View {
         }
         try? FileManager.default.removeItem(at: url)
         guard prepared.data.count <= Limits.videoMessageBytes else {
+            try? FileManager.default.removeItem(at: retryURL)   // never sent, so no retry copy
             await ChatService.cancelAnnounced(cid: cid, messageId: announcedId)
             let cancelled = await MediaSend.shared.wasCancelled(clientId)
             await MainActor.run {
@@ -12897,18 +12962,29 @@ struct ThreadView: View {
         }
         // Persist the transcoded bytes to tmp keyed by clientId so a FAILED send can retry the REAL
         // video (the old retry path only had the thumbnail and re-sent it as a photo — data loss).
-        let retryURL = FileManager.default.temporaryDirectory.appendingPathComponent("pending-video-\(clientId).mp4")
-        try? prepared.data.write(to: retryURL)
+        // The export normally left them there already (`keepFileAt`); written here only when it
+        // could not (a move that failed), so the retry copy is always present before the upload.
+        if !FileManager.default.fileExists(atPath: retryURL.path) {
+            try? prepared.data.write(to: retryURL)
+        }
         await MainActor.run { repo.attachRetryPayload(clientId: clientId, path: retryURL.path) }
         do {
             // Phase two. The bubble, its poster and its inline thumbnail have been on the other
             // person's screen since before the compression started.
             let uploadStart = Date()
+            // `videoFile`: the same bytes on disk, so this phone's own copy is a clone of the retry
+            // file instead of a second full write (Speed plan item 4).
             try await ChatService.attachVideo(cid: cid, messageId: announcedId, video: prepared.data,
-                                              clientId: clientId, group: isGroup ? groupMembers : nil)
+                                              clientId: clientId, group: isGroup ? groupMembers : nil,
+                                              videoFile: retryURL)
             Telemetry.event(.info, component: "media", code: "video_upload",
                             detail: ["ms": String(Int(Date().timeIntervalSince(uploadStart) * 1000)),
                                      "mb": String(format: "%.1f", Double(prepared.data.count) / 1_048_576)])
+            // VSEND# (Speed plan, uploads): where a video send's time goes, counted from the moment
+            // the poster is being made. Milliseconds and sizes only.
+            DiagLog.add("VSEND# poster=\(vsPoster) announced=\(vsAnnounced) compressed=\(vsCompressed) "
+                        + "uploaded=\(Int(Date().timeIntervalSince(vsT0) * 1000)) "
+                        + "mb=\(String(format: "%.1f", Double(prepared.data.count) / 1_048_576)) hd=\(wantHD ? 1 : 0)")
             try? FileManager.default.removeItem(at: retryURL)   // delivered → retry payload no longer needed
         } catch {
             await ChatService.cancelAnnounced(cid: cid, messageId: announcedId)
