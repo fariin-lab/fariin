@@ -398,7 +398,7 @@ final class LoopingEmojiStrip: ObservableObject {
     }()
     private static let queue = DispatchQueue(label: "LoopingEmojiStrip", qos: .userInitiated)
     /// One loop's frames stay under this many bytes: a long file plays at a lower frame rate.
-    private static let budget = 6 << 20
+    static let budget = 6 << 20
 
     func load(key: String, px requested: Int) {
         // Never past 240 px: the bubble's box is under 100 pt, and the strip holds the whole loop.
@@ -409,19 +409,20 @@ final class LoopingEmojiStrip: ObservableObject {
         if takeCached(id) { return }
         // Asked for on the main thread: an uploaded emoji's file may not be here yet.
         guard let url = CustomReaction.url(key) else { return }
-        render(url: url, id: id, px: px)
+        render(url: url, id: id, px: px, budget: Self.budget)
     }
 
     /// The same strip for any Lottie file on disk (plain or gzipped JSON), e.g. a normal animated
     /// emoji (`LoopingNotoEmoji`, 2026-12-02). `id` names the file; keep it apart from custom keys
-    /// (a prefix such as "noto:"). Same cache, budget, 240 px cap and background render.
-    func load(url: URL, id: String, px requested: Int) {
+    /// (a prefix such as "noto:"). Same cache, 240 px cap and background render; `budget` (bytes per
+    /// loop) defaults to the custom emoji's, a caller with long 60 fps files may give more.
+    func load(url: URL, id: String, px requested: Int, budget: Int = LoopingEmojiStrip.budget) {
         let px = min(240, max(16, requested))
         let full = "\(id)#\(px)"
         guard full != wanted else { return }
         wanted = full
         if takeCached(full) { return }
-        render(url: url, id: full, px: px)
+        render(url: url, id: full, px: px, budget: budget)
     }
 
     /// A strip already drawn at this size: shown at once, nothing rendered.
@@ -432,13 +433,13 @@ final class LoopingEmojiStrip: ObservableObject {
         return true
     }
 
-    private func render(url: URL, id: String, px: Int) {
+    private func render(url: URL, id: String, px: Int, budget: Int) {
         Self.queue.async { [weak self] in
             guard let raw = try? Data(contentsOf: url), let doc = TGSDoc(raw) else { return }
             let (w, h) = doc.box(px)
             let perFrame = max(1, w * h * 4)
             var step = 1
-            while (doc.frameCount + step - 1) / step * perFrame > Self.budget { step += 1 }
+            while (doc.frameCount + step - 1) / step * perFrame > budget { step += 1 }
             var out: [CGImage] = []
             var f = 0
             while f < doc.frameCount {

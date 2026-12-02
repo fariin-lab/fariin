@@ -173,6 +173,12 @@ struct LoopingNotoEmoji: View {
     /// the reference recording) and the cross-fade does not jump.
     static let artScale: CGFloat = 0.86
 
+    /// Bytes per loop for the strip. Noto files are 60 fps and 1-4 s long (median 126 frames, up to
+    /// 240); at the default 6 MB a 175 px heart-eyes face drops to 20 fps and the longest to 12 fps,
+    /// visibly choppy next to the recording's smooth loop. 12 MB keeps the common ones at 30 fps
+    /// (the SPEC's floor) and only one sticker plays at a time.
+    static let stripBudget: Int = 12 << 20
+
     @Environment(\.displayScale) private var displayScale
     @StateObject private var strip = LoopingEmojiStrip()
     @State private var start = Date()
@@ -226,7 +232,7 @@ struct LoopingNotoEmoji: View {
         let target = strip
         NotoEmoji.url(for: wanted) { (url: URL?) in
             guard let url, let cp = NotoEmoji.codepoint(for: wanted) else { return }
-            target.load(url: url, id: "noto:" + cp, px: px)
+            target.load(url: url, id: "noto:" + cp, px: px, budget: LoopingNotoEmoji.stripBudget)
         }
     }
 }
