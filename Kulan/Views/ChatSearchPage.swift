@@ -1155,6 +1155,9 @@ struct ChatSearchPage: View {
             byId[c.id] = c
         }
 
+        // One row per chat: a person remembered before the chat existed and the chat itself
+        // would otherwise both draw it.
+        var chatRows = Set<String>()
         for e in recents.entries {
             switch e.kind {
             case .chat:
@@ -1162,15 +1165,25 @@ struct ChatSearchPage: View {
                 // so its name and photo are today's. A chat that is no longer in the list (deleted,
                 // archived, cleared, or a different account's) has nothing to draw and is simply
                 // skipped: a row that cannot say who it is is worse than one fewer row.
-                guard let c = byId[e.key] else { continue }
+                guard let c = byId[e.key], chatRows.insert(e.key).inserted else { continue }
                 m.chats[e.key] = c
                 rows.append(SearchPageRow(kind: .recentChat, key: e.key))
             case .person:
+                // Our chat exists now (I wrote to them since): drawn as the live chat, with its
+                // name, unread count and menu, as a typed query already draws it.
+                let cid = ChatService.convId(me, e.key)
+                if let c = byId[cid] {
+                    guard chatRows.insert(cid).inserted else { continue }
+                    m.chats[cid] = c
+                    rows.append(SearchPageRow(kind: .recentChat, key: cid))
+                    continue
+                }
                 m.recents[e.key] = e
                 rows.append(SearchPageRow(kind: .recentPerson, key: e.key))
             case .group:
                 // In it now: the chat row. Otherwise the public group row from what was saved.
                 if let c = byId[e.key] {
+                    guard chatRows.insert(e.key).inserted else { continue }
                     m.chats[e.key] = c
                     rows.append(SearchPageRow(kind: .recentChat, key: e.key))
                 } else if let hit = Self.savedGroup(e) {
@@ -2319,11 +2332,17 @@ private struct RecentPersonRow: View {
     let handle: String
 
     var body: some View {
-        SearchPeerRow(name: title.isEmpty ? handle : title, photo: photo, uid: uid, lastSeen: true,
+        SearchPeerRow(name: shownName, photo: photo, uid: uid, lastSeen: true,
                       personName: true)
             .overlay(alignment: .trailing) {
                 if RecentOpening.shared.uid == uid { ProgressView().padding(.trailing, 16) }
             }
+    }
+
+    /// The name I saved them under wins over the one stored when the row was tapped.
+    private var shownName: String {
+        if let saved = ContactNames.shared.name(for: uid), !saved.isEmpty { return saved }
+        return title.isEmpty ? handle : title
     }
 
     private var photo: String? {
