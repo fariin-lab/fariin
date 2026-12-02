@@ -1128,9 +1128,12 @@ struct ChatSearchPage: View {
         return Array(sorted.prefix(20))
     }
 
+    /// A face in the top row (or its peek): pushed first, then the search closes, the same order
+    /// `select` uses. Without the dismiss the chat sat on top of a still-open search.
     private func openPeer(_ c: Conversation) {
         recents.record(chat: c, me: me)
         onOpenChat(c)
+        dismissSearch()
     }
 
     private func recentModel() -> PageModel {
