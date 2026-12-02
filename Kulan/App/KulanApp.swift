@@ -67,9 +67,11 @@ struct KulanApp: App {
                     // reference app loops it there): the same player as custom reactions, looping,
                     // at the emoji's own box. Only the one the panel names as exactly this emoji, so
                     // the bubble never shows a different picture from the one that was picked.
+                    // 2026-12-02: `LoopingCustomEmoji`, not the UIKit tile, which stayed on its still
+                    // inside the story screens (owner: "still no animation").
                     StoryReactionEffectSeam.animated = { emoji, side in
                         guard let key = EmojiSuggest.animatedKey(for: emoji, exactOnly: true) else { return nil }
-                        return AnyView(CustomReactionTile(key: key, side: side, motion: .loop(step: 1)))
+                        return AnyView(LoopingCustomEmoji(key: key, side: side))
                     }
                     // STORYIMG# lines from the story viewer's photo loads (owner 2026-11-29).
                     StoryDiagSeam.log = { DiagLog.add($0) }
