@@ -463,19 +463,15 @@ struct StoriesTabView: View {
     /// The News page is drawing the stories strip (it presents its own upload alert).
     private var newsShowsStrip: Bool { newsActive && NewsPageRules.showsStrip(storiesOptedOut: storiesOptedOut) }
 
-    /// The News page, as a slice of its own type. Search in stage 1 is today's friend-story search,
-    /// laid over the feed so the feed stays mounted (post search is stage 3).
+    /// The News page, as a slice of its own type. Search (stage 3, SPEC 8.10) runs inside the News
+    /// list itself: friend story matches, then posts; the feed stays mounted under it.
     private var newsPage: AnyView {
         let showsStrip = NewsPageRules.showsStrip(storiesOptedOut: storiesOptedOut)
-        let searching = !search.trimmingCharacters(in: .whitespaces).isEmpty
         return AnyView(NewsStoriesPage(
             model: newsModel,
             path: $path,
             showsStrip: showsStrip,
-            // Stories off: the field still takes text, so it answers "No Results" instead of nothing.
-            searchOverlay: searching
-                ? (showsStrip ? AnyView(searchResults) : AnyView(ContentUnavailableView.search(text: search)))
-                : nil,
+            searchText: search,
             actions: NewsStripActions(
                 onCompose: { composeStory() },
                 onOpen: { g, order in openStoryFromStrip(g, order: order) },

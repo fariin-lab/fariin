@@ -52,8 +52,8 @@ final class NewsPageTests: XCTestCase {
 
     // MARK: Island taps
 
-    func testStageOneShowsAddedOnly() {
-        XCTAssertEqual(NewsPageRules.stageSegments, [.added])
+    func testStageThreeShowsForYouThenAdded() {
+        XCTAssertEqual(NewsPageRules.stageSegments, [.forYou, .added])
     }
 
     func testTapSelectedAddedGoesToTop() {
@@ -103,7 +103,7 @@ final class NewsPageTests: XCTestCase {
         XCTAssertEqual(NewsPageRules.menuActions(segment: .added),
                        [.reload, .markAllRead, .mode(.compact), .mode(.expanded)])
         XCTAssertEqual(NewsPageRules.menuActions(segment: .forYou),
-                       [.reload, .mode(.compact), .mode(.expanded)])
+                       [.reload, .hiddenChannels, .mode(.compact), .mode(.expanded)])
     }
 
     @MainActor func testModelStoresModeAndPinchOnlyRemembers() {
@@ -133,5 +133,54 @@ final class NewsPageTests: XCTestCase {
         XCTAssertEqual(NewsPageModel(defaults: d).mode, .compact)
         m.modeButtonTapped(searchActive: true)  // blocked while search is up
         XCTAssertEqual(m.mode, .compact)
+    }
+    // MARK: Stage 3: segment memory, list motion, caught-up buttons
+
+    func testStoredSegmentAndFirstOpen() {
+        XCTAssertEqual(NewsPageRules.segmentKey, "news.segment.v1")
+        XCTAssertNil(NewsPageRules.storedSegment(nil))
+        XCTAssertNil(NewsPageRules.storedSegment("added"))
+        XCTAssertNil(NewsPageRules.storedSegment(7))
+        XCTAssertEqual(NewsPageRules.storedSegment(0), .forYou)
+        XCTAssertEqual(NewsPageRules.storedSegment(1), .added)
+        XCTAssertEqual(NewsPageRules.firstSegment(addedHasUnread: true), .added)
+        XCTAssertEqual(NewsPageRules.firstSegment(addedHasUnread: false), .forYou)
+    }
+
+    func testModelStoresSegment() {
+        let suite = "NewsPageTests.segment"
+        let d = UserDefaults(suiteName: suite)!
+        d.removePersistentDomain(forName: suite)
+        defer { d.removePersistentDomain(forName: suite) }
+
+        let m = NewsPageModel(defaults: d)
+        XCTAssertFalse(m.hasStoredSegment)
+        m.setSegment(.forYou)
+        XCTAssertTrue(m.hasStoredSegment)
+        XCTAssertEqual(m.segment, .forYou)
+        let again = NewsPageModel(defaults: d)
+        XCTAssertTrue(again.hasStoredSegment)
+        XCTAssertEqual(again.segment, .forYou)
+    }
+
+    func testLocalMotionOnlyForPhoneSideChanges() {
+        let L = NewsFeedListController.self
+        // Not Interested: the row becomes its panel.
+        XCTAssertEqual(L.localMotion(old: ["a", "b", "c"], new: ["a", "hidden-b", "c"]), [])
+        // The panel or a hidden channel's row leaves.
+        XCTAssertEqual(L.localMotion(old: ["a", "hidden-b", "c"], new: ["a", "c"]), [])
+        // Undo: the post comes back from its panel and rises.
+        XCTAssertEqual(L.localMotion(old: ["a", "hidden-b", "c"], new: ["a", "b", "c"]), ["b"])
+        // A batch from the server, or nothing changed: not local.
+        XCTAssertNil(L.localMotion(old: ["a", "b"], new: ["x", "a", "b"]))
+        XCTAssertNil(L.localMotion(old: ["a", "b"], new: ["a", "b"]))
+        XCTAssertNil(L.localMotion(old: [], new: ["a"]))
+    }
+
+    func testCaughtUpHasTwoButtons() {
+        XCTAssertEqual(NewsStatusMetrics.button(.caughtUp), "Open Added")
+        XCTAssertEqual(NewsStatusMetrics.secondButton(.caughtUp), "Find channels")
+        XCTAssertNil(NewsStatusMetrics.secondButton(.error))
+        XCTAssertNil(NewsStatusMetrics.secondButton(.loadMoreFailed))
     }
 }

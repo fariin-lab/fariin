@@ -21,18 +21,20 @@ struct NewsStripActions {
 /// modifier to that file's long chain (the view-type depth crashes of builds 919/920, 1290, 1293). The
 /// one `navigationDestination(for: NewsRoute.self)` and the island's toolbar item live on THIS chain.
 ///
-/// Stage 2: the island still shows "Added" alone (For you hidden until stage 3). The mode button sits in
-/// the bar's trailing slot (tap = Compact <-> Expanded, long press = the News menu); the same menu is in
-/// the ••• menu. The mode and the segment live in `NewsPageModel`, held by `StoriesTabView`. Everyone
+/// Stage 3: the island shows "For you" | "Added" (the list runs the shutter and keeps each segment's
+/// place); search runs inside the list (SPEC 8.10); the News menu adds Hidden Channels (For you). The
+/// mode button sits in the bar's trailing slot (tap = Compact <-> Expanded, long press = the News
+/// menu); the same menu is in the ••• menu. The mode and the segment live in `NewsPageModel`, held by
+/// `StoriesTabView`. Everyone
 /// without the gate never builds this view at all: `StoriesTabView` keeps today's page in its `else`
 /// branches.
 struct NewsStoriesPage: View {
     let model: NewsPageModel
     @Binding var path: NavigationPath
     let showsStrip: Bool
-    /// Today's friend-story search results while the field has text (stage 1 has no post search,
-    /// SPEC 8.10 is stage 3). Laid OVER the feed, so the feed stays mounted and keeps its place.
-    let searchOverlay: AnyView?
+    /// The Stories page's search field text (stage 3, SPEC 8.10): while it holds text the SAME list
+    /// switches to search results (Friends, then Posts); the feed stays mounted and keeps its place.
+    let searchText: String
     let actions: NewsStripActions
 
     /// True while the search field is up (the `.searchable` on the Stories page is above this view).
@@ -41,22 +43,19 @@ struct NewsStoriesPage: View {
     private var router: NewsListRouter { model.router }
 
     init(model: NewsPageModel, path: Binding<NavigationPath>, showsStrip: Bool,
-         searchOverlay: AnyView?, actions: NewsStripActions) {
+         searchText: String, actions: NewsStripActions) {
         self.model = model
         self._path = path
         self.showsStrip = showsStrip
-        self.searchOverlay = searchOverlay
+        self.searchText = searchText
         self.actions = actions
     }
 
+    /// The trimmed query; empty = the feed.
+    private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
-        ZStack {
-            feed
-            if let searchOverlay {
-                searchOverlay
-                    .background(Color(.systemBackground))
-            }
-        }
+        feed
         .toolbar {
             ToolbarItem(placement: .principal) {
                 NewsSegmentIsland(segments: NewsPageRules.stageSegments,
@@ -73,31 +72,51 @@ struct NewsStoriesPage: View {
             }
         }
         .navigationDestination(for: NewsRoute.self) { route in destination(route) }
+        // Stage 3: Hidden Channels (News menu) and the channel directory (caught up's "Find channels").
+        .navigationDestination(for: NewsPageRoute.self) { route in pageDestination(route) }
         // appear() restores the disk copy once, then revalidates; it is also what sets the store's uid
         // (account switch) and its `visible` flag. A bare revalidate() here did nothing at all.
         .onAppear {
             wireRouter()
             NewsAddedStore.shared.appear()
+            // The very first open (SPEC 6.3): Added if it has unread, else For you; later the stored one.
+            if !model.hasStoredSegment {
+                model.setSegment(NewsPageRules.firstSegment(addedHasUnread: NewsAddedStore.shared.hasUnread))
+            }
+            if model.segment == .forYou { NewsForYouStore.shared.appear() }
         }
         // A push, a tab switch or the page going away (flag off) all land here: the store stops its
         // foreground revalidation until the page is back. SPEC 6.2 [M20]'s foreground revalidate is
-        // the store's own willEnterForeground observer, which only runs while `visible`.
+        // the store's own willEnterForeground observer, which only runs while `visible`. For you does
+        // the same, and every read in progress ends (SPEC 6.7).
         .onDisappear {
             NewsAddedStore.shared.disappear()
+            NewsForYouStore.shared.disappear()
+            NewsReadMetrics.shared.stop()
         }
         // The ••• menu lives above the `.searchable` and cannot read `isSearching`; it reads this copy
         // when a choice runs, so a focused EMPTY field blocks its morph too (ANIMATIONS 2.3).
         .onChange(of: searchActive, initial: true) { _, now in
             model.searchActive = now
         }
+        // Search in news mode (SPEC 8.10): the query goes to the post search (0.6 s debounce in the
+        // store); an empty field ends it (reads stop, results go) and the feed comes back where it was.
+        .onChange(of: query, initial: true) { _, q in
+            model.searchText = q
+            if q.isEmpty {
+                NewsSearchStore.shared.clear()
+            } else {
+                NewsSearchStore.shared.query = q
+            }
+        }
     }
 
     /// The list (L2). Section 0 is the top content (Friends heading + the ONE long-lived strip);
     /// `topContentID` only changes when the strip comes or goes, so the strip is never rebuilt.
     private var feed: some View {
-        NewsFeedListView(content: .feed(model.segment),
+        NewsFeedListView(content: query.isEmpty ? .feed(model.segment) : .search(NewsSearchStore.shared.results),
                          mode: model.mode,
-                         topContent: AnyView(NewsTopContent(showsStrip: showsStrip, actions: actions)),
+                         topContent: AnyView(NewsTopContent(showsStrip: showsStrip, actions: actions, model: model)),
                          topContentID: showsStrip ? 1 : 0,
                          router: router,
                          // A pinch switched the mode in the list (morph + haptic done there): the
@@ -111,9 +130,11 @@ struct NewsStoriesPage: View {
     }
 
     /// Search is up: the field is active or holds text (ANIMATIONS 2.3 blocks a mode TAP then).
-    private var searchActive: Bool { isSearching || searchOverlay != nil }
+    private var searchActive: Bool { isSearching || !query.isEmpty }
 
     private func segmentTapped(_ tapped: NewsSegment) {
+        // Search shows its own results: the island does nothing until it ends.
+        guard query.isEmpty else { return }
         switch NewsPageRules.segmentTap(tapped, selected: model.segment, transitioning: router.isTransitioning) {
         case .ignore:
             return
@@ -122,8 +143,8 @@ struct NewsStoriesPage: View {
         case .scrollToTop:
             router.scrollToTop()
         case .switchTo(let s):
-            // Stage 3 (For you): the shutter, offsets and revalidate/appear are the list's (L2).
-            model.segment = s
+            // The shutter, the per-segment offsets and revalidate/appear are the list's (L2).
+            model.setSegment(s)
             router.switchSegment(s)
         }
     }
@@ -132,12 +153,37 @@ struct NewsStoriesPage: View {
     /// links go to the touch lane's router.
     private func wireRouter() {
         let pathBinding = $path
+        let model = self.model
         router.push = { route in pathBinding.wrappedValue.append(route) }
         router.openMedia = { post, index, view in
             MainActor.assumeIsolated { NewsOpenRouter.openMedia(post, index: index, from: view) }
         }
         router.openLink = { url, post, surface in
             MainActor.assumeIsolated { NewsOpenRouter.openLink(url, post: post, surface: surface) }
+        }
+        // Stage 3: the list's own segment choice ("Open Added") and its "Find channels".
+        router.segmentChanged = { s in model.setSegment(s) }
+        router.openFindChannels = { pathBinding.wrappedValue.append(NewsPageRoute.findChannels) }
+        model.openHiddenChannels = { pathBinding.wrappedValue.append(NewsPageRoute.hiddenChannels) }
+    }
+
+    /// Stage 3 pushes. "Find channels" is today's channel directory; a channel opened from it goes on
+    /// this same path the way a For you post opens it (its chat when followed, else its guest page).
+    @ViewBuilder private func pageDestination(_ route: NewsPageRoute) -> some View {
+        switch route {
+        case .hiddenChannels:
+            NewsHiddenChannelsPage()
+        case .findChannels:
+            let pathBinding = $path
+            DiscoverChannelsView(onOpen: { cid, handle in
+                let me = AuthService.shared.uid ?? ""
+                if let c = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }),
+                   c.users.contains(me) || c.isFollower(me) {
+                    pathBinding.wrappedValue.append(NewsRoute.followed(ChatTarget(id: cid, name: c.title, photo: c.avatarUrl), mid: ""))
+                } else {
+                    pathBinding.wrappedValue.append(NewsRoute.publicChannel(PublicGroupTarget(cid: cid, name: handle), mid: ""))
+                }
+            }, opensInPlace: true, embedded: true)
         }
     }
 
@@ -173,13 +219,33 @@ struct NewsStoriesPage: View {
 struct NewsTopContent: View {
     let showsStrip: Bool
     let actions: NewsStripActions
+    /// Stage 3: read for the search text, so this hosted view redraws itself when a search starts or
+    /// ends (the list never rebuilds it, SPEC 8.1 [M57]).
+    let model: NewsPageModel
 
-    init(showsStrip: Bool, actions: NewsStripActions) {
+    init(showsStrip: Bool, actions: NewsStripActions, model: NewsPageModel) {
         self.showsStrip = showsStrip
         self.actions = actions
+        self.model = model
     }
 
     var body: some View {
+        let q = model.searchText
+        VStack(spacing: 0) {
+            if !q.isEmpty {
+                NewsSearchHeader(query: q, showsFriends: showsStrip, actions: actions)
+            }
+            // The strip stays mounted during a search (never rebuilt), only folded away.
+            stripBlock
+                .frame(height: q.isEmpty ? nil : 0, alignment: .top)
+                .opacity(q.isEmpty ? 1 : 0)
+                .clipped()
+                .allowsHitTesting(q.isEmpty)
+                .accessibilityHidden(!q.isEmpty)
+        }
+    }
+
+    @ViewBuilder private var stripBlock: some View {
         let door = StoryDoorState.shared
         let me = ProfileStore.shared.me
         VStack(spacing: 0) {
@@ -227,5 +293,75 @@ struct NewsFriendsHeading: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// SEARCH IN NEWS MODE, the part above the post rows (SPEC 8.10, stage 3): "Friends" (today's friend
+/// story matches, at most 3, "Show all" opens the rest in place), then the "Posts" heading over the
+/// list's result rows. Nothing found anywhere: the chat list's "No Results". The rows themselves are
+/// the list's (`.search` content: current mode, no swipe, Share only).
+struct NewsSearchHeader: View {
+    let query: String
+    /// Stories switched off: no Friends section, posts only.
+    let showsFriends: Bool
+    let actions: NewsStripActions
+    @State private var showAll = false
+
+    static let friendsShown = 3
+
+    var body: some View {
+        let q = query.lowercased()
+        let friends: [StoryGroup] = !showsFriends ? [] : StoriesRepository.shared.others
+            .filter { !StoryPrefs.isHidden($0.authorUid) && $0.name.lowercased().contains(q) }
+        let search = NewsSearchStore.shared
+        let posts = search.results
+        let shown = showAll ? friends : Array(friends.prefix(Self.friendsShown))
+        VStack(alignment: .leading, spacing: 0) {
+            if !friends.isEmpty {
+                HStack {
+                    Text("Friends").font(.system(size: 17, weight: .bold))
+                    Spacer(minLength: 0)
+                    if friends.count > Self.friendsShown && !showAll {
+                        Button("Show all") { showAll = true }
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.fariinAction)
+                    }
+                }
+                .padding(.horizontal, StoryListRow.margin)
+                .padding(.top, 16)
+                .padding(.bottom, 4)
+                .accessibilityAddTraits(.isHeader)
+                ForEach(shown) { g in
+                    Button { actions.onOpen(g, friends) } label: {
+                        StoryListRow(thumbUrl: g.stories.last.map { $0.thumbUrl.isEmpty ? $0.mediaUrl : $0.thumbUrl } ?? "",
+                                     blurThumb: g.stories.last?.blurThumb ?? "",
+                                     title: g.name,
+                                     subtitle: StoryListRow.subtitle(g),
+                                     authorName: g.name,
+                                     authorPhoto: g.photoUrl,
+                                     badgeUid: g.authorUid,
+                                     seen: !g.hasUnseen,
+                                     seenFlags: StoryPrefs.seenFlags(g.stories, upTo: g.lastViewedAt),
+                                     rectKey: g.id,
+                                     pressKey: StoryListRow.pressKey(g.id),
+                                     squircle: g.groupConvId.map(Conversation.Right.isChannel) ?? false)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if !posts.isEmpty {
+                Text("Posts")
+                    .font(.system(size: 17, weight: .bold))
+                    .padding(.horizontal, NewsRowMetrics.side)
+                    .padding(.top, friends.isEmpty ? 12 : 20)
+                    .padding(.bottom, 4)
+                    .accessibilityAddTraits(.isHeader)
+            } else if friends.isEmpty && !search.isLoading {
+                ContentUnavailableView.search(text: query)
+                    .padding(.top, 40)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: query) { _, _ in showAll = false }
     }
 }

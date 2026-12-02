@@ -13,8 +13,22 @@ enum NewsPageRules {
     /// field (SPEC 8.1).
     static func showsStrip(storiesOptedOut: Bool) -> Bool { !storiesOptedOut }
 
-    /// The segments the island shows. Stages 1 and 2 (SPEC 16): "Added" only, For you hidden until stage 3.
-    static let stageSegments: [NewsSegment] = [.added]
+    /// The segments the island shows. Stage 3 on (SPEC 16): "For you" | "Added".
+    static let stageSegments: [NewsSegment] = [.forYou, .added]
+
+    // MARK: Segment (stage 3, SPEC 6.1 / 6.3)
+
+    /// UserDefaults key of the stored segment (SPEC 6.1): the raw Int of `NewsSegment`.
+    static let segmentKey = "news.segment.v1"
+
+    /// The stored segment; nil when nothing (or junk) is stored, which means the very first open.
+    static func storedSegment(_ raw: Any?) -> NewsSegment? {
+        guard let n = raw as? Int else { return nil }
+        return NewsSegment(rawValue: n)
+    }
+
+    /// The very first open (SPEC 6.3): Added if it has unread posts, else For you.
+    static func firstSegment(addedHasUnread: Bool) -> NewsSegment { addedHasUnread ? .added : .forYou }
 
     /// Who the story viewer walks when a strip card is tapped: the strip's order AS DRAWN (owner
     /// 2026-10-11, "the viewer walks the page as drawn"). My own card leads into everyone else, as the
@@ -75,10 +89,11 @@ enum NewsPageRules {
     static let menuActionDelay: TimeInterval = 0.25
 
     /// What the News menu holds, in order (SPEC 8.6). "Mark All as Read" is Added only; "Hidden
-    /// Channels" (For you only) waits for stage 3 with the For you segment itself.
+    /// Channels" is For you only (stage 3).
     static func menuActions(segment: NewsSegment) -> [NewsMenuAction] {
         var out: [NewsMenuAction] = [.reload]
         if segment == .added { out.append(.markAllRead) }
+        if segment == .forYou { out.append(.hiddenChannels) }
         out.append(.mode(.compact))
         out.append(.mode(.expanded))
         return out
@@ -89,5 +104,15 @@ enum NewsPageRules {
 enum NewsMenuAction: Hashable {
     case reload
     case markAllRead
+    /// Stage 3: pushes the Hidden Channels page.
+    case hiddenChannels
     case mode(NewsDisplayMode)
+}
+
+/// The News page's own pushes (stage 3), kept apart from the frozen `NewsRoute`: the Hidden Channels
+/// page (News menu) and today's channel directory (caught up's "Find channels"). Registered with ONE
+/// `navigationDestination(for:)` on the News page's own chain, never on `StoriesTabView`'s.
+enum NewsPageRoute: Hashable {
+    case hiddenChannels
+    case findChannels
 }

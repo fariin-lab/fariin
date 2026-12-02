@@ -12,8 +12,18 @@ import Observation
     /// The wire to the News list (L2 fills scroll/reload/mode/segment, the page fills push/media/link).
     let router = NewsListRouter()
 
-    /// Stage 2 still has one segment (For you is stage 3).
-    var segment: NewsSegment = .added
+    /// The segment shown (stage 3: For you | Added). Stored as "news.segment.v1" through `setSegment`.
+    private(set) var segment: NewsSegment = .added
+
+    /// Nothing was stored yet: the page picks the very first segment on its first appearance (SPEC 6.3).
+    @ObservationIgnored private(set) var hasStoredSegment = false
+
+    /// The search field's text while the News page is up (stage 3, SPEC 8.10). Set by the page; read by
+    /// the list's top content (Friends matches, "Posts" heading, No Results).
+    var searchText: String = ""
+
+    /// The page's own pushes, filled by the page (its navigation path): the Hidden Channels page.
+    @ObservationIgnored var openHiddenChannels: () -> Void = {}
 
     /// The stored mode ("news.displayMode.v1", Compact by default). Only changed through `setMode`
     /// or `listChangedMode`, so the disk copy and the list never disagree.
@@ -30,6 +40,20 @@ import Observation
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         mode = NewsPageRules.storedMode(defaults.string(forKey: NewsPageRules.modeKey))
+        if let s = NewsPageRules.storedSegment(defaults.object(forKey: NewsPageRules.segmentKey)) {
+            segment = s
+            hasStoredSegment = true
+        }
+    }
+
+    // MARK: Segment
+
+    /// Store the segment (the island, the list's "Open Added", the first open). The list's shutter is
+    /// the caller's: the island calls `router.switchSegment`, the list runs its own.
+    func setSegment(_ s: NewsSegment) {
+        hasStoredSegment = true
+        defaults.set(s.rawValue, forKey: NewsPageRules.segmentKey)
+        if segment != s { segment = s }
     }
 
     // MARK: Tab re-tap
@@ -96,6 +120,8 @@ import Observation
             router.reloadCurrent()
         case .markAllRead:
             NewsAddedStore.shared.markAllRead()
+        case .hiddenChannels:
+            openHiddenChannels()
         case .mode(let m):
             setMode(m, animated: NewsPageRules.menuModeAnimates(searchActive: searchActive,
                                                                 transitioning: router.isTransitioning))
@@ -104,8 +130,8 @@ import Observation
 }
 
 /// THE NEWS MENU'S ENTRIES (SPEC 8.6), shared by the mode button's long press and the ••• menu:
-/// "Reload Feed", "Mark All as Read" (Added only), a divider, "Compact", "Expanded" (check on the
-/// current one). "Hidden Channels" comes with For you in stage 3.
+/// "Reload Feed", "Mark All as Read" (Added only), "Hidden Channels" (For you only), a divider,
+/// "Compact", "Expanded" (check on the current one).
 struct NewsMenuItems: View {
     let model: NewsPageModel
     /// Read when the chosen action runs (0.25 s after the menu closes), not when the menu was drawn.
@@ -146,6 +172,8 @@ struct NewsMenuItems: View {
                 Label("Reload Feed", systemImage: "arrow.clockwise")
             case .markAllRead:
                 Label("Mark All as Read", systemImage: "checkmark.circle")
+            case .hiddenChannels:
+                Label("Hidden Channels", systemImage: "eye.slash")
             case .mode(let m):
                 Text(Self.title(m))   // not reached: the modes are drawn by the picker
             }
