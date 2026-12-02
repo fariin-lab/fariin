@@ -8,10 +8,18 @@ import FirebaseFirestore
 // article to another article. One door, so the stack limit, the open transition and the view count
 // are decided once.
 //
-// The reader is a full-screen UIKit controller. Opened from a card it uses the system zoom
-// transition from the card's cover (the "hero" expansion of 11.1: the cover keeps its place and
-// grows, the corners go square, the rest fades in; the same gesture shrinks it back into the card).
-// Without a source view, or with Reduce Motion on, it cross-fades.
+// ⛔ THE READER IS A SHEET OVER THE CHAT, PRESENTED EXACTLY AS THE IN-APP BROWSER IS (owner
+// 2026-12-02 on build 1297: "X goes to the chat list"; "make it a sheet exactly like when the
+// browser is opening, the same size"). It used to be `.fullScreen` with the system zoom from the
+// card. A `.fullScreen` presentation takes the presenting screen OUT OF THE WINDOW for as long as
+// it is up, and the presenter here is the window's root: the whole tab shell with the chat pushed
+// in it. The chat's onDisappear then ran its full leave path (ThreadView: repo.close,
+// releaseActiveChat, ...) as if the person had gone back to the list, and X brought him back to
+// the chat list instead of the post. A page sheet leaves the chat in the window, untouched: no
+// onDisappear, same scroll position, the card still there under the dimmed backdrop. The zoom
+// transition always presents full screen, so it went with it: the standard sheet slide. Same
+// style and detent as `InAppBrowserViewController` (Services/InAppBrowser.swift: `.pageSheet`,
+// detents `[.large()]`, no grabber). Keep it a sheet; never go back to `.fullScreen`.
 //
 // What only the channel screen can do (its Replies sheet, its report flow, the editor, its Share
 // sheet, a quote into another chat) is handed in as `ArticleReaderActions`. The reader closes
@@ -63,7 +71,7 @@ struct ArticleReaderActions {
     private struct Weak { weak var vc: ArticleReaderController? }
 
     /// Opens the reader for `aid` in channel `cid`.
-    /// - sourceView: the card's cover (or the card) the reader grows out of; nil cross-fades.
+    /// - sourceView: the card's cover. Unused since the reader became a sheet (kept for callers).
     /// - card: the live card the caller holds (`message.article`). nil = read from the post first.
     /// - post: the card's post as the caller holds it (counts, author, link number). Optional.
     /// - conversation: the channel, when the caller holds it. Otherwise found or read.
@@ -86,17 +94,9 @@ struct ArticleReaderActions {
         let conv = conversation ?? knownConversation(cid)
         let vc = ArticleReaderController(cid: cid, aid: aid, card: card, post: post, conversation: conv, actions: acts,
                                          quoted: quoted, coverRef: coverRef, coverBlurhash: coverBlurhash)
-        vc.modalPresentationStyle = .fullScreen
-        if let sourceView, !UIAccessibility.isReduceMotionEnabled {
-            var options = UIViewController.Transition.ZoomOptions()
-            options.interactiveDismissShouldBegin = { [weak vc] _ in vc?.allowsInteractiveClose ?? true }
-            vc.preferredTransition = .zoom(options: options) { [weak sourceView] _ in
-                guard let s = sourceView, s.window != nil else { return nil }
-                return s
-            }
-        } else {
-            vc.modalTransitionStyle = .crossDissolve
-        }
+        // The in-app browser's presentation, exactly (see the note at the top of this file).
+        vc.modalPresentationStyle = .pageSheet
+        vc.sheetPresentationController?.detents = [.large()]
         // A view counts once per post; a card that was on screen already counted it.
         if post == nil { ArticleService.noteOpened(cid: cid, aid: aid) }
         DiagLog.add("ARTICLE# open cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) card=\(card != nil) src=\(sourceView != nil) q=\(quoted != nil)")
