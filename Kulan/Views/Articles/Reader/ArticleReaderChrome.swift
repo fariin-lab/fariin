@@ -140,6 +140,19 @@ final class ArticleReaderChrome: UIView {
     private static let capsuleHeight: CGFloat = 44
     private static let sideInset: CGFloat = 16
     private static let topGap: CGFloat = 8
+    /// Inside the sheet (owner 2026-12-02) there is no status bar above the reader: the top safe
+    /// inset is 0 and the bar would sit 8 pt under the sheet's rounded corner, where the corner
+    /// clips the round X. A little more room there; under a status bar, 8 pt as before.
+    private static let sheetTopGap: CGFloat = 14
+
+    /// Where the X and the capsule start, from the top of the reader. The controller measures its
+    /// reveal and its scroll-to-heading line from the same edge, so it asks here.
+    static func barTop(safeTop: CGFloat) -> CGFloat {
+        safeTop + (safeTop < 1 ? sheetTopGap : topGap)
+    }
+
+    /// The bottom of the X and the capsule.
+    static func barBottom(safeTop: CGFloat) -> CGFloat { barTop(safeTop: safeTop) + capsuleHeight }
 
     // MARK: Building
 
@@ -455,7 +468,7 @@ final class ArticleReaderChrome: UIView {
         super.layoutSubviews()
         let safe = safeAreaInsets
         let w = bounds.width
-        let top = safe.top + Self.topGap
+        let top = Self.barTop(safeTop: safe.top)
         let h = Self.capsuleHeight
         let left = safe.left + Self.sideInset
         let right = w - safe.right - Self.sideInset

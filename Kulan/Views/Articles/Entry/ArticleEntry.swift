@@ -29,8 +29,7 @@ import UIKit
         let now = CACurrentMediaTime()
         if let last = lastOpen, last.aid == aid, now - last.at < 0.8 { return }
         lastOpen = (aid, now)
-        // No source view (the long-press "Open article", a post link) = a cross-fade, never a zoom
-        // out of the whole screen.
+        // Every open is the same sheet over the chat (ArticleOpener), with or without a source view.
         guard WebLink.topViewController() != nil else { return }
         let q = quoted ?? takeLandingQuote(aid: aid)
         DiagLog.add("ARTICLE# open cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) rev=\(card.rev) q=\(q != nil)")
