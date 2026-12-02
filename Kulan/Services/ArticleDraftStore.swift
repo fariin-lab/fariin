@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import Observation
+import FirebaseFunctions
 
 // ARTICLE DRAFTS: ON THIS PHONE FIRST, ON THE SERVER SECOND (SPEC.md 4.3.6, 4.3.7, decision 8).
 //
@@ -955,8 +956,8 @@ enum ArticleDraftStore {
                     self.markFailed(key)
                     if e.reason == .notWriter || e.reason == .notAdmin || e.reason == .gone { self.handleFlowError(e) }
                 } catch {
-                    let ns = error as NSError
-                    if ns.domain == NSURLErrorDomain { self.status = .savedOnPhone; self.retryLater() } else { self.markFailed(key) }
+                    // A brief server or R2 hiccup tries again later; only a real refusal is final.
+                    if articleUploadIsPassing(error) { self.status = .savedOnPhone; self.retryLater() } else { self.markFailed(key) }
                 }
             }
         }
@@ -1022,4 +1023,26 @@ enum ArticleDraftStore {
         UIApplication.shared.endBackgroundTask(id)
         id = .invalid
     }
+}
+
+/// A picture upload error that passes by itself (no connection, server busy or down, R2 5xx): the
+/// upload is tried again later. Refusals (permission denied, invalid argument / too big, PUT 403/409)
+/// are final and get the Retry pill.
+private func articleUploadIsPassing(_ error: Error) -> Bool {
+    let passing: Set<Int> = [FunctionsErrorCode.unavailable.rawValue, FunctionsErrorCode.deadlineExceeded.rawValue,
+                             FunctionsErrorCode.`internal`.rawValue, FunctionsErrorCode.resourceExhausted.rawValue]
+    if let e = error as? ArticleError {
+        guard e.reason == nil else { return false }
+        if e.offline { return true }
+        guard let c = e.code else { return false }
+        return passing.contains(c.rawValue)
+    }
+    if let f = error as? R2Media.Failure {
+        if case .http(let code) = f { return code == 0 || code >= 500 }
+        return false
+    }
+    let ns = error as NSError
+    if ns.domain == NSURLErrorDomain { return true }
+    if ns.domain == FunctionsErrorDomain { return passing.contains(ns.code) }
+    return false
 }
