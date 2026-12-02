@@ -82,15 +82,25 @@ struct ArticlePublishSheet: View {
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                 }
-                publishButton
-                if let error = model.errorText { errorLine(error) }
                 toolsRow
                 deleteButton
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 24)
+            .padding(.bottom, 16)
         }
         .scrollDismissesKeyboard(.interactively)
+        // Publish (and its error line) pinned above the bottom edge: always in sight, never
+        // reached by scrolling, also with the summary keyboard up.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                publishButton
+                if let error = model.errorText { errorLine(error) }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+            .background(.bar)
+        }
     }
 
     private var summarySection: some View {
@@ -270,11 +280,17 @@ struct ArticleCardPreview: View {
         .accessibilityLabel("Card preview. \(model.title)")
     }
 
-    /// 4:3.6, up to 1:1 for a tall picture; no cover: a flat 3:2 block of the channel colour.
+    /// The card's cover is 4:3.6 up to 1:1 (a flat 3:2 block without a cover); in this sheet it is
+    /// shown at most 16:9 tall, so the card, the options and Publish fit one screen of a 6.1 inch
+    /// phone without scrolling. The picture is cropped the same way, centred.
     private var coverRatio: CGFloat {
-        guard let img = model.coverImage, img.size.width > 0 else { return 3.0 / 2.0 }
-        let r = img.size.height / img.size.width
-        return 1 / min(1, max(0.9, r))
+        let card: CGFloat
+        if let img = model.coverImage, img.size.width > 0 {
+            card = 1 / min(1, max(0.9, img.size.height / img.size.width))
+        } else {
+            card = 3.0 / 2.0
+        }
+        return max(card, 16.0 / 9.0)
     }
 
     private func cover(ink: UIColor) -> some View {

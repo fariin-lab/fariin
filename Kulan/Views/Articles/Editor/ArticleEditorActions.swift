@@ -642,7 +642,9 @@ extension ArticleEditorController {
         publishModel = model
         let host = UIHostingController(rootView: ArticlePublishSheet(model: model))
         if let sheet = host.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
+            // Full height: the half-height sheet showed only the card, and Publish sat below the
+            // fold. The sheet pins Publish at its bottom edge.
+            sheet.detents = [.large()]
             sheet.prefersGrabberVisible = true
         }
         publishHost = host
