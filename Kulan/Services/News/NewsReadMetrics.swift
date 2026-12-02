@@ -27,8 +27,13 @@ import UIKit
         var timeMs: Double = 0
         var activeMs: Double = 0
         var heightPm: Int
-        var seenPm: Int
+        /// The part of the post seen so far, as fractions of its height from its top (0...1): the
+        /// union over every frame, so a post taller than the screen read top to bottom counts whole.
+        var seenTop: Double
+        var seenBottom: Double
         var leftAt: Double?
+
+        var seenPm: Int { Int((min(max(seenBottom - seenTop, 0), 1) * 1000).rounded()) }
     }
 
     private var phases: [String: Phase] = [:]
@@ -48,6 +53,16 @@ import UIKit
         return (isIn, min(max(seen, 0), 1000), height)
     }
 
+    /// The visible part of the post as fractions of its height from its top; nil when none shows
+    /// (pure, tested).
+    static func seenSpan(frame: CGRect, viewport: CGRect) -> (top: Double, bottom: Double)? {
+        guard frame.height > 0 else { return nil }
+        let lo = max(frame.minY, viewport.minY), hi = min(frame.maxY, viewport.maxY)
+        guard hi > lo else { return nil }
+        let top = Double((lo - frame.minY) / frame.height), bottom = Double((hi - frame.minY) / frame.height)
+        return (min(max(top, 0), 1), min(max(bottom, 0), 1))
+    }
+
     func visible(rows: [NewsVisibleRow], viewport: CGRect, surface: NewsSurface, mode: NewsDisplayMode) {
         guard NewsFeature.isOn else { return }
         let now = CACurrentMediaTime()
@@ -58,18 +73,19 @@ import UIKit
         var inViewIds = Set<String>()
         for row in rows {
             let v = NewsReadMetrics.inView(frame: row.frame, viewport: viewport)
-            guard v.inView else { continue }
+            guard v.inView, let span = NewsReadMetrics.seenSpan(frame: row.frame, viewport: viewport) else { continue }
             let id = row.post.id
             if let p = phases[id], p.surface != surface || p.role != row.role { end(id, now) }
             inViewIds.insert(id)
             if var p = phases[id] {
                 p.leftAt = nil
-                p.seenPm = max(p.seenPm, v.seenPm)
+                p.seenTop = min(p.seenTop, span.top)
+                p.seenBottom = max(p.seenBottom, span.bottom)
                 p.heightPm = v.heightPm
                 phases[id] = p
             } else {
                 phases[id] = Phase(post: row.post, role: row.role, surface: surface, start: now, lastTick: now,
-                                   heightPm: v.heightPm, seenPm: v.seenPm, leftAt: nil)
+                                   heightPm: v.heightPm, seenTop: span.top, seenBottom: span.bottom, leftAt: nil)
             }
         }
         for (id, p) in phases where p.leftAt == nil && !inViewIds.contains(id) {

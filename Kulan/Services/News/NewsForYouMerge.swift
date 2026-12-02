@@ -38,12 +38,15 @@ enum NewsForYouMerge {
     }
 
     /// `batch` merged into `existing`. Refresh = new posts on top (posts already present take the new
-    /// rec); load more = new posts at the end. The interests block: only one; a refresh never moves
-    /// an existing block (a refresh batch's block goes just after its new posts when there is none);
-    /// a load-more batch's block replaces the old one; when neither has one and it may be drawn, it
-    /// goes on top. Never added while `interestsAllowed` is false.
+    /// rec); load more = new posts at the end. The interests block: only one, and only where the server
+    /// placed it (SPEC 7.3: the marker comes while fewer than 3 interests are picked); a refresh never
+    /// moves an existing block (a refresh batch's block goes just after its new posts when there is
+    /// none); a load-more batch's block replaces the old one. Never added while `interestsAllowed` is
+    /// false. `dropOldBlock` (3 or more interests picked): a block kept from before goes unless this
+    /// batch sent one.
     static func merge(existing: [NewsItem], batch: [NewsItem], gone: Set<String>, hiddenChannels: Set<String>,
-                      hiddenPostKeys: Set<String>, refresh: Bool, interestsAllowed: Bool) -> Outcome {
+                      hiddenPostKeys: Set<String>, refresh: Bool, interestsAllowed: Bool,
+                      dropOldBlock: Bool = false) -> Outcome {
         var kept = filtered(existing, gone: gone, hiddenChannels: hiddenChannels, hiddenPostKeys: hiddenPostKeys)
         var known: [String: Int] = [:]
         for (i, item) in kept.enumerated() {
@@ -84,6 +87,7 @@ enum NewsForYouMerge {
             }
         }
         let added = newItems.count
+        if dropOldBlock, !batchMarker { kept.removeAll(where: isInterests) }
         var result: [NewsItem]
         if refresh {
             var top = newItems
@@ -97,10 +101,6 @@ enum NewsForYouMerge {
                 tail.insert(.interests, at: min(markerAfter, tail.count))
             }
             result = kept + tail
-        }
-        if interestsAllowed, !result.contains(where: isInterests),
-           result.contains(where: { if case .post = $0 { return true } else { return false } }) {
-            result.insert(.interests, at: 0)
         }
         return Outcome(items: result, added: added, fresh: refresh ? fresh : [])
     }

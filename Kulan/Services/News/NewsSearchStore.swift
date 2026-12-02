@@ -46,6 +46,23 @@ enum NewsSearch {
         return Array(out.prefix(limit))
     }
 
+    /// The cache key of a query: its tokens, space-joined.
+    static func key(_ tokens: [String]) -> String { tokens.joined(separator: " ") }
+
+    /// Server rows for `tokens` without a call, when an earlier answer already holds them all: the
+    /// same query, or a query this one only extends (same text with more typed after it) whose answer
+    /// was complete (fewer rows than `limit`), filtered to the rows that still match. nil = ask.
+    static func cached(_ cache: [String: [NewsPost]], tokens: [String], limit: Int) -> [NewsPost]? {
+        let k = key(tokens)
+        if let hit = cache[k] { return hit }
+        var best: (key: String, rows: [NewsPost])? = nil
+        for (old, rows) in cache where rows.count < limit && !old.isEmpty && k.hasPrefix(old) {
+            if best == nil || old.count > best!.key.count { best = (key: old, rows: rows) }
+        }
+        guard let best else { return nil }
+        return best.rows.filter { matches($0, tokens: tokens) }
+    }
+
     /// The parts of `text` that match a token (the start of a word, as long as the token).
     static func highlights(in text: String, tokens: [String]) -> [Range<String.Index>] {
         guard !tokens.isEmpty else { return [] }
@@ -92,14 +109,22 @@ enum NewsSearch {
     }
 }
 
-/// Post search in news mode (newsfeed SPEC 7.6, 8.10): 0.3 s after the last change, the server's
-/// matches (`newsForYou` with `query`, at most 50) merged with a local match over Added's rows.
-/// Local matches show at once; a newer query drops an older answer.
+/// Post search in news mode (newsfeed SPEC 7.6, 8.10): 0.6 s after the last change, the server's
+/// matches (`newsForYou` with `query`, at most 20) merged with a local match over Added's rows.
+/// Local matches show at once; a newer query drops an older answer. Each server search costs a pool
+/// read and up to 35 conversation reads, so: no server call under 2 typed characters, answers are
+/// kept per query for the search, and a query that only extends one whose answer was complete is
+/// answered from it.
 @MainActor @Observable final class NewsSearchStore {
     static let shared = NewsSearchStore()
-    static let delay: Double = 0.3
+    static let delay: Double = 0.6
+    /// Server rows asked for per search.
+    static let serverLimit = 20
+    /// No server call while the query has fewer letters / digits than this.
+    static let minChars = 2
+    static let cacheMax = 30
 
-    /// Searches 0.3 s after the last change.
+    /// Searches 0.6 s after the last change.
     var query: String = "" {
         didSet {
             guard query != oldValue else { return }
@@ -116,12 +141,17 @@ enum NewsSearch {
 
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
+    /// Server answers of this search, by `NewsSearch.key`.
+    @ObservationIgnored private var serverCache: [String: [NewsPost]] = [:]
+    @ObservationIgnored private var cacheOrder: [String] = []
 
     /// Ends the search: reads stop, results go.
     func clear() {
         generation += 1
         task?.cancel()
         task = nil
+        serverCache = [:]
+        cacheOrder = []
         if !query.isEmpty { query = "" }
         results = []
         isLoading = false
@@ -144,6 +174,15 @@ enum NewsSearch {
             return
         }
         let local = NewsSearch.local(NewsAddedStore.shared.entries, tokens: toks)
+        // Too short to send, or already answered: no call.
+        let short = toks.reduce(0) { $0 + $1.count } < NewsSearchStore.minChars
+        let known: [NewsPost]? = short ? [] : NewsSearch.cached(serverCache, tokens: toks,
+                                                                 limit: NewsSearchStore.serverLimit)
+        if let known {
+            results = NewsSearch.merge(server: visible(known), local: local)
+            isLoading = false
+            return
+        }
         results = local
         isLoading = true
         task = Task { @MainActor [weak self] in
@@ -151,19 +190,32 @@ enum NewsSearch {
             guard !Task.isCancelled, let self, self.generation == gen else { return }
             var server: [NewsPost]? = nil
             do {
-                server = try await NewsAPI.forYou(refresh: false, restore: false, query: q, limit: 50).posts
+                server = try await NewsAPI.forYou(refresh: false, restore: false, query: q,
+                                                  limit: NewsSearchStore.serverLimit).posts
             } catch {}
             guard !Task.isCancelled, self.generation == gen else { return }
-            let hidden = NewsForYouStore.shared.hiddenChannels
-            let hiddenPosts = NewsForYouStore.shared.hiddenPostKeys
-            let fromServer = (server ?? []).filter {
-                !hidden.contains($0.channel.cid) && !hiddenPosts.contains($0.pk)
-            }
+            if let server { self.remember(NewsSearch.key(toks), server) }
             let localNow = NewsSearch.local(NewsAddedStore.shared.entries, tokens: toks)
-            self.results = NewsSearch.merge(server: fromServer, local: localNow)
+            self.results = NewsSearch.merge(server: self.visible(server ?? []), local: localNow)
             self.failed = server == nil
             self.isLoading = false
             self.task = nil
+        }
+    }
+
+    /// Server rows without hidden channels and posts (they can be hidden after the answer came).
+    private func visible(_ rows: [NewsPost]) -> [NewsPost] {
+        let hidden = NewsForYouStore.shared.hiddenChannels
+        let hiddenPosts = NewsForYouStore.shared.hiddenPostKeys
+        return rows.filter { !hidden.contains($0.channel.cid) && !hiddenPosts.contains($0.pk) }
+    }
+
+    private func remember(_ key: String, _ rows: [NewsPost]) {
+        if serverCache.updateValue(rows, forKey: key) == nil { cacheOrder.append(key) }
+        if cacheOrder.count > NewsSearchStore.cacheMax {
+            let drop = cacheOrder.prefix(cacheOrder.count - NewsSearchStore.cacheMax)
+            for k in drop { serverCache[k] = nil }
+            cacheOrder.removeFirst(drop.count)
         }
     }
 }

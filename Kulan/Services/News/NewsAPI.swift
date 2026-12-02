@@ -258,6 +258,18 @@ enum NewsWire {
                                    ready: NewsPostFilter.flag(d["ready"]))
     }
 
+    /// The signed links of article covers in a `newsForYou` answer (`card.coverUrl` / `card.exp` next
+    /// to `coverRef`), which `NewsCard.article` has no room for.
+    static func coverLinks(_ d: [String: Any]) -> [NewsSignedURL] {
+        var out: [NewsSignedURL] = []
+        for case let it as [String: Any] in (d["items"] as? [Any] ?? []) {
+            guard let p = it["post"] as? [String: Any], let c = p["card"] as? [String: Any],
+                  let ref = string(c["coverRef"]) ?? string(c["cover"]), let link = url(c["coverUrl"]) else { continue }
+            out.append(NewsSignedURL(ref: ref, url: link, exp: int(c["exp"]).map { Int64($0) }))
+        }
+        return out
+    }
+
     static func signed(_ d: [String: Any]) -> [NewsSignedURL] {
         (d["urls"] as? [Any] ?? []).compactMap { any in
             guard let u = any as? [String: Any], let ref = string(u["ref"]) else { return nil }
@@ -299,6 +311,7 @@ enum NewsWire {
     }
 
     /// `newsForYou` (SPEC 5.3). `query` = post search (refresh / restore ignored, limit <= 50).
+    /// Feed calls carry the phone's 2-letter region for the server's country bonus.
     static func forYou(refresh: Bool, restore: Bool, query: String? = nil, limit: Int) async throws -> NewsForYouPage {
         var data: [String: Any] = [:]
         if let query {
@@ -308,13 +321,19 @@ enum NewsWire {
             data["limit"] = min(max(limit, 1), 100)
             if refresh { data["refresh"] = true }
             if restore { data["restore"] = true }
+            if let region = Locale.current.region?.identifier, region.count == 2 { data["country"] = region }
         }
-        return NewsWire.forYouPage(try await call("newsForYou", data, timeout: 60))
+        let d = try await call("newsForYou", data, timeout: 60)
+        NewsCoverLinks.note(NewsWire.coverLinks(d))
+        return NewsWire.forYouPage(d)
     }
 
-    /// `newsVote` (SPEC 5.4); idempotent by `rid`.
+    /// `newsVote` (SPEC 5.4); idempotent by `rid`. An empty `mid` is left out (hide / unhide of a
+    /// channel need none; the server refuses an empty one).
     static func vote(cid: String, mid: String, action: NewsVoteAction, rid: String) async throws -> NewsVoteState {
-        let d = try await call("newsVote", ["cid": cid, "mid": mid, "action": action.rawValue, "rid": rid])
+        var data: [String: Any] = ["cid": cid, "action": action.rawValue, "rid": rid]
+        if !mid.isEmpty { data["mid"] = mid }
+        let d = try await call("newsVote", data)
         return (d["state"] as? String).flatMap(NewsVoteState.init(rawValue:)) ?? .cleared
     }
 
@@ -339,10 +358,36 @@ enum NewsWire {
         guard !rows.isEmpty else { return [] }
         return NewsWire.signed(try await call("newsSign", ["items": rows]))
     }
+}
 
-    /// `setChannelNews` (SPEC 5.2, stage 4): "news" | "demoted" | "already" | "member" | "removed" | "none".
-    static func setChannelNews(cid: String, news: Bool) async throws -> String {
-        let d = try await call("setChannelNews", ["cid": cid, "news": news])
-        return d["status"] as? String ?? ""
+/// Signed article-cover links from For you answers, by cover ref (newsfeed SPEC 5.3, 5.7). A card
+/// keeps only the ref, so `NewsMediaLoader` looks the link up here while it is fresh instead of asking
+/// `mediaSign` (which may refuse a stranger). Memory only, at most 300; wiped with the account.
+@MainActor enum NewsCoverLinks {
+    static let cap = 300
+    private static var links: [String: NewsSignedURL] = [:]
+    private static var order: [String] = []
+
+    static func note(_ list: [NewsSignedURL]) {
+        for l in list where l.url != nil {
+            if links.updateValue(l, forKey: l.ref) == nil { order.append(l.ref) }
+        }
+        if order.count > cap {
+            let drop = order.prefix(order.count - cap)
+            for k in drop { links[k] = nil }
+            order.removeFirst(drop.count)
+        }
+    }
+
+    /// The link for `ref` while it has more than a minute left (a link with no expiry is kept as is).
+    static func fresh(_ ref: String) -> URL? {
+        guard let l = links[ref], let u = l.url else { return nil }
+        if let exp = l.exp, exp <= NewsTime.nowMs() + 60_000 { return nil }
+        return u
+    }
+
+    static func reset() {
+        links = [:]
+        order = []
     }
 }

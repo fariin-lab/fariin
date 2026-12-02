@@ -29,5 +29,6 @@ import Foundation
         NewsVoteQueue.shared.reset()
         NewsEvents.shared.reset()
         NewsReadMetrics.shared.reset()
+        NewsCoverLinks.reset()
     }
 }

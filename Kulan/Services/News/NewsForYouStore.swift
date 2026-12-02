@@ -300,12 +300,20 @@ struct NewsToast: Identifiable, Equatable {
             return
         }
         guard ensureAccount() != nil else { return }
-        if voteState(post) == .liked {
+        let cid = post.channel.cid, mid = post.pos.mid
+        switch voteState(post) {
+        case .liked:
             setVote(post.pk, .cleared)
-            NewsVoteQueue.shared.enqueue(cid: post.channel.cid, mid: post.pos.mid, action: .undo)
-        } else {
+            NewsVoteQueue.shared.enqueue(cid: cid, mid: mid, action: .undo)
+        case .disliked:
+            // The server's `like` on a disliked post only takes the dislike away (SPEC 5.4), so the
+            // dislike is undone first and the like then lands on a clean post.
             setVote(post.pk, .liked)
-            NewsVoteQueue.shared.enqueue(cid: post.channel.cid, mid: post.pos.mid, action: .like)
+            NewsVoteQueue.shared.enqueue(cid: cid, mid: mid, action: .undo)
+            NewsVoteQueue.shared.enqueue(cid: cid, mid: mid, action: .like)
+        case .cleared:
+            setVote(post.pk, .liked)
+            NewsVoteQueue.shared.enqueue(cid: cid, mid: mid, action: .like)
         }
         saveHidden()
     }
@@ -314,6 +322,11 @@ struct NewsToast: Identifiable, Equatable {
     /// place. The post never comes back unless Undo.
     func notInterested(_ post: NewsPost) {
         guard ensureAccount() != nil, !leavingIds.contains(post.id), !hiddenPostKeys.contains(post.pk) else { return }
+        // The server's `dislike` on a liked post only takes the like away (SPEC 5.4): undo it first,
+        // so the post ends disliked there too (and the panel's Undo then leaves no vote).
+        if voteState(post) == .liked {
+            NewsVoteQueue.shared.enqueue(cid: post.channel.cid, mid: post.pos.mid, action: .undo)
+        }
         setVote(post.pk, .disliked)
         NewsVoteQueue.shared.enqueue(cid: post.channel.cid, mid: post.pos.mid, action: .dislike)
         addHiddenKey(post.pk)
@@ -392,8 +405,10 @@ struct NewsToast: Identifiable, Equatable {
     }
 
     /// Stops hiding a channel (toast Undo, Hidden Channels page). Rows already removed stay removed.
+    /// Also sent for a channel this phone does not know as hidden (the server keeps its own list,
+    /// which outlives this phone's files); then without a mid.
     func unhideChannel(_ cid: String) {
-        guard ensureAccount() != nil, hiddenChannels.contains(cid) else { return }
+        guard ensureAccount() != nil, !cid.isEmpty else { return }
         let mid = hiddenChannelList.first(where: { $0.cid == cid })?.mid ?? ""
         hiddenChannels.remove(cid)
         hiddenChannelList.removeAll { $0.cid == cid }
@@ -538,9 +553,11 @@ struct NewsToast: Identifiable, Equatable {
     }
 
     private func merged(_ base: [NewsItem], _ page: NewsForYouPage, refresh: Bool) -> NewsForYouMerge.Outcome {
-        NewsForYouMerge.merge(existing: base, batch: page.items, gone: Set(page.gone), hiddenChannels: hiddenChannels,
-                              hiddenPostKeys: hiddenPostKeys, refresh: refresh,
-                              interestsAllowed: NewsInterestsStore.shared.showsBlock)
+        let interests = NewsInterestsStore.shared
+        return NewsForYouMerge.merge(existing: base, batch: page.items, gone: Set(page.gone),
+                                     hiddenChannels: hiddenChannels, hiddenPostKeys: hiddenPostKeys, refresh: refresh,
+                                     interestsAllowed: interests.showsBlock,
+                                     dropOldBlock: interests.ready && interests.selected.count >= NewsInterestsStore.enough)
     }
 
     /// `items` from `core`: the interests block only while it may be drawn, "caught up" under a short list.

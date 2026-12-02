@@ -85,8 +85,12 @@ final class NewsForYouTests: XCTestCase {
         // A load-more batch's block replaces the old one.
         XCTAssertEqual(ids(merge([.post(a), .interests, .post(b)], [.post(c), .interests, .post(d)], refresh: false,
                                  interests: true).items), ["a", "b", "c", "I", "d"])
-        // None anywhere and it may be drawn: on top.
-        XCTAssertEqual(ids(merge([.post(a)], [.post(b)], refresh: false, interests: true).items), ["I", "a", "b"])
+        // None from the server: none drawn (the phone never places a block of its own).
+        XCTAssertEqual(ids(merge([.post(a)], [.post(b)], refresh: false, interests: true).items), ["a", "b"])
+        // 3+ interests picked: an old block goes unless the batch sent one.
+        XCTAssertEqual(ids(NewsForYouMerge.merge(existing: [.interests, .post(a)], batch: [.post(c)], gone: [],
+                                                 hiddenChannels: [], hiddenPostKeys: [], refresh: true,
+                                                 interestsAllowed: true, dropOldBlock: true).items), ["c", "a"])
         // Never added while it may not be drawn.
         XCTAssertEqual(ids(merge([.post(a)], [.post(c), .interests], refresh: true, interests: false).items), ["c", "a"])
     }
@@ -275,6 +279,14 @@ final class NewsForYouTests: XCTestCase {
         // Hide then unhide of a channel: neither goes.
         let hide = job("c", "m", .hide_channel, "3")
         XCTAssertEqual(NewsVoteQueue.coalesce([like, hide], adding: job("c", "", .unhide_channel, "4"), inFlightRid: nil), [like])
+        // Switching sides (store sends undo, then the new vote): a waiting like is dropped and only the
+        // dislike goes; a like already sent is undone first.
+        var q = NewsVoteQueue.coalesce([like], adding: job("c", "m", .undo, "5"), inFlightRid: nil)
+        q = NewsVoteQueue.coalesce(q, adding: job("c", "m", .dislike, "6"), inFlightRid: nil)
+        XCTAssertEqual(q.map(\.rid), ["6"])
+        var sent = NewsVoteQueue.coalesce([like], adding: job("c", "m", .undo, "5"), inFlightRid: "1")
+        sent = NewsVoteQueue.coalesce(sent, adding: job("c", "m", .dislike, "6"), inFlightRid: "1")
+        XCTAssertEqual(sent.map(\.rid), ["1", "5", "6"])
         XCTAssertEqual(NewsVoteQueue.backoff(1), 2)
         XCTAssertEqual(NewsVoteQueue.backoff(3), 8)
         XCTAssertEqual(NewsVoteQueue.backoff(20), 256)
@@ -321,6 +333,10 @@ final class NewsForYouTests: XCTestCase {
         XCTAssertEqual(tall.seenPm, 225)
         XCTAssertFalse(NewsReadMetrics.inView(frame: CGRect(x: 0, y: 900, width: 390, height: 100), viewport: vp).inView)
         XCTAssertFalse(NewsReadMetrics.inView(frame: .zero, viewport: vp).inView)
+        // The seen part of a tall post, as fractions of its height (unioned across frames by the reader).
+        let span = NewsReadMetrics.seenSpan(frame: CGRect(x: 0, y: -500, width: 390, height: 2000), viewport: vp)
+        XCTAssertEqual(span?.top ?? -1, 0.25, accuracy: 0.0001)
+        XCTAssertNil(NewsReadMetrics.seenSpan(frame: CGRect(x: 0, y: 900, width: 390, height: 100), viewport: vp))
     }
 
     // MARK: - Search
@@ -343,6 +359,20 @@ final class NewsForYouTests: XCTestCase {
         XCTAssertEqual(s.text, "\u{2026}Match appears")
         XCTAssertEqual(s.ranges, [NSRange(location: 1, length: 5)])
         XCTAssertEqual(NewsSearch.snippet("nothing here", tokens: ["zz"]).ranges, [])
+    }
+
+    func testSearchCacheAnswersSameAndNarrowedQueries() {
+        let a = post("x", "a", 3), b = post("x", "b", 2)
+        let cache: [String: [NewsPost]] = ["mu": [a, b]]
+        XCTAssertEqual(NewsSearch.cached(cache, tokens: ["mu"], limit: 20)?.count, 2)
+        // A query that only extends a complete answer is filtered from it, no call.
+        let narrowed = NewsSearch.cached(cache, tokens: ["muqdisho"], limit: 20)
+        XCTAssertNotNil(narrowed)
+        XCTAssertEqual(narrowed?.count, NewsSearch.local([a, b], tokens: ["muqdisho"]).count)
+        // An answer that filled the limit may have left rows out: ask.
+        XCTAssertNil(NewsSearch.cached(cache, tokens: ["muq"], limit: 2))
+        // Not an extension: ask.
+        XCTAssertNil(NewsSearch.cached(cache, tokens: ["ka"], limit: 20))
     }
 
     func testSearchMergeServerFirstThenLocalNewest() {

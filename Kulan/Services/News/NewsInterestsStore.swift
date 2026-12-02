@@ -19,6 +19,9 @@ struct NewsInterestsSnapshot: Codable, Equatable {
 @MainActor @Observable final class NewsInterestsStore {
     static let shared = NewsInterestsStore()
     static let saveDelay: Double = 1.0
+    /// With this many interests picked the server stops sending the block (SPEC 7.3); a block already
+    /// on the list goes at the next batch (never while the chips are being tapped).
+    static let enough = 3
 
     var categories: [NewsCategory] = []
     var selected: [Int] = []
