@@ -26,6 +26,9 @@ struct ArticleEditorContext {
     var onPublished: ((String, Int, ArticleDoc) -> Void)?
     /// "See their version" after ART_STALE_LIVE: open the reader on the live article.
     var onOpenLive: ((String) -> Void)?
+    /// The channel's shown follower count (`Conversation.subscriberCount`) for the line under
+    /// Publish. nil = unknown, no line.
+    var followers: Int? = nil
 }
 
 /// Hooks other lanes fill in (the reader lane: the real reader for Preview).

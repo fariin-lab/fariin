@@ -14,7 +14,8 @@ import UIKit
 
     static func context(_ conv: Conversation, accent: UIColor?, onPublished: ((String, Int, ArticleDoc) -> Void)?,
                         onOpenLive: ((String) -> Void)?) -> ArticleEditorContext {
-        ArticleEditorContext(cid: conv.id, channelName: conv.title, accent: accent, onPublished: onPublished, onOpenLive: onOpenLive)
+        ArticleEditorContext(cid: conv.id, channelName: conv.title, accent: accent, onPublished: onPublished, onOpenLive: onOpenLive,
+                             followers: conv.subscriberCount)
     }
 
     /// The attach tile. No drafts here: a new editor at once (nothing is created until the first real
