@@ -82,10 +82,15 @@ extension ArticleEditorController {
             titleChanged()
             return
         }
-        guard let seg = textView as? ArticleTextSegment, seg.markedTextRange == nil else { return }
+        guard let seg = textView as? ArticleTextSegment else { return }
+        guard seg.markedTextRange == nil else {
+            seg.updateEmptyMarker()
+            return
+        }
         syncSegment(seg)
         runShortcutChecks(seg)
         seg.updatePlaceholder()
+        seg.updateEmptyMarker()
         refreshTypingAttributes(seg)
         positionFloaters()
         scheduleCaretVisible(seg)
