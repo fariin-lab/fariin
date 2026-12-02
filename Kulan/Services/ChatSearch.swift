@@ -40,7 +40,7 @@ enum ChatSearch {
     /// "bdi" does not. (Was: the whole query anywhere inside the name.)
     static func namePrefixMatch(query: String, name: String) -> Bool {
         let q = normalize(query).split(separator: " ")
-        guard !q.isEmpty else { return true }
+        guard !q.isEmpty else { return symbolOnlyMatch(query: query, names: [name]) }
         let words = normalize(name).split(separator: " ")
         return q.allSatisfy { part in words.contains { $0.hasPrefix(part) } }
     }
@@ -53,7 +53,7 @@ enum ChatSearch {
     /// way round finds it.
     static func peerMatch(query: String, names: [String]) -> Bool {
         let plain = normalize(query).split(separator: " ").map(String.init)
-        guard !plain.isEmpty else { return true }
+        guard !plain.isEmpty else { return symbolOnlyMatch(query: query, names: names) }
         var words: [String] = []
         for n in names where !n.isEmpty {
             words.append(contentsOf: nameWords(n))
@@ -64,6 +64,19 @@ enum ChatSearch {
         guard let latinQuery = latin(query) else { return false }
         let q2 = normalize(latinQuery).split(separator: " ").map(String.init)
         return !q2.isEmpty && all(q2)
+    }
+
+    /// A query with no letters or digits at all: "@", "🔥", "_", "." or "-". It folds down to no
+    /// words, and "no words" used to mean "everything matches", so a bare "@" (how a username
+    /// search starts) listed every chat and contact. A blank query still matches everything (the
+    /// callers treat an empty field as "no search"); any other symbol-only query keeps a name only
+    /// when the name holds those exact symbols, so "🔥" still finds "🔥 squad".
+    private static func symbolOnlyMatch(query: String, names: [String]) -> Bool {
+        let raw = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return true }
+        return names.contains { n in
+            !n.isEmpty && n.range(of: raw, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
+        }
     }
 
     /// The @name in a pasted fariin.com/<name> link ("https://fariin.com/abdi", "fariin.com/abdi/"),
