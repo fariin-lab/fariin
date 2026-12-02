@@ -56,6 +56,9 @@ import FirebaseAuth
     static let headsInterval: TimeInterval = 5 * 60
     /// The rows on screen are checked for edits and deletes at most this often.
     static let recheckInterval: TimeInterval = 10 * 60
+    /// A revalidate (page appear, Back from a post, foreground) forces a newer load at most this often;
+    /// in between it only runs while `hasNewer`.
+    static let newerInterval: TimeInterval = 45
 
     /// nil when there is no read mark; else the last index with `pos > windowReadMark` (stage 2).
     var firstUnreadIndex: Int? { nil }
@@ -88,6 +91,18 @@ import FirebaseAuth
     @ObservationIgnored private var sourcesDirty = false
     @ObservationIgnored private var trackToken = 0
     @ObservationIgnored private var foregroundObserver: NSObjectProtocol?
+    /// Channels whose head read found nothing (no document, or refused both ways): skipped this window.
+    @ObservationIgnored private var goneHeads: Set<String> = []
+    /// After a restore, a short wait for the live channel documents before the first merge (so
+    /// channels whose document is on its way are not read as "missing").
+    @ObservationIgnored private var settleTask: Task<Void, Never>?
+    /// Rows were cut off the top of the window: there is more newer than the top row whatever the heads say.
+    @ObservationIgnored private var topTrimmed = false
+    /// The window came from the disk copy and no newer load has answered since.
+    @ObservationIgnored private var openedFromCache = false
+    @ObservationIgnored private var lastNewerOkAt: Date?
+    /// A first load came back empty before the follow list had answered: run it again when it does.
+    @ObservationIgnored private var emptyBeforeSources = false
 
     private init() {}
 
@@ -95,7 +110,7 @@ import FirebaseAuth
 
     /// The page is on screen with Added selected: restore the disk copy once, then revalidate.
     func appear() {
-        guard let me = Auth.auth().currentUser?.uid else { return }
+        guard NewsFeature.isOn, let me = Auth.auth().currentUser?.uid else { return }
         if uid != me { resetForAccount(me) }
         visible = true
         startObserving()
@@ -128,25 +143,41 @@ import FirebaseAuth
             entries = snap.entries
             hasOlder = snap.hasOlder ?? true
             anchor = .top
+            openedFromCache = true
             windowGeneration += 1
         }
         didLoadSnapshot = true
         refreshSources()
+        // Right after launch the channel documents arrive one by one; reading each one not here yet
+        // as "missing" costs a read per channel. Give them a second (the skeleton or the disk copy is
+        // on screen meanwhile).
+        if !sources.loaded || !sources.missing.isEmpty {
+            settleTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, self.uid == me, !Task.isCancelled else { return }
+                self.settleTask = nil
+                self.revalidate()
+            }
+            return
+        }
         revalidate()
     }
 
     /// On appear, app foreground while visible, Added selected (SPEC 6.2 [M20]): initial loading ->
     /// nothing; no rows -> the first window; else what is newer than the top row.
     func revalidate() {
-        guard let me = uid, Auth.auth().currentUser?.uid == me, didLoadSnapshot else { return }
-        guard !isLoadingInitial, !isJumping else { return }
+        guard NewsFeature.isOn, let auth = Auth.auth().currentUser?.uid else { return }
+        // Not opened yet (or opened for another account): open first; `appear` revalidates itself.
+        guard uid == auth, didLoadSnapshot else { appear(); return }
+        guard settleTask == nil, !isLoadingInitial, !isJumping else { return }
         refreshSources()
         fetchMissingHeads()
         if entries.isEmpty || !serverWindowReady && hasError {
             loadInitial()
             return
         }
-        loadNewer(force: true)
+        let due = lastNewerOkAt.map { Date().timeIntervalSince($0) >= Self.newerInterval } ?? true
+        loadNewer(force: due || topTrimmed)
         recheckOnScreen()
     }
 
@@ -158,17 +189,21 @@ import FirebaseAuth
         newerTask = nil
         isLoadingNewer = false
         isLoadingOlder = false
+        isJumping = false
         isLoadingInitial = true
         hasError = false
         let epoch = loadEpoch
-        initialTask = Task { @MainActor [weak self] in
+        let sourcesLoaded = sources.loaded
+        initialTask = Task { @MainActor [weak self] () -> Bool in
             guard let self else { return false }
             let out = await self.runMerge(.older, boundary: nil, limit: Self.initialPage)
-            return self.initialArrived(out, uid: me, epoch: epoch)
+            return self.initialArrived(out, uid: me, epoch: epoch, sourcesLoaded: sourcesLoaded)
         }
     }
 
-    private func initialArrived(_ out: NewsMergeOutcome, uid me: String, epoch: Int) -> Bool {
+    /// `sourcesLoaded`: both lists had answered when the load began. An empty answer from before
+    /// that is not "no posts": the skeleton stays, and the load runs again once they answer.
+    private func initialArrived(_ out: NewsMergeOutcome, uid me: String, epoch: Int, sourcesLoaded: Bool) -> Bool {
         guard uid == me, epoch == loadEpoch else { return false }
         initialTask = nil
         isLoadingInitial = false
@@ -177,14 +212,23 @@ import FirebaseAuth
             return false
         }
         blocked.formUnion(out.blocked)
+        if !sourcesLoaded && out.posts.isEmpty {
+            if sources.loaded { loadInitial() } else { emptyBeforeSources = true }
+            return true
+        }
+        emptyBeforeSources = false
         entries = out.posts
-        hasOlder = out.moreRemain && !out.posts.isEmpty
+        // A page that stopped at a cap still has older posts, even when it picked nothing.
+        hasOlder = out.capped || (out.moreRemain && !out.posts.isEmpty)
         hasError = false
         loadOlderFailed = false
+        topTrimmed = false
+        openedFromCache = false
         windowReadMark = readMark
         anchor = .readMark
         windowGeneration += 1
         serverWindowReady = true
+        applyBlockedDrops(out.blocked)
         recompute()
         save()
         return true
@@ -203,16 +247,20 @@ import FirebaseAuth
         isLoadingNewer = true
         loadNewerFailed = false
         let epoch = loadEpoch
+        // The heads as they were when the read went out: a channel that posts while it is out must
+        // not have its new post marked as already checked.
+        let askedTops = currentHeads().compactMapValues { $0.top?.mid }
         let task = Task { @MainActor [weak self] () -> NewsPullOutcome in
             guard let self else { return .failed }
             let out = await self.runMerge(.newer, boundary: first.pos, limit: Self.morePage)
-            return self.newerArrived(out, uid: me, epoch: epoch)
+            return self.newerArrived(out, askedTops: askedTops, uid: me, epoch: epoch)
         }
         newerTask = task
         return task
     }
 
-    private func newerArrived(_ out: NewsMergeOutcome, uid me: String, epoch: Int) -> NewsPullOutcome {
+    private func newerArrived(_ out: NewsMergeOutcome, askedTops: [String: String], uid me: String,
+                              epoch: Int) -> NewsPullOutcome {
         guard uid == me, epoch == loadEpoch else { return .nothing }
         newerTask = nil
         isLoadingNewer = false
@@ -220,10 +268,19 @@ import FirebaseAuth
             loadNewerFailed = true
             return .failed
         }
+        lastNewerOkAt = Date()
         blocked.formUnion(out.blocked)
-        let heads = currentHeads()
+        let fromCache = openedFromCache
+        openedFromCache = false
+        // Opened from an old disk copy with more than a page of new posts above it, and the list has
+        // not been scrolled: start at the newest (SPEC 16 stage 1 "opens at the top, newest first"),
+        // not on yesterday's top row under a pill.
+        if fromCache, out.moreRemain, onScreen.isEmpty || onScreen.first == entries.first?.id {
+            jumpToNewest()
+            return .nothing
+        }
         for cid in out.exhausted {
-            if let top = heads[cid]?.top { checkedTop[cid] = top.mid }
+            if let mid = askedTops[cid] { checkedTop[cid] = mid }
         }
         let have = Set(entries.map(\.pk))
         let rows = out.posts.filter { !have.contains($0.pk) }
@@ -231,7 +288,9 @@ import FirebaseAuth
             entries = Self.sortedUnique(rows + entries)
             trim(keepTop: true)
         }
+        if !out.moreRemain { topTrimmed = false }
         serverWindowReady = true
+        applyBlockedDrops(out.blocked)
         recompute()
         // Nothing came and nothing was left behind a cap: no "New posts" until a head moves again.
         if rows.isEmpty && !out.capped { hasNewer = false }
@@ -267,7 +326,9 @@ import FirebaseAuth
             entries = Self.sortedUnique(entries + rows)
             trim(keepTop: false)
         }
-        hasOlder = out.moreRemain && !rows.isEmpty
+        // A page that stopped at a cap still has older posts, even when it picked nothing.
+        hasOlder = out.capped || (out.moreRemain && !rows.isEmpty)
+        applyBlockedDrops(out.blocked)
         recompute()
         save()
     }
@@ -301,10 +362,13 @@ import FirebaseAuth
         }
         blocked.formUnion(out.blocked)
         entries = out.posts
-        hasOlder = out.moreRemain && !out.posts.isEmpty
+        hasOlder = out.capped || (out.moreRemain && !out.posts.isEmpty)
         loadOlderFailed = false
         serverWindowReady = true
+        topTrimmed = false
+        openedFromCache = false
         windowGeneration += 1
+        applyBlockedDrops(out.blocked)
         recompute()
         hasNewer = false
         save()
@@ -314,9 +378,12 @@ import FirebaseAuth
     func reload() {
         guard uid != nil, didLoadSnapshot else { appear(); return }
         blocked = []
+        goneHeads = []
         checkedTop = [:]
         headsAskedAt = [:]
         lastRecheckAt = nil
+        settleTask?.cancel()
+        settleTask = nil
         initialTask?.cancel()
         initialTask = nil
         isLoadingInitial = false
@@ -366,6 +433,18 @@ import FirebaseAuth
         sourcesDirty = false
         applySourceDrops()
         recompute()
+        // The follow list answered after a first load that ran without it: load again.
+        if emptyBeforeSources, sources.loaded, entries.isEmpty, didLoadSnapshot, settleTask == nil, !isJumping,
+           NewsFeature.isOn {
+            emptyBeforeSources = false
+            loadInitial()
+        }
+    }
+
+    /// Rows of channels a load was just refused drop now, not at the next source refresh.
+    private func applyBlockedDrops(_ newly: Set<String>) {
+        guard !newly.isEmpty else { return }
+        applySourceDrops()
     }
 
     /// Rows of channels no longer in the set (once both lists answered), refused this window, or
@@ -376,7 +455,7 @@ import FirebaseAuth
         let loaded = sources.loaded
         let kept = entries.filter { p in
             let cid = p.pos.cid
-            if blocked.contains(cid) { return false }
+            if blocked.contains(cid) || goneHeads.contains(cid) { return false }
             if loaded && !ids.contains(cid) { return false }
             if p.postSeq > 0, let h = heads[cid], h.deletedPostSeqs.contains(p.postSeq) { return false }
             return true
@@ -406,8 +485,9 @@ import FirebaseAuth
         }
         if newestKnown != best { newestKnown = best }
         let newer: Bool = {
-            guard serverWindowReady, let best else { return false }
-            guard let first = entries.first else { return false }
+            guard serverWindowReady, !entries.isEmpty else { return false }
+            if topTrimmed { return true }
+            guard let best, let first = entries.first else { return false }
             return first.pos < best
         }()
         if hasNewer != newer { hasNewer = newer }
@@ -419,7 +499,7 @@ import FirebaseAuth
         guard headsTask == nil, let me = uid else { return }
         let now = Date()
         let due = sources.missing.filter { cid in
-            guard !blocked.contains(cid) else { return false }
+            guard !blocked.contains(cid), !goneHeads.contains(cid) else { return false }
             guard let at = headsAskedAt[cid] else { return true }
             return now.timeIntervalSince(at) >= Self.headsInterval
         }
@@ -431,27 +511,37 @@ import FirebaseAuth
         }
     }
 
-    private nonisolated static func readHeads(_ cids: [String]) async -> [String: NewsChannelHead] {
-        var out: [String: NewsChannelHead] = [:]
+    /// The heads read, and the channels whose read found nothing at all (failed reads are in neither).
+    private nonisolated static func readHeads(_ cids: [String]) async -> (heads: [String: NewsChannelHead], gone: Set<String>) {
+        var heads: [String: NewsChannelHead] = [:]
+        var gone = Set<String>()
         var i = 0
         while i < cids.count {
             let chunk = Array(cids[i..<min(i + ChannelCursorMerge.maxInFlight, cids.count)])
             i += ChannelCursorMerge.maxInFlight
-            let got = await withTaskGroup(of: NewsChannelHead?.self, returning: [NewsChannelHead].self) { group in
-                for cid in chunk { group.addTask { await NewsFirestore.head(cid: cid) } }
-                var heads: [NewsChannelHead] = []
-                for await h in group { if let h { heads.append(h) } }
-                return heads
+            let got = await withTaskGroup(of: (String, NewsFirestore.HeadRead).self,
+                                          returning: [(String, NewsFirestore.HeadRead)].self) { group in
+                for cid in chunk { group.addTask { (cid, await NewsFirestore.head(cid: cid)) } }
+                var reads: [(String, NewsFirestore.HeadRead)] = []
+                for await r in group { reads.append(r) }
+                return reads
             }
-            for h in got { out[h.cid] = h }
+            for (cid, r) in got {
+                switch r {
+                case .head(let h): heads[cid] = h
+                case .gone: gone.insert(cid)
+                case .failed: break
+                }
+            }
         }
-        return out
+        return (heads, gone)
     }
 
-    private func headsArrived(_ got: [String: NewsChannelHead], uid me: String) {
+    private func headsArrived(_ got: (heads: [String: NewsChannelHead], gone: Set<String>), uid me: String) {
         headsTask = nil
         guard uid == me else { return }
-        for (cid, h) in got { fetchedHeads[cid] = h }
+        for (cid, h) in got.heads { fetchedHeads[cid] = h }
+        goneHeads.formUnion(got.gone)
         applySourceDrops()
         recompute()
     }
@@ -524,11 +614,14 @@ import FirebaseAuth
         let heads = currentHeads()
         var refs: [String: NewsChannelRef] = [:]
         var list: [NewsMergeSource] = []
-        for cid in sources.ids.sorted() where !blocked.contains(cid) {
+        for cid in sources.ids.sorted() where !blocked.contains(cid) && !goneHeads.contains(cid) {
             if let h = heads[cid] {
                 refs[cid] = h.ref
-                // A known head with no post: nothing to read.
-                guard let top = h.top else { continue }
+                // A known head with no post: nothing to read. Posts but no preview: unknown, read it.
+                guard let top = h.top else {
+                    if h.topUnknown { list.append(NewsMergeSource(cid: cid, top: nil)) }
+                    continue
+                }
                 if direction == .newer, checkedTop[cid] == top.mid { continue }
                 list.append(NewsMergeSource(cid: cid, top: top))
             } else {
@@ -563,6 +656,9 @@ import FirebaseAuth
         } else {
             entries = Array(entries.suffix(Self.windowCap))
             serverWindowReady = true
+            topTrimmed = true
+            // The cut rows' channels must be read again by the next newer load.
+            checkedTop = [:]
             hasNewer = true
         }
     }
@@ -617,7 +713,7 @@ import FirebaseAuth
     }
 
     private func foregrounded() {
-        guard visible, uid != nil, Auth.auth().currentUser?.uid == uid else { return }
+        guard visible, NewsFeature.isOn, uid != nil, Auth.auth().currentUser?.uid == uid else { return }
         revalidate()
     }
 
@@ -630,6 +726,12 @@ import FirebaseAuth
         initialTask?.cancel(); initialTask = nil
         newerTask = nil
         headsTask?.cancel(); headsTask = nil
+        settleTask?.cancel(); settleTask = nil
+        goneHeads = []
+        topTrimmed = false
+        openedFromCache = false
+        lastNewerOkAt = nil
+        emptyBeforeSources = false
         uid = nil
         sources = NewsSourceSnapshot()
         fetchedHeads = [:]

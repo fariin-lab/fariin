@@ -90,7 +90,8 @@ import FirebaseAuth
     /// downsampled.
     private nonisolated static func fetch(ref: String, direct: URL?, px: CGFloat, cid: String, mid: String?,
                                           dir: URL?) async -> UIImage? {
-        let file = dir?.appendingPathComponent(diskName(ref))
+        // One file per ref and size, holding the downsampled picture (not the original bytes).
+        let file = dir?.appendingPathComponent(diskName("\(ref)|\(Int(px))"))
         if let file, let data = try? Data(contentsOf: file), let img = downsample(data, px: px) { return img }
         var bytes: Data? = nil
         if let direct, let answer = try? await MediaSession.shared.data(from: direct),
@@ -102,11 +103,20 @@ import FirebaseAuth
             bytes = try? await MediaSession.fieldData(ref, via: via)
         }
         guard !Task.isCancelled, let bytes, let img = downsample(bytes, px: px) else { return nil }
-        if let dir, let file {
+        if let dir, let file, let small = encoded(img) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try? bytes.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try? small.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
         return img
+    }
+
+    /// The drawn picture as stored on disk: JPEG, or PNG when it has transparency (a round avatar).
+    private nonisolated static func encoded(_ img: UIImage) -> Data? {
+        guard let cg = img.cgImage else { return nil }
+        switch cg.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: return img.jpegData(compressionQuality: 0.85)
+        default: return img.pngData()
+        }
     }
 
     /// The picture drawn no larger than `px` on its long side (ImageIO, no full decode).

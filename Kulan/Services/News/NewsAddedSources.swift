@@ -19,6 +19,10 @@ struct NewsChannelHead: Equatable {
     /// Post numbers deleted lately (the last 200): rows with these `postSeq`s drop at once.
     var deletedPostSeqs: Set<Int>
     var postCount: Int
+    /// The document has no usable `postPreview` but says it has posts (a channel that has not posted
+    /// since the server began writing previews, 2026-11-06): its head is unknown, so the merge reads
+    /// it like a channel without a live document, and it stays out of `newestKnown`.
+    var topUnknown = false
 
     static func parse(cid: String, data: [String: Any]) -> NewsChannelHead {
         let title = ((data["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -32,9 +36,10 @@ struct NewsChannelHead: Equatable {
             top = NewsPosition(ms: ms, cid: cid, mid: mid)
         }
         let deleted = ((data["deletedPostSeqs"] as? [Any]) ?? []).compactMap { SafeNum.count($0) }
+        let count = SafeNum.count(data["postCount"]) ?? 0
         return NewsChannelHead(cid: cid, title: title.isEmpty ? "Channel" : String(title.prefix(128)), photoRef: photo,
                                verified: verified, top: top, deletedPostSeqs: Set(deleted),
-                               postCount: SafeNum.count(data["postCount"]) ?? 0)
+                               postCount: count, topUnknown: top == nil && count > 0)
     }
 
     var ref: NewsChannelRef {
@@ -94,20 +99,32 @@ enum NewsFirestore {
             && (e.code == FirestoreErrorCode.permissionDenied.rawValue || e.code == FirestoreErrorCode.notFound.rawValue)
     }
 
+    /// What a head read found.
+    enum HeadRead {
+        case head(NewsChannelHead)
+        /// Neither document exists or both refuse me: nothing of this channel can be read.
+        case gone
+        /// Network or server trouble: ask again later.
+        case failed
+    }
+
     /// A channel's head from its document; a follower the full document refuses reads the
-    /// `channelPublic` header (same names). nil on failure or when neither exists.
-    static func head(cid: String) async -> NewsChannelHead? {
+    /// `channelPublic` header (same names).
+    static func head(cid: String) async -> HeadRead {
         let db = FirestoreHub.db
         do {
             let snap = try await db.collection("conversations").document(cid).getDocument(source: .server)
-            guard snap.exists, let data = snap.data() else { return nil }
-            return NewsChannelHead.parse(cid: cid, data: data)
+            if snap.exists, let data = snap.data() { return .head(NewsChannelHead.parse(cid: cid, data: data)) }
         } catch {
-            guard isRefusal(error) else { return nil }
+            guard isRefusal(error) else { return .failed }
         }
-        guard let snap = try? await db.collection("channelPublic").document(cid).getDocument(source: .server),
-              snap.exists, let data = snap.data() else { return nil }
-        return NewsChannelHead.parse(cid: cid, data: data)
+        do {
+            let snap = try await db.collection("channelPublic").document(cid).getDocument(source: .server)
+            guard snap.exists, let data = snap.data() else { return .gone }
+            return .head(NewsChannelHead.parse(cid: cid, data: data))
+        } catch {
+            return isRefusal(error) ? .gone : .failed
+        }
     }
 
     /// The message documents `mids` of channel `cid` as the server has them now (missing ones are

@@ -62,7 +62,9 @@ struct NewsMergeOutcome: Equatable {
 enum ChannelCursorMerge {
     /// Documents asked per channel per query (ref uses small pages too).
     static let perChannelLimit = 5
-    /// The first read plus 3 refills per channel per page.
+    /// The first read plus 3 refills per channel per page. A refill that kept nothing while the page
+    /// is still empty (a run of deleted posts or pin notices) is not counted: the read budget alone
+    /// ends that, so a page never comes back empty while posts are still below.
     static let maxFetchesPerChannel = 4
     /// Reads per page; at the cap the page ends with what it has.
     static let readBudget = 300
@@ -75,6 +77,8 @@ enum ChannelCursorMerge {
         var buf: [NewsPost] = []
         var cursor: NewsPosition?      // the farthest raw doc read so far (nil = not read yet)
         var fetched = 0
+        /// Fetches counted toward `maxFetchesPerChannel`.
+        var charged = 0
         var exhausted = false
         var dead = false
     }
@@ -146,7 +150,7 @@ enum ChannelCursorMerge {
                 continue
             }
             // Read the lanes that matter most first (closest to the front of the page).
-            let open = needs.filter { lanes[$0.idx].fetched < maxFetchesPerChannel }
+            let open = needs.filter { lanes[$0.idx].charged < maxFetchesPerChannel }
             if open.count < needs.count || out.reads >= readBudget {
                 out.capped = true
                 break
@@ -206,6 +210,7 @@ enum ChannelCursorMerge {
                     }()
                     if moved { lanes[idx].cursor = page.lastRaw }
                     lanes[idx].exhausted = page.rawCount < perChannelLimit || !moved
+                    if !(fresh.isEmpty && picked.isEmpty && moved) { lanes[idx].charged += 1 }
                 }
             }
             if networkDown {

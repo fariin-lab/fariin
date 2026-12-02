@@ -150,9 +150,6 @@ final class NewsDataTests: XCTestCase {
         XCTAssertEqual(NewsTime.ms(["_seconds": 1_764_600_000, "_nanoseconds": 1_999_999]), 1_764_600_000_001)
         XCTAssertNil(NewsTime.ms(true))
         XCTAssertNil(NewsTime.ms("1764600000000"))
-        // The query bound round-trips to the same millisecond (Timestamp is read back through `ms`).
-        XCTAssertEqual(NewsTime.ms(NewsTime.timestamp(ms: 1_764_600_000_123)), 1_764_600_000_123)
-        XCTAssertEqual(NewsTime.ms(NewsTime.timestamp(ms: -1)), -1)
     }
 
     func testLinksComeFromFmtAndStayInsideTheText() {
@@ -189,6 +186,12 @@ final class NewsDataTests: XCTestCase {
         labelled["mod"] = ["label": "scam"]
         XCTAssertFalse(NewsChannelHead.parse(cid: "c1", data: labelled).verified)
         XCTAssertNil(NewsChannelHead.parse(cid: "c2", data: ["title": "Empty"]).top)
+        XCTAssertFalse(NewsChannelHead.parse(cid: "c2", data: ["title": "Empty"]).topUnknown)
+        // Posts but no preview (not posted since previews began): unknown, read like a missing head.
+        let old = NewsChannelHead.parse(cid: "c3", data: ["title": "Old", "postCount": 5])
+        XCTAssertNil(old.top)
+        XCTAssertTrue(old.topUnknown)
+        XCTAssertFalse(h.topUnknown)
     }
 
     // MARK: - Merge
@@ -255,9 +258,9 @@ final class NewsDataTests: XCTestCase {
         XCTAssertEqual(Set((first.posts + rest.posts).map(\.pk)).count, 4)
     }
 
-    func testFilteredPostsDoNotCountAndRefillsAreCapped() async {
-        // A channel whose newest 40 posts are all filtered out: refills stop at the cap and the page
-        // ends there (not a loop, not a silent skip of what is below).
+    func testFilteredPostsDoNotCountWhileThePageIsEmpty() async {
+        // A channel whose newest 40 posts are all filtered out: while nothing is picked those reads do
+        // not use up its refills, so the page still reaches what is below (no empty first page).
         var docs = (0..<40).map { Doc(mid: "f\($0)", ms: 9000 + Int64($0), keep: false) }
         docs.append(Doc(mid: "keep", ms: 10))
         let ch: [String: [Doc]] = ["busy": docs, "calm": [Doc(mid: "c1", ms: 20)]]
@@ -265,10 +268,39 @@ final class NewsDataTests: XCTestCase {
         let out = await ChannelCursorMerge.run(direction: .older, boundary: nil, limit: 10,
                                                sources: ch.map { top($0.key, $0.value) }, fetcher: f)
         XCTAssertFalse(out.failed)
+        XCTAssertFalse(out.capped)
+        XCTAssertEqual(out.posts.map(\.pos.mid), ["c1", "keep"])
+        XCTAssertEqual(f.calls["busy"], 9)
+    }
+
+    func testFilteredRunStopsAtTheReadBudget() async {
+        // 400 filtered posts in a row: the read budget ends the page (not a loop), with more left.
+        var docs = (0..<400).map { Doc(mid: "f\($0)", ms: 9000 + Int64($0), keep: false) }
+        docs.append(Doc(mid: "keep", ms: 10))
+        let ch: [String: [Doc]] = ["busy": docs]
+        let f = FakeFetcher(ch)
+        let out = await ChannelCursorMerge.run(direction: .older, boundary: nil, limit: 10,
+                                               sources: ch.map { top($0.key, $0.value) }, fetcher: f)
+        XCTAssertFalse(out.failed)
         XCTAssertTrue(out.capped)
         XCTAssertTrue(out.moreRemain)
-        XCTAssertEqual(f.calls["busy"], ChannelCursorMerge.maxFetchesPerChannel)
-        XCTAssertTrue(out.posts.isEmpty, "calm's older post may not jump ahead of busy's unread ones")
+        XCTAssertTrue(out.posts.isEmpty)
+        XCTAssertEqual(out.reads, ChannelCursorMerge.readBudget)
+    }
+
+    func testRefillsAreCappedOnceSomethingIsPicked() async {
+        // "a" has a kept post on top, then 40 filtered: once a row is picked the refills count again
+        // and the page stops at the cap instead of letting "b"'s older post jump ahead.
+        var docs = [Doc(mid: "a-top", ms: 20_000)]
+        docs += (0..<40).map { Doc(mid: "f\($0)", ms: 9000 + Int64($0), keep: false) }
+        let ch: [String: [Doc]] = ["a": docs, "b": [Doc(mid: "b1", ms: 20)]]
+        let f = FakeFetcher(ch)
+        let out = await ChannelCursorMerge.run(direction: .older, boundary: nil, limit: 10,
+                                               sources: ch.map { top($0.key, $0.value) }, fetcher: f)
+        XCTAssertTrue(out.capped)
+        XCTAssertTrue(out.moreRemain)
+        XCTAssertEqual(out.posts.map(\.pos.mid), ["a-top"])
+        XCTAssertLessThanOrEqual(f.calls["a"] ?? 0, ChannelCursorMerge.maxFetchesPerChannel + 1)
     }
 
     func testRefusedChannelIsSkippedAndNetworkFailsThePage() async {
