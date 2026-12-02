@@ -409,6 +409,10 @@ enum MessageSearch {
         ConversationsRepository.shared.conversations
             .filter { !$0.isCleared(me) }
             .filter { Flags.groupsEnabled || !$0.isGroup }
+            // A message request waiting for my answer lives on the Requests page, not in my chats:
+            // its words are not searchable, and a hit would open it past Accept / Delete. Once I
+            // accept, the chat joins this list and is indexed like any other.
+            .filter { MessageRequests.stance($0, myUid: me) != .incoming }
     }
 
     /// `only`: reload just these chats (2026-09-24 decision D1); nil loads every chat.
