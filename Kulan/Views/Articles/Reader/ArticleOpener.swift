@@ -67,9 +67,12 @@ struct ArticleReaderActions {
     /// - conversation: the channel, when the caller holds it. Otherwise found or read.
     /// - quoted: words quoted from the article (SPEC 11.7): the reader opens at them and lights
     ///   them for 2 s. Not found in the body = the usual open.
+    /// - coverRef / coverBlurhash: the cover the card already drew, so the hero has it on its first
+    ///   frame (the image cache holds it) instead of a flat colour until the post is read.
     static func open(cid: String, aid: String, from sourceView: UIView?, card: ArticleCard?,
                      post: Message? = nil, conversation: Conversation? = nil,
-                     actions: ArticleReaderActions? = nil, quoted: String? = nil) {
+                     actions: ArticleReaderActions? = nil, quoted: String? = nil,
+                     coverRef: String? = nil, coverBlurhash: String? = nil) {
         guard KulanApp.safeSegment(cid), KulanApp.safeSegment(aid) else { return }
         stack.removeAll { $0.vc == nil || $0.vc?.isBeingDismissed == true }
         // The same article already on top: nothing to open, but a quote still lands on its part.
@@ -80,7 +83,7 @@ struct ArticleReaderActions {
         let acts = actions ?? hostActions?(cid) ?? ArticleWiring.defaultReaderActions(cid: cid)
         let conv = conversation ?? knownConversation(cid)
         let vc = ArticleReaderController(cid: cid, aid: aid, card: card, post: post, conversation: conv, actions: acts,
-                                         quoted: quoted)
+                                         quoted: quoted, coverRef: coverRef, coverBlurhash: coverBlurhash)
         vc.modalPresentationStyle = .fullScreen
         if let sourceView, !UIAccessibility.isReduceMotionEnabled {
             var options = UIViewController.Transition.ZoomOptions()

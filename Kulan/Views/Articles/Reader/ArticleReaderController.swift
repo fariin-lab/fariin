@@ -102,13 +102,19 @@ final class ArticleReaderController: UIViewController {
 
     // MARK: Life
 
+    /// - coverRef / coverBlurhash: the cover the opening card already drew (its photo url and
+    ///   blurhash), so the hero shows that picture on its first frame instead of a flat colour
+    ///   while the body loads. The post's own fields replace them once the post is read.
     init(cid: String, aid: String, card: ArticleCard?, post: Message?, conversation: Conversation?,
-         actions: ArticleReaderActions, quoted: String? = nil) {
+         actions: ArticleReaderActions, quoted: String? = nil, coverRef: String? = nil, coverBlurhash: String? = nil) {
         self.cid = cid
         self.aid = aid
         self.actions = actions
         self.card = post?.article ?? card
-        self.post = post.map { ArticlePostState(message: $0) } ?? ArticlePostState()
+        var state = post.map { ArticlePostState(message: $0) } ?? ArticlePostState()
+        if state.imageUrl == nil, let r = coverRef, !r.isEmpty { state.imageUrl = r }
+        if state.blurhash == nil, let bh = coverBlurhash, !bh.isEmpty { state.blurhash = bh }
+        self.post = state
         self.postMessage = post
         self.conversation = conversation
         self.theme = ArticleTheme(page: .paper, accent: nil)
@@ -631,6 +637,12 @@ final class ArticleReaderController: UIViewController {
                 refresh()
             }
             if phase == .ready, c.rev > openRev { chrome.setUpdateShown(true) }
+        }
+        // The cover arrived (or changed) with the post: the hero was drawn from the card's seed or
+        // as a flat colour, so draw it again with the post's own picture.
+        if s.imageUrl != before.imageUrl || s.blurhash != before.blurhash {
+            rebuildHero()
+            reconfigure([.hero])
         }
         if s.reactionCounts != before.reactionCounts || s.replyCount != before.replyCount
             || s.repliesOff != before.repliesOff {
