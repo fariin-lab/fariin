@@ -248,10 +248,38 @@ final class ConversationsRepository {
     }
 
     /// Asks for the next page while a holder still needs one. Called again after every server answer.
+    ///
+    /// Search fix #44 (2026-12-02): with no route off the phone the next page can only come from
+    /// the cache, and a cache snapshot never settles a page request, so `loadingWholeList` stayed
+    /// on for as long as the phone was offline: search spun forever and never said No Results.
+    /// Offline, the cached chats are all there is, so the whole-list screens settle on them. A
+    /// one-shot watch on the route calls this again when it changes, so paging (and the loading
+    /// row) comes back by itself when the network does.
     private func continueWholeList() {
-        let want = !wholeListHolders.isEmpty && canLoadOlder && !loadFailed && !DemoMode.active
+        let offline = MainActor.assumeIsolated { !ConnectionStatus.shared.routeUp }
+        if !wholeListHolders.isEmpty { watchRouteForWholeList() }
+        let want = !wholeListHolders.isEmpty && canLoadOlder && !loadFailed && !DemoMode.active && !offline
         if loadingWholeList != want { loadingWholeList = want }
         if want { loadOlder() }
+    }
+
+    /// Armed while a whole-list screen is up; one-shot, so it is re-armed by `continueWholeList`.
+    @ObservationIgnored private var routeWatchArmed = false
+    private func watchRouteForWholeList() {
+        guard !routeWatchArmed else { return }
+        routeWatchArmed = true
+        MainActor.assumeIsolated {
+            withObservationTracking {
+                _ = ConnectionStatus.shared.routeUp
+            } onChange: {
+                // Fires before the new value is stored; hop so `continueWholeList` reads it.
+                DispatchQueue.main.async {
+                    let repo = ConversationsRepository.shared
+                    repo.routeWatchArmed = false
+                    repo.continueWholeList()
+                }
+            }
+        }
     }
 
     func start() {
