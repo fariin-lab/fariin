@@ -456,7 +456,8 @@ struct StoriesTabView: View {
         NewsPageRules.showsNews(isOn: NewsFeature.isOn, sizeClass: horizontalSizeClass)
     }
 
-    /// The search field holds text (the ••• menu's mode choice then applies without the morph).
+    /// The search field holds text. With `newsModel.searchActive` (field up, even empty, reported by
+    /// the News page) the ••• menu's mode choice then applies without the morph.
     private var newsSearchHasText: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
 
     /// The News page is drawing the stories strip (it presents its own upload alert).
@@ -1440,7 +1441,7 @@ struct StoriesTabView: View {
             // News page only: the News menu (SPEC 8.6), the same entries as the mode button's long press.
             if newsActive {
                 Divider()
-                NewsMenuItems(model: newsModel, searchActive: { newsSearchHasText })
+                NewsMenuItems(model: newsModel, searchActive: { newsModel.searchActive || newsSearchHasText })
             }
         } label: {
             Image(systemName: "ellipsis")

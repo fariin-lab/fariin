@@ -85,6 +85,11 @@ struct NewsStoriesPage: View {
         .onDisappear {
             NewsAddedStore.shared.disappear()
         }
+        // The ••• menu lives above the `.searchable` and cannot read `isSearching`; it reads this copy
+        // when a choice runs, so a focused EMPTY field blocks its morph too (ANIMATIONS 2.3).
+        .onChange(of: searchActive, initial: true) { _, now in
+            model.searchActive = now
+        }
     }
 
     /// The list (L2). Section 0 is the top content (Friends heading + the ONE long-lived strip);

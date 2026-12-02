@@ -7,7 +7,7 @@ import Observation
 /// toolbar), the mode button (on the News page's toolbar) and the tab re-tap drive one mode, one router.
 ///
 /// Not `@MainActor` as a whole, so the `@State` default value needs no actor hop; everything that
-/// touches the list, the store or a haptic is a `@MainActor` method.
+/// touches the list or the store is a `@MainActor` method. The page fires no haptic: the list does.
 @Observable final class NewsPageModel {
     /// The wire to the News list (L2 fills scroll/reload/mode/segment, the page fills push/media/link).
     let router = NewsListRouter()
@@ -18,6 +18,12 @@ import Observation
     /// The stored mode ("news.displayMode.v1", Compact by default). Only changed through `setMode`
     /// or `listChangedMode`, so the disk copy and the list never disagree.
     private(set) var mode: NewsDisplayMode
+
+    /// Search is up on the News page (the field is active, even empty, or holds text). Set by
+    /// `NewsStoriesPage`, which is the only view under the `.searchable` that can read `isSearching`;
+    /// read by the ••• menu and the mode button's menu when a choice runs, so both block the morph
+    /// the same way (ANIMATIONS 2.3). Not observed: nothing redraws from it.
+    @ObservationIgnored var searchActive = false
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -52,14 +58,14 @@ import Observation
     }
 
     /// Store the mode and hand it to the list. Animated = the list's morph pass (crossfade + anchor in
-    /// stage 2) and the medium haptic (ANIMATIONS 2.4). The list's own `update` then sees the same
-    /// mode and does nothing more.
+    /// stage 2). The ONE medium haptic (ANIMATIONS 2.4) is the list's: `switchMode` fires it only when
+    /// the morph really runs (rows on screen), so the page fires none of its own. The list's own
+    /// `update` then sees the same mode and does nothing more.
     @MainActor func setMode(_ m: NewsDisplayMode, animated: Bool) {
         guard m != mode else { return }
         mode = m
         defaults.set(m.rawValue, forKey: NewsPageRules.modeKey)
         router.switchMode(m, animated)
-        if animated { Haptics.impact(.medium) }
     }
 
     /// A pinch on the list switched the mode itself (it already morphed and fired its haptic at the
@@ -111,10 +117,24 @@ struct NewsMenuItems: View {
     }
 
     var body: some View {
-        ForEach(NewsPageRules.menuActions(segment: model.segment), id: \.self) { action in
-            if action == .mode(.compact) { Divider() }
+        let actions = NewsPageRules.menuActions(segment: model.segment)
+        ForEach(actions.filter { !Self.isMode($0) }, id: \.self) { action in
             item(action)
         }
+        Divider()
+        // The two modes as the system's inline picker: the check sits in the leading slot and both
+        // rows line up, as in any native menu (a "checkmark" Label would draw it as a trailing icon).
+        Picker(selection: Binding(get: { model.mode },
+                                  set: { m in
+                                      MainActor.assumeIsolated {
+                                          model.menuChose(.mode(m), searchActive: searchActive)
+                                      }
+                                  })) {
+            ForEach(actions.compactMap(Self.modeOf), id: \.self) { m in
+                Text(Self.title(m)).tag(m)
+            }
+        } label: { EmptyView() }
+        .pickerStyle(.inline)
     }
 
     @ViewBuilder private func item(_ action: NewsMenuAction) -> some View {
@@ -127,13 +147,15 @@ struct NewsMenuItems: View {
             case .markAllRead:
                 Label("Mark All as Read", systemImage: "checkmark.circle")
             case .mode(let m):
-                if m == model.mode {
-                    Label(Self.title(m), systemImage: "checkmark")
-                } else {
-                    Text(Self.title(m))
-                }
+                Text(Self.title(m))   // not reached: the modes are drawn by the picker
             }
         }
+    }
+
+    private static func isMode(_ a: NewsMenuAction) -> Bool { modeOf(a) != nil }
+    private static func modeOf(_ a: NewsMenuAction) -> NewsDisplayMode? {
+        if case .mode(let m) = a { return m }
+        return nil
     }
 
     static func title(_ m: NewsDisplayMode) -> String { m == .compact ? "Compact" : "Expanded" }
@@ -158,11 +180,15 @@ struct NewsModeButton: View {
         let mode = model.mode
         let searching = searchActive
         Menu {
-            NewsMenuItems(model: model, searchActive: { searching })
+            // Read when the choice runs (0.25 s after the menu closes), the same source as the ••• menu.
+            NewsMenuItems(model: model, searchActive: { [model] in model.searchActive })
         } label: {
             Image(systemName: NewsPageRules.modeSymbol(mode))
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .animation(reduceMotion ? nil : .default, value: mode)
+                // SPEC 8.1: the tap does nothing while search is up, so the arrows look it. Not
+                // `.disabled`: that would also block the long-press menu, which still works then.
+                .opacity(searching ? 0.4 : 1)
         } primaryAction: {
             model.modeButtonTapped(searchActive: searching)
         }
