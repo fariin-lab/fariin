@@ -319,6 +319,11 @@ struct SearchPageRow: Identifiable, Equatable {
         case dateSuggest, personSuggest
         /// `postLink`: a pasted channel post link, resolved to its post. key = "cid/messageId".
         case postLink
+        /// Under the Channels filter (owner 2026-12-02): `joinedChannels` is the one row holding the
+        /// horizontal strip of channels I follow or run, key = their ids joined by "," (so the
+        /// table redraws it when the set changes); `suggestChannel` is a public channel I am not
+        /// in, from Discover or the server's search, key = its cid.
+        case joinedChannels, suggestChannel
     }
     let kind: Kind
     /// Conversation id for a chat or a group (a public group too), uid for a person.
@@ -840,6 +845,10 @@ struct ChatSearchPage: View {
     /// span of time, only from this person. Both can be on, with the bar too.
     @State private var dateChip: SearchDateRange? = nil
     @State private var personChip: SearchPersonPick? = nil
+    /// Show Full List on Channels You Joined: the strip unfolds into one chat row per channel.
+    @State private var showAllJoined = false
+    /// Discover's public channels (`ExploreCache`), the Similar Channels rows under the Channels filter.
+    @State private var discoverChannels: [ChannelService.Discovered] = []
     /// Global results shown before Show More (the reference collapses its global section past 3).
     static let globalCollapsed = 3
     /// Global results shown after Show More (the server's own limit).
@@ -972,6 +981,8 @@ struct ChatSearchPage: View {
         }
         // A pasted post link: its channel and post, looked up once per query.
         .task(id: query) { await resolvePostLink() }
+        // Discover's channels, for Similar Channels, once the Channels filter is picked.
+        .task(id: kindFilter == .channels) { await loadDiscoverChannels() }
         // The Messages hold has an end: past it they show whether or not the server answered.
         .task(id: "hold|\(query)") {
             try? await Task.sleep(nanoseconds: Self.messagesHeldMax)
@@ -1098,6 +1109,9 @@ struct ChatSearchPage: View {
         /// Suggestion rows: date ranges by their key, people by uid.
         var dates: [String: SearchDateRange] = [:]
         var suggestPeople: [String: SearchPersonPick] = [:]
+        /// Channels You Joined, in the strip's order, and Similar Channels by cid.
+        var joined: [Conversation] = []
+        var suggestedChannels: [String: ChannelService.Discovered] = [:]
         /// Results of each kind for the filter bar's badges, counted before the filter applies.
         var counts: [SearchKindFilter: Int] = [:]
         /// What the chat rows show (unread, muted, name, photo), as one number: when it moves while
@@ -1228,6 +1242,24 @@ struct ChatSearchPage: View {
             let model = m
             rows = rows.filter { kind(of: $0, model) == f }
         }
+        // ⛔ CHANNELS FILTER, NOTHING TYPED (owner 2026-12-02): every channel I follow or run in
+        // the strip, newest first; then what is left of Recent (public channels I am not in);
+        // then Discover's channels as Similar Channels.
+        if kindFilter == .channels {
+            rows.removeAll { $0.kind == .recentChat }
+            let joined = repo.conversations
+                .filter { SearchKindFilter.of($0) == .channels && listable($0) }
+                .sorted { $0.updatedAtMillis > $1.updatedAtMillis }
+            var out: [SearchPageSection] = []
+            if let s = joinedChannelsSection(&m, joined) { out.append(s) }
+            if !rows.isEmpty {
+                out.append(SearchPageSection(title: "Recent", action: "clear", actionTitle: "Clear",
+                                             isRecent: true, rows: rows))
+            }
+            if let s = similarChannelsSection(&m, hits: [], skip: Set(rows.map(\.key))) { out.append(s) }
+            m.sections = out
+            return m
+        }
         m.sections = []
         if !rows.isEmpty {
             m.sections.append(SearchPageSection(title: "Recent", action: "clear", actionTitle: "Clear",
@@ -1282,6 +1314,93 @@ struct ChatSearchPage: View {
     private static func savedGroup(_ e: RecentSearches.Entry) -> PublicGroupHit? {
         PublicGroupHit(["kind": "group", "cid": e.key, "handle": e.handle,
                         "title": e.title, "photoUrl": e.photo, "channel": e.channel, "label": e.label])
+    }
+
+    // MARK: Channels filter (owner 2026-12-02)
+
+    /// Channels You Joined: one row holding the horizontal strip, or after Show Full List one chat
+    /// row per channel. Nil with no channel.
+    private func joinedChannelsSection(_ m: inout PageModel, _ list: [Conversation]) -> SearchPageSection? {
+        guard !list.isEmpty else { return nil }
+        for c in list { m.chats[c.id] = c }
+        m.joined = list
+        let rows: [SearchPageRow]
+        if showAllJoined {
+            rows = list.map { SearchPageRow(kind: .group, key: $0.id) }
+        } else {
+            rows = [SearchPageRow(kind: .joinedChannels, key: list.map(\.id).joined(separator: ","))]
+        }
+        let folds = list.count > 1
+        return SearchPageSection(title: "Channels You Joined",
+                                 action: folds ? "joined" : nil,
+                                 actionTitle: folds ? (showAllJoined ? "Show Less" : "Show Full List") : nil,
+                                 rows: rows)
+    }
+
+    /// Similar Channels: Discover's public channels (all of them with nothing typed, those whose
+    /// name or @name match otherwise), then the server's public channels for the query. Never a
+    /// channel I follow or run, never one already shown in `skip`.
+    private func similarChannelsSection(_ m: inout PageModel, hits: [PublicGroupHit],
+                                        skip: Set<String>) -> SearchPageSection? {
+        var taken = skip
+        for c in repo.conversations where SearchKindFilter.of(c) == .channels || c.isGroup { taken.insert(c.id) }
+        for cid in ChannelFollows.shared.entries.keys { taken.insert(cid) }
+        var candidates: [ChannelService.Discovered] = discoverChannels.filter { d in
+            query.isEmpty || ChatSearch.peerMatch(query: query, names: [d.title, d.handle])
+        }
+        for g in hits where g.isChannel && !g.isMember { candidates.append(Self.discovered(from: g)) }
+        var rows: [SearchPageRow] = []
+        for d in candidates {
+            guard rows.count < Self.globalMax else { break }
+            guard taken.insert(d.cid).inserted else { continue }
+            m.suggestedChannels[d.cid] = d
+            rows.append(SearchPageRow(kind: .suggestChannel, key: d.cid))
+            // The first few open with nothing to wait for, as Global Search's do.
+            if rows.count <= 3 {
+                let cid = d.cid
+                DispatchQueue.main.async { GroupDirectory.warm(cid: cid) }
+            }
+        }
+        guard !rows.isEmpty else { return nil }
+        return SearchPageSection(title: "Similar Channels", loading: !query.isEmpty && searching, rows: rows)
+    }
+
+    /// A public channel the server's search found, in Discover's shape. Its description comes from
+    /// a preview this phone already holds, when it has one.
+    private static func discovered(from g: PublicGroupHit) -> ChannelService.Discovered {
+        let p = GroupDirectory.cachedPreview(name: nil, cid: g.cid)
+        let followers = g.memberCount > 0 ? g.memberCount : (p?.followerCount ?? 0)
+        return ChannelService.Discovered(cid: g.cid, handle: g.handle, title: g.title, photoUrl: g.photoUrl,
+                                         description: p?.description ?? "", followerCount: followers,
+                                         verified: g.verified, label: g.label)
+    }
+
+    /// Discover's channels: what this phone kept at once, then the server's when the kept answer is old.
+    private func loadDiscoverChannels() async {
+        guard kindFilter == .channels else { return }
+        if discoverChannels.isEmpty, let kept = ExploreCache.cachedChannels() { discoverChannels = kept }
+        if let fresh = ExploreCache.freshChannels() {
+            discoverChannels = fresh
+            return
+        }
+        guard let rows = try? await ExploreCache.fetchChannels(), !Task.isCancelled else { return }
+        discoverChannels = rows
+    }
+
+    /// A suggested channel tapped: kept in Recent, then opened the way a public result opens.
+    private func openSuggested(_ d: ChannelService.Discovered) {
+        let saved: [String: Any] = ["kind": "group", "cid": d.cid, "handle": d.handle, "title": d.title,
+                                    "photoUrl": d.photoUrl ?? "", "channel": true, "label": d.label,
+                                    "verified": d.verified, "memberCount": d.followerCount]
+        if let g = PublicGroupHit(saved) { recents.record(group: g) }
+        // Followed meanwhile: the chat, as a public result I am in opens.
+        if let c = repo.conversations.first(where: { $0.id == d.cid }), c.users.contains(me) || c.isFollower(me) {
+            onOpenChat(c)
+            dismissSearch()
+            return
+        }
+        onOpenPublicGroup(PublicGroupTarget(cid: d.cid, name: d.handle.isEmpty ? nil : d.handle))
+        dismissSearch()
     }
 
     private func resultsModel() -> PageModel {
@@ -1489,6 +1608,24 @@ struct ChatSearchPage: View {
             localRows = localRows.filter { kind(of: $0, model) == f }
             globalRows = globalRows.filter { kind(of: $0, model) == f }
         }
+        // ⛔ CHANNELS FILTER (owner 2026-12-02): the channels I follow or run that matched go in
+        // the Channels You Joined strip, not as rows; the public channels the server found become
+        // Similar Channels, after Discover's that match. A Recent public channel stays in Recent.
+        var joinedSection: SearchPageSection? = nil
+        var similarSection: SearchPageSection? = nil
+        if kindFilter == .channels {
+            let chatKinds: Set<SearchPageRow.Kind> = [.chat, .group, .recentChat]
+            let joined: [Conversation] = (recentRows + localRows).compactMap { r in
+                chatKinds.contains(r.kind) ? m.chats[r.key] : nil
+            }
+            recentRows.removeAll { chatKinds.contains($0.kind) }
+            localRows.removeAll { chatKinds.contains($0.kind) }
+            joinedSection = joinedChannelsSection(&m, joined)
+            let model = m
+            let found: [PublicGroupHit] = globalRows.compactMap { $0.kind == .publicGroup ? model.groups[$0.key] : nil }
+            similarSection = similarChannelsSection(&m, hits: found, skip: Set(recentRows.map(\.key)))
+            globalRows = []
+        }
 
         // Folded past 3, counted after the duplicates above are gone.
         let globalFolds = globalRows.count > Self.globalCollapsed
@@ -1500,6 +1637,7 @@ struct ChatSearchPage: View {
         // A date the query reads as comes first. The people ("Messages from") lead the Messages
         // section below, after the chats and people the query found, never in their place.
         if let suggestions { out.append(suggestions) }
+        if let joinedSection { out.append(joinedSection) }
         if !recentRows.isEmpty {
             out.append(SearchPageSection(title: "Recent", isRecent: true, rows: recentRows))
         }
@@ -1513,6 +1651,7 @@ struct ChatSearchPage: View {
                                          loading: searching,
                                          rows: globalRows))
         }
+        if let similarSection { out.append(similarSection) }
         // ⛔ NOT WHILE GLOBAL SEARCH IS STILL OUT (the reference app leaves the whole Messages
         // block out until its remote peers land), so the messages never jump down when people
         // arrive above them. With nothing local yet, the placeholder covers the wait. Held
@@ -1735,6 +1874,8 @@ struct ChatSearchPage: View {
         case .publicGroup:
             guard let g = m.groups[r.key] else { return nil }
             return g.isChannel ? .channels : .groups
+        case .joinedChannels, .suggestChannel:
+            return .channels
         case .findChannels, .message, .messageLoading, .invitePhone, .dateSuggest, .personSuggest, .postLink:
             return nil
         }
@@ -1748,6 +1889,9 @@ struct ChatSearchPage: View {
         case "global":
             animateSeq &+= 1
             showAllPeople.toggle()
+        case "joined":
+            animateSeq &+= 1
+            showAllJoined.toggle()
         default:
             break
         }
@@ -1801,6 +1945,13 @@ struct ChatSearchPage: View {
         case .postLink:
             if let p = linkedPost {
                 SearchPeerRow(name: p.title, photo: p.photo, line: "Open post", squircle: true)
+            }
+        case .joinedChannels:
+            JoinedChannelsRow(channels: m.joined, me: me, onOpen: openPeer,
+                              chatMenu: chatMenu, chatPeek: chatPeek)
+        case .suggestChannel:
+            if let d = m.suggestedChannels[row.key] {
+                SuggestedChannelRow(channel: d)
             }
         case .invitePhone:
             HStack(spacing: SearchRowMetrics.gap) {
@@ -1984,6 +2135,12 @@ struct ChatSearchPage: View {
         case .postLink:
             guard let p = linkedPost else { return }
             openPost(p)
+        case .joinedChannels:
+            // The strip's own cells open their channel; the row around them opens nothing.
+            return
+        case .suggestChannel:
+            guard let d = m.suggestedChannels[row.key] else { return }
+            openSuggested(d)
         }
     }
 
@@ -2821,7 +2978,7 @@ struct TopPeersRow: View {
     }
 
     /// The count pill's width: its text plus 10, never under 20 (a round dot for one digit).
-    private static func badgeWidth(_ text: String) -> CGFloat {
+    static func badgeWidth(_ text: String) -> CGFloat {
         let w = (text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 14)]).width
         return max(ceil(w) + 10, 20)
     }
@@ -2855,13 +3012,131 @@ struct TopPeerOnlineDot: View {
     }
 }
 
+/// ⛔ CHANNELS YOU JOINED (owner 2026-12-02): under the Channels filter, the channels I follow or
+/// run in one horizontal row, the top people row's geometry (an 80 pt cell, a 60 pt face in the
+/// channel squircle, the name under it cut with "…", my unread count on the face's top right).
+/// The same UIKit strip, so a status-bar tap still reaches the results, with the chat list's long
+/// press and no Remove.
+struct JoinedChannelsRow: View {
+    let channels: [Conversation]
+    let me: String
+    var onOpen: (Conversation) -> Void
+    var chatMenu: (Conversation) -> [UIMenuElement] = { _ in [] }
+    var chatPeek: ((Conversation) -> UIViewController)? = nil
+
+    var body: some View {
+        TopPeersStrip(peers: channels, cell: { c in AnyView(item(c)) }, onOpen: onOpen, onHide: nil,
+                      menu: chatMenu, peek: chatPeek)
+            .frame(height: TopPeersRow.height)
+            .padding(.vertical, 4)
+    }
+
+    private func item(_ c: Conversation) -> some View {
+        let w = TopPeersRow.cellWidth
+        let face = TopPeersRow.face
+        let name = c.displayName(me)
+        let unread = c.unread(me)
+        let muted = c.isMuted(me, now: Date().timeIntervalSince1970 * 1000)
+        let count = unread > 99 ? "99+" : "\(unread)"
+        let badgeW = TopPeersRow.badgeWidth(count)
+        return ZStack(alignment: .topLeading) {
+            AvatarView(name: name, photoUrl: c.displayPhoto(me), size: face)
+                .avatarSquircle(true)
+                .offset(x: (w - face) / 2, y: 4)
+            Text(name)
+                .font(.system(size: 11))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: w - 8)
+                .offset(x: 4, y: 68)
+            if unread > 0 {
+                Text(count)
+                    .font(.system(size: 14))
+                    .foregroundStyle(muted ? Color.white : Color.onFariinAction)
+                    .lineLimit(1)
+                    .frame(width: badgeW, height: 20)
+                    .background(Capsule().fill(muted ? Color(.systemGray) : Color.fariinAction))
+                    .overlay(Capsule().stroke(Color(.systemBackground), lineWidth: 2))
+                    .offset(x: min(w - 36, w - badgeW), y: 2)
+            }
+        }
+        .frame(width: w, height: TopPeersRow.height, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(unread > 0 ? "\(name), \(unread) unread" : name)
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// A Similar Channels row (owner 2026-12-02): the squircle photo, the name and its tick, a small
+/// grey pill with the follower count cut short ("8.6M+", "404K+"), and the channel's description
+/// in grey on up to two lines (its @name when it has none). `SearchRowMetrics` like every row.
+struct SuggestedChannelRow: View {
+    let channel: ChannelService.Discovered
+
+    var body: some View {
+        HStack(spacing: SearchRowMetrics.gap) {
+            AvatarView(name: channel.title, photoUrl: channel.photoUrl, size: SearchRowMetrics.avatar)
+                .avatarSquircle(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(channel.title).font(SearchRowMetrics.titleFont).foregroundStyle(.primary).lineLimit(1)
+                    GroupVerifiedMark(on: channel.verified, size: 14, label: channel.label)
+                    if channel.followerCount > 0 {
+                        Text(Self.pill(channel.followerCount))
+                            .font(.system(size: 12, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .frame(height: 18)
+                            .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
+                            .fixedSize()
+                            .accessibilityLabel(GroupDirectory.followersLine(channel.followerCount))
+                    }
+                }
+                if !channel.description.isEmpty {
+                    Text(channel.description)
+                        .font(SearchRowMetrics.lineFont)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                } else if !channel.handle.isEmpty {
+                    Text("@" + channel.handle)
+                        .font(SearchRowMetrics.lineFont)
+                        .foregroundStyle(Color.fariinAction)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, SearchRowMetrics.leading)
+        .padding(.trailing, SearchRowMetrics.trailing)
+        .padding(.vertical, SearchRowMetrics.verticalPad)
+        .frame(minHeight: SearchRowMetrics.minHeight)
+        .contentShape(Rectangle())
+    }
+
+    /// 8,600,000 = "8.6M+", 404,500 = "404K+", 19,000,000 = "19M+"; under 1,000 the number itself.
+    static func pill(_ n: Int) -> String {
+        func cut(_ v: Double, _ unit: String) -> String {
+            let s = v < 10 ? String(format: "%.1f", (v * 10).rounded(.down) / 10) : String(Int(v))
+            return (s.hasSuffix(".0") ? String(s.dropLast(2)) : s) + unit + "+"
+        }
+        if n >= 1_000_000 { return cut(Double(n) / 1_000_000, "M") }
+        if n >= 1_000 { return cut(Double(n) / 1_000, "K") }
+        return "\(n)"
+    }
+}
+
 /// The top people row's horizontal list: a collection view with `scrollsToTop` off, each cell
 /// the SwiftUI face, and the chat list's long press on each (peek, Remove first, chat menu).
 struct TopPeersStrip: UIViewRepresentable {
     let peers: [Conversation]
     var cell: (Conversation) -> AnyView
     var onOpen: (Conversation) -> Void
-    var onHide: (Conversation) -> Void
+    /// The menu's red Remove (the top people row). Nil: no Remove (Channels You Joined).
+    var onHide: ((Conversation) -> Void)?
     var menu: (Conversation) -> [UIMenuElement]
     var peek: ((Conversation) -> UIViewController)?
 
@@ -2930,9 +3205,12 @@ struct TopPeersStrip: UIViewRepresentable {
             var preview: UIContextMenuContentPreviewProvider? = nil
             if let peek = parent.peek { preview = { peek(c) } }
             return UIContextMenuConfiguration(identifier: c.id as NSString, previewProvider: preview) { _ in
-                let remove = UIAction(title: "Remove", image: UIImage(systemName: "trash"),
-                                      attributes: .destructive) { _ in parent.onHide(c) }
-                var children: [UIMenuElement] = [UIMenu(options: .displayInline, children: [remove])]
+                var children: [UIMenuElement] = []
+                if let hide = parent.onHide {
+                    let remove = UIAction(title: "Remove", image: UIImage(systemName: "trash"),
+                                          attributes: .destructive) { _ in hide(c) }
+                    children.append(UIMenu(options: .displayInline, children: [remove]))
+                }
                 let items = parent.menu(c)
                 if !items.isEmpty { children.append(UIMenu(options: .displayInline, children: items)) }
                 return UIMenu(children: children)
@@ -3207,7 +3485,7 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
         guard let c = cell as? SearchResultCell else { return cell }
         c.backgroundColor = .clear
         c.contentConfiguration = UIHostingConfiguration { host.parent.content(r) }.margins(.all, 0)
-        c.selectionStyle = r.kind == .messageLoading ? .none : .default
+        c.selectionStyle = (r.kind == .messageLoading || r.kind == .joinedChannels) ? .none : .default
         configureSeparator(c, at: indexPath)
         return c
     }
@@ -3223,7 +3501,7 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
         switch r.kind {
         case .message:
             c.setSeparator(hidden: last, leading: SearchRowMetrics.textInset, trailing: SearchRowMetrics.trailing)
-        case .messageLoading, .findChannels:
+        case .messageLoading, .findChannels, .joinedChannels:
             c.setSeparator(hidden: true, leading: 0, trailing: 0)
         default:
             c.setSeparator(hidden: last, leading: SearchRowMetrics.textInset, trailing: SearchRowMetrics.trailing)
@@ -3299,7 +3577,8 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     }
 
     func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
-        row(at: indexPath)?.kind != .messageLoading
+        let kind = row(at: indexPath)?.kind
+        return kind != .messageLoading && kind != .joinedChannels
     }
 
     /// No swipe actions on this page. The reference offers its chat and group results the same
