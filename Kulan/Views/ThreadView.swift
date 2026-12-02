@@ -12819,11 +12819,14 @@ struct ThreadView: View {
         // VIDEO TIMINGS (owner 2026-11-12, "why is the reference app faster"): how long the compress and the
         // upload each take, as info telemetry, so the slow step is measured instead of guessed.
         let compressStart = Date()
+        // The retry copy of the transcoded clip (see below). The export's own output file is MOVED
+        // here (Speed plan item 4) instead of being deleted and the same bytes written out again.
+        let retryURL = FileManager.default.temporaryDirectory.appendingPathComponent("pending-video-\(clientId).mp4")
         let exportTask = Task { () -> VideoTranscoder.Prepared? in
-            var exported = await VideoTranscoder.prepare(url, hd: wantHD, progress: compressing)
+            var exported = await VideoTranscoder.prepare(url, hd: wantHD, keepFileAt: retryURL, progress: compressing)
             if wantHD, !Task.isCancelled, let big = exported, big.data.count > Limits.videoMessageBytes {
                 debugLog("sendVideo: HD export was \(big.data.count / 1_048_576)MB, over the limit — retrying at standard")
-                exported = await VideoTranscoder.prepare(url, hd: false, progress: compressing)
+                exported = await VideoTranscoder.prepare(url, hd: false, keepFileAt: retryURL, progress: compressing)
             }
             return exported
         }
@@ -12832,6 +12835,7 @@ struct ThreadView: View {
             Task.detached {
                 _ = await exportTask.value
                 try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(at: retryURL)
             }
         }
 
@@ -12902,6 +12906,7 @@ struct ThreadView: View {
         }
         guard let prepared = exported else {
             try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: retryURL)   // an HD file kept before a failed standard retry
             await ChatService.cancelAnnounced(cid: cid, messageId: announcedId)
             // The bubble is already on screen, so a failure has to be shown ON it. Before this the
             // function could return with only an alert, which would have been correct when nothing
@@ -12915,6 +12920,7 @@ struct ThreadView: View {
         }
         try? FileManager.default.removeItem(at: url)
         guard prepared.data.count <= Limits.videoMessageBytes else {
+            try? FileManager.default.removeItem(at: retryURL)   // never sent, so no retry copy
             await ChatService.cancelAnnounced(cid: cid, messageId: announcedId)
             let cancelled = await MediaSend.shared.wasCancelled(clientId)
             await MainActor.run {
@@ -12931,15 +12937,21 @@ struct ThreadView: View {
         }
         // Persist the transcoded bytes to tmp keyed by clientId so a FAILED send can retry the REAL
         // video (the old retry path only had the thumbnail and re-sent it as a photo — data loss).
-        let retryURL = FileManager.default.temporaryDirectory.appendingPathComponent("pending-video-\(clientId).mp4")
-        try? prepared.data.write(to: retryURL)
+        // The export normally left them there already (`keepFileAt`); written here only when it
+        // could not (a move that failed), so the retry copy is always present before the upload.
+        if !FileManager.default.fileExists(atPath: retryURL.path) {
+            try? prepared.data.write(to: retryURL)
+        }
         await MainActor.run { repo.attachRetryPayload(clientId: clientId, path: retryURL.path) }
         do {
             // Phase two. The bubble, its poster and its inline thumbnail have been on the other
             // person's screen since before the compression started.
             let uploadStart = Date()
+            // `videoFile`: the same bytes on disk, so this phone's own copy is a clone of the retry
+            // file instead of a second full write (Speed plan item 4).
             try await ChatService.attachVideo(cid: cid, messageId: announcedId, video: prepared.data,
-                                              clientId: clientId, group: isGroup ? groupMembers : nil)
+                                              clientId: clientId, group: isGroup ? groupMembers : nil,
+                                              videoFile: retryURL)
             Telemetry.event(.info, component: "media", code: "video_upload",
                             detail: ["ms": String(Int(Date().timeIntervalSince(uploadStart) * 1000)),
                                      "mb": String(format: "%.1f", Double(prepared.data.count) / 1_048_576)])

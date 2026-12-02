@@ -72,7 +72,13 @@ enum VideoTranscoder {
                         brightness: Double = 0,
                         holeCorner: CGFloat = 0,
                         bytesPerSecond rate: Double? = nil,
+                        keepFileAt keep: URL? = nil,
                         progress: (@Sendable (Double) -> Void)? = nil) async -> Prepared? {
+        // `keep` (Speed 2026-12-02): the chat send keeps the finished mp4 on disk for its retry
+        // copy. The export already wrote that exact file, so it is MOVED to `keep` (a rename)
+        // instead of being deleted here and written again in full by the caller. Only the chat
+        // video paths pass it; nil keeps the old behaviour. A caller that passes it removes `keep`
+        // itself whenever it does not send (a nil return included).
         // A STORY goes through its own encoder (`StoryVideoEncoder`): one encode, the clip's own frame
         // rate, HEVC, an explicit bitrate, SDR colour. Anything it cannot do falls through to the
         // export-session path below, which is unchanged and is still the only path for chat videos.
@@ -127,7 +133,8 @@ enum VideoTranscoder {
         // A clip that needs the backdrop is never eligible: the whole point is frames it does not have.
         if backdropAspect == nil,
            let copied = await passthrough(url: url, stripAudio: stripAudio, hd: hd, composing: composing,
-                                          range: range, maxSeconds: maxSeconds, duration: duration),
+                                          range: range, maxSeconds: maxSeconds, duration: duration,
+                                          keep: keep),
            let quick = await finish(data: copied, asset: asset, duration: duration,
                                     startAt: range?.start.seconds ?? 0) {
             return quick
@@ -301,7 +308,14 @@ enum VideoTranscoder {
                                     canvasAspect: backdropAspect,
                                     startAt: range?.start.seconds ?? 0,
                                     posted: reframed ? AVURLAsset(url: out) : nil)
-        try? FileManager.default.removeItem(at: out)
+        if let keep, prepared != nil {
+            try? FileManager.default.removeItem(at: keep)
+            if (try? FileManager.default.moveItem(at: out, to: keep)) == nil {
+                try? FileManager.default.removeItem(at: out)
+            }
+        } else {
+            try? FileManager.default.removeItem(at: out)
+        }
         return prepared
     }
 
@@ -371,7 +385,8 @@ enum VideoTranscoder {
     /// rather than rebuilding them, so the output is READ BACK and refused if any location survived.
     /// A refusal costs only the speed: the caller falls through to the ordinary export.
     private static func passthrough(url: URL, stripAudio: Bool, hd: Bool, composing: Bool,
-                                    range: CMTimeRange?, maxSeconds: Double?, duration: Double) async -> Data? {
+                                    range: CMTimeRange?, maxSeconds: Double?, duration: Double,
+                                    keep: URL? = nil) async -> Data? {
         guard !composing, !stripAudio, range == nil else { return nil }
         if let cap = maxSeconds, duration > cap { return nil }
 
@@ -405,12 +420,18 @@ enum VideoTranscoder {
         session.shouldOptimizeForNetworkUse = true
         session.metadataItemFilter = AVMetadataItemFilter.forSharing()
         do { try await session.export(to: out, as: .mp4) } catch { return nil }
-        defer { try? FileManager.default.removeItem(at: out) }
+        var kept = false   // moved to `keep` (see `prepare`): then there is nothing here to remove
+        defer { if !kept { try? FileManager.default.removeItem(at: out) } }
 
         let result = AVURLAsset(url: out)
         let all = ((try? await result.load(.metadata)) ?? []) + ((try? await result.load(.commonMetadata)) ?? [])
         guard !all.contains(where: isLocation) else { return nil }
-        return try? Data(contentsOf: out)
+        guard let data = try? Data(contentsOf: out) else { return nil }
+        if let keep {
+            try? FileManager.default.removeItem(at: keep)
+            kept = (try? FileManager.default.moveItem(at: out, to: keep)) != nil
+        }
+        return data
     }
 
     /// Location hides under more than one key: the common one, and QuickTime's own

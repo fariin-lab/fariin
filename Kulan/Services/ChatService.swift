@@ -3096,7 +3096,8 @@ enum ChatService {
     /// The recipient has been looking at that bubble, with its real picture in it, for the whole of
     /// the transcode and this upload.
     static func attachVideo(cid: String, messageId: String, video: Data,
-                            clientId: String? = nil, group: [String]? = nil) async throws {
+                            clientId: String? = nil, group: [String]? = nil,
+                            videoFile: URL? = nil) async throws {
         // VIDEO# timings (owner 2026-11-13: "uploading takes more time"). Telemetry showed a 3.1 MB
         // clip taking 5.7 s while a 68 MB one moved at ~6 MB/s, so a fixed cost hides in one step.
         // Times only, never content or keys.
@@ -3110,7 +3111,7 @@ enum ChatService {
         // exists only to deliver, and the recipient deletes it on pickup. Stored before the upload so
         // it survives a send that never completes. If it did not land, stop here: delivering a clip
         // the recipient will delete on pickup, with no copy on this phone, loses it for good.
-        guard VideoCache.store(video, for: messageId) else { throw VideoCache.NoRoomError() }
+        guard storeOwnVideo(video, file: videoFile, for: messageId) else { throw VideoCache.NoRoomError() }
         let tStored = Date()
         // encV 2 (chunked, plays while downloading) behind the `chunkedVideo` switch; else v1 as before.
         let (cipher, meta) = try await Crypto.shared.encryptVideo(cid, video, members: members)
@@ -3141,6 +3142,24 @@ enum ChatService {
                      "group": members == nil ? "0" : "1"]
         DiagLog.add("VIDEO# " + steps.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))
         Telemetry.event(.info, component: "media", code: "video_steps", detail: steps)
+    }
+
+    /// The sender's own copy of a clip, for `attachVideo` (Speed 2026-12-02). When the send already
+    /// holds the very same bytes in a file (its retry copy), the copy is a CLONE of that file: on
+    /// APFS a copy inside the app's container writes no bytes, and `VideoCache.adopt` then renames
+    /// it into place. It used to write the whole clip out again, tens of MB on a long video, while
+    /// the upload waited. Same size or nothing: a file that does not match takes the old full write.
+    private static func storeOwnVideo(_ video: Data, file: URL?, for messageId: String) -> Bool {
+        if let file,
+           let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size == video.count {
+            let clone = FileManager.default.temporaryDirectory
+                .appendingPathComponent("vclone-\(UUID().uuidString).mp4")
+            if (try? FileManager.default.copyItem(at: file, to: clone)) != nil {
+                if VideoCache.adopt(clone, for: messageId) != nil { return true }
+                try? FileManager.default.removeItem(at: clone)
+            }
+        }
+        return VideoCache.store(video, for: messageId)
     }
 
     /// A video announced but never delivered — the transcode failed, the clip was over the limit, the
