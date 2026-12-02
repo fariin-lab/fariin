@@ -5201,6 +5201,9 @@ enum ChatService {
 
     private static func mediaStorageURLs(in data: [String: Any]?) -> [String] {
         guard let d = data else { return [] }
+        // An article's cover and pictures belong to the server's article cleanup (articleDelete,
+        // articleCleanup), which also keeps the copies a report pins. The phone never removes them.
+        if d["article"] is [String: Any] || (d["wasArticle"] as? Bool) == true { return [] }
         var out: [String] = []
         for key in ["imageUrl", "videoUrl", "thumbUrl", "audioUrl", "fileUrl"] {
             if let s = d[key] as? String, s.hasPrefix("http") || R2Media.isRef(s) { out.append(s) }
