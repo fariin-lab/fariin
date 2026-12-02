@@ -801,8 +801,9 @@ struct ChatSearchPage: View {
     var onOpenPublicGroup: (PublicGroupTarget) -> Void
     var onSuggest: (String) -> Void = { _ in }
     /// The query the server lists (`people`, `myPeople`, `groups`) answer, when the caller knows
-    /// it. Nil: taken as this query's (callers that do not pass it).
-    var remoteAnswered: String? = nil
+    /// it, lowercased (MainShell's key). Empty: taken as this query's (callers that do not pass it).
+    /// ⚠️ Same name, type and default as G5's `remoteAnswered` (sf-G5-1202): on merge keep ONE.
+    var remoteAnswered: String = ""
 
     @Environment(\.dismissSearch) private var dismissSearch
     private var repo = ConversationsRepository.shared
@@ -872,7 +873,7 @@ struct ChatSearchPage: View {
          onOpenPerson: @escaping (UserProfile) -> Void,
          onOpenPublicGroup: @escaping (PublicGroupTarget) -> Void,
          onSuggest: @escaping (String) -> Void = { _ in },
-         remoteAnswered: String? = nil) {
+         remoteAnswered: String = "") {
         self.remoteAnswered = remoteAnswered
         self.query = query
         self.me = me
@@ -1432,7 +1433,7 @@ struct ChatSearchPage: View {
         // ⚠️ THE SERVER'S ROWS MAY ANSWER THE PREVIOUS QUERY: they stay on screen until the new
         // answer lands. Until then only those that also match what is typed now are kept (typing
         // on narrows them, a different word shows none), as `messageSection` does for messages.
-        let stale: Bool = remoteAnswered.map { !Self.sameQuery($0, query) } ?? false
+        let stale: Bool = !remoteAnswered.isEmpty && !Self.sameQuery(remoteAnswered, query)
         let hits: [PublicGroupHit] = stale ? groups().filter { ChatSearch.peerMatch(query: query, names: [$0.title, $0.handle]) } : groups()
         let serverMine: [UserProfile] = stale ? myPeople().filter { ChatSearch.peerMatch(query: query, names: [$0.name, $0.handle]) } : myPeople()
         let serverPeople: [UserProfile] = stale ? people().filter { ChatSearch.peerMatch(query: query, names: [$0.name, $0.handle]) } : people()
