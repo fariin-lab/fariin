@@ -52,8 +52,16 @@ final class ChatHistoryPreloader {
     private static let diskLookups = 12
     /// Only the top of the list is about to be opened (shared rule with Android).
     private static let topOfList = 20
-    /// A change must stand this long before its chat is fetched (shared rule with Android).
-    private static let debounce: TimeInterval = 1.5
+    /// A change must stand this long before its chat is fetched (shared rule with Android). Speed
+    /// item 10 (2026-12-02): 0.3 s, was 1.5 s, so a chat that just changed is warm sooner; a burst
+    /// of messages still costs one read of the window while a warm-up is running (`warming`).
+    private static let debounce: TimeInterval = 0.3
+    /// Speed item 10: an open chat holds warm-ups back only while it is opening, not for as long as
+    /// it stays open (a message arriving elsewhere meanwhile was never warmed before the back).
+    private static let openingHold: TimeInterval = 1.5
+    /// The chat on screen at the last pass, and since when (`openingHold`).
+    private var seenActive: String?
+    private var activeSince = Date.distantPast
     /// When each chat's current `updatedAt` was first seen ahead of the cache (`debounce`).
     private var changedAt: [String: (stamp: Double, at: Date)] = [:]
 
@@ -107,13 +115,16 @@ final class ChatHistoryPreloader {
         // ⛔ THE SHARED RULES (iOS and Android, coordinator 2026-11-07): 1:1 chats and groups only,
         // and only the top 20 of the list. A channel can take a post a minute, and warming every
         // follower's copy would be a read storm; channels get only the open's safety net.
+        let active = AppRouter.shared.activeChatId
+        if active != seenActive { seenActive = active; activeSince = now }
         let candidates = conversations.prefix(Self.topOfList).filter { c in
-            guard !c.isChannel, warming[c.id] == nil,
+            // The chat on screen keeps its own cache (speed item 10: the others are warmed meanwhile).
+            guard !c.isChannel, warming[c.id] == nil, c.id != active,
                   c.displayUpdatedAt(me) > (warmedAt[c.id] ?? 0) else { return false }
             if let f = failedAt[c.id], now.timeIntervalSince(f) < Self.retryAfterFailure { return false }
             return true
         }
-        // Debounce, per chat: a change is fetched once it has stood 1.5 s, so a burst of messages
+        // Debounce, per chat: a change is fetched once it has stood `debounce`, so a burst of messages
         // (or of list snapshots for one message) costs one read of the window, not one per snapshot.
         let liveIds = Set(candidates.map(\.id))
         changedAt = changedAt.filter { liveIds.contains($0.key) }
@@ -141,7 +152,12 @@ final class ChatHistoryPreloader {
         // ⛔ BUT COME BACK BY ITSELF (owner 2026-11-07). This used to wait for the NEXT list snapshot,
         // and a quiet list has none: a message that arrived while another chat was open, or in the
         // launch seconds, was never warmed, and its chat opened on the old rows.
-        if AppRouter.shared.activeChatId != nil { scheduleRerun(after: 2); return }
+        // Speed item 10 (2026-12-02): held only while the open chat is OPENING (`openingHold`), not
+        // for as long as it stays open; the chat itself is never warmed (see `candidates`).
+        if active != nil {
+            let opening = now.timeIntervalSince(activeSince)
+            if opening < Self.openingHold { scheduleRerun(after: Self.openingHold - opening + 0.05); return }
+        }
         let sinceLaunch = now.timeIntervalSince(Self.launchedAt)
         if sinceLaunch <= 3 { scheduleRerun(after: 3.2 - sinceLaunch); return }
         let nowSecs = now.timeIntervalSince1970
@@ -186,6 +202,34 @@ final class ChatHistoryPreloader {
                 }
             }
         }
+    }
+
+    /// ⛔ SPEED ITEM 10 (2026-12-02): A CHAT ABOUT TO BE OPENED STARTS LOADING NOW. The finger is
+    /// down on its row (the list's highlight, before the tap ends) or its alert was tapped (before
+    /// the open's own checks). Its window listener attaches at once, so the server's answer is on its
+    /// way before the chat screen exists; the screen's listener on the same query joins it. The
+    /// usual rules stay: 1:1 chats and groups only (never a channel), not the chat already on
+    /// screen, not one already warming or warm for its current `updatedAt`, not one that failed in
+    /// the last 30 s. No debounce and no launch or opening hold: this is the chat being opened.
+    func warmNow(_ conv: Conversation, reason: String) {
+        let me = lastMe
+        guard !me.isEmpty, !conv.isChannel, warming[conv.id] == nil,
+              AppRouter.shared.activeChatId != conv.id else { return }
+        if let f = failedAt[conv.id], Date().timeIntervalSince(f) < Self.retryAfterFailure { return }
+        let stamp = conv.displayUpdatedAt(me)
+        guard stamp > (warmedAt[conv.id] ?? 0) else { return }
+        if Self.cacheIsBehind(conv, me: me) == false { warmedAt[conv.id] = stamp; return }
+        // One slot over the usual three, for the chat under the finger.
+        guard warming.count <= Self.maxConcurrent else { return }
+        DiagLog.add("GOPEN# warm cid=\(conv.id.suffix(5)) why=\(reason)")
+        warm(conv, me: me)
+    }
+
+    /// `warmNow` for an alert's chat id: only a chat already in my list (a member's chat), so a
+    /// tap never starts a listener the open's own checks have not seen.
+    func warmNow(cid: String, reason: String) {
+        guard let conv = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) else { return }
+        warmNow(conv, reason: reason)
     }
 
     /// Every conversation is gone (sign-out, account wipe). Drop the listeners with them.

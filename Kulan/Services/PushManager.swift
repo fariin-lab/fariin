@@ -541,6 +541,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, MessagingDelegate, UNU
             // ⛔ A REPLY ALERT ABOUT A POST THAT IS GONE (audit X1/X9): the channel opens without the
             // sheet, and says the post was deleted, instead of a sheet saying "Couldn't load replies".
             let postValid = isReply && !mid.isEmpty && !mid.contains("/")
+            // Speed item 10 (2026-12-02): a message alert's chat starts loading while the open's own
+            // checks below run. Only a 1:1 or group already in my list (`warmNow(cid:)`), never a
+            // channel; the chat still opens only when the gate says so.
+            if !isReply { await MainActor.run { ChatHistoryPreloader.shared.warmNow(cid: cid, reason: "push") } }
             let gate = await OpenGate.check(cid: cid, mid: postValid ? mid : nil)
             // ⛔ A PUBLIC CHANNEL I DO NOT FOLLOW (2026-11-26 audit A32): an answer, mention or
             // reaction to my comment there came back `.visitor` from the 11-21 gate and the guard
