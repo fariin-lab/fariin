@@ -176,16 +176,19 @@ struct LoopingNotoEmoji: View {
     @Environment(\.displayScale) private var displayScale
     @StateObject private var strip = LoopingEmojiStrip()
     @State private var start = Date()
+    /// Reduce Motion on: the still glyph only, nothing loaded or ticking.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let art = side * Self.artScale
+        let moving = !reduceMotion && !strip.frames.isEmpty
         return ZStack {
             Text(emoji)
                 .font(.system(size: max(1, side / 1.2)))
                 .lineLimit(1)
                 .fixedSize()
-                .opacity(strip.frames.isEmpty ? 1 : 0)
-            if !strip.frames.isEmpty {
+                .opacity(moving ? 0 : 1)
+            if moving {
                 TimelineView(.animation) { ctx in
                     let n = strip.frames.count
                     let t = max(0, ctx.date.timeIntervalSince(start))
@@ -200,7 +203,7 @@ struct LoopingNotoEmoji: View {
             }
         }
         .frame(width: side, height: side)
-        .animation(.easeInOut(duration: 0.15), value: strip.frames.isEmpty)
+        .animation(.easeInOut(duration: 0.15), value: moving)
         .allowsHitTesting(false)
         .onAppear {
             start = Date()
@@ -210,9 +213,14 @@ struct LoopingNotoEmoji: View {
             start = Date()
             load()
         }
+        .onChange(of: reduceMotion) {
+            start = Date()
+            load()
+        }
     }
 
     private func load() {
+        guard !reduceMotion else { return }
         let wanted = emoji
         let px = Int((side * Self.artScale * displayScale).rounded())
         let target = strip
