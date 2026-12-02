@@ -924,6 +924,11 @@ struct ChatSearchPage: View {
         }
         .overlay(alignment: .bottomTrailing) { if query.isEmpty && !hasChips { findChannelsButton } }
         .onAppear { recents.start() }
+        // A Recent person still being fetched opens nothing once the search has closed.
+        .onDisappear {
+            RecentOpening.shared.token &+= 1
+            RecentOpening.shared.uid = nil
+        }
         // The top row's order, worked out again (at most once a minute) whenever it is on screen.
         .task(id: query.isEmpty) { if query.isEmpty { TopPeersRating.shared.refresh(me: me) } }
         .sheet(isPresented: $showFindChannels) {
@@ -1938,38 +1943,47 @@ struct ChatSearchPage: View {
             return
         }
         guard RecentOpening.shared.uid != uid else { return }
-        Task {
+        // ⚠️ MARKED BEFORE THE FIRST AWAIT, CHECKED AFTER EVERY ONE. A second tap while the phone's
+        // copy was being read started a second Task and pushed twice; a slow fetch that came back
+        // after Cancel pushed the chat over whatever was open by then. The page's `onDisappear`
+        // moves the token on, so an answer for a closed search (or another account) opens nothing.
+        let opening = RecentOpening.shared
+        opening.token &+= 1
+        let token = opening.token
+        opening.uid = uid
+        let account = me
+        Task { @MainActor in
+            // Still this tap, this search and this account.
+            func current() -> Bool {
+                opening.token == token && opening.uid == uid && AuthService.shared.uid == account
+            }
+            defer { if opening.token == token, opening.uid == uid { opening.uid = nil } }
             if let u = await ProfileStore.shared.cachedPeer(uid) {
-                await MainActor.run {
-                    recents.record(person: u, me: me)
-                    onOpenPerson(u)
-                    dismissSearch()
-                }
+                guard current() else { return }
+                recents.record(person: u, me: me)
+                onOpenPerson(u)
+                dismissSearch()
                 return
             }
-            // Only the server is left: the row says it is working while it asks.
-            await MainActor.run { RecentOpening.shared.uid = uid }
+            guard current() else { return }
+            // Only the server is left: the row's spinner (on since the tap) says it is working.
             let fetched = await ProfileStore.shared.fetch(uid)
-            await MainActor.run { if RecentOpening.shared.uid == uid { RecentOpening.shared.uid = nil } }
+            guard current() else { return }
             if let u = fetched {
-                await MainActor.run {
-                    recents.record(person: u, me: me)
-                    onOpenPerson(u)
-                    dismissSearch()
-                }
+                recents.record(person: u, me: me)
+                onOpenPerson(u)
+                dismissSearch()
                 return
             }
             // The profile fetch failed. Tapping did nothing before this — fall back to the
             // chat itself if one already exists between us, and only say so when it does not.
-            await MainActor.run {
-                let cid = ChatService.convId(me, uid)
-                if let c = repo.conversations.first(where: { $0.id == cid }) {
-                    recents.record(chat: c, me: me)
-                    onOpenChat(c)
-                    dismissSearch()
-                } else {
-                    recentPersonOpenFailed = true
-                }
+            let cid = ChatService.convId(me, uid)
+            if let c = repo.conversations.first(where: { $0.id == cid }) {
+                recents.record(chat: c, me: me)
+                onOpenChat(c)
+                dismissSearch()
+            } else {
+                recentPersonOpenFailed = true
             }
         }
     }
@@ -2306,6 +2320,9 @@ private struct RecentPersonRow: View {
 @MainActor @Observable final class RecentOpening {
     static let shared = RecentOpening()
     var uid: String?
+    /// Moved on by every tap that starts a fetch and by the search page closing: a fetch whose
+    /// token is no longer this one opens nothing (`ChatSearchPage.openPerson`).
+    @ObservationIgnored var token = 0
 }
 
 /// ⛔ ONE ROW SIZE FOR THE WHOLE SEARCH PAGE (owner 2026-12-02, circling a small Recent row next
