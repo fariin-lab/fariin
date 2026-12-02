@@ -2418,7 +2418,8 @@ struct SearchPeerRow: View {
     private var unreadPill: some View {
         Text(unread > 999 ? "999+" : "\(unread)")
             .font(.system(size: 14, weight: .regular).monospacedDigit())
-            .foregroundStyle(.white)
+            // fariinAction is white at night: its figures take onFariinAction, as the top row's do.
+            .foregroundStyle(muted ? Color.white : Color.onFariinAction)
             .padding(.horizontal, 5)
             .frame(minWidth: 20, minHeight: 20)
             .background(Capsule().fill(muted ? Color(uiColor: .systemGray) : Color.fariinAction))
