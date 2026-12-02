@@ -1772,6 +1772,16 @@ struct ChatsView: View {
     /// Answers per query while the search page is up, empty ones included, so retyping, a
     /// trailing space or deleting back to a query is instant. A failed call is never kept.
     @State private var globalCache: [String: ChatService.GlobalAnswer] = [:]
+    /// Bumped each time the search closes. A server call cannot be cancelled, so an answer that
+    /// lands after the close would refill `globalCache` for the next search; it is kept only when
+    /// this is still the number it started under.
+    @State private var searchSession = 0
+    /// The lowercased query whose server call failed (offline, timeout, rate limit) and has no
+    /// answer yet. The page then says the search could not reach Fariin, with Retry, instead of a
+    /// confident "No Results"; `lookUpPeople` keeps trying (see `waitToRetry`).
+    @State private var remoteFailed = ""
+    /// Bumped by the page's Retry: a failed lookup waiting in `waitToRetry` asks again at once.
+    @State private var searchRetry = 0
     @State private var path = NavigationPath()
     /// ⛔ TWO PANES ON A WIDE WINDOW (owner 2026-11-16, iPad and the unfolded iPhone Duo): the list on
     /// the left, the open chat on the right, no back button. Size class, not device or orientation,
@@ -2116,7 +2126,9 @@ struct ChatsView: View {
         var names = [c.displayName(me)]
         if c.isGroup {
             if !c.publicName.isEmpty { names.append(c.publicName) }
-        } else {
+        } else if !c.isDeletedAccount(c.otherUid(me)) {
+            // A deleted account answers only to "Deleted Account": its old name and @username
+            // belong to nobody now (the @username may already be someone else's).
             let other = c.otherUid(me)
             if let own = c.names[other], !own.isEmpty { names.append(own) }
             // This run's copy first, then the on-disk map of every @username ever read here.
@@ -2191,8 +2203,9 @@ struct ChatsView: View {
 
     /// The same found person on the search page, in its compact row (2026-12-01, `SearchPeerRow`).
     /// Same photo rule as `newPersonRow`; the @name stays blue (owner 2026-10-29).
+    /// A person I saved as a contact shows under my name for them, as their chat row would.
     @ViewBuilder private func searchPersonRow(_ u: UserProfile) -> some View {
-        SearchPeerRow(name: u.name.isEmpty ? u.handle : u.name,
+        SearchPeerRow(name: ContactNames.shared.name(for: u.id) ?? (u.name.isEmpty ? u.handle : u.name),
                       photo: PrivacyPrefs.allows(u.privacy, "photo",
                                                  contactOfMine: PrivacyPrefs.mayViewPhotoOf(u.id))
                           ? u.photoUrl : nil,
@@ -2241,12 +2254,15 @@ struct ChatsView: View {
                 // the whole chat list too and sat on a skeleton). Older chats still arriving are the
                 // page's own small spinner (`ChatSearchPage`, `repo.loadingWholeList`).
                 searching: remoteWaiting,
+                remoteAnswered: remoteAnswered,
+                remoteFailed: !remoteFailed.isEmpty && remoteFailed == searchTrimmed.lowercased(),
+                onRetrySearch: { searchRetry += 1 },
                 chats: { visible },
                 people: { newPeople },
                 myPeople: { myHits },
                 groups: { groupHits },
                 globalOrder: { globalOrder },
-                chatMenu: { chatMenuElements($0) },
+                chatMenu: { chatMenuElements($0, fromSearch: true) },
                 chatPeek: { chatPeek($0) },
                 personRow: { AnyView(searchPersonRow($0)) },
                 onOpenChat: { conv in
@@ -2304,11 +2320,19 @@ struct ChatsView: View {
                 onSearchingChange: { on in
                     searchPresented = on
                     // The answers are kept for one search; closing it lets the next one ask again.
-                    if !on { globalCache = [:] }
+                    if !on { globalCache = [:]; searchSession += 1 }
                 },
                 // "Did you mean …?" (owner 2026-10-31): the suggestion goes into the field.
                 onSuggest: { chatSearch = $0 })
         )
+    }
+
+    /// Whether `key` only adds letters to the query the rows on screen answer (a leading "@" on
+    /// either side ignored), so those rows may stay while it is looked up.
+    private static func narrows(_ key: String, answered: String) -> Bool {
+        let bare = { (s: String) in String(s.drop(while: { $0 == "@" })) }
+        let a = bare(answered)
+        return !a.isEmpty && bare(key).hasPrefix(a)
     }
 
     /// Ask the server who owns this username. Debounced by the trailing-edge check rather than by a
@@ -2322,7 +2346,7 @@ struct ChatsView: View {
         // it is looked for in messages only, never sent as a username (2026-12-01).
         guard !q.trimmingCharacters(in: CharacterSet(charactersIn: "@")).isEmpty, !q.hasPrefix("#") else {
             userHits = []; myHits = []; groupHits = []; globalOrder = []
-            remoteLoading = false; remoteAnswered = key; return
+            remoteLoading = false; remoteAnswered = key; remoteFailed = ""; return
         }
         // ⛔ THE REFERENCE APP'S TIMING — owner, 2026-10-04. A query answered before is answered again
         // at once with no request, no wait and no loading sign (theirs keeps one context per
@@ -2332,29 +2356,89 @@ struct ChatsView: View {
         if let cached = globalCache[key] {
             userHits = cached.people; myHits = cached.myPeople; groupHits = cached.groups
             globalOrder = cached.order
-            remoteLoading = false; remoteAnswered = key
+            remoteLoading = false; remoteAnswered = key; remoteFailed = ""
             return
         }
+        // A different word, not more letters of the one answered: its people, groups and `my`
+        // chats answer nothing typed now, so they go at once instead of sitting under the new text
+        // for the wait and the round trip (counted as results, they also held off the placeholder).
+        // Typing on ("abd" to "abdi") keeps them; the page drops the ones that stop matching.
+        if !Self.narrows(key, answered: remoteAnswered) {
+            userHits = []; myHits = []; groupHits = []; globalOrder = []
+        }
         remoteLoading = true
+        let session = searchSession
         // Every way out clears the flag for this query, a cancelled task included. A newer query
         // has already set it for itself, so only the query still in the field clears it.
         defer { if chatSearch.trimmingCharacters(in: .whitespaces) == q { remoteLoading = false } }
         try? await Task.sleep(nanoseconds: 400_000_000)
         if Task.isCancelled { return }
-        // A pasted fariin.com/<name> link asks for the name in it (its owner comes first: the
-        // server sorts the exact name to the top).
-        let answer = await ChatService.searchGlobal(prefix: ChatSearch.linkName(q) ?? q, groups: Flags.groupsEnabled)
-        // An empty answer is an answer and is kept; a failure (timeout, offline, rate limit) is not.
-        if !answer.failed { globalCache[key] = answer }
-        // A failure from a task already cancelled is the cancel itself, not the server's answer:
-        // the lookup that replaced it is still out, so its rows and its waiting stay as they are.
-        if answer.failed && Task.isCancelled { return }
-        guard chatSearch.trimmingCharacters(in: .whitespaces) == q else { return }
-        userHits = answer.people
-        myHits = answer.myPeople
-        globalOrder = answer.order
-        groupHits = answer.groups
-        remoteAnswered = key
+        // Answered while this one waited: the same text typed again ("abdi", "abdis", "abdi")
+        // while its first request was still out. No second request (it counts against the
+        // server's per-minute budget).
+        if let cached = globalCache[key] {
+            userHits = cached.people; myHits = cached.myPeople; groupHits = cached.groups
+            globalOrder = cached.order
+            remoteAnswered = key; remoteFailed = ""
+            return
+        }
+        var tries = 0
+        while true {
+            // A pasted fariin.com/<name> link asks for the name in it (its owner comes first: the
+            // server sorts the exact name to the top).
+            let answer = await ChatService.searchGlobal(prefix: ChatSearch.linkName(q) ?? q, groups: Flags.groupsEnabled)
+            // An empty answer is an answer and is kept; a failure (timeout, offline, rate limit) is not.
+            // Not into a search that has closed since the call went out (its cache was emptied).
+            if !answer.failed && session == searchSession { globalCache[key] = answer }
+            // A failure from a task already cancelled is the cancel itself, not the server's answer:
+            // the lookup that replaced it is still out, so its rows and its waiting stay as they are.
+            if answer.failed && Task.isCancelled { return }
+            guard chatSearch.trimmingCharacters(in: .whitespaces) == q else { return }
+            // A failed second call for text that already has a good answer (the first call landed
+            // meanwhile) keeps the good rows rather than the failure's exact-handle fallback.
+            if answer.failed, let cached = globalCache[key] {
+                userHits = cached.people; myHits = cached.myPeople; groupHits = cached.groups
+                globalOrder = cached.order
+                remoteAnswered = key; remoteFailed = ""
+                return
+            }
+            userHits = answer.people
+            myHits = answer.myPeople
+            globalOrder = answer.order
+            groupHits = answer.groups
+            remoteAnswered = key
+            guard answer.failed else { remoteFailed = ""; return }
+            // FAILED IS NOT "NOTHING FOUND" (2026-12-02). Offline, a timeout or the per-minute limit
+            // used to end here as an answer, so the page said there were no results and stayed that
+            // way when the line came back. Now the page says the search could not reach Fariin,
+            // with Retry, and this asks again by itself (`waitToRetry`).
+            remoteFailed = key
+            remoteLoading = false
+            guard await waitToRetry(after: tries, query: q) else { return }
+            tries += 1
+            remoteLoading = true
+        }
+    }
+
+    /// The pause before a failed lookup asks again. Never while the phone has no route; once it
+    /// has one, 2, 5, 10 and 20 s on the first four failures (the server allows 30 calls a
+    /// minute, shared with mentions and add-people), then only a route coming back. Retry on the
+    /// page (`searchRetry`) cuts any wait short. False when the query moved on or the task ended.
+    private func waitToRetry(after tries: Int, query q: String) async -> Bool {
+        let pauses: [Double] = [2, 5, 10, 20]
+        let token = searchRetry
+        var waited = 0.0
+        var sawNoRoute = false
+        while true {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled || chatSearch.trimmingCharacters(in: .whitespaces) != q { return false }
+            if searchRetry != token { return true }
+            guard connection.routeUp else { sawNoRoute = true; waited = 0; continue }
+            waited += 0.5
+            // Back online after a stretch without a route: one more try, whatever the count.
+            if sawNoRoute && waited >= 1 { return true }
+            if tries < pauses.count && waited >= pauses[tries] { return true }
+        }
     }
 
     /// The two halves of `visible`, for the "Pinned" / "Chats" sections.
@@ -2941,7 +3025,10 @@ struct ChatsView: View {
         return vc
     }
 
-    private func chatMenuElements(_ conv: Conversation) -> [UIMenuElement] {
+    /// `fromSearch`: the menu is on a search result or a top face of the search page. There it has
+    /// no "Select": select mode belongs to the chat list hidden under the opaque search page, so it
+    /// showed nothing until Cancel, and then the list sat in select mode with the tab bar gone.
+    private func chatMenuElements(_ conv: Conversation, fromSearch: Bool = false) -> [UIMenuElement] {
         let nowMs = Date().timeIntervalSince1970 * 1000
         var out: [UIMenuElement] = []
 
@@ -3015,9 +3102,11 @@ struct ChatsView: View {
         // ⛔ SELECT FROM THE LONG PRESS — owner, 2026-11-09. The long press already opens this menu
         // over the chat's preview, so select mode is one row in it (the Calls page's own "Select"),
         // with this chat ticked, rather than taking the press away from the preview.
-        out.append(UIAction(title: "Select", image: ChatListIcon.symbol("checkmark.circle")) { _ in
-            withAnimation(.smooth(duration: 0.35)) { selecting = true; selection = [conv.id] }
-        })
+        if !fromSearch {
+            out.append(UIAction(title: "Select", image: ChatListIcon.symbol("checkmark.circle")) { _ in
+                withAnimation(.smooth(duration: 0.35)) { selecting = true; selection = [conv.id] }
+            })
+        }
         out.append(contentsOf: folderMenuElements(conv))
         // `.destructive` reddens the row itself, which is what `MenuIcon(ink: .systemRed)` was doing
         // by hand on the SwiftUI side. The delete still goes through the app's own alert.
@@ -3044,7 +3133,10 @@ struct ChatsView: View {
         if chatFolders.canAddFolder {
             let cid = conv.id
             let create = UIAction(title: "New Tab…", image: ChatListIcon.symbol("folder.badge.plus")) { _ in
-                path.append(ChatFolderRoute.create(prefill: [cid]))
+                // Through `clearCovers`: from a search result the search closes first, so the page
+                // is not pushed under it (Back used to land on the search with the tab bar gone).
+                // On the plain chat list it still pushes at once.
+                clearCovers { path.append(ChatFolderRoute.create(prefill: [cid])) }
             }
             // Its own section under the folders, the way a menu sets its "make one" row apart.
             picks.append(UIMenu(title: "", options: .displayInline, children: [create]))

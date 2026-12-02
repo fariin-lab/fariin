@@ -42,6 +42,13 @@ struct ChatSearchOverlay: View {
     let me: String
     let dark: Bool
     var searching: Bool
+    /// The lowercased query the server rows (`people`, `myPeople`, `groups`) answer. Differs from
+    /// `query` while a new one is out: rows kept from the old one must still match what is typed.
+    var remoteAnswered: String = ""
+    /// The server call for `query` failed and has no answer yet (offline, timeout, rate limit).
+    var remoteFailed: Bool = false
+    /// Retry tapped on the failed-search message: the Chats tab asks the server again.
+    var onRetrySearch: () -> Void = {}
     var chats: () -> [Conversation]
     var people: () -> [UserProfile]
     /// People the server found that I already chat with (its `my` list).
@@ -77,6 +84,9 @@ struct ChatSearchOverlay: View {
     /// above — makes Swift's memberwise initialiser private too, and the call site in another file
     /// then cannot see it. That has cost this app a CI round before; it is in the build notes.
     init(query: String, me: String, dark: Bool, searching: Bool,
+         remoteAnswered: String = "",
+         remoteFailed: Bool = false,
+         onRetrySearch: @escaping () -> Void = {},
          chats: @escaping () -> [Conversation],
          people: @escaping () -> [UserProfile],
          myPeople: @escaping () -> [UserProfile] = { [] },
@@ -97,6 +107,9 @@ struct ChatSearchOverlay: View {
         self.me = me
         self.dark = dark
         self.searching = searching
+        self.remoteAnswered = remoteAnswered
+        self.remoteFailed = remoteFailed
+        self.onRetrySearch = onRetrySearch
         self.chats = chats
         self.people = people
         self.myPeople = myPeople
@@ -127,6 +140,8 @@ struct ChatSearchOverlay: View {
         }
         if isSearching {
             ChatSearchPage(query: query, me: me, dark: dark, searching: searching,
+                           remoteAnswered: remoteAnswered,
+                           remoteFailed: remoteFailed, onRetrySearch: onRetrySearch,
                            chats: chats, people: people, myPeople: myPeople, groups: groups,
                            globalOrder: globalOrder, chatMenu: chatMenu, chatPeek: chatPeek,
                            personRow: personRow,
@@ -760,6 +775,13 @@ struct ChatSearchPage: View {
     /// True while the server lookup for THIS query is out (or has not started yet). It is the only
     /// thing the full-page placeholder waits for (owner 2026-12-01, "akrea").
     var searching: Bool
+    /// The lowercased query `people`, `myPeople` and `groups` answer. While it differs from
+    /// `query` (a new lookup is out) only rows that still match the text typed now may show.
+    var remoteAnswered: String = ""
+    /// The server call for `query` failed and has no answer yet: the empty page says so, with
+    /// Retry, rather than "No Results" (the Chats tab keeps retrying on its own).
+    var remoteFailed: Bool = false
+    var onRetrySearch: () -> Void = {}
 
     /// ⚠️ CLOSURES, NOT ARRAYS, AND THE REASON IS THIS FILE'S NEIGHBOUR. `visible` filters and sorts
     /// every conversation on each read and `newPeople` reads it again; the chat list's own note says
@@ -842,6 +864,9 @@ struct ChatSearchPage: View {
     static let messagesNextPage = 80
 
     init(query: String, me: String, dark: Bool, searching: Bool,
+         remoteAnswered: String = "",
+         remoteFailed: Bool = false,
+         onRetrySearch: @escaping () -> Void = {},
          chats: @escaping () -> [Conversation],
          people: @escaping () -> [UserProfile],
          myPeople: @escaping () -> [UserProfile] = { [] },
@@ -859,6 +884,9 @@ struct ChatSearchPage: View {
         self.me = me
         self.dark = dark
         self.searching = searching
+        self.remoteAnswered = remoteAnswered
+        self.remoteFailed = remoteFailed
+        self.onRetrySearch = onRetrySearch
         self.chats = chats
         self.people = people
         self.myPeople = myPeople
@@ -1971,7 +1999,12 @@ struct ChatSearchPage: View {
     // MARK: Empty states
 
     @ViewBuilder private var emptyState: some View {
-        if hasChips {
+        if (!query.isEmpty || hasChips) && !me.isEmpty && messageHitsQuery != messageKey {
+            // The phone's messages for this text are not looked up yet (0.2 s plus the index
+            // scan): "No Results" or "Did you mean" here would flash and then make way for the
+            // Messages section. Nothing until `findMessages` has answered this query.
+            EmptyView()
+        } else if hasChips {
             // A chip on and nothing it lets through (or the index still building: its placeholder
             // rows are a section, so this only shows once it is done).
             VStack(spacing: 10) {
@@ -2009,6 +2042,32 @@ struct ChatSearchPage: View {
                     .multilineTextAlignment(.center)
             }
             .padding(.horizontal, 40)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if remoteFailed && !searching {
+            // The server could not be asked (offline, a timeout, the per-minute limit): not "No
+            // Results", which would be a guess. The Chats tab asks again on its own when the
+            // phone is back online; Retry asks now.
+            VStack(spacing: 8) {
+                Text(ConnectionStatus.shared.routeUp ? "Couldn't Search" : "No Connection")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(ConnectionStatus.shared.routeUp
+                     ? "Couldn't search Fariin for \u{201C}\(query)\u{201D} right now."
+                     : "Search runs again when you're back online.")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button(action: onRetrySearch) {
+                    Text("Retry")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.fariinAction)
+                        .padding(.horizontal, 18).frame(height: 40)
+                        .overlay(Capsule().strokeBorder(Color.fariinAction.opacity(0.35), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+            }
+            .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if !searching && !repo.loadingWholeList {
             // Only once the server has answered this query and every chat is in: until then the
