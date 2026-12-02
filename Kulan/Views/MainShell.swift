@@ -1772,6 +1772,10 @@ struct ChatsView: View {
     /// Answers per query while the search page is up, empty ones included, so retyping, a
     /// trailing space or deleting back to a query is instant. A failed call is never kept.
     @State private var globalCache: [String: ChatService.GlobalAnswer] = [:]
+    /// Bumped each time the search closes. A server call cannot be cancelled, so an answer that
+    /// lands after the close would refill `globalCache` for the next search; it is kept only when
+    /// this is still the number it started under.
+    @State private var searchSession = 0
     @State private var path = NavigationPath()
     /// ⛔ TWO PANES ON A WIDE WINDOW (owner 2026-11-16, iPad and the unfolded iPhone Duo): the list on
     /// the left, the open chat on the right, no back button. Size class, not device or orientation,
@@ -2307,7 +2311,7 @@ struct ChatsView: View {
                 onSearchingChange: { on in
                     searchPresented = on
                     // The answers are kept for one search; closing it lets the next one ask again.
-                    if !on { globalCache = [:] }
+                    if !on { globalCache = [:]; searchSession += 1 }
                 },
                 // "Did you mean …?" (owner 2026-10-31): the suggestion goes into the field.
                 onSuggest: { chatSearch = $0 })
@@ -2339,6 +2343,7 @@ struct ChatsView: View {
             return
         }
         remoteLoading = true
+        let session = searchSession
         // Every way out clears the flag for this query, a cancelled task included. A newer query
         // has already set it for itself, so only the query still in the field clears it.
         defer { if chatSearch.trimmingCharacters(in: .whitespaces) == q { remoteLoading = false } }
@@ -2348,7 +2353,8 @@ struct ChatsView: View {
         // server sorts the exact name to the top).
         let answer = await ChatService.searchGlobal(prefix: ChatSearch.linkName(q) ?? q, groups: Flags.groupsEnabled)
         // An empty answer is an answer and is kept; a failure (timeout, offline, rate limit) is not.
-        if !answer.failed { globalCache[key] = answer }
+        // Not into a search that has closed since the call went out (its cache was emptied).
+        if !answer.failed && session == searchSession { globalCache[key] = answer }
         // A failure from a task already cancelled is the cancel itself, not the server's answer:
         // the lookup that replaced it is still out, so its rows and its waiting stay as they are.
         if answer.failed && Task.isCancelled { return }
