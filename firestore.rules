@@ -725,7 +725,9 @@ service cloud.firestore {
         allow read: if signedIn() && request.auth.uid == uid && doc == 'added';
         allow create: if signedIn() && request.auth.uid == uid && doc == 'added' && newsUser() && markOk();
         allow update: if signedIn() && request.auth.uid == uid && doc == 'added' && newsUser() && markOk()
-          && request.resource.data.pk > resource.data.pk;
+          // A stored doc with no pk, or a pk that is not a string, would make the compare below an
+          // error and refuse every update forever (the phone never deletes). Let a valid mark heal it.
+          && (!(resource.data.get('pk', null) is string) || request.resource.data.pk > resource.data.pk);
         allow delete: if signedIn() && request.auth.uid == uid && doc == 'added';
       }
       match /blockedGroups/{gid} {

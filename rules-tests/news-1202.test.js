@@ -58,6 +58,10 @@ const cases = [
   ['DENY    same pk again (no equal-pk loop)',       'DENY', 'DENY', ...w(ME, 'update', { ...OLD }, OLD)],
   ['DENY    move backwards',                         'DENY', 'DENY', ...w(ME, 'update', OLD, NEW)],
   ['DENY    backwards in the same ms',               'DENY', 'DENY', ...w(ME, 'update', mark(T1, 'chanA', 'msg0'), OLD)],
+  // A broken stored doc heals with a valid mark (2026-12-02 review): before, the compare errored.
+  ['OK      update a stored doc that has no pk',     'DENY', 'ALLOW', ...w(ME, 'update', NEW, { at: OLD.at, updatedAt: REQ_TIME, v: 1 })],
+  ['OK      update a stored doc whose pk is a number', 'DENY', 'ALLOW', ...w(ME, 'update', NEW, { ...OLD, pk: 5 })],
+  ['DENY    a broken stored doc still needs a valid mark', 'DENY', 'DENY', ...w(ME, 'update', { ...NEW, v: 2 }, { ...OLD, pk: 5 })],
   // Shape.
   ['DENY    an extra key',                           'DENY', 'DENY', ...w(ME, 'create', { ...OLD, cid: 'chanA' }, null)],
   ['DENY    missing v',                              'DENY', 'DENY',
