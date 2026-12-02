@@ -1,0 +1,427 @@
+import UIKit
+
+// THE NEWS LIST'S STAGE 2 GEOMETRY (newsfeed SPEC 8.2 views line, 8.3 expanded rows, 8.5 pinch and
+// mode change, 6.2 read mark, 6.3 pill). Pure maths, unit-tested in `NewsLayoutTests`; the cells and
+// the controller only place what these return, so every height is exact and known before a cell
+// exists.
+
+// MARK: - Counts (views line, channel line)
+
+enum NewsCount {
+    /// "980", "1K", "1.2K", "12.4K", "123K", "1.5M": one decimal under 100, rounded down, ".0" dropped.
+    static func short(_ n: Int) -> String {
+        let v = max(0, n)
+        if v < 1000 { return "\(v)" }
+        if v < 1_000_000 { return scaled(Double(v) / 1000, "K") }
+        return scaled(Double(v) / 1_000_000, "M")
+    }
+
+    private static func scaled(_ x: Double, _ suffix: String) -> String {
+        if x >= 100 { return "\(Int(x.rounded(.down)))" + suffix }
+        let tenths = Int((x * 10).rounded(.down))
+        if tenths % 10 == 0 { return "\(tenths / 10)" + suffix }
+        return "\(tenths / 10).\(tenths % 10)" + suffix
+    }
+}
+
+/// The views line's second half: the post's most used reaction. Custom (animated) reactions are not
+/// text, so they are skipped; ties go to the key that sorts first, so the pick never flickers.
+enum NewsTopReaction {
+    static func pick(_ counts: [String: Int]) -> (emoji: String, count: Int)? {
+        var best: (emoji: String, count: Int)?
+        for (k, c) in counts where c > 0 && !k.isEmpty && !isCustom(k) {
+            if let b = best, c < b.count || (c == b.count && k >= b.emoji) { continue }
+            best = (k, c)
+        }
+        return best
+    }
+
+    static func isCustom(_ key: String) -> Bool {
+        key.hasPrefix("ce_") || key.hasPrefix("cu_") || CustomReaction.isCustom(key)
+    }
+}
+
+/// Where a post's reaction counts come from. `NewsPost` (lane L1, SPEC 6.1) has no reactions field
+/// yet, so the list asks through this hook; L1 fills it (the message doc's `reactionCounts`) without
+/// either lane editing the other's file. Until then the views line shows the eye and count only.
+@MainActor enum NewsReactionSource {
+    static var counts: (NewsPost) -> [String: Int] = { _ in [:] }
+
+    /// The counts to draw: my own fresh pick from the server while it holds, else the post's.
+    static func display(for post: NewsPost) -> [String: Int] {
+        ChannelFollows.shared.displayCounts(post.channel.cid, post.pos.mid, post: counts(post))
+    }
+}
+
+/// The views line's numbers (13 regular secondary): eye 14, 3 pt to the count, 12 pt between parts.
+enum NewsViewsLineMetrics {
+    static let font = UIFont.systemFont(ofSize: 13, weight: .regular)
+    static let eye: CGFloat = 14
+    static let eyeGap: CGFloat = 3
+    static let partGap: CGFloat = 12
+
+    /// What VoiceOver reads after the text.
+    static func spoken(views: Int, reaction: (emoji: String, count: Int)?) -> String {
+        var s = views == 1 ? "1 view" : "\(NewsCount.short(views)) views"
+        if let r = reaction { s += ", \(r.emoji) \(r.count)" }
+        return s
+    }
+}
+
+// MARK: - Read mark and the pill (SPEC 6.2, 6.3)
+
+enum NewsReadMath {
+    /// How many rows at the top of the window are newer than `mark` (`prefix(while:)`, SPEC 6.2).
+    /// 0 when there is no mark: nothing reads as unread and nothing is repositioned.
+    static func unreadPrefix(_ entries: [NewsPost], mark: NewsPosition?) -> Int {
+        guard let mark else { return 0 }
+        return entries.prefix(while: { $0.pos > mark }).count
+    }
+
+    /// The newest (smallest index) row whose WHOLE frame is inside the viewport, +-0.5 pt.
+    static func newestFullyVisible(_ rows: [(index: Int, frame: CGRect)], top: CGFloat, bottom: CGFloat) -> Int? {
+        var best: Int?
+        for r in rows where r.frame.minY >= top - 0.5 && r.frame.maxY <= bottom + 0.5 {
+            if best == nil || r.index < best! { best = r.index }
+        }
+        return best
+    }
+
+    /// The opening place of the oldest unread row (or the "You stopped here" divider under it): its
+    /// bottom on the viewport's bottom, as a distance from the viewport top (SPEC 6.2).
+    static func openingDelta(viewportHeight: CGFloat, rowHeight: CGFloat) -> CGFloat {
+        max(0, viewportHeight - rowHeight)
+    }
+}
+
+enum NewsPillText {
+    /// "New posts" while newer posts are not loaded; else "N new posts" above the first visible row;
+    /// nil = no pill.
+    static func label(count: Int, hasNewer: Bool) -> String? {
+        if hasNewer { return "New posts" }
+        guard count > 0 else { return nil }
+        return count == 1 ? "1 new post" : "\(count) new posts"
+    }
+
+    static func spoken(count: Int, hasNewer: Bool) -> String {
+        if hasNewer { return "New posts" }
+        return (count == 1 ? "1 new post" : "\(count) new posts") + ", scroll to top"
+    }
+}
+
+/// "You stopped here" (SPEC 6.3 option, owner's design): a 28 pt row between the last unread and the
+/// first read row, 13 semibold accent text with a hairline each side.
+enum NewsDividerMetrics {
+    static let height: CGFloat = 28
+    static let font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+    static let text = "You stopped here"
+    static let lineGap: CGFloat = 10
+    static let side: CGFloat = 16
+}
+
+// MARK: - Expanded row (SPEC 8.3)
+
+enum NewsExpandedMetrics {
+    static let avatar: CGFloat = 36
+    static let avatarX: CGFloat = 8
+    static let avatarY: CGFloat = 5
+    /// The content column starts here and ends 16 pt from the right edge.
+    static let column: CGFloat = 54
+    static let trailing: CGFloat = 16
+    static let channelLineY: CGFloat = 6
+    static let channelLineHeight: CGFloat = 18
+    /// "Forwarded from" sits 4 pt under the channel line; the text moves down by 18.
+    static let forwardGap: CGFloat = 4
+    static let forwardHeight: CGFloat = 16
+    static let forwardShift: CGFloat = 18
+    static let textTop: CGFloat = 27
+    static let maxLines = 10
+    static let showMoreGap: CGFloat = 2
+    /// The summary of a post with no text, no media and no card ("Voice message", ...).
+    static let summaryPitch: CGFloat = 20
+    static let galleryGap: CGFloat = 6
+    static let galleryHeight: CGFloat = 270
+    static let galleryMinWidth: CGFloat = 120
+    static let galleryItemGap: CGFloat = 4
+    static let galleryCorner: CGFloat = 8
+    static let videoLabelInset: CGFloat = 8
+    static let cardHeight: CGFloat = 56
+    static let cardCorner: CGFloat = 12
+    static let cardIcon: CGFloat = 24
+    static let bottomInset: CGFloat = 8
+    /// Right side of the channel line: 6 pt between views, time and the chevron.
+    static let metaGap: CGFloat = 6
+
+    static let nameFont = UIFont.systemFont(ofSize: 14, weight: .semibold)
+    static let metaFont = UIFont.systemFont(ofSize: 11, weight: .medium)
+    static let forwardFont = UIFont.systemFont(ofSize: 13, weight: .regular)
+    static let summaryFont = UIFont.systemFont(ofSize: 15, weight: .regular)
+    static let cardTitleFont = UIFont.systemFont(ofSize: 15, weight: .semibold)
+    static let cardSubtitleFont = UIFont.systemFont(ofSize: 13, weight: .regular)
+
+    static func columnWidth(_ width: CGFloat) -> CGFloat { max(0, width - column - trailing) }
+
+    /// The line pitch for the chat's text size: 22 at the default 17 pt (the owner's design).
+    static func pitch(for font: UIFont) -> CGFloat { (font.pointSize * 22 / 17).rounded() }
+
+    /// Every part's frame in row coordinates. `textLines` is the full text's line count (0 = no text
+    /// block); `summary` draws one 20 pt summary line instead of the text.
+    static func layout(width: CGFloat, forwarded: Bool, textLines: Int, summary: Bool, expanded: Bool,
+                       pitch: CGFloat, media: [CGSize], hasCard: Bool) -> NewsExpandedLayout {
+        var l = NewsExpandedLayout()
+        let col = columnWidth(width)
+        l.channelLine = CGRect(x: column, y: channelLineY, width: col, height: channelLineHeight)
+        var y = textTop
+        if forwarded {
+            l.forward = CGRect(x: column, y: channelLineY + channelLineHeight + forwardGap, width: col,
+                               height: forwardHeight)
+            y += forwardShift
+        }
+        var above = false
+        if textLines > 0 {
+            if summary {
+                l.isSummary = true
+                l.textLines = 1
+                l.text = CGRect(x: column, y: y, width: col, height: summaryPitch)
+                y += summaryPitch
+            } else {
+                let cut = !expanded && textLines > maxLines
+                let drawn = cut ? maxLines : textLines
+                l.isCut = cut
+                l.textLines = drawn
+                l.text = CGRect(x: column, y: y, width: col, height: CGFloat(drawn) * pitch)
+                y += CGFloat(drawn) * pitch
+                if cut {
+                    l.showMore = CGRect(x: column, y: y + showMoreGap, width: col, height: pitch)
+                    y += showMoreGap + pitch
+                }
+            }
+            above = true
+        }
+        if !media.isEmpty {
+            let sizes = NewsGalleryMath.sizes(media, column: col)
+            if above { y += galleryGap }
+            var x: CGFloat = 0
+            var items: [CGRect] = []
+            for s in sizes {
+                items.append(CGRect(x: x, y: 0, width: s.width, height: s.height))
+                x += s.width + galleryItemGap
+            }
+            let h = sizes.map(\.height).max() ?? 0
+            l.galleryItems = items
+            l.galleryContentWidth = max(0, x - galleryItemGap)
+            l.gallery = CGRect(x: 0, y: y, width: width, height: h)
+            y += h
+            above = true
+        }
+        if hasCard {
+            if above { y += galleryGap }
+            l.card = CGRect(x: column, y: y, width: col, height: cardHeight)
+            y += cardHeight
+        }
+        l.height = max(y + bottomInset, avatarY + avatar + bottomInset)
+        return l
+    }
+}
+
+struct NewsExpandedLayout: Equatable {
+    var height: CGFloat = 0
+    var channelLine: CGRect = .zero
+    var forward: CGRect?
+    /// The text (or summary) block.
+    var text: CGRect?
+    /// Lines drawn (10 when cut).
+    var textLines = 0
+    var isSummary = false
+    var isCut = false
+    var showMore: CGRect?
+    /// The horizontal gallery: full row width (content inset 54 left, 16 right).
+    var gallery: CGRect?
+    /// Gallery items in the gallery's content coordinates, the first at x 0.
+    var galleryItems: [CGRect] = []
+    var galleryContentWidth: CGFloat = 0
+    var card: CGRect?
+}
+
+/// Gallery item sizes (SPEC 8.3). One item: width = min(column, floor(270 x ratio)), at least
+/// min(column, 120); height = min(270, width / ratio). Several: 270 tall, width = clamp(floor(270 x
+/// aspect), 120, column), 4 pt apart.
+enum NewsGalleryMath {
+    static func sizes(_ media: [CGSize], column: CGFloat) -> [CGSize] {
+        guard !media.isEmpty, column > 0 else { return [] }
+        let h = NewsExpandedMetrics.galleryHeight
+        let minW = NewsExpandedMetrics.galleryMinWidth
+        func ratio(_ s: CGSize) -> CGFloat { s.width > 0 && s.height > 0 ? s.width / s.height : 1 }
+        if media.count == 1 {
+            let r = ratio(media[0])
+            var w = min(column, (h * r).rounded(.down))
+            w = max(w, min(column, minW))
+            let height = min(h, (w / r).rounded())
+            return [CGSize(width: w, height: max(1, height))]
+        }
+        return media.map { m in
+            CGSize(width: min(max((h * ratio(m)).rounded(.down), minW), column), height: h)
+        }
+    }
+}
+
+/// The expanded text: the chat's text size, `label`, links in the chat's link blue (SPEC 8.3).
+enum NewsExpandedText {
+    /// Trailing spaces and newlines go (leading ones stay, so link ranges keep their place).
+    static func trimmedEnd(_ s: String) -> String {
+        var t = s
+        while let last = t.last, last.isWhitespace || last.isNewline { t.removeLast() }
+        return t
+    }
+
+    static func attributes(font: UIFont, pitch: CGFloat, rtl: Bool, color: UIColor) -> [NSAttributedString.Key: Any] {
+        let p = NSMutableParagraphStyle()
+        p.minimumLineHeight = pitch
+        p.maximumLineHeight = pitch
+        p.alignment = .natural
+        p.baseWritingDirection = rtl ? .rightToLeft : .leftToRight
+        p.lineBreakMode = .byWordWrapping
+        let lift = max(0, (pitch - font.lineHeight) / 2)
+        return [.font: font, .foregroundColor: color, .paragraphStyle: p, .baselineOffset: lift]
+    }
+
+    /// The body with its links coloured. Ranges outside the text are dropped.
+    static func body(_ text: String, links: [NewsLink], font: UIFont, pitch: CGFloat, color: UIColor) -> NSAttributedString {
+        let a = NSMutableAttributedString(string: text, attributes: attributes(
+            font: font, pitch: pitch, rtl: NewsCompactText.isRightToLeft(text), color: color))
+        let len = a.length
+        for l in links where l.location >= 0 && l.length > 0 && l.location + l.length <= len {
+            a.addAttribute(.foregroundColor, value: UIColor.systemBlue, range: NSRange(location: l.location, length: l.length))
+        }
+        return a
+    }
+
+    /// Lines the text takes at `width` (uncapped; 0 for empty text).
+    static func lineCount(_ a: NSAttributedString, width: CGFloat, pitch: CGFloat) -> Int {
+        guard a.length > 0 else { return 0 }
+        guard width > 1, pitch > 0 else { return 1 }
+        let r = a.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                               options: [.usesLineFragmentOrigin], context: nil)
+        return max(1, Int(((r.height - 0.5) / pitch).rounded(.up)))
+    }
+
+    /// The link under a character, if any.
+    static func link(at index: Int, in links: [NewsLink]) -> NewsLink? {
+        links.first { index >= $0.location && index < $0.location + $0.length }
+    }
+}
+
+/// The expanded channel line's time: "10:12" today, "Yesterday", a weekday within the week, else a
+/// compact date (the owner's design).
+enum NewsExpandedTime {
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        f.dateStyle = .none
+        return f
+    }()
+    private static let weekday: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEE")
+        return f
+    }()
+
+    static func string(postMs: Int64, nowMs: Int64, calendar: Calendar = .current) -> String {
+        let d = Date(timeIntervalSince1970: TimeInterval(postMs) / 1000)
+        let now = Date(timeIntervalSince1970: TimeInterval(nowMs) / 1000)
+        if calendar.isDate(d, inSameDayAs: now) || d > now { return clock.string(from: d) }
+        if let y = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(d, inSameDayAs: y) {
+            return "Yesterday"
+        }
+        if now.timeIntervalSince(d) < 6 * 86_400 { return weekday.string(from: d) }
+        return NewsAge.compactDate(postMs: postMs, nowMs: nowMs)
+    }
+}
+
+/// The channel's colour for its name in expanded rows. Added rows carry no colour index, so the
+/// channel id picks one from the chat's name palette (stable per channel, the design's coloured names).
+enum NewsChannelColor {
+    static func color(cid: String, colorIndex: Int?) -> UIColor {
+        let pal = BubblePalette.senderPalette
+        if let i = colorIndex, !pal.isEmpty { return pal[((i % pal.count) + pal.count) % pal.count] }
+        return BubblePalette.senderColor(cid)
+    }
+}
+
+// MARK: - Floating avatar (SPEC 8.3, ANIMATIONS 14)
+
+enum NewsFloatMath {
+    /// One avatar per run of same-channel posts: in its slot, stuck to the top of the visible feed
+    /// while the run is on screen, parked at the run's end and leaving with it.
+    static func avatarY(runTop: CGFloat, runBottom: CGFloat, visibleTop: CGFloat) -> CGFloat {
+        let m = NewsExpandedMetrics.self
+        let slot = runTop + m.avatarY
+        let park = max(slot, runBottom - m.bottomInset - m.avatar)
+        return min(max(slot, visibleTop + m.avatarY), park)
+    }
+
+    /// A gallery scrolled under the avatar pushes it left, at most by the column (54 pt) [M55].
+    static func galleryPush(scrollX: CGFloat) -> CGFloat {
+        -min(max(0, scrollX), NewsExpandedMetrics.column)
+    }
+}
+
+// MARK: - Mode change (SPEC 8.5, ANIMATIONS 2.5, 2.6)
+
+enum NewsMorphMath {
+    /// The row crossing the viewport centre and its centre's distance from the viewport top (the
+    /// nearest row when none crosses). nil when there are no rows.
+    static func centreAnchor(_ rows: [(id: String, frame: CGRect)], visibleTop: CGFloat,
+                             visibleHeight: CGFloat) -> (id: String, mid: CGFloat)? {
+        let c = visibleTop + visibleHeight / 2
+        if let hit = rows.first(where: { $0.frame.minY <= c && $0.frame.maxY > c }) {
+            return (hit.id, hit.frame.midY - visibleTop)
+        }
+        guard let near = rows.min(by: { abs($0.frame.midY - c) < abs($1.frame.midY - c) }) else { return nil }
+        return (near.id, near.frame.midY - visibleTop)
+    }
+
+    /// Keeping that centre after the change: the row's new top distance from the viewport top.
+    static func topDelta(mid: CGFloat, newHeight: CGFloat) -> CGFloat { mid - newHeight / 2 }
+}
+
+// MARK: - Pinch (SPEC 8.5 [M50], ANIMATIONS 3)
+
+enum NewsPinchMath {
+    static let low: CGFloat = 0.8
+    static let high: CGFloat = 1.25
+    static let band: CGFloat = 0.0625
+    static let rearm: CGFloat = 0.5
+
+    /// ln(ratio) / -ln(0.8): -1 at 0.8 (pinch in = Compact), +1 at 1.25 (spread = Expanded).
+    static func progress(ratio: CGFloat) -> CGFloat {
+        guard ratio > 0 else { return 0 }
+        return log(ratio) / -log(low)
+    }
+
+    /// The feed's scale: the fingers' ratio up to 0.8 / 1.25, then a rubber band of at most 6.25 %.
+    static func scale(ratio: CGFloat) -> CGFloat {
+        let p = progress(ratio: ratio)
+        guard abs(p) > 1 else { return ratio }
+        let base = p > 0 ? high : low
+        let sign: CGFloat = p > 0 ? 1 : -1
+        return base * (1 + sign * band * (1 - exp(-(abs(p) - 1))))
+    }
+
+    /// The mode a crossing asks for, nil inside the range.
+    static func target(progress p: CGFloat) -> NewsDisplayMode? {
+        if p >= 1 { return .expanded }
+        if p <= -1 { return .compact }
+        return nil
+    }
+
+    /// The system spring 0.5 back to 1: what is left of the start value at `t` seconds (1 -> 0).
+    /// Critically damped (stiffness 555.027, mass 1), its own 0.383 s settle stretched to 0.5 s.
+    static func springRemaining(_ t: TimeInterval) -> CGFloat {
+        guard t > 0 else { return 1 }
+        guard t < 0.5 else { return 0 }
+        let omega = sqrt(555.027)
+        let tau = t * 0.3832 / 0.5
+        return CGFloat((1 + omega * tau) * exp(-omega * tau))
+    }
+}

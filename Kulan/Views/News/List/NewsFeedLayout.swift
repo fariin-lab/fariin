@@ -20,6 +20,10 @@ enum NewsRowMetrics {
     static let verified: CGFloat = 16
     static let textTop: CGFloat = 31
     static let bottomInset: CGFloat = 7
+    /// Stage 2, owner pick "Views C" (2026-12-02): a quiet line under the post text, eye + view count,
+    /// then the top reaction and its count. 13 regular secondary, 4 pt under the last text line.
+    static let viewsGap: CGFloat = 4
+    static let viewsHeight: CGFloat = 18
     static let linePitch: CGFloat = 20
     static let maxLines = 3
     static let thumb: CGFloat = 82
@@ -36,11 +40,25 @@ enum NewsRowMetrics {
     static let textFont = UIFont.systemFont(ofSize: 15, weight: .regular)
     static let videoFont = UIFont.systemFont(ofSize: 11, weight: .semibold)
 
-    /// 1 line 58, 2 lines 78, 3 lines 98; with a thumbnail at least 98.
+    /// The views line adds 22 (4 gap + 18 line): 1 line 80, 2 lines 100, 3 lines 120; with a
+    /// thumbnail at least 98 (stage 1 was 58 / 78 / 98 without the views line).
     static func compactHeight(lines: Int, hasThumb: Bool) -> CGFloat {
         let n = max(1, min(maxLines, lines))
-        let h = textTop + CGFloat(n) * linePitch + bottomInset
+        let h = textTop + CGFloat(n) * linePitch + viewsGap + viewsHeight + bottomInset
         return hasThumb ? max(h, topInset + thumb + topInset) : h
+    }
+
+    /// The views line under `lines` lines of text, as wide as the text column.
+    static func viewsFrame(width: CGFloat, hasThumb: Bool, lines: Int) -> CGRect {
+        let n = max(1, min(maxLines, lines))
+        return CGRect(x: side, y: textTop + CGFloat(n) * linePitch + viewsGap,
+                      width: textWidth(width: width, hasThumb: hasThumb), height: viewsHeight)
+    }
+
+    /// The per-row unread dot (Added, stage 2): 6 pt, accent, left of the avatar, centred on the header line.
+    static let unreadDot: CGFloat = 6
+    static func unreadDotFrame() -> CGRect {
+        CGRect(x: 5, y: headerCenterY - unreadDot / 2, width: unreadDot, height: unreadDot)
     }
 
     /// The text column and the header line share this width: W - 32, or W - 32 - 98 with a thumbnail.
@@ -277,7 +295,8 @@ enum NewsSkeletonMetrics {
     static let tails: [CGFloat] = [0.56, 0.72, 0.44, 0.64, 0.5, 0.68, 0.38]
     /// The name bar's share of the header width (ours: the reference measures placeholder text).
     static let nameBars: [CGFloat] = [0.42, 0.3, 0.5, 0.36, 0.46, 0.33]
-    static let rowHeight: CGFloat = NewsRowMetrics.compactHeight(lines: 3, hasThumb: false)
+    /// The skeleton keeps the stage 1 row (no views line): 3 text lines, 98 tall.
+    static let rowHeight: CGFloat = NewsRowMetrics.textTop + 3 * NewsRowMetrics.linePitch + NewsRowMetrics.bottomInset
 
     static func hasThumb(index: Int) -> Bool { index % 3 != 0 }
 
@@ -319,7 +338,8 @@ final class NewsFeedLayout: UICollectionViewLayout {
     var topHeight: CGFloat = 0 {
         didSet { if topHeight != oldValue { invalidateLayout() } }
     }
-    /// Height of the item at an index path (section 0 = the feed).
+    /// Height of the item at an index path (section 0 = the feed). Stage 2: the controller answers by
+    /// the display mode (compact / expanded) and Show more state.
     var heightForItem: (IndexPath) -> CGFloat = { _ in 0 }
 
     private var attributes: [UICollectionViewLayoutAttributes] = []
@@ -383,6 +403,16 @@ final class NewsFeedLayout: UICollectionViewLayout {
     /// The prepared frame of an item, nil when it is not in the layout.
     func frame(at indexPath: IndexPath) -> CGRect? {
         attributes.first { $0.indexPath == indexPath }?.frame
+    }
+
+    /// The prepared frame of feed item `item` in O(1): the feed is one section, so the attributes
+    /// array is in item order. Falls back to the search when that does not hold.
+    func frame(atItem item: Int) -> CGRect? {
+        guard item >= 0 else { return nil }
+        if item < attributes.count, attributes[item].indexPath.section == 0, attributes[item].indexPath.item == item {
+            return attributes[item].frame
+        }
+        return frame(at: IndexPath(item: item, section: 0))
     }
 
     // MARK: Inserted and deleted rows (ANIMATIONS 7.8)
