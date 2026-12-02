@@ -80,6 +80,9 @@ struct ArticleEditorContext {
     var charCount = 0
     var trayOpen = false
     var keyboardShown = false
+    /// The scroll's height at the last layout: when the keyboard (or its suggestion bar, or the
+    /// emoji keyboard) moves the bottom edge, the caret is brought back above the writing row.
+    private var lastScrollHeight: CGFloat = 0
     /// The text a pending keystroke typed (for undo grouping and shortcuts).
     var lastTyped: String?
     var reloadAfterChange = false
@@ -173,6 +176,18 @@ struct ArticleEditorContext {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateColumn()
+        // The caret check that runs when a field takes focus happens before the keyboard is up, so
+        // the caret line ended under the writing row once the scroll got shorter. Run it again
+        // whenever the scroll's height changes (async: it lays the scroll out itself).
+        let h = scroll.bounds.height
+        if abs(h - lastScrollHeight) > 0.5 {
+            lastScrollHeight = h
+            if let seg = focusedSegment, seg.isFirstResponder {
+                scheduleCaretVisible(seg)
+            } else if titleView.isFirstResponder {
+                scheduleCaretVisible(titleView)
+            }
+        }
     }
 
     /// Dismissed by something else (a deep link, the app closing a sheet stack): still saved.
@@ -339,8 +354,11 @@ struct ArticleEditorContext {
     func updateScrollInsets() {
         var bottom = ArticleWritingIsland.height + 8 + 24
         if trayOpen { bottom += ArticleStyleTray.height + 8 }
+        guard scroll.contentInset.bottom != bottom else { return }
         scroll.contentInset.bottom = bottom
         scroll.verticalScrollIndicatorInsets.bottom = bottom
+        // The Aa tray opening takes more of the bottom: keep the caret line above it.
+        if let seg = focusedSegment, seg.isFirstResponder { scheduleCaretVisible(seg) }
     }
 
     // MARK: - Theme
