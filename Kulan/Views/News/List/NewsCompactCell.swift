@@ -2,11 +2,17 @@ import UIKit
 
 /// ONE COMPACT NEWS ROW (newsfeed SPEC 8.2, owner A/A/A 2026-12-02): 16 pt avatar, name, verified
 /// seal, short age right after the name ("3h", live), up to 3 lines of grey text (or the summary),
-/// an 82 pt thumbnail on the right, a hairline under it. No view count in compact. Frames come from
-/// `NewsRowMetrics`; the controller measured the line count, so the row is never re-measured here.
+/// the views line under the text (stage 2, owner pick "Views C": eye + views, top reaction + count),
+/// an 82 pt thumbnail on the right, a hairline under it, and in Added a 6 pt unread dot. Frames come
+/// from `NewsRowMetrics`; the controller measured the line count, so the row is never re-measured here.
+/// Everything draws inside `root`, which moves into the secure canvas for No Screenshots channels.
 final class NewsCompactCell: UICollectionViewCell {
     static let reuse = "NewsCompactCell"
 
+    private let root = UIView()
+    private let shield = NewsCaptureShield()
+    private let unreadDot = UIView()
+    private let viewsLine = NewsViewsLineView()
     private let highlight = UIView()
     private let avatarView = UIImageView()
     private let nameLabel = UILabel()
@@ -21,6 +27,8 @@ final class NewsCompactCell: UICollectionViewCell {
     private var lines = 1
     private var display = ""
     private var ageText = ""
+    private var viewsSpoken = ""
+    private var unread = false
     private var avatarTask: Task<Void, Never>?
     private var thumbTask: Task<Void, Never>?
 
@@ -30,36 +38,38 @@ final class NewsCompactCell: UICollectionViewCell {
         super.init(frame: frame)
         contentView.backgroundColor = .clear
         backgroundColor = .clear
+        root.backgroundColor = .clear
+        contentView.addSubview(root)
 
         highlight.backgroundColor = .tertiarySystemFill
         highlight.alpha = 0
         highlight.isUserInteractionEnabled = false
-        contentView.addSubview(highlight)
+        root.addSubview(highlight)
 
         avatarView.contentMode = .scaleAspectFill
         avatarView.clipsToBounds = true
         avatarView.layer.cornerRadius = NewsRowMetrics.avatar / 2
         avatarView.backgroundColor = .secondarySystemFill
-        contentView.addSubview(avatarView)
+        root.addSubview(avatarView)
 
         nameLabel.font = NewsRowMetrics.nameFont
         nameLabel.textColor = .label
         nameLabel.numberOfLines = 1
         nameLabel.lineBreakMode = .byTruncatingTail
-        contentView.addSubview(nameLabel)
+        root.addSubview(nameLabel)
 
         badgeView.contentMode = .center
         badgeView.isHidden = true
-        contentView.addSubview(badgeView)
+        root.addSubview(badgeView)
 
         ageLabel.font = NewsRowMetrics.ageFont
         ageLabel.textColor = .secondaryLabel
         ageLabel.numberOfLines = 1
-        contentView.addSubview(ageLabel)
+        root.addSubview(ageLabel)
 
         bodyLabel.numberOfLines = NewsRowMetrics.maxLines
         bodyLabel.textAlignment = .natural
-        contentView.addSubview(bodyLabel)
+        root.addSubview(bodyLabel)
 
         thumbView.contentMode = .scaleAspectFill
         thumbView.clipsToBounds = true
@@ -67,7 +77,7 @@ final class NewsCompactCell: UICollectionViewCell {
         thumbView.layer.cornerCurve = .continuous
         thumbView.backgroundColor = .secondarySystemFill
         thumbView.isHidden = true
-        contentView.addSubview(thumbView)
+        root.addSubview(thumbView)
 
         videoLabel.font = NewsRowMetrics.videoFont
         videoLabel.textColor = .white
@@ -80,7 +90,15 @@ final class NewsCompactCell: UICollectionViewCell {
 
         separator.backgroundColor = .separator
         separator.isUserInteractionEnabled = false
-        contentView.addSubview(separator)
+        root.addSubview(separator)
+
+        root.addSubview(viewsLine)
+
+        unreadDot.backgroundColor = .fariinAction
+        unreadDot.layer.cornerRadius = NewsRowMetrics.unreadDot / 2
+        unreadDot.isUserInteractionEnabled = false
+        unreadDot.isHidden = true
+        root.addSubview(unreadDot)
 
         isAccessibilityElement = true
         accessibilityTraits = .button
@@ -99,12 +117,16 @@ final class NewsCompactCell: UICollectionViewCell {
         highlight.layer.removeAllAnimations()
         highlight.alpha = 0
         post = nil
+        accessibilityCustomActions = nil
     }
 
     // MARK: Content
 
     /// `lines` and `display` come from the controller's measurement (the same strings it measured).
-    func configure(post: NewsPost, lines: Int, display: String, nowMs: Int64) {
+    /// `unread`: Added only, the post is newer than where the reader stopped. `reaction`: the top
+    /// reaction for the views line. `protected`: the channel has No Screenshots on.
+    func configure(post: NewsPost, lines: Int, display: String, nowMs: Int64, unread: Bool,
+                   reaction: (emoji: String, count: Int)?, protected: Bool) {
         let samePost = self.post?.id == post.id
         let oldPost = self.post
         self.post = post
@@ -125,6 +147,11 @@ final class NewsCompactCell: UICollectionViewCell {
         }
         ageText = NewsAge.string(postMs: post.pos.ms, nowMs: nowMs)
         ageLabel.text = ageText
+        self.unread = unread
+        unreadDot.isHidden = !unread
+        viewsLine.set(views: post.views, reaction: reaction)
+        viewsSpoken = NewsViewsLineMetrics.spoken(views: post.views, reaction: reaction)
+        shield.set(protected, root: root, host: contentView)
 
         let rtl = NewsCompactText.isRightToLeft(display)
         bodyLabel.attributedText = NSAttributedString(
@@ -214,6 +241,8 @@ final class NewsCompactCell: UICollectionViewCell {
         accessibilityLabel = "\(post.channel.title), \(ageText)"
         var value = display
         if post.media.count > 1 { value += ", \(post.media.count) photos" }
+        value += ", " + viewsSpoken
+        if unread { value += ", unread" }
         accessibilityValue = value
     }
 
@@ -221,8 +250,9 @@ final class NewsCompactCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let w = contentView.bounds.width
-        highlight.frame = contentView.bounds
+        shield.layout(root: root, host: contentView)
+        let w = root.bounds.width
+        highlight.frame = root.bounds
         guard let post else { return }
         let hasThumb = !post.media.isEmpty
         let nameW = nameLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 22)).width
@@ -234,6 +264,8 @@ final class NewsCompactCell: UICollectionViewCell {
         if let b = h.verified { badgeView.frame = b }
         ageLabel.frame = h.age
         bodyLabel.frame = NewsRowMetrics.textFrame(width: w, hasThumb: hasThumb, lines: lines)
+        viewsLine.frame = NewsRowMetrics.viewsFrame(width: w, hasThumb: hasThumb, lines: lines)
+        unreadDot.frame = NewsRowMetrics.unreadDotFrame()
         if hasThumb {
             let t = NewsRowMetrics.thumbFrame(width: w)
             thumbView.frame = t
@@ -243,7 +275,7 @@ final class NewsCompactCell: UICollectionViewCell {
                                       height: vs.height)
         }
         let hair = 1 / max(1, traitCollection.displayScale)
-        separator.frame = CGRect(x: NewsRowMetrics.side, y: contentView.bounds.height - hair,
+        separator.frame = CGRect(x: NewsRowMetrics.side, y: root.bounds.height - hair,
                                  width: max(0, w - 2 * NewsRowMetrics.side), height: hair)
     }
 
