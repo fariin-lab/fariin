@@ -1228,7 +1228,8 @@ struct ChatSearchPage: View {
             }
         }
         let hits = groups()
-        let mine = Set(repo.conversations.filter { $0.isGroup && $0.users.contains(me) }.map { $0.id })
+        // A channel I follow is mine too: followers are not in `users` (the same test `select` makes).
+        let mine = Set(repo.conversations.filter { $0.isGroup && ($0.users.contains(me) || $0.isFollower(me)) }.map { $0.id })
 
         // ⚠️ ALREADY FILTERED AND SORTED. `visible` has applied the query, the archive rule, the
         // never-messaged rule and the list filter; nothing here decides which chats match.
