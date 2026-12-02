@@ -404,7 +404,21 @@ final class GroupCallService: ObservableObject {
     /// none. Owner 2026-10-27, "it rings twice": our own full-screen invitation came up on top of
     /// the system ring. While the system rings, ours stays hidden (the reference app shows only the
     /// system ring and opens its call screen once answered).
-    @Published var systemRingRoom: String?
+    @Published var systemRingRoom: String? {
+        didSet {
+            // Speed (2026-12-02, plan item 15): the ring behind a media-server warm stopped. On the
+            // next turn of main, so an answer that is starting its join keeps the warm; a decline,
+            // a timeout or a takeover drops it. A warm that is not dropped only finishes one
+            // pre-connect request: it never joins the room, so nobody in the call sees anything.
+            guard let w = ringWarm, w.cid != systemRingRoom else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let now = self.ringWarm, now.id == w.id, self.systemRingRoom != now.cid,
+                      !self.connecting, !self.isActive else { return }
+                now.task.cancel()
+                self.ringWarm = nil
+            }
+        }
+    }
     /// An ad-hoc or link call wants its screen up. `IncomingGroupCallLayer` presents GroupCallView for
     /// these; group conversation calls keep their own covers in the chat and in group info.
     @Published var presentsRoomScreen = false
@@ -3003,7 +3017,30 @@ final class GroupCallService: ObservableObject {
                     .httpsCallable("groupCallToken").call(Self.tokenAsk(["cid": cid])),
                   let d = res.data as? [String: Any], d["token"] is String else { return }
             self.prefetchedJoin = (cid, d, Date())
+            self.warmRoomWhileRinging(cid: cid, data: d)
         }
+    }
+
+    /// Speed (2026-12-02, plan item 15): while a group chat's call is still ringing here, the
+    /// media server is pre-connected with the pass just fetched (DNS, TLS, region), as the link
+    /// lobby already does in `prefetchLinkToken`. Answer's `room.connect` then starts from a warm
+    /// socket. Only for the room the system is ringing right now, never from the chat's Join bar,
+    /// and never while a call is up or joining. `prepareConnection` does not join the room.
+    private var ringWarm: (id: UUID, cid: String, task: Task<Void, Never>)?
+    private func warmRoomWhileRinging(cid: String, data d: [String: Any]) {
+        guard systemRingRoom == cid, ringWarm == nil, !isActive, !connecting,
+              room.connectionState == .disconnected, let token = d["token"] as? String else { return }
+        let mediaURL = serverURL(d)
+        let id = UUID()
+        let t0 = Date()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await self.room.prepareConnection(url: mediaURL, token: token)
+            DiagLog.add("JOIN# ringWarm room=\(cid) \(Int(Date().timeIntervalSince(t0) * 1000))ms"
+                + (Task.isCancelled ? " cancelled" : ""))
+            if self.ringWarm?.id == id { self.ringWarm = nil }
+        }
+        ringWarm = (id, cid, task)
     }
 
     func warmJoin() {
