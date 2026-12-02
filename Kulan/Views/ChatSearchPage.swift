@@ -317,6 +317,9 @@ struct SearchPageRow: Identifiable, Equatable {
         case dateSuggest, personSuggest
         /// `postLink`: a pasted channel post link, resolved to its post. key = "cid/messageId".
         case postLink
+        /// `messagesCapped`: the note under the last found message that only each chat's newest
+        /// messages are searched (Search fix #42). Not a result, not tappable. key = "".
+        case messagesCapped
     }
     let kind: Kind
     /// Conversation id for a chat or a group (a public group too), uid for a person.
@@ -1079,6 +1082,7 @@ struct ChatSearchPage: View {
             sections.contains { $0.rows.contains { r in
                 r.kind != .findChannels && r.kind != .messageLoading
                     && r.kind != .dateSuggest && r.kind != .personSuggest
+                    && r.kind != .messagesCapped
             } }
         }
     }
@@ -1476,6 +1480,12 @@ struct ChatSearchPage: View {
             m.messages[k] = h
             rows.append(SearchPageRow(kind: .message, key: k))
         }
+        // Search fix #42: some chat was searched only back to its newest `perChatLimit` messages.
+        // Said once, under the last hit (not mid-list while more are still to page in).
+        if messageHits.count <= messagePage, !ChatSearch.queryTerms(query).isEmpty,
+           !SearchMessageStore.shared.capped.isEmpty {
+            rows.append(SearchPageRow(kind: .messagesCapped, key: ""))
+        }
         return SearchPageSection(title: "Messages", rows: rows)
     }
 
@@ -1634,6 +1644,8 @@ struct ChatSearchPage: View {
             return g.isChannel ? .channels : .groups
         case .findChannels, .message, .messageLoading, .invitePhone, .dateSuggest, .personSuggest, .postLink:
             return nil
+        case .messagesCapped:
+            return nil
         }
     }
 
@@ -1747,6 +1759,14 @@ struct ChatSearchPage: View {
                                  official: OfficialChannel.isOfficial(h.cid),
                                  face: c.map { (name: $0.displayName(me), photo: $0.displayPhoto(me)) })
             }
+        case .messagesCapped:
+            Text("Only recent messages in each chat are searched.")
+                .font(.footnote).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, SearchRowMetrics.leading)
+                .padding(.vertical, 12)
+                .accessibilityAddTraits(.isStaticText)
         case .messageLoading:
             // The Messages placeholder: its own row shape, with one shine running down all six.
             SearchShimmer(kind: .message, slice: (index: Int(row.key) ?? 0, count: 6))
@@ -1832,7 +1852,7 @@ struct ChatSearchPage: View {
         switch row.kind {
         case .findChannels:
             showFindChannels = true
-        case .messageLoading:
+        case .messageLoading, .messagesCapped:
             return
         case .message:
             guard let h = m.messages[row.key],
@@ -2061,6 +2081,14 @@ struct ChatSearchPage: View {
     @ObservationIgnored private var pending = false
 
     private init() {}
+
+    /// Chats searched only back to their newest `MessageSearch.perChatLimit` messages.
+    var capped: Set<String> {
+        _ = version
+        let uid = AuthService.shared.uid ?? ""
+        guard !uid.isEmpty, let kept = MessageSearch.kept, kept.uid == uid else { return [] }
+        return kept.capped
+    }
 
     /// The index for whoever is signed in now; empty when it belongs to nobody or someone else.
     var corpus: [SearchableMessage] {
@@ -3217,7 +3245,7 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
         guard let c = cell as? SearchResultCell else { return cell }
         c.backgroundColor = .clear
         c.contentConfiguration = UIHostingConfiguration { host.parent.content(r) }.margins(.all, 0)
-        c.selectionStyle = r.kind == .messageLoading ? .none : .default
+        c.selectionStyle = r.kind == .messageLoading || r.kind == .messagesCapped ? .none : .default
         configureSeparator(c, at: indexPath)
         return c
     }
@@ -3233,7 +3261,7 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
         switch r.kind {
         case .message:
             c.setSeparator(hidden: last, leading: SearchRowMetrics.textInset, trailing: SearchRowMetrics.trailing)
-        case .messageLoading, .findChannels:
+        case .messageLoading, .findChannels, .messagesCapped:
             c.setSeparator(hidden: true, leading: 0, trailing: 0)
         default:
             c.setSeparator(hidden: last, leading: SearchRowMetrics.textInset, trailing: SearchRowMetrics.trailing)
@@ -3309,7 +3337,8 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     }
 
     func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
-        row(at: indexPath)?.kind != .messageLoading
+        let kind = row(at: indexPath)?.kind
+        return kind != .messageLoading && kind != .messagesCapped
     }
 
     /// No swipe actions on this page. The reference offers its chat and group results the same
