@@ -795,6 +795,9 @@ struct ChatSearchPage: View {
     var onOpenPerson: (UserProfile) -> Void
     var onOpenPublicGroup: (PublicGroupTarget) -> Void
     var onSuggest: (String) -> Void = { _ in }
+    /// The query the server lists (`people`, `myPeople`, `groups`) answer, when the caller knows
+    /// it. Nil: taken as this query's (callers that do not pass it).
+    var remoteAnswered: String? = nil
 
     @Environment(\.dismissSearch) private var dismissSearch
     private var repo = ConversationsRepository.shared
@@ -859,7 +862,9 @@ struct ChatSearchPage: View {
          onOpenMessage: @escaping (Conversation, String) -> Void,
          onOpenPerson: @escaping (UserProfile) -> Void,
          onOpenPublicGroup: @escaping (PublicGroupTarget) -> Void,
-         onSuggest: @escaping (String) -> Void = { _ in }) {
+         onSuggest: @escaping (String) -> Void = { _ in },
+         remoteAnswered: String? = nil) {
+        self.remoteAnswered = remoteAnswered
         self.query = query
         self.me = me
         self.dark = dark
@@ -1268,6 +1273,11 @@ struct ChatSearchPage: View {
             .map { $0.chat }
     }
 
+    /// Two queries the server would answer the same way: case, accents, "@" and punctuation aside.
+    private static func sameQuery(_ a: String, _ b: String) -> Bool {
+        ChatSearch.normalize(a).split(separator: " ") == ChatSearch.normalize(b).split(separator: " ")
+    }
+
     /// A public group remembered in Recent, rebuilt from what was saved.
     private static func savedGroup(_ e: RecentSearches.Entry) -> PublicGroupHit? {
         PublicGroupHit(["kind": "group", "cid": e.key, "handle": e.handle,
@@ -1300,7 +1310,13 @@ struct ChatSearchPage: View {
                 if !other.isEmpty { seen.insert(other) }
             }
         }
-        let hits = groups()
+        // ⚠️ THE SERVER'S ROWS MAY ANSWER THE PREVIOUS QUERY: they stay on screen until the new
+        // answer lands. Until then only those that also match what is typed now are kept (typing
+        // on narrows them, a different word shows none), as `messageSection` does for messages.
+        let stale: Bool = remoteAnswered.map { !Self.sameQuery($0, query) } ?? false
+        let hits: [PublicGroupHit] = stale ? groups().filter { ChatSearch.peerMatch(query: query, names: [$0.title, $0.handle]) } : groups()
+        let serverMine: [UserProfile] = stale ? myPeople().filter { ChatSearch.peerMatch(query: query, names: [$0.name, $0.handle]) } : myPeople()
+        let serverPeople: [UserProfile] = stale ? people().filter { ChatSearch.peerMatch(query: query, names: [$0.name, $0.handle]) } : people()
         // A channel I follow is mine too: followers are not in `users` (the same test `select` makes).
         let mine = Set(repo.conversations.filter { $0.isGroup && ($0.users.contains(me) || $0.isFollower(me)) }.map { $0.id })
 
@@ -1402,7 +1418,7 @@ struct ChatSearchPage: View {
         // 2026-12-01): a chat whose title did not match here (the name I see differs from theirs).
         // The chat when this phone has it, as with a group found by its @name above; otherwise
         // the person, and a tap opens that same chat.
-        for u in myPeople() where u.id != me && !seen.contains(u.id) && !BlockList.shared.contains(u.id) {
+        for u in serverMine where u.id != me && !seen.contains(u.id) && !BlockList.shared.contains(u.id) {
             let cid = ChatService.convId(me, u.id)
             guard !seen.contains(cid) else { continue }
             if let c = repo.conversations.first(where: { $0.id == cid }) {
@@ -1423,7 +1439,7 @@ struct ChatSearchPage: View {
         // 3. Global Search: the server's people and its public groups I am not in, in the server's
         // own order when it gave one (it ranks both kinds in one list).
         var globalRows: [SearchPageRow] = []
-        for u in people() where !seen.contains(u.id) {
+        for u in serverPeople where !seen.contains(u.id) {
             m.people[u.id] = u
             seen.insert(u.id)
             globalRows.append(SearchPageRow(kind: .person, key: u.id))
