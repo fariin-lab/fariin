@@ -958,6 +958,9 @@ struct Message: Identifiable, Equatable, Codable {
         m.scratch = nil
         m.boldSpans = nil
         m.linkSpans = nil
+        // An article's local tombstone reads "This article was removed." at once, the same words the
+        // server's tombstone (wasArticle) brings a moment later, so the row never flips wording.
+        if m.article != nil { m.wasArticle = true; m.article = nil }
         m.localImageData = nil; m.localAudioData = nil; m.localFile = false; m.localMediaURL = nil
         return m
     }
