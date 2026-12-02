@@ -40,7 +40,7 @@ struct NewsFeedListView: UIViewControllerRepresentable {
                   router: router, onModeChange: onModeChange)
     }
 
-    static func dismantleUIViewController(_ vc: NewsFeedListController, coordinator: ()) {
+    static func dismantleUIViewController(_ vc: NewsFeedListController, coordinator: Coordinator) {
         vc.teardown()
     }
 }

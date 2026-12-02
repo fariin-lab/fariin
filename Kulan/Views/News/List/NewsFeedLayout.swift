@@ -25,8 +25,6 @@ enum NewsRowMetrics {
     static let thumb: CGFloat = 82
     static let thumbCorner: CGFloat = 10
     static let thumbGap: CGFloat = 16
-    /// Thumbnails are asked for at 3x (246 px).
-    static let thumbRequestScale: CGFloat = 3
     /// The video label sits this far in from the thumbnail's bottom-left corner.
     static let videoLabelInset: CGFloat = 6
     /// Between the page's top content and the first feed row. 0: the page's top content ends with its
@@ -325,6 +323,7 @@ final class NewsFeedLayout: UICollectionViewLayout {
     var heightForItem: (IndexPath) -> CGFloat = { _ in 0 }
 
     private var attributes: [UICollectionViewLayoutAttributes] = []
+    private var previousAttributes: [UICollectionViewLayoutAttributes] = []
     private var contentHeight: CGFloat = 0
     private var width: CGFloat = 0
 
@@ -333,6 +332,8 @@ final class NewsFeedLayout: UICollectionViewLayout {
 
     override func prepare() {
         super.prepare()
+        // Kept for the fade-out of deleted rows (their frames before the update).
+        previousAttributes = attributes
         attributes.removeAll(keepingCapacity: true)
         guard let cv = collectionView else { contentHeight = 0; return }
         width = cv.bounds.width
@@ -382,5 +383,55 @@ final class NewsFeedLayout: UICollectionViewLayout {
     /// The prepared frame of an item, nil when it is not in the layout.
     func frame(at indexPath: IndexPath) -> CGRect? {
         attributes.first { $0.indexPath == indexPath }?.frame
+    }
+
+    // MARK: Inserted and deleted rows (ANIMATIONS 7.8)
+    //
+    // A row inserted or removed during an animated update fades in its own final place instead of
+    // showing at full alpha on top of the rows sliding past it. Rows that only move are untouched.
+
+    private var insertedPaths = Set<IndexPath>()
+    private var deletedPaths = Set<IndexPath>()
+
+    override func prepare(forCollectionViewUpdates updateItems: [UICollectionViewUpdateItem]) {
+        super.prepare(forCollectionViewUpdates: updateItems)
+        insertedPaths.removeAll()
+        deletedPaths.removeAll()
+        for u in updateItems {
+            switch u.updateAction {
+            case .insert:
+                if let ip = u.indexPathAfterUpdate, ip.item != NSNotFound { insertedPaths.insert(ip) }
+            case .delete:
+                if let ip = u.indexPathBeforeUpdate, ip.item != NSNotFound { deletedPaths.insert(ip) }
+            default:
+                break
+            }
+        }
+    }
+
+    override func finalizeCollectionViewUpdates() {
+        super.finalizeCollectionViewUpdates()
+        insertedPaths.removeAll()
+        deletedPaths.removeAll()
+        previousAttributes.removeAll()
+    }
+
+    override func initialLayoutAttributesForAppearingItem(at itemIndexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        let base = super.initialLayoutAttributesForAppearingItem(at: itemIndexPath)
+        guard insertedPaths.contains(itemIndexPath),
+              let fin = layoutAttributesForItem(at: itemIndexPath)?.copy() as? UICollectionViewLayoutAttributes
+        else { return base }
+        fin.alpha = 0
+        return fin
+    }
+
+    override func finalLayoutAttributesForDisappearingItem(at itemIndexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        let base = super.finalLayoutAttributesForDisappearingItem(at: itemIndexPath)
+        guard deletedPaths.contains(itemIndexPath),
+              let old = previousAttributes.first(where: { $0.indexPath == itemIndexPath })?.copy()
+                as? UICollectionViewLayoutAttributes
+        else { return base }
+        old.alpha = 0
+        return old
     }
 }

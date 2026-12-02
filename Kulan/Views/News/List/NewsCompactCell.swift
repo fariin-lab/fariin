@@ -23,9 +23,6 @@ final class NewsCompactCell: UICollectionViewCell {
     private var ageText = ""
     private var avatarTask: Task<Void, Never>?
     private var thumbTask: Task<Void, Never>?
-    /// The press highlight waits 0.08 s so a scroll that starts under the finger never flashes it.
-    private var highlightWork: DispatchWorkItem?
-    private var highlightShown = false
 
     private static var badgeImage: UIImage?
 
@@ -99,9 +96,6 @@ final class NewsCompactCell: UICollectionViewCell {
         thumbTask = nil
         avatarView.image = nil
         thumbView.image = nil
-        highlightWork?.cancel()
-        highlightWork = nil
-        highlightShown = false
         highlight.layer.removeAllAnimations()
         highlight.alpha = 0
         post = nil
@@ -179,14 +173,17 @@ final class NewsCompactCell: UICollectionViewCell {
         avatarTask?.cancel()
         avatarView.image = nil
         let ch = post.channel
-        guard (ch.photoRef?.isEmpty == false) || ch.photoUrl != nil else { return }
-        let media = NewsMedia(ref: ch.photoRef ?? "", url: ch.photoUrl, exp: nil, thumbRef: nil, thumbUrl: nil,
-                              w: 0, h: 0, kind: .photo, durationSec: nil)
-        let px = NewsRowMetrics.avatar * NewsRowMetrics.thumbRequestScale
+        guard let ref = ch.photoRef, !ref.isEmpty else { return }
+        // Sizes are POINTS: the loader multiplies by the screen scale itself.
+        let size = CGSize(width: NewsRowMetrics.avatar, height: NewsRowMetrics.avatar)
+        if let hit = NewsMediaLoader.shared.cached(ref: ref, size: size) {
+            avatarView.image = hit
+            return
+        }
         let id = post.id
+        let cid = ch.cid
         avatarTask = Task { @MainActor [weak self] in
-            let img = await NewsMediaLoader.shared.image(for: media, size: CGSize(width: px, height: px),
-                                                         cid: ch.cid, mid: post.pos.mid)
+            let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: cid)
             guard !Task.isCancelled, let self, self.post?.id == id, let img else { return }
             self.avatarView.image = img
         }
@@ -196,12 +193,17 @@ final class NewsCompactCell: UICollectionViewCell {
         thumbTask?.cancel()
         thumbView.image = nil
         guard let m = post.media.first else { return }
-        let px = NewsRowMetrics.thumb * NewsRowMetrics.thumbRequestScale
+        let size = CGSize(width: NewsRowMetrics.thumb, height: NewsRowMetrics.thumb)
+        let firstRef: String? = m.thumbRef ?? (m.kind == .video ? nil : m.ref)
+        if let r = firstRef, !r.isEmpty, let hit = NewsMediaLoader.shared.cached(ref: r, size: size) {
+            thumbView.image = hit
+            return
+        }
         let id = post.id
         let cid = post.channel.cid
         let mid = post.pos.mid
         thumbTask = Task { @MainActor [weak self] in
-            let img = await NewsMediaLoader.shared.image(for: m, size: CGSize(width: px, height: px), cid: cid, mid: mid)
+            let img = await NewsMediaLoader.shared.image(for: m, size: size, cid: cid, mid: mid)
             guard !Task.isCancelled, let self, self.post?.id == id, let img else { return }
             self.thumbView.image = img
         }
@@ -245,43 +247,26 @@ final class NewsCompactCell: UICollectionViewCell {
                                  width: max(0, w - 2 * NewsRowMetrics.side), height: hair)
     }
 
-    // MARK: Press highlight (SPEC 8.2: after 0.08 s if no scroll began, fade out 0.4 s)
+    // MARK: Press highlight (SPEC 8.2: shown once no scroll began, fade out 0.4 s)
+    //
+    // The collection view itself only sets `isHighlighted` after its `delaysContentTouches` wait, which
+    // already filters a scroll that starts under the finger. A second delay here put the plate at about
+    // 0.23 s, so the plate shows at once. A tap shorter than the wait still gets highlighted-then-not
+    // from the collection view, which reads as one flash.
 
     override var isHighlighted: Bool {
         didSet {
             guard isHighlighted != oldValue else { return }
             if isHighlighted {
-                highlightWork?.cancel()
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self, self.isHighlighted else { return }
-                    self.highlight.layer.removeAllAnimations()
-                    self.highlight.alpha = 1
-                    self.highlightShown = true
-                }
-                highlightWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+                highlight.layer.removeAllAnimations()
+                highlight.alpha = 1
             } else {
-                let quickTap = highlightWork != nil && !highlightShown
-                highlightWork?.cancel()
-                highlightWork = nil
-                highlightShown = false
-                // A tap shorter than the delay still flashes once.
-                if quickTap { highlight.alpha = 1 }
                 UIView.animate(withDuration: 0.4, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState,
                                                                        .allowUserInteraction]) {
                     self.highlight.alpha = 0
                 }
             }
         }
-    }
-
-    /// Instantly clears the highlight (a scroll began, the row is being reused).
-    func clearHighlight() {
-        highlightWork?.cancel()
-        highlightWork = nil
-        highlightShown = false
-        highlight.layer.removeAllAnimations()
-        highlight.alpha = 0
     }
 }
 
@@ -291,7 +276,12 @@ final class NewsStatusCell: UICollectionViewCell {
     static let reuse = "NewsStatusCell"
 
     private let label = UILabel()
-    private let button = UIButton(type: .system)
+    /// 22 pt drawn, but the tap area reaches 44 pt tall (11 above and below).
+    private let button: OutsetHitButton = {
+        let b = OutsetHitButton(type: .system)
+        b.hitOutset = UIEdgeInsets(top: 11, left: 8, bottom: 11, right: 8)
+        return b
+    }()
     private(set) var status: NewsStatus?
     var onButton: (() -> Void)?
 

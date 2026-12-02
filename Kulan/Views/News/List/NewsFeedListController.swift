@@ -69,6 +69,10 @@ enum NewsListRow: Hashable {
     private var savedAnchors: [String: Anchor] = [:]
     private var ageTimer: Timer?
     private var skeletonWanted = false
+    /// Added before its disk copy is read: nothing for the first 150 ms (a cached open just shows its
+    /// rows, ANIMATIONS 8.5), the skeleton after that.
+    private var restoreGraceOver = false
+    private var restoreGraceWork: DispatchWorkItem?
 
     // Segment shutter (SPEC 8.1, ANIMATIONS 1.1-1.3).
     private var shutterToken = 0
@@ -283,6 +287,8 @@ enum NewsListRow: Hashable {
         retractLink?.invalidate()
         retractLink = nil
         pullTask?.cancel()
+        restoreGraceWork?.cancel()
+        restoreGraceWork = nil
         observeToken += 1
     }
 
@@ -405,6 +411,9 @@ enum NewsListRow: Hashable {
             _ = s.isLoadingOlder
             _ = s.isJumping
             _ = s.didLoadSnapshot
+            _ = s.loadOlderFailed
+            _ = s.loadNewerFailed
+            _ = s.emptyStatus
             _ = s.windowGeneration
             _ = s.anchor
         case .feed(.forYou):
@@ -463,12 +472,18 @@ enum NewsListRow: Hashable {
         case .feed(.added):
             let s = NewsAddedStore.shared
             if s.entries.isEmpty {
-                if s.hasError && !s.isLoadingInitial { return [.status(.error)] }
-                if s.didLoadSnapshot && !s.isLoadingInitial && !s.isJumping { return [.status(.emptyAdded)] }
-                return []   // the skeleton shows
+                // The store owns the empty state (skeleton / error / no posts).
+                switch s.emptyStatus {
+                case nil, .loadingSkeleton?: return []   // the skeleton (or nothing, see updateSkeleton)
+                case let st?: return [.status(st)]
+                }
             }
             var r: [NewsListRow] = s.entries.map { .post($0) }
-            if s.hasError && !s.isLoadingInitial && !s.isLoadingOlder && !s.isLoadingNewer {
+            if s.loadOlderFailed && !s.isLoadingOlder {
+                // A later page failed: Retry = loadOlder().
+                r.append(.status(.loadMoreFailed))
+            } else if s.hasError && !s.isLoadingInitial && !s.isLoadingOlder && !s.isLoadingNewer && !s.isJumping {
+                // The first window failed over cached rows: the same row, Retry = reload().
                 r.append(.status(.loadMoreFailed))
             }
             return r
@@ -532,6 +547,7 @@ enum NewsListRow: Hashable {
         if let anchor { _ = restore(anchor) }
         updateSkeleton()
         updatePill()
+        noteVisibleRows()
         if postCount > oldPosts { checkEdgesSoon() }
     }
 
@@ -581,7 +597,15 @@ enum NewsListRow: Hashable {
             NewsAddedStore.shared.reload()
         case (.feed(.added), .loadMoreFailed):
             let store = NewsAddedStore.shared
-            if store.hasOlder { store.loadOlder() } else { store.loadNewer(force: true) }
+            if store.loadOlderFailed {
+                store.loadOlder()
+            } else if store.hasError {
+                store.reload()
+            } else if store.hasOlder {
+                store.loadOlder()
+            } else {
+                store.loadNewer(force: true)
+            }
         case (.feed(.forYou), .loadMoreFailed):
             NewsForYouStore.shared.loadMore()
         case (.feed(.forYou), .error), (.feed(.forYou), .emptyForYou):
@@ -695,11 +719,10 @@ enum NewsListRow: Hashable {
             cv.contentOffset = target
             return
         }
-        UIView.animate(withDuration: NewsMotion.systemSpringDuration, delay: 0,
-                       options: [NewsMotion.systemSpringOptions, .allowUserInteraction, .beginFromCurrentState]) {
-            cv.contentOffset = target
-            cv.layoutIfNeeded()
-        }
+        // The scroll view's own animation (as TabReselect does): it moves the offset frame by frame,
+        // so cells are laid out along the way and the search bar follows the travel. Animating
+        // contentOffset in a UIView block jumped the layout to the end and flashed blank rows.
+        cv.setContentOffset(target, animated: true)
     }
 
     /// Added's way to the top: newer posts not loaded -> jump to the newest window; else scroll.
@@ -712,6 +735,8 @@ enum NewsListRow: Hashable {
         if s.hasNewer {
             guard !s.isJumping else { return }   // a jump in progress: taps do nothing (ANIMATIONS 6.6)
             pendingTopAfterJump = true
+            // Feedback while the newest window loads: travel to the top of what is here now.
+            scrollToTop(animated: true)
             s.jumpToNewest()
             updatePill()
         } else {
@@ -757,10 +782,26 @@ enum NewsListRow: Hashable {
         detachPull()
         updatePill()
 
-        let rm = UIAccessibility.isReduceMotionEnabled
-        let fadeIn: TimeInterval = rm ? 0.1 : 0.14
-        let fadeOut: TimeInterval = rm ? 0.1 : 0.3
-        let outDelay: TimeInterval = rm ? 0 : 0.03   // out starts at 0.17 s after the tap
+        if UIAccessibility.isReduceMotionEnabled {
+            // Reduce Motion: one plain 0.2 s crossfade of the list, no shutter (SPEC 8.1).
+            shutter.layer.removeAllAnimations()
+            shutter.alpha = 0
+            shutter.isHidden = true
+            UIView.transition(with: collectionView, duration: 0.2,
+                              options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                self.setContent(.feed(seg))
+            } completion: { _ in
+                guard self.shutterToken == token else { return }
+                self.shutterTarget = nil
+                self.router?.setTransitioning(false)
+                self.updatePill()
+            }
+            segmentSelected(seg)
+            return
+        }
+        let fadeIn: TimeInterval = 0.14
+        let fadeOut: TimeInterval = 0.3
+        let outDelay: TimeInterval = 0.03   // out starts at 0.17 s after the tap
         let presented = CGFloat(shutter.layer.presentation()?.opacity ?? Float(shutter.alpha))
         shutter.layer.removeAllAnimations()
         shutter.alpha = presented
@@ -807,8 +848,12 @@ enum NewsListRow: Hashable {
 
     private func updateSkeleton() {
         let want: Bool = {
-            if case .feed = content { return ids.isEmpty }
-            return false
+            guard case .feed(let seg) = content, ids.isEmpty else { return false }
+            if seg == .added, !NewsAddedStore.shared.didLoadSnapshot, !restoreGraceOver {
+                startRestoreGrace()
+                return false
+            }
+            return true
         }()
         guard want != skeletonWanted else { return }
         skeletonWanted = want
@@ -823,6 +868,27 @@ enum NewsListRow: Hashable {
                 if !self.skeletonWanted { self.skeleton.isHidden = true }
             }
         }
+    }
+
+    private func startRestoreGrace() {
+        guard restoreGraceWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.restoreGraceOver = true
+            self.updateSkeleton()
+        }
+        restoreGraceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    /// Tells Added which rows are on screen, so its edit/delete recheck looks at those (SPEC 6.2).
+    private func noteVisibleRows() {
+        guard isViewLoaded, case .feed(.added) = content else { return }
+        let onScreen = collectionView.indexPathsForVisibleItems.sorted().compactMap { ip -> String? in
+            guard ip.item < ids.count, case .post? = rows[ids[ip.item]] else { return nil }
+            return ids[ip.item]
+        }
+        NewsAddedStore.shared.noteOnScreen(onScreen)
     }
 
     /// Added: "New posts" while newer posts exist that the window does not hold (stage 1 shows no
@@ -843,8 +909,9 @@ enum NewsListRow: Hashable {
 
     private func startAgeTimer() {
         ageTimer?.invalidate()
-        let t = Timer(timeInterval: 1, target: self, selector: #selector(ageTick), userInfo: nil, repeats: true)
-        t.tolerance = 0.2
+        // Every 0.5 s (ANIMATIONS 20.1), so an "Ns" age never lags a full second.
+        let t = Timer(timeInterval: 0.5, target: self, selector: #selector(ageTick), userInfo: nil, repeats: true)
+        t.tolerance = 0.1
         RunLoop.main.add(t, forMode: .common)
         ageTimer = t
     }
@@ -864,6 +931,15 @@ enum NewsListRow: Hashable {
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         pullNeedsRelease = false
+        if !decelerate { noteVisibleRows() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        noteVisibleRows()
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        noteVisibleRows()
     }
 
     func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) {
@@ -901,7 +977,7 @@ enum NewsListRow: Hashable {
             switch seg {
             case .added:
                 let s = NewsAddedStore.shared
-                if s.hasOlder && !s.isLoadingOlder && !s.isLoadingInitial && !s.isJumping && !s.hasError { s.loadOlder() }
+                if s.hasOlder && !s.isLoadingOlder && !s.isLoadingInitial && !s.isJumping { s.loadOlder() }
             case .forYou:
                 NewsForYouStore.shared.loadMore()
             }
@@ -941,8 +1017,11 @@ enum NewsListRow: Hashable {
             }
         case .loading:
             // Rests 8 pt under the field inside the 60 pt hold; follows the list when it moves.
-            let extra = g - NewsPullMath.hold
-            let top = NewsPullMath.restTop + (extra > 0 ? extra * 0.45 : extra)
+            // Continuous with the idle pose at the threshold (top = restTop there), rests at restTop when
+            // held at `hold`, and follows the list 1:1 below the hold.
+            let top = g >= NewsPullMath.hold
+                ? NewsPullMath.restTop + max(0, g - NewsPullMath.threshold) * 0.45
+                : NewsPullMath.restTop + (g - NewsPullMath.hold)
             setDrop(top: top, diameter: NewsPullMath.dropDiameter, alpha: 1)
         case .retracting:
             break   // the retract animation poses the drop

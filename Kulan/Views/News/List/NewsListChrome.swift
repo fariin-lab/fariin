@@ -81,6 +81,14 @@ final class NewsSkeletonView: UIView {
             view.builtSize = .zero
             view.setNeedsLayout()
         }
+        // Reduce Motion can change while the skeleton is up: stop or restart the sweep then.
+        NotificationCenter.default.addObserver(self, selector: #selector(reduceMotionChanged),
+                                               name: UIAccessibility.reduceMotionStatusDidChangeNotification,
+                                               object: nil)
+    }
+
+    @objc private func reduceMotionChanged() {
+        startShimmer()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
