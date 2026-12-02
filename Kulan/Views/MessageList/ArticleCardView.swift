@@ -282,6 +282,9 @@ enum ArticleCardLayout {
 /// do, so the button and the rest of the card open it alike.
 final class ArticleCardView: UIView {
     private let cover = RowImageView(frame: .zero)
+    /// Clips the cover to the hero. The cover inside is drawn at the picture's own shape, placed so
+    /// the writer's focus point (`cv.fx/fy`) sits at the hero's centre, clamped to the picture's edges.
+    private let coverClip = UIView()
     private let panel = UIView()
     private let fade = CAGradientLayer()
     private let eyebrow = UILabel()
@@ -301,7 +304,7 @@ final class ArticleCardView: UIView {
     private var observer: NSObjectProtocol?
 
     /// The cover (or colour block): where the reader's open grows from and its close shrinks to.
-    var heroSourceView: UIView { plan?.hasCover == true ? cover : panel }
+    var heroSourceView: UIView { plan?.hasCover == true ? coverClip : panel }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -311,7 +314,10 @@ final class ArticleCardView: UIView {
         cover.clipsToBounds = true
         cover.showsLoadingIndicator = false
         cover.fadesArrival = true
-        addSubview(cover)
+        coverClip.clipsToBounds = true
+        coverClip.isUserInteractionEnabled = false
+        coverClip.addSubview(cover)
+        addSubview(coverClip)
         addSubview(panel)
         fade.startPoint = CGPoint(x: 0.5, y: 0)
         fade.endPoint = CGPoint(x: 0.5, y: 1)
@@ -351,6 +357,29 @@ final class ArticleCardView: UIView {
 
     deinit {
         if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    /// The cover's frame inside a hero of `hero` size: the picture aspect-filled, then moved so the
+    /// focus point (0...1 of the picture) lands at the hero's centre, without showing past an edge.
+    /// No known picture size (old posts) = the plain centred fill, the same as before.
+    static func focusedCoverFrame(hero: CGSize, picture: CGSize, focus: CGPoint, scale: CGFloat) -> CGRect {
+        let full = CGRect(origin: .zero, size: hero)
+        guard hero.width > 0, hero.height > 0, picture.width > 0, picture.height > 0,
+              picture.width.isFinite, picture.height.isFinite else { return full }
+        let s = max(hero.width / picture.width, hero.height / picture.height)
+        let w = picture.width * s
+        let h = picture.height * s
+        let fx = min(max(focus.x.isFinite ? focus.x : 0.5, 0), 1)
+        let fy = min(max(focus.y.isFinite ? focus.y : 0.5, 0), 1)
+        let px = max(scale, 1)
+        let x = min(max(hero.width / 2 - fx * w, hero.width - w), 0)
+        let y = min(max(hero.height / 2 - fy * h, hero.height - h), 0)
+        // Whole pixels, and never smaller than the hero, so no hairline of colour shows at an edge.
+        let rx = (x * px).rounded(.down) / px
+        let ry = (y * px).rounded(.down) / px
+        let rw = max(((w * px).rounded(.up)) / px, hero.width - rx)
+        let rh = max(((h * px).rounded(.up)) / px, hero.height - ry)
+        return CGRect(x: rx, y: ry, width: rw, height: rh)
     }
 
     override func layoutSubviews() {
@@ -400,13 +429,20 @@ final class ArticleCardView: UIView {
         // Hero: the cover picture, or a flat block of the channel colour.
         if p.hasCover {
             panel.isHidden = true
+            coverClip.isHidden = false
             cover.isHidden = false
-            cover.frame = p.hero
+            coverClip.frame = p.hero
+            coverClip.backgroundColor = p.heroColor
+            cover.frame = ArticleCardView.focusedCoverFrame(
+                hero: p.hero.size, picture: CGSize(width: b.coverWidth ?? 0, height: b.coverHeight ?? 0),
+                focus: CGPoint(x: b.card.coverFocusX ?? 0.5, y: b.card.coverFocusY ?? 0.5),
+                scale: traitCollection.displayScale)
             cover.backgroundColor = p.heroColor
             if !sameCard { cover.reset() }
             let placeholder = b.coverBlurhash.flatMap { ArticleCardView.blur($0) }
             cover.configure(url: b.coverUrl, enc: b.coverEnc, cid: cid, placeholder: placeholder)
         } else {
+            coverClip.isHidden = true
             cover.isHidden = true
             if !sameCard { cover.reset() }
             panel.isHidden = false
