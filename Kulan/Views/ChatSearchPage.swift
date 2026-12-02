@@ -1999,7 +1999,12 @@ struct ChatSearchPage: View {
     // MARK: Empty states
 
     @ViewBuilder private var emptyState: some View {
-        if hasChips {
+        if (!query.isEmpty || hasChips) && !me.isEmpty && messageHitsQuery != messageKey {
+            // The phone's messages for this text are not looked up yet (0.2 s plus the index
+            // scan): "No Results" or "Did you mean" here would flash and then make way for the
+            // Messages section. Nothing until `findMessages` has answered this query.
+            EmptyView()
+        } else if hasChips {
             // A chip on and nothing it lets through (or the index still building: its placeholder
             // rows are a section, so this only shows once it is done).
             VStack(spacing: 10) {
