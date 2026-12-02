@@ -189,6 +189,8 @@ struct ChatSearchOverlay: View {
         var photo: String = ""
         /// A public channel (owner 2026-10-29): its Recent row draws the channel shape and followers.
         var channel = false
+        /// A public group's Scam / Fake label when it was tapped; empty otherwise.
+        var label = ""
         var id: String { "\(kind.rawValue):\(key)" }
     }
 
@@ -238,7 +240,7 @@ struct ChatSearchOverlay: View {
 
     func record(group: PublicGroupHit) {
         remember(Entry(kind: .group, key: group.cid, title: group.title, handle: group.handle,
-                       photo: group.photoUrl ?? "", channel: group.isChannel),
+                       photo: group.photoUrl ?? "", channel: group.isChannel, label: group.label),
                  twin: "\(Kind.chat.rawValue):\(group.cid)")
     }
 
@@ -287,14 +289,14 @@ struct ChatSearchOverlay: View {
             guard let k = d["k"], let kind = Kind(rawValue: k),
                   let key = d["i"], !key.isEmpty else { return nil }
             return Entry(kind: kind, key: key, title: d["t"] ?? "", handle: d["h"] ?? "", photo: d["p"] ?? "",
-                         channel: d["c"] == "1")
+                         channel: d["c"] == "1", label: d["l"] ?? "")
         }
     }
 
     private func persist() {
         guard !account.isEmpty else { return }
         let raw = entries.map { ["k": $0.kind.rawValue, "i": $0.key, "t": $0.title, "h": $0.handle, "p": $0.photo,
-                                 "c": $0.channel ? "1" : ""] }
+                                 "c": $0.channel ? "1" : "", "l": $0.label] }
         UserDefaults.standard.set(raw, forKey: Self.key(for: account))
     }
 }
@@ -1219,7 +1221,7 @@ struct ChatSearchPage: View {
     /// A public group remembered in Recent, rebuilt from what was saved.
     private static func savedGroup(_ e: RecentSearches.Entry) -> PublicGroupHit? {
         PublicGroupHit(["kind": "group", "cid": e.key, "handle": e.handle,
-                        "title": e.title, "photoUrl": e.photo, "channel": e.channel])
+                        "title": e.title, "photoUrl": e.photo, "channel": e.channel, "label": e.label])
     }
 
     private func resultsModel() -> PageModel {
@@ -1711,7 +1713,7 @@ struct ChatSearchPage: View {
         case .publicGroup:
             if let g = m.groups[row.key] {
                 SearchPeerRow(name: g.title, photo: g.photoUrl, line: Self.groupCount(g), handle: g.handle,
-                              groupBadge: g.verified, squircle: g.isChannel)
+                              groupBadge: g.verified, groupLabel: g.label, squircle: g.isChannel)
             }
         case .recentPerson:
             if let e = m.recents[row.key] {

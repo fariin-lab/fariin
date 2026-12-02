@@ -30,6 +30,9 @@ struct PublicGroupHit: Identifiable, Equatable {
     var verified: Bool = false
     /// A channel (2026-10-28): the count is its followers.
     var isChannel = false
+    /// Fariin's Scam / Fake label ("scam" / "fake", else empty), drawn in place of the tick as in
+    /// every other list. Older servers send none.
+    var label = ""
     var id: String { cid }
 
     /// "@name · 12 members", the search row's second line.
@@ -55,6 +58,8 @@ struct PublicGroupHit: Identifiable, Equatable {
         self.isMember = row["isMember"] as? Bool ?? false
         self.verified = row["verified"] as? Bool ?? false
         self.isChannel = row["channel"] as? Bool ?? false
+        let l = (row["label"] as? String ?? "").lowercased()
+        self.label = (l == "scam" || l == "fake") ? l : ""
     }
 }
 
