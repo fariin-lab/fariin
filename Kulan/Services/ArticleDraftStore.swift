@@ -384,7 +384,9 @@ enum ArticleDraftStore {
         local.dirty = true
         persistLocalSoon()
         scheduleServerSave()
-        if local.aid == nil { ensureServerDraft() }
+        // A picture's `local:<key>` reaches the doc only here, after addPicture returned: the pump in
+        // addPicture skipped it as not referenced yet, so start its upload now (idempotent).
+        if local.aid == nil { ensureServerDraft() } else { pumpUploads() }
     }
 
     /// Adds a prepared picture: its bytes are kept next to the draft and uploaded in the background.
@@ -819,6 +821,7 @@ enum ArticleDraftStore {
         local.pendingSaveHash = nil
         status = .saved(d.savedAt)
         writeLocal()
+        pumpUploads()
     }
 
     /// ART_GONE on a new draft that this phone still holds (R17): a fresh server draft, every picture
