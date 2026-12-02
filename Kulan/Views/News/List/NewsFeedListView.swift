@@ -7,10 +7,9 @@ enum NewsListContent: Equatable {
     case search([NewsPost])
 }
 
-/// THE NEWS LIST (newsfeed SPEC 8.5): one UICollectionView with a custom layout. Section 0 = the top
-/// content the page hands in (Friends heading + the long-lived stories strip), section 1 = feed items.
-/// STEP 0.5 STUB: the exact init the page (L3) calls. Lane L2 replaces the body and the controller
-/// type; it must keep this init.
+/// THE NEWS LIST (newsfeed SPEC 8.5): one UICollectionView with a custom layout. The top content the
+/// page hands in (Friends heading + the long-lived stories strip) sits above the feed items, never in a
+/// reusable cell. The controller is `NewsFeedListController`; this init is the page's (L3) contract.
 struct NewsFeedListView: UIViewControllerRepresentable {
     let content: NewsListContent
     let mode: NewsDisplayMode
@@ -31,11 +30,17 @@ struct NewsFeedListView: UIViewControllerRepresentable {
         self.onModeChange = onModeChange
     }
 
-    func makeUIViewController(context: Context) -> UIHostingController<AnyView> {
-        UIHostingController(rootView: topContent)
+    func makeUIViewController(context: Context) -> NewsFeedListController {
+        NewsFeedListController(content: content, mode: mode, topContent: topContent, topContentID: topContentID,
+                               router: router, onModeChange: onModeChange)
     }
 
-    func updateUIViewController(_ vc: UIHostingController<AnyView>, context: Context) {
-        vc.rootView = topContent
+    func updateUIViewController(_ vc: NewsFeedListController, context: Context) {
+        vc.update(content: content, mode: mode, topContent: topContent, topContentID: topContentID,
+                  router: router, onModeChange: onModeChange)
+    }
+
+    static func dismantleUIViewController(_ vc: NewsFeedListController, coordinator: Coordinator) {
+        vc.teardown()
     }
 }

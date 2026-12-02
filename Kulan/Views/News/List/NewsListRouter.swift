@@ -24,4 +24,10 @@ import Observation
     @ObservationIgnored var openLink: (URL, NewsPost, NewsSurface) -> Void = { _, _, _ in }
 
     init() {}
+
+    /// The list's switch for `isTransitioning` (the setter stays private to this type). Written only
+    /// when the value changes, so the page is not redrawn for nothing.
+    func setTransitioning(_ on: Bool) {
+        if isTransitioning != on { isTransitioning = on }
+    }
 }
