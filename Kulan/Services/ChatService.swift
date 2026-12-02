@@ -6509,7 +6509,9 @@ enum ChatService {
     /// the bug this guard exists to stop.
     /// The last `findByHandle` could not ask, so its nil does not mean "nobody has this name".
     nonisolated(unsafe) static var handleLookupFailed = false
-    static func findByHandle(_ handle: String, allowSelf: Bool = false) async -> UserProfile? {
+    /// `cacheOnly`: only the copies already on the phone, no server read (global search's fallback
+    /// after its server call timed out: the network just proved slow, so no second wait on it).
+    static func findByHandle(_ handle: String, allowSelf: Bool = false, cacheOnly: Bool = false) async -> UserProfile? {
         handleLookupFailed = false
         var h = handle.trimmingCharacters(in: .whitespaces).lowercased()
         if h.hasPrefix("@") { h.removeFirst() }   // users type "@ayaan"
@@ -6519,8 +6521,15 @@ enum ChatService {
         // @search crashed the app (2026-09-24 audit). None of those can be a handle.
         guard !h.contains("/"), h != ".", h != "..", !(h.hasPrefix("__") && h.hasSuffix("__")),
               h.utf8.count <= 128 else { return nil }
+        // ⛔ BOUNDED (search fix #25, 2026-12-02): both reads were plain `getDocument()` with no
+        // deadline, so on a weak network global search's skeleton waited 10 s and more on them, past
+        // the 8 s cap the server call has. 5 s each, then the copy on the phone; neither = failed.
         do {
-            let nameDoc = try await db.collection("usernames").document(h).getDocument()
+            guard let nameDoc = await readWithin(5, db.collection("usernames").document(h), cacheOnly: cacheOnly) else {
+                debugLog("findByHandle: no answer for the name")
+                handleLookupFailed = true
+                return nil
+            }
             guard let nd = nameDoc.data(), let owner = nd["uid"] as? String, !owner.isEmpty else { return nil }
             // A RELEASED NAME STILL NAMES ITS OLD OWNER. `claimUsername` keeps the record with a
             // `releasedAt` stamp so nobody can snatch the name during the grace period — it is a
@@ -6529,7 +6538,11 @@ enum ChatService {
             // A name staff blocked (or any state but a plain hold) keeps its uid on the record, and
             // must not lead to that account (bug hunt J-84). The server reads it the same way.
             if let state = nd["state"] as? String, state != "held" { return nil }
-            let d = try await db.collection("users").document(owner).getDocument()
+            guard let d = await readWithin(5, db.collection("users").document(owner), cacheOnly: cacheOnly) else {
+                debugLog("findByHandle: no answer for the profile")
+                handleLookupFailed = true
+                return nil
+            }
             guard let data = d.data() else { return nil }
             let u = UserProfile(id: d.documentID, data: data)
             // An account scheduled for deletion is invisible: it must not be findable or startable a
@@ -6541,11 +6554,16 @@ enum ChatService {
             if u.banned, u.id != uid { return nil }
             if !allowSelf { guard u.id != uid else { return nil } }   // never "find" yourself
             return ProfileStore.indexed(u, fresh: !d.metadata.isFromCache)   // warms photo / call-privacy / verification
-        } catch {
-            debugLog("findByHandle failed:", error)
-            handleLookupFailed = true
-            return nil
         }
+    }
+
+    /// One document, `seconds` at most on the server read; when that read fails or is late, the copy
+    /// on the phone. nil = neither answered (the caller cannot tell "no such document" from that).
+    private static func readWithin(_ seconds: Double, _ ref: DocumentReference, cacheOnly: Bool = false) async -> DocumentSnapshot? {
+        if !cacheOnly, let fresh = await firstOf(seconds, { try? await ref.getDocument() }) as? DocumentSnapshot {
+            return fresh
+        }
+        return try? await ref.getDocument(source: .cache)
     }
 
     /// ⛔ PREFIX SEARCH IS BACK, ON THE SERVER — owner, 2026-10-04: "global search like the reference
@@ -6562,13 +6580,37 @@ enum ChatService {
     ///
     /// Server unreachable or refusing (old functions, rate limit): falls back to the exact lookup.
     /// First of `op` and a `seconds` timer; nil when the timer wins (the slow read is cancelled).
+    ///
+    /// ⚠️ A CONTINUATION, NOT A TASK GROUP (search fix #25, 2026-12-02). It was a task group, and a
+    /// group waits for every child on exit: a Firestore read ignores cancellation, so a hung read held
+    /// the caller for as long as it hung and the deadline did nothing. Now the timer resumes the
+    /// caller and the slow read finishes on its own, unwatched.
     private static func firstOf(_ seconds: Double, _ op: @escaping () async -> Any?) async -> Any? {
-        await withTaskGroup(of: Any?.self) { g in
-            g.addTask { await op() }
-            g.addTask { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)); return nil }
-            let first = await g.next() ?? nil
-            g.cancelAll()
-            return first
+        await withCheckedContinuation { (c: CheckedContinuation<Any?, Never>) in
+            let gate = FirstOfGate()
+            let work = Task {
+                let v = await op()
+                if gate.claim() { c.resume(returning: v) }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if gate.claim() {
+                    work.cancel()
+                    c.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    /// Lets exactly one of `firstOf`'s two racers resume its continuation.
+    private final class FirstOfGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var used = false
+        func claim() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if used { return false }
+            used = true
+            return true
         }
     }
 
@@ -6629,7 +6671,9 @@ enum ChatService {
     static func searchGlobal(prefix: String, groups: Bool) async -> GlobalAnswer {
         var q = prefix.trimmingCharacters(in: .whitespaces).lowercased()
         let typedAt = q.hasPrefix("@")
-        if typedAt { q.removeFirst() }
+        // "@ abdi": the keyboard often puts a space after "@". Drop it (and any extra "@") too, or
+        // the server gets "@ abdi", which no handle matches (search fix #27).
+        if typedAt { q = String(q.drop(while: { $0 == "@" || $0.isWhitespace })) }
         guard !q.isEmpty else { return GlobalAnswer() }
         // An "@" asks for a username only: the server does name search only without it.
         let sent = typedAt ? "@" + q : q
@@ -6638,7 +6682,9 @@ enum ChatService {
             // server has no answer for two letters, so then the exact handle stands alone, as before.
             let named: Task<SearchReply, Never>? = (q.count == 2 && !typedAt)
                 ? Task { await askSearch(sent, groups: groups) } : nil
-            let u = await findByHandle(q)
+            // Somebody I blocked is not a search result (search fix #28). The server's search drops
+            // them from 3 letters on; this exact lookup reads the profile directly and never checked.
+            let u = await findByHandle(q).flatMap { BlockList.snapshot.contains($0.id) ? nil : $0 }
             var out = GlobalAnswer()
             if let u, u.id != uid { out.people = [u] }
             out.failed = u == nil && handleLookupFailed
@@ -6664,6 +6710,7 @@ enum ChatService {
             }
             return out
         }
+        let asked = Date()
         switch await askSearch(sent, groups: groups) {
         case .rich(let a):
             return a
@@ -6673,8 +6720,13 @@ enum ChatService {
                 .compactMap { $0["uid"] as? String }.filter { $0 != uid }
             return GlobalAnswer(people: await profiles(uids), groups: groupHits, order: rowOrder(rows), failed: false)
         case .failed:
+            // A quick refusal (rate limit, old functions) leaves time for the exact lookup on the
+            // server. A slow one means the network is bad: the copies on the phone only, so the
+            // skeleton does not wait the 8 s and then the lookup's own reads on top (fix #25).
+            let slow = Date().timeIntervalSince(asked) >= 3
             var out = GlobalAnswer(failed: true)
-            if let u = await findByHandle(q), u.id != uid { out.people = [u] }
+            if let u = await findByHandle(q, cacheOnly: slow), u.id != uid,
+               !BlockList.snapshot.contains(u.id) { out.people = [u] }   // fix #28
             return out
         }
     }
