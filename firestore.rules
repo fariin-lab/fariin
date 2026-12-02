@@ -1022,6 +1022,18 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // NEWS STAGES 3 + 4 (2026-12-02). Kept apart from the Stage 2 read mark block in users/{uid}.
+    // The For you pool (`newsPool/all`) and its build lock (`newsPool/lease`) are read and written
+    // by the groups callables only (admin SDK); phones get posts through newsForYou. Spelled out so a
+    // later wildcard cannot open them by accident. Other server-only News data needs no rule here:
+    // users/{uid}/news/foryou (votes, hidden channels, served keys), config/newsCategories (served by
+    // newsInterests), followers/{uid}.news and users/{uid}/channels/{c}.news (light follows, written
+    // by followChannel / setChannelNews) all have no client write path, and the channels entry's
+    // update list above refuses `news`.
+    match /newsPool/{doc} {
+      allow read, write: if false;
+    }
+
     // ⛔ MESSAGE POLICY (owner 2026-10-18): Message Requests and the Chat Key, switched globally from
     // the admin panel. Read by every phone with a LIVE listener (MsgPolicy.swift) and by the
     // conversation rules (`requestsOnFor`, `chatKeyRequiredFor`); written only by adminApi
@@ -2018,7 +2030,9 @@ service cloud.firestore {
         // Server-only on every branch, the owner's too: Public/@name (setGroupUsername), e2ee, and a
         // channel's sync/preview/archive fields (audit B5-01). ONE list: a second diff here pushed a busy
         // admin write past the 1,000-expression ceiling (rules-tests/role-1018).
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isPublic', 'repliesOff', 'username', 'usernameLower', 'joinApproval', 'e2ee', 'e2eeOffAt', 'memberSince', 'endedAt', 'hideMembers', 'hideMembersBy', 'bubbleStylesOff', 'channel', 'followerCount', 'postCount', 'country', 'chSeq', 'chClearBefore', 'archivedAt', 'postPreview', 'deletedPostSeqs', 'uncountedDeletes', 'quotesOff', 'sharedWallpaper'])
+        // News S3 (2026-12-02): `newsCategory` (the For you topic tag) is set only by the server's
+        // tagging script; a channel admin tagging their own channel would steer the ranking.
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isPublic', 'repliesOff', 'username', 'usernameLower', 'joinApproval', 'e2ee', 'e2eeOffAt', 'memberSince', 'endedAt', 'hideMembers', 'hideMembersBy', 'bubbleStylesOff', 'channel', 'followerCount', 'postCount', 'country', 'chSeq', 'chClearBefore', 'archivedAt', 'postPreview', 'deletedPostSeqs', 'uncountedDeletes', 'quotesOff', 'sharedWallpaper', 'newsCategory'])
         && groupModWriteOK()
         && groupAddOK()   // audit F4: no adding someone with a block either way
         // owner 2026-10-18: the group wallpaper, groups only and a known shape (groupWallpaperOK).
