@@ -802,10 +802,11 @@ final class ArticleReaderController: UIViewController {
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let full = ArticleReaderLayout.build(doc, prefix: nil, column: column, page: width, theme: theme, scale: scale)
-            ArticleLayoutCache.shared.put(key, full)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
+                    // Only the newest build is kept: a late one must not overwrite a newer layout.
                     guard let self, generation == self.layoutGeneration, self.doc == doc else { return }
+                    ArticleLayoutCache.shared.put(key, full)
                     self.install(full, anchor: anchor, partial: false)
                 }
             }
