@@ -1,12 +1,38 @@
 import UIKit
 
-/// The "Post hidden" panel that replaces a For you row after Not Interested (newsfeed SPEC 6.4).
-/// Stage 3. STEP 0.5 STUB: exact init; lane L4 draws it.
+/// The "Post hidden" panel that replaces a For you row after Not Interested (newsfeed SPEC 6.4,
+/// ANIMATIONS 12). Asking phase: "Post hidden" / "Tell us more?" with Undo, then two choices:
+///   "Don't show posts from <channel>"  -> `onHideChannel` (hide_channel; phase .channelHidden)
+///   "Don't show posts like this"       -> `onHidePost`    (keeps the dislike only; phase .postHidden)
+/// A choice plays the success haptic and switches to the done phase AT ONCE (the store's answer later
+/// sets the same phase, which is then a no-op). Undo plays the selection tap and calls `onUndo`.
+///
+/// The panel is one fixed height in both phases (`panelHeight`), so the list never re-lays it out when the
+/// phase changes. L2 places it in the row slot of `NewsItem.hidden` and calls:
+///   • `playLensIn()` right after the row swap (it waits the 0.08 s itself);
+///   • `update(_:animated:)` when the store's state for this row changes;
+///   • `playLeave(completion:)` at `NewsHiddenMotion.panelLeaveDelay(otherRows:)` after a choice.
+/// The other steps of the flow (row fade, staggered channel fades, Undo return) are in `NewsHiddenMotion`.
 final class NewsHiddenPanelView: UIView {
     private(set) var state: NewsHiddenState
     private let onHideChannel: () -> Void
     private let onHidePost: () -> Void
     private let onUndo: () -> Void
+
+    /// Row height of the panel, both phases (8 + card 176 + 8).
+    static let panelHeight: CGFloat = 192
+    static func height(width: CGFloat) -> CGFloat { panelHeight }
+
+    private let card = UIView()
+    private let asking = UIView()
+    private let doneView = UIView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let undoButton = UIButton(type: .system)
+    private let channelChoice = NewsHiddenChoiceButton(symbol: "eye.slash")
+    private let postChoice = NewsHiddenChoiceButton(symbol: "hand.thumbsdown")
+    private let checkmark = UIImageView()
+    private let doneLabel = UILabel()
 
     init(state: NewsHiddenState, onHideChannel: @escaping () -> Void,
          onHidePost: @escaping () -> Void, onUndo: @escaping () -> Void) {
@@ -15,7 +41,307 @@ final class NewsHiddenPanelView: UIView {
         self.onHidePost = onHidePost
         self.onUndo = onUndo
         super.init(frame: .zero)
+        build()
+        render(animated: false)
     }
 
     required init?(coder: NSCoder) { return nil }
+
+    // MARK: Building
+
+    private func build() {
+        backgroundColor = .clear
+        card.backgroundColor = .secondarySystemBackground
+        card.layer.cornerRadius = 16
+        card.layer.cornerCurve = .continuous
+        card.clipsToBounds = true
+        addSubview(card)
+        card.addSubview(asking)
+        card.addSubview(doneView)
+
+        titleLabel.text = "Post hidden"
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.textColor = .label
+        titleLabel.adjustsFontForContentSizeCategory = false
+        asking.addSubview(titleLabel)
+
+        subtitleLabel.text = "Tell us more?"
+        subtitleLabel.font = .systemFont(ofSize: 13, weight: .regular)
+        subtitleLabel.textColor = .secondaryLabel
+        asking.addSubview(subtitleLabel)
+
+        undoButton.setTitle("Undo", for: .normal)
+        undoButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        undoButton.setTitleColor(.fariinAction, for: .normal)
+        undoButton.contentHorizontalAlignment = .right
+        undoButton.accessibilityLabel = "Undo, show the post again"
+        undoButton.addAction(UIAction { [weak self] _ in self?.undoTapped() }, for: .touchUpInside)
+        asking.addSubview(undoButton)
+
+        channelChoice.setTitle("Don't show posts from \(state.post.channel.title)")
+        channelChoice.addAction(UIAction { [weak self] _ in self?.choose(.channelHidden) }, for: .touchUpInside)
+        asking.addSubview(channelChoice)
+
+        postChoice.setTitle("Don't show posts like this")
+        postChoice.addAction(UIAction { [weak self] _ in self?.choose(.postHidden) }, for: .touchUpInside)
+        asking.addSubview(postChoice)
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 28, weight: .regular)
+        checkmark.image = UIImage(systemName: "checkmark.circle.fill", withConfiguration: cfg)
+        checkmark.tintColor = .fariinAction
+        checkmark.contentMode = .center
+        doneView.addSubview(checkmark)
+
+        doneLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        doneLabel.textColor = .label
+        doneLabel.textAlignment = .center
+        doneLabel.numberOfLines = 2
+        doneLabel.lineBreakMode = .byTruncatingMiddle
+        doneView.addSubview(doneLabel)
+        doneView.isAccessibilityElement = true
+        doneView.accessibilityTraits = .staticText
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        card.frame = CGRect(x: 16, y: 8, width: max(0, w - 32), height: max(0, bounds.height - 16))
+        let cw = card.bounds.width
+        asking.bounds = card.bounds
+        asking.center = CGPoint(x: card.bounds.midX, y: card.bounds.midY)
+        doneView.bounds = card.bounds
+        doneView.center = CGPoint(x: card.bounds.midX, y: card.bounds.midY)
+
+        titleLabel.frame = CGRect(x: 16, y: 14, width: max(0, cw - 32 - 80), height: 20)
+        undoButton.frame = CGRect(x: cw - 16 - 80, y: 2, width: 80, height: 44)
+        subtitleLabel.frame = CGRect(x: 16, y: 36, width: max(0, cw - 32), height: 18)
+        channelChoice.frame = CGRect(x: 12, y: 64, width: max(0, cw - 24), height: 44)
+        postChoice.frame = CGRect(x: 12, y: 116, width: max(0, cw - 24), height: 44)
+
+        let ch = card.bounds.height
+        checkmark.frame = CGRect(x: 0, y: ch / 2 - 34, width: cw, height: 32)
+        doneLabel.frame = CGRect(x: 24, y: ch / 2 + 4, width: max(0, cw - 48), height: 40)
+    }
+
+    // MARK: State
+
+    /// The store's state for this row. A phase already shown (set at the tap) changes nothing.
+    func update(_ newState: NewsHiddenState, animated: Bool) {
+        let changed = newState.phase != state.phase || newState.post.channel.title != state.post.channel.title
+        state = newState
+        guard changed else { return }
+        channelChoice.setTitle("Don't show posts from \(state.post.channel.title)")
+        render(animated: animated)
+    }
+
+    private func choose(_ phase: NewsHiddenState.Phase) {
+        guard state.phase == .asking else { return }
+        Haptics.notify(.success)
+        state.phase = phase
+        render(animated: true)
+        if phase == .channelHidden {
+            NewsHiddenChannelNames.remember(cid: state.post.channel.cid, title: state.post.channel.title)
+            onHideChannel()
+        } else {
+            onHidePost()
+        }
+    }
+
+    private func undoTapped() {
+        guard state.phase == .asking else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        onUndo()
+    }
+
+    /// ANIMATIONS 12.8 - 12.10: the asking half leaves (0.4 smooth), the done half comes in from 0.92,
+    /// the checkmark pops from 0.7 (spring 0.5, bounce 0.35). Reduce Motion: fades only.
+    private func render(animated: Bool) {
+        let isDone = state.phase != .asking
+        switch state.phase {
+        case .asking: doneLabel.text = nil
+        case .channelHidden: doneLabel.text = "Posts from \(state.post.channel.title) hidden"
+        case .postHidden: doneLabel.text = "We'll show fewer posts like this"
+        }
+        doneView.accessibilityLabel = doneLabel.text
+        asking.isUserInteractionEnabled = !isDone
+        asking.accessibilityElementsHidden = isDone
+        doneView.accessibilityElementsHidden = !isDone
+        guard animated else {
+            asking.alpha = isDone ? 0 : 1
+            doneView.alpha = isDone ? 1 : 0
+            doneView.transform = .identity
+            checkmark.transform = .identity
+            return
+        }
+        let rm = NewsMotion.reduceMotion
+        if isDone {
+            doneView.alpha = 0
+            doneView.transform = rm ? .identity : CGAffineTransform(scaleX: 0.92, y: 0.92)
+            checkmark.transform = rm ? .identity : CGAffineTransform(scaleX: 0.7, y: 0.7)
+        }
+        UIView.animate(springDuration: 0.4, bounce: 0, initialSpringVelocity: 0, delay: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction], animations: {
+            self.asking.alpha = isDone ? 0 : 1
+            self.doneView.alpha = isDone ? 1 : 0
+            self.doneView.transform = .identity
+        }, completion: nil)
+        if isDone && !rm {
+            UIView.animate(springDuration: 0.5, bounce: 0.35, initialSpringVelocity: 0, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: {
+                self.checkmark.transform = .identity
+            }, completion: nil)
+        }
+        if isDone { UIAccessibility.post(notification: .announcement, argument: doneLabel.text) }
+    }
+
+    // MARK: Motion attach points
+
+    /// ANIMATIONS 12.4: 0.08 s after the rows change, opacity 0 -> 1 and scale 0.94 -> 1 on the lens
+    /// spring (0.5 s, bounce 0.3). Reduce Motion: no scale. Call once, right after the swap.
+    func playLensIn() {
+        let rm = NewsMotion.reduceMotion
+        card.alpha = 0
+        card.transform = rm ? .identity : CGAffineTransform(scaleX: 0.94, y: 0.94)
+        UIView.animate(springDuration: 0.5, bounce: rm ? 0 : 0.3, initialSpringVelocity: 0,
+                       delay: NewsHiddenMotion.lensDelay,
+                       options: [.allowUserInteraction], animations: {
+            self.card.alpha = 1
+            self.card.transform = .identity
+        }, completion: nil)
+    }
+
+    /// ANIMATIONS 12.12 / 12.13: the card fades from where it is over 0.16 s easeOut, then `completion`
+    /// (the list removes the row on `NewsMotion.rows`).
+    func playLeave(completion: @escaping () -> Void) {
+        card.layer.removeAllAnimations()
+        UIView.animate(withDuration: NewsHiddenMotion.fadeDuration, delay: 0,
+                       options: [.curveEaseOut, .beginFromCurrentState]) {
+            self.card.alpha = 0
+        } completion: { _ in
+            completion()
+        }
+    }
+}
+
+/// One of the panel's two choices: icon + 15 pt text on a quiet rounded plate, 44 tall. Press: alpha
+/// 0.8, scale 0.97 on a 0.25 s spring with damping 0.7 (ANIMATIONS 12.6).
+private final class NewsHiddenChoiceButton: UIControl {
+    private let icon = UIImageView()
+    private let title = UILabel()
+
+    init(symbol: String) {
+        super.init(frame: .zero)
+        backgroundColor = .tertiarySystemFill
+        layer.cornerRadius = 12
+        layer.cornerCurve = .continuous
+        let cfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+        icon.image = UIImage(systemName: symbol, withConfiguration: cfg)
+        icon.tintColor = .label
+        icon.contentMode = .center
+        addSubview(icon)
+        title.font = .systemFont(ofSize: 15, weight: .regular)
+        title.textColor = .label
+        title.lineBreakMode = .byTruncatingMiddle
+        addSubview(title)
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    func setTitle(_ text: String) {
+        title.text = text
+        accessibilityLabel = text
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        icon.frame = CGRect(x: 12, y: 0, width: 24, height: bounds.height)
+        title.frame = CGRect(x: 44, y: 0, width: max(0, bounds.width - 44 - 12), height: bounds.height)
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            let on = isHighlighted
+            UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.alpha = on ? 0.8 : 1
+                self.transform = on ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
+            }
+        }
+    }
+}
+
+/// The steps of the Not Interested flow around the panel (newsfeed SPEC 6.4, ANIMATIONS 12), for the
+/// list (L2) to run on its rows. Times in seconds.
+@MainActor enum NewsHiddenMotion {
+    /// 12.2: the post row's content fades 1 -> 0 over 0.16 s easeOut.
+    static let fadeDuration: TimeInterval = 0.16
+    /// 12.3: the panel replaces the row 0.16 s after Not Interested (rows ride `NewsMotion.rows`).
+    static let swapDelay: TimeInterval = 0.16
+    /// 12.4: the panel's lens-in starts 0.08 s after the swap.
+    static let lensDelay: TimeInterval = 0.08
+    /// 12.11: the channel's i-th other visible post starts fading at 0.45 + 0.12 i.
+    static func channelRowFadeStart(index i: Int) -> TimeInterval { 0.45 + 0.12 * Double(i) }
+    /// 12.12: the panel leaves at max(1.7, 0.45 + 0.12 n + 0.6) after a choice (n = other rows faded).
+    static func panelLeaveDelay(otherRows n: Int) -> TimeInterval { max(1.7, 0.45 + 0.12 * Double(n) + 0.6) }
+    /// 12.13: Undo -> the panel fades 0.16 s, the post returns 0.08 s later.
+    static let undoReturnDelay: TimeInterval = 0.16 + 0.08
+    /// 12.13: the returning post rises from +12 pt.
+    static let undoRise: CGFloat = 12
+
+    /// 12.2 on any row content view: alpha to 0 over 0.16 s easeOut, then `completion`.
+    static func fadeOut(_ view: UIView, completion: (() -> Void)? = nil) {
+        UIView.animate(withDuration: fadeDuration, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+            view.alpha = 0
+        } completion: { _ in
+            completion?()
+        }
+    }
+
+    /// 12.13 on the restored row's content: opacity 0 -> 1 and up from +12 pt on `NewsMotion.appear`
+    /// (smooth 0.45 s). Reduce Motion: fade only. The selection haptic is played by the panel's Undo.
+    static func undoReturn(_ view: UIView) {
+        let rm = NewsMotion.reduceMotion
+        view.alpha = 0
+        view.transform = rm ? .identity : CGAffineTransform(translationX: 0, y: undoRise)
+        UIView.animate(springDuration: 0.45, bounce: 0, initialSpringVelocity: 0, delay: 0,
+                       options: [.allowUserInteraction], animations: {
+            view.alpha = 1
+            view.transform = .identity
+        }, completion: nil)
+    }
+
+    /// After "Don't show posts from": the 5 s toast with Undo (SPEC 6.4 step 4). Undo calls
+    /// `NewsForYouStore.unhideChannel(cid)`; rows already removed stay removed.
+    static func showChannelHiddenToast(in host: UIView, post: NewsPost, onUndo: @escaping () -> Void) {
+        NewsUndoToast.show(in: host, text: "\(post.channel.title) hidden", onUndo: onUndo)
+    }
+}
+
+/// Titles of channels hidden from For you, so the Hidden Channels page can name them (the store keeps
+/// only ids). Per uid, in UserDefaults; `NewsSession.wipe(uid:)` should call `wipe(uid:)`.
+enum NewsHiddenChannelNames {
+    private static func key(_ uid: String) -> String { "news.hiddenChannelNames.v1.\(uid)" }
+
+    @MainActor static func remember(cid: String, title: String) {
+        guard let uid = AuthService.shared.uid, !uid.isEmpty, !cid.isEmpty else { return }
+        var map = all(uid: uid)
+        map[cid] = title
+        UserDefaults.standard.set(map, forKey: key(uid))
+    }
+
+    static func all(uid: String) -> [String: String] {
+        (UserDefaults.standard.dictionary(forKey: key(uid)) as? [String: String]) ?? [:]
+    }
+
+    @MainActor static func title(for cid: String) -> String? {
+        guard let uid = AuthService.shared.uid, !uid.isEmpty else { return nil }
+        return all(uid: uid)[cid]
+    }
+
+    static func wipe(uid: String) {
+        UserDefaults.standard.removeObject(forKey: key(uid))
+    }
 }

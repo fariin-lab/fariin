@@ -153,4 +153,30 @@ final class NewsSwipeTests: XCTestCase {
         for _ in 0..<60 { b.step(1.0 / 120.0) }
         XCTAssertEqual(a.value, b.value, accuracy: 0.01)
     }
+    // MARK: - Interests block wrap (8.4) and the hidden panel timings (6.4)
+
+    func testInterestsWrapCentresEachLine() {
+        // 343 wide (W 375 - 32): 100 + 6 + 100 + 6 + 100 = 312 fits; the fourth chip wraps.
+        let laid = NewsInterestsLayout.layout(widths: [100, 100, 100, 80], maxWidth: 343)
+        XCTAssertEqual(laid.lines, 2)
+        XCTAssertEqual(laid.frames[0].minX, (343 - 312) / 2, accuracy: acc)
+        XCTAssertEqual(laid.frames[1].minX, laid.frames[0].maxX + 6, accuracy: acc)
+        XCTAssertEqual(laid.frames[3].minY, 36, accuracy: acc)
+        XCTAssertEqual(laid.frames[3].minX, (343 - 80) / 2, accuracy: acc)
+        XCTAssertEqual(NewsInterestsLayout.height(lines: 2), 10 + 20 + 11 + 30 + 6 + 30 + 12, accuracy: acc)
+        XCTAssertEqual(NewsInterestsLayout.height(lines: 1), 83, accuracy: acc)
+        // A chip wider than the line is capped to it.
+        let wide = NewsInterestsLayout.layout(widths: [500], maxWidth: 343)
+        XCTAssertEqual(wide.frames[0].width, 343, accuracy: acc)
+        XCTAssertEqual(NewsInterestsLayout.layout(widths: [], maxWidth: 343).lines, 0)
+    }
+
+    @MainActor func testHiddenPanelTimings() {
+        XCTAssertEqual(NewsHiddenMotion.channelRowFadeStart(index: 0), 0.45, accuracy: 0.0001)
+        XCTAssertEqual(NewsHiddenMotion.channelRowFadeStart(index: 3), 0.81, accuracy: 0.0001)
+        XCTAssertEqual(NewsHiddenMotion.panelLeaveDelay(otherRows: 0), 1.7, accuracy: 0.0001)
+        XCTAssertEqual(NewsHiddenMotion.panelLeaveDelay(otherRows: 6), 1.77, accuracy: 0.0001)
+        XCTAssertEqual(NewsHiddenMotion.undoReturnDelay, 0.24, accuracy: 0.0001)
+        XCTAssertEqual(NewsHiddenPanelView.panelHeight, 192, accuracy: 0.0001)
+    }
 }

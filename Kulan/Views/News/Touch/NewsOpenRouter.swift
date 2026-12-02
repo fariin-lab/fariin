@@ -68,5 +68,85 @@ enum NewsRoute: Hashable {
     static func openMedia(_ post: NewsPost, index: Int, from: UIView) {}
     static func openLink(_ url: URL, post: NewsPost, surface: NewsSurface) {}
     static func openArticle(_ post: NewsPost) {}
-    static func share(_ post: NewsPost, from: UIView) {}
+    /// Share (newsfeed SPEC 8.7, stage 3): the app's "Share with" sheet for the post's own link (its
+    /// Copy Link and the round system-share button). Nothing for a `noForwarding` channel (the menu
+    /// hides Share there too); no system share for `noSaving`. "Sent" lands as a toast on the list.
+    static func share(_ post: NewsPost, from: UIView) {
+        let cid = post.channel.cid
+        let rules = NewsRestrictions.lookup(cid: cid)
+        guard !rules.noForwarding, let link = NewsPostShare.link(for: post) else { return }
+        guard let presenter = NewsPostShare.presenter(for: from) else { return }
+        let toastHost = NewsPostShare.listView(for: from)
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        host.view.backgroundColor = .clear
+        host.modalPresentationStyle = .overFullScreen
+        weak var weakHost = host
+        host.rootView = AnyView(NewsShareSheetHost(
+            link: link, cid: cid, allowsSystemShare: !rules.noSaving,
+            onSent: { text in
+                if let toastHost { NewsUndoToast.show(in: toastHost, text: text) }
+            },
+            onClose: { weakHost?.dismiss(animated: false) }))
+        presenter.present(host, animated: false)
+    }
+}
+
+/// The post's own link and where to present from (stage 3 Share).
+@MainActor enum NewsPostShare {
+    /// `fariin.com/<name>/<n>` for a public channel whose @name is known here, else the id form
+    /// `fariin.com/c/<cid>/<n>`; `<n>` is the post number (`postSeq`) or, before numbers, its id
+    /// (the same shapes as `ChannelPostLink`).
+    static func link(for post: NewsPost) -> String? {
+        let cid = post.channel.cid
+        let ref = post.postSeq > 0 ? String(post.postSeq) : post.pos.mid
+        guard KulanApp.safeSegment(ref), KulanApp.safeSegment(cid),
+              let r = ref.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
+        let conv = ConversationsRepository.shared.conversations.first { $0.id == cid }
+            ?? ChannelFollows.shared.conversations.first { $0.id == cid }
+        if let conv, conv.isPublic, !conv.publicName.isEmpty,
+           let n = conv.publicName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
+            return "\(KulanApp.linkHost)/\(n)/\(r)"
+        }
+        guard let c = cid.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
+        return "\(KulanApp.linkHost)/c/\(c)/\(r)"
+    }
+
+    /// The top-most controller over the row's window.
+    static func presenter(for view: UIView) -> UIViewController? {
+        var top = view.window?.rootViewController ?? AppWindow.rootViewController
+        while let p = top?.presentedViewController, !p.isBeingDismissed { top = p }
+        return top
+    }
+
+    /// The view of the controller that owns the row (the list), so a toast sits above its tab bar
+    /// inset; the window as a fallback.
+    static func listView(for view: UIView) -> UIView? {
+        var r: UIResponder? = view
+        while let next = r?.next {
+            if let vc = next as? UIViewController { return vc.view }
+            r = next
+        }
+        return view.window
+    }
+}
+
+/// Presents the app's Share with sheet the SwiftUI way (its detents, search height and `dismiss`
+/// are SwiftUI presentation features), from a clear full-screen host that closes with it.
+private struct NewsShareSheetHost: View {
+    let link: String
+    let cid: String
+    let allowsSystemShare: Bool
+    let onSent: (String) -> Void
+    let onClose: () -> Void
+    @State private var shown = false
+
+    var body: some View {
+        Color.clear
+            .ignoresSafeArea()
+            .sheet(isPresented: $shown, onDismiss: onClose) {
+                SendContactSheet(contactText: link, sourceCid: cid, allowsSystemShare: allowsSystemShare,
+                                 onSent: onSent)
+            }
+            .onAppear { shown = true }
+    }
 }
