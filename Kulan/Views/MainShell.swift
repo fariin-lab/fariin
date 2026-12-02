@@ -1776,6 +1776,12 @@ struct ChatsView: View {
     /// lands after the close would refill `globalCache` for the next search; it is kept only when
     /// this is still the number it started under.
     @State private var searchSession = 0
+    /// The lowercased query whose server call failed (offline, timeout, rate limit) and has no
+    /// answer yet. The page then says the search could not reach Fariin, with Retry, instead of a
+    /// confident "No Results"; `lookUpPeople` keeps trying (see `waitToRetry`).
+    @State private var remoteFailed = ""
+    /// Bumped by the page's Retry: a failed lookup waiting in `waitToRetry` asks again at once.
+    @State private var searchRetry = 0
     @State private var path = NavigationPath()
     /// ⛔ TWO PANES ON A WIDE WINDOW (owner 2026-11-16, iPad and the unfolded iPhone Duo): the list on
     /// the left, the open chat on the right, no back button. Size class, not device or orientation,
@@ -2249,6 +2255,8 @@ struct ChatsView: View {
                 // page's own small spinner (`ChatSearchPage`, `repo.loadingWholeList`).
                 searching: remoteWaiting,
                 remoteAnswered: remoteAnswered,
+                remoteFailed: !remoteFailed.isEmpty && remoteFailed == searchTrimmed.lowercased(),
+                onRetrySearch: { searchRetry += 1 },
                 chats: { visible },
                 people: { newPeople },
                 myPeople: { myHits },
@@ -2338,7 +2346,7 @@ struct ChatsView: View {
         // it is looked for in messages only, never sent as a username (2026-12-01).
         guard !q.trimmingCharacters(in: CharacterSet(charactersIn: "@")).isEmpty, !q.hasPrefix("#") else {
             userHits = []; myHits = []; groupHits = []; globalOrder = []
-            remoteLoading = false; remoteAnswered = key; return
+            remoteLoading = false; remoteAnswered = key; remoteFailed = ""; return
         }
         // ⛔ THE REFERENCE APP'S TIMING — owner, 2026-10-04. A query answered before is answered again
         // at once with no request, no wait and no loading sign (theirs keeps one context per
@@ -2348,7 +2356,7 @@ struct ChatsView: View {
         if let cached = globalCache[key] {
             userHits = cached.people; myHits = cached.myPeople; groupHits = cached.groups
             globalOrder = cached.order
-            remoteLoading = false; remoteAnswered = key
+            remoteLoading = false; remoteAnswered = key; remoteFailed = ""
             return
         }
         // A different word, not more letters of the one answered: its people, groups and `my`
@@ -2371,32 +2379,66 @@ struct ChatsView: View {
         if let cached = globalCache[key] {
             userHits = cached.people; myHits = cached.myPeople; groupHits = cached.groups
             globalOrder = cached.order
-            remoteAnswered = key
+            remoteAnswered = key; remoteFailed = ""
             return
         }
-        // A pasted fariin.com/<name> link asks for the name in it (its owner comes first: the
-        // server sorts the exact name to the top).
-        let answer = await ChatService.searchGlobal(prefix: ChatSearch.linkName(q) ?? q, groups: Flags.groupsEnabled)
-        // An empty answer is an answer and is kept; a failure (timeout, offline, rate limit) is not.
-        // Not into a search that has closed since the call went out (its cache was emptied).
-        if !answer.failed && session == searchSession { globalCache[key] = answer }
-        // A failure from a task already cancelled is the cancel itself, not the server's answer:
-        // the lookup that replaced it is still out, so its rows and its waiting stay as they are.
-        if answer.failed && Task.isCancelled { return }
-        guard chatSearch.trimmingCharacters(in: .whitespaces) == q else { return }
-        // A failed second call for text that already has a good answer (the first call landed
-        // meanwhile) keeps the good rows rather than the failure's exact-handle fallback.
-        if answer.failed, let cached = globalCache[key] {
-            userHits = cached.people; myHits = cached.myPeople; groupHits = cached.groups
-            globalOrder = cached.order
+        var tries = 0
+        while true {
+            // A pasted fariin.com/<name> link asks for the name in it (its owner comes first: the
+            // server sorts the exact name to the top).
+            let answer = await ChatService.searchGlobal(prefix: ChatSearch.linkName(q) ?? q, groups: Flags.groupsEnabled)
+            // An empty answer is an answer and is kept; a failure (timeout, offline, rate limit) is not.
+            // Not into a search that has closed since the call went out (its cache was emptied).
+            if !answer.failed && session == searchSession { globalCache[key] = answer }
+            // A failure from a task already cancelled is the cancel itself, not the server's answer:
+            // the lookup that replaced it is still out, so its rows and its waiting stay as they are.
+            if answer.failed && Task.isCancelled { return }
+            guard chatSearch.trimmingCharacters(in: .whitespaces) == q else { return }
+            // A failed second call for text that already has a good answer (the first call landed
+            // meanwhile) keeps the good rows rather than the failure's exact-handle fallback.
+            if answer.failed, let cached = globalCache[key] {
+                userHits = cached.people; myHits = cached.myPeople; groupHits = cached.groups
+                globalOrder = cached.order
+                remoteAnswered = key; remoteFailed = ""
+                return
+            }
+            userHits = answer.people
+            myHits = answer.myPeople
+            globalOrder = answer.order
+            groupHits = answer.groups
             remoteAnswered = key
-            return
+            guard answer.failed else { remoteFailed = ""; return }
+            // FAILED IS NOT "NOTHING FOUND" (2026-12-02). Offline, a timeout or the per-minute limit
+            // used to end here as an answer, so the page said there were no results and stayed that
+            // way when the line came back. Now the page says the search could not reach Fariin,
+            // with Retry, and this asks again by itself (`waitToRetry`).
+            remoteFailed = key
+            remoteLoading = false
+            guard await waitToRetry(after: tries, query: q) else { return }
+            tries += 1
+            remoteLoading = true
         }
-        userHits = answer.people
-        myHits = answer.myPeople
-        globalOrder = answer.order
-        groupHits = answer.groups
-        remoteAnswered = key
+    }
+
+    /// The pause before a failed lookup asks again. Never while the phone has no route; once it
+    /// has one, 2, 5, 10 and 20 s on the first four failures (the server allows 30 calls a
+    /// minute, shared with mentions and add-people), then only a route coming back. Retry on the
+    /// page (`searchRetry`) cuts any wait short. False when the query moved on or the task ended.
+    private func waitToRetry(after tries: Int, query q: String) async -> Bool {
+        let pauses: [Double] = [2, 5, 10, 20]
+        let token = searchRetry
+        var waited = 0.0
+        var sawNoRoute = false
+        while true {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled || chatSearch.trimmingCharacters(in: .whitespaces) != q { return false }
+            if searchRetry != token { return true }
+            guard connection.routeUp else { sawNoRoute = true; waited = 0; continue }
+            waited += 0.5
+            // Back online after a stretch without a route: one more try, whatever the count.
+            if sawNoRoute && waited >= 1 { return true }
+            if tries < pauses.count && waited >= pauses[tries] { return true }
+        }
     }
 
     /// The two halves of `visible`, for the "Pinned" / "Chats" sections.
