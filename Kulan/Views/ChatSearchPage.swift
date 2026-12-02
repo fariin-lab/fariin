@@ -1239,6 +1239,35 @@ struct ChatSearchPage: View {
             && !(MessageRequests.rawStance(c, myUid: me) == .incoming && c.isBlockedByMe(me))
     }
 
+    /// `chats` in match tiers (0 exact, 1 whole words, 2 the rest), stable inside each tier.
+    private static func byMatch(_ chats: [Conversation], query: String, me: String) -> [Conversation] {
+        let q = ChatSearch.normalize(query).split(separator: " ").map(String.init)
+        guard !q.isEmpty, chats.count > 1 else { return chats }
+        let whole = q.joined(separator: " ")
+        func tier(_ c: Conversation) -> Int {
+            var names = [c.displayName(me)]
+            if c.isGroup {
+                if !c.publicName.isEmpty { names.append(c.publicName) }
+            } else {
+                let other = c.otherUid(me)
+                if !other.isEmpty, let h = ProfileStore.shared.known(other)?.handle ?? HandleIndex.handle(other) {
+                    names.append(h)
+                }
+            }
+            var best = 2
+            for n in names where !n.isEmpty {
+                let words = ChatSearch.normalize(n).split(separator: " ").map(String.init)
+                if words.joined(separator: " ") == whole { return 0 }
+                if q.allSatisfy({ words.contains($0) }) { best = 1 }
+            }
+            return best
+        }
+        return chats.enumerated()
+            .map { (tier: tier($0.element), index: $0.offset, chat: $0.element) }
+            .sorted { $0.tier != $1.tier ? $0.tier < $1.tier : $0.index < $1.index }
+            .map { $0.chat }
+    }
+
     /// A public group remembered in Recent, rebuilt from what was saved.
     private static func savedGroup(_ e: RecentSearches.Entry) -> PublicGroupHit? {
         PublicGroupHit(["kind": "group", "cid": e.key, "handle": e.handle,
@@ -1287,6 +1316,10 @@ struct ChatSearchPage: View {
             local.append(c)
             localIds.insert(g.cid)
         }
+        // ⛔ AN EXACT NAME FIRST (the reference app's local ranking): "ali" puts the chat named Ali
+        // above pinned and newer chats that merely start with it. Three tiers, exact name or @name,
+        // then every word a whole word, then the rest; the chat list's order inside each tier.
+        local = Self.byMatch(local, query: query, me: me)
         var byId: [String: Conversation] = [:]
         for c in local { byId[c.id] = c }
 
