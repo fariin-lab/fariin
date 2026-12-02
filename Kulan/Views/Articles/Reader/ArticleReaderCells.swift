@@ -1,5 +1,6 @@
 import UIKit
 import SwiftUI
+import Combine
 
 // THE READER'S CELLS (SPEC.md 4.2, 11.1). One cell per block, keyed by block id.
 //
@@ -334,11 +335,25 @@ final class ArticleImageBlockCell: UICollectionViewCell, UIContextMenuInteractio
     let imageView = UIImageView()
     private let caption = UILabel()
     private var ref: String?
-    private var blockId = ""
+    private(set) var blockId = ""
     private var load: Task<Void, Never>?
+    private var visibilityToken: AnyCancellable?
+
+    /// The photo viewer's key for this picture (`MediaOpenRects.key(.gallery, page id)`), "" = none.
+    /// While the viewer's flying copy owns the picture (drag down to close, and its landing), the
+    /// picture here steps aside. Without it the photo was on screen TWICE for the whole drag: the
+    /// copy under the finger and this one, still drawn in the article behind it.
+    var flightKey = "" {
+        didSet { if flightKey != oldValue { applyVisibility(MediaSourceVisibility.shared.hiddenId) } }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        // The value in the pipe, not the property: `@Published` emits in `willSet`, so the property
+        // still holds the previous key while the sink runs (see MediaBubbleView).
+        visibilityToken = MediaSourceVisibility.shared.hiddenIdPublisher
+            .removeDuplicates()
+            .sink { [weak self] id in self?.applyVisibility(id) }
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         imageView.layer.cornerCurve = .continuous
@@ -360,6 +375,11 @@ final class ArticleImageBlockCell: UICollectionViewCell, UIContextMenuInteractio
         load = nil
         ref = nil
         imageView.image = nil
+        flightKey = ""
+    }
+
+    private func applyVisibility(_ hiddenId: String?) {
+        imageView.alpha = (!flightKey.isEmpty && hiddenId == flightKey) ? 0 : 1
     }
 
     func configure(_ c: ArticleBlockCellContext, scale: CGFloat) {

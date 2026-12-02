@@ -93,6 +93,10 @@ final class ArticleReaderController: UIViewController {
     private var listener: ListenerRegistration?
     private var bodyTask: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
+    /// Block id -> the photo viewer's page id for that picture (`viewerPageIds`).
+    private var viewerPages: [String: String] = [:]
+    /// Held strongly: a presented controller keeps its transitioning delegate weakly.
+    private let viewerTransition = ArticleViewerTransition()
 
     /// The system's swipe-to-close only at the very top of the article.
     var allowsInteractiveClose: Bool {
@@ -404,6 +408,7 @@ final class ArticleReaderController: UIViewController {
             let c = cv.dequeueReusableCell(withReuseIdentifier: ArticleImageBlockCell.reuse, for: ip) as! ArticleImageBlockCell
             c.host = self
             c.configure(ctx, scale: scale)
+            c.flightKey = viewerPages[lb.block.id].map { MediaOpenRects.key(.gallery, $0) } ?? ""
             return c
         case .code:
             let c = cv.dequeueReusableCell(withReuseIdentifier: ArticleCodeBlockCell.reuse, for: ip) as! ArticleCodeBlockCell
@@ -835,6 +840,7 @@ final class ArticleReaderController: UIViewController {
         itemKeys = keys
         keyIndex = index
         blockKey = firstKey
+        viewerPages = doc.map { Self.viewerPageIds($0, aid: aid) } ?? [:]
         if let doc {
             if docWords == nil { docWords = ArticleReaderLayout.words(doc.blocks) }
             var before: [Int] = []
@@ -1599,6 +1605,7 @@ extension ArticleReaderController: ArticleReaderCellHost {
             if b.id == blockId { start = p }
         }
         guard let first = start ?? pages.first else { return }
+        captureViewerRects(pages.map(\.id))
         MediaOpenRects.capture(MediaOpenRects.key(.gallery, first.id), source.convert(source.bounds, to: nil),
                                cornerRadius: ArticleMetrics.imageCorner)
         let viewerSource = QuoteViewerSource(name: channelName, photoUrl: conversation?.avatarUrl,
@@ -1607,8 +1614,41 @@ extension ArticleReaderController: ArticleReaderCellHost {
         let host = UIHostingController(rootView: viewer)
         host.view.backgroundColor = .clear
         host.modalPresentationStyle = .overFullScreen
-        host.modalTransitionStyle = .crossDissolve
+        // Not the system cross-dissolve: on the way out it put the viewer back at full opacity and
+        // faded it again AFTER the photo had already flown home, so the black viewer flashed over
+        // the article for a moment. This one leaves at once when the viewer is already faded out.
+        host.transitioningDelegate = viewerTransition
         present(host, animated: true)
+    }
+
+    /// The viewer's page id for each picture block, the same ids `readerOpenImage` gives its pages
+    /// (local pictures, still uploading, are not pages).
+    static func viewerPageIds(_ doc: ArticleDoc, aid: String) -> [String: String] {
+        var out: [String: String] = [:]
+        var n = 0
+        for b in doc.blocks {
+            guard let img = b.image, !img.isLocal else { continue }
+            n += 1
+            out[b.id] = "\(aid)-a\(n)"
+        }
+        return out
+    }
+
+    /// Where each page's picture sits now, so a close after paging lands on THAT picture. A page
+    /// whose picture is not on screen gets an empty rect, which the close reads as "nowhere to land"
+    /// (it drifts down and fades) instead of flying to a place written down by an earlier visit.
+    private func captureViewerRects(_ pageIds: [String]) {
+        var onScreen: [String: CGRect] = [:]
+        let visible = collectionView.convert(collectionView.bounds, to: nil)
+        for cell in collectionView.visibleCells {
+            guard let c = cell as? ArticleImageBlockCell, let page = viewerPages[c.blockId] else { continue }
+            let r = c.imageView.convert(c.imageView.bounds, to: nil)
+            if r.width > 1, r.height > 1, r.intersects(visible) { onScreen[page] = r }
+        }
+        for id in pageIds {
+            MediaOpenRects.capture(MediaOpenRects.key(.gallery, id), onScreen[id] ?? .zero,
+                                   cornerRadius: ArticleMetrics.imageCorner)
+        }
     }
 
     func readerImageMenu(blockId: String) -> UIMenu? {
@@ -1693,5 +1733,67 @@ extension ArticleReaderController: ArticleReaderCellHost {
         case .update: readerUpdateApp()
         case .report: report()
         }
+    }
+}
+
+// MARK: - The photo viewer's door
+
+/// Opens the photo viewer with a short fade and closes it without one when it has already gone.
+///
+/// The viewer's close (drag down, or its X) flies the photo home itself and fades the viewer's root
+/// to 0 before it asks to be dismissed. The system cross-dissolve then ran its own exit on top: it
+/// drew the viewer at full opacity again and faded it out over the article, after the photo had
+/// landed. That was the flash at the end of every close. A viewer that is still visible (a plain
+/// dismiss with no flight) fades out as before.
+final class ArticleViewerTransition: NSObject, UIViewControllerTransitioningDelegate, UIViewControllerAnimatedTransitioning {
+    private var presenting = true
+
+    func animationController(forPresented _: UIViewController, presenting _: UIViewController,
+                             source _: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        presenting = true
+        return self
+    }
+
+    func animationController(forDismissed _: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        presenting = false
+        return self
+    }
+
+    func transitionDuration(using _: UIViewControllerContextTransitioning?) -> TimeInterval { 0.25 }
+
+    func animateTransition(using ctx: UIViewControllerContextTransitioning) {
+        let duration = transitionDuration(using: ctx)
+        if presenting {
+            guard let to = ctx.view(forKey: .to), let toVC = ctx.viewController(forKey: .to) else {
+                ctx.completeTransition(!ctx.transitionWasCancelled)
+                return
+            }
+            to.frame = ctx.finalFrame(for: toVC)
+            to.alpha = 0
+            ctx.containerView.addSubview(to)
+            UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+                to.alpha = 1
+            }, completion: { _ in
+                ctx.completeTransition(!ctx.transitionWasCancelled)
+            })
+            return
+        }
+        guard let from = ctx.view(forKey: .from) else {
+            ctx.completeTransition(!ctx.transitionWasCancelled)
+            return
+        }
+        // Already faded out by the viewer's own close: leave now, never draw it again.
+        if from.alpha < 0.01 {
+            from.removeFromSuperview()
+            ctx.completeTransition(!ctx.transitionWasCancelled)
+            return
+        }
+        UIView.animate(withDuration: duration * 0.8, delay: 0, options: [.curveEaseIn, .beginFromCurrentState], animations: {
+            from.alpha = 0
+        }, completion: { _ in
+            let done = !ctx.transitionWasCancelled
+            if done { from.removeFromSuperview() } else { from.alpha = 1 }
+            ctx.completeTransition(done)
+        })
     }
 }
