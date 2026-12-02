@@ -1840,7 +1840,7 @@ struct ThreadView: View {
             } else if let conv = conversation, conv.isChannel, !conv.users.contains(me), !groupModHidesChat {
                 // Not following: Follow where the composer goes (`ChannelFollowerBar`).
                 ChannelFollowerBar(conv: conv).transition(.opacity)
-            } else if conversation == nil, ChannelFollows.shared.follows(cid) {
+            } else if conversation == nil, ChannelFollows.shared.entry(cid) != nil {
                 // A channel I follow whose doc has not loaded yet (owner 2026-10-29: a follower
                 // got the composer in that gap, typed, and the post was refused). Nothing until it
                 // loads; a follower never gets a composer.
@@ -3626,7 +3626,7 @@ struct ThreadView: View {
         if guest?.preview.isChannel == true || repo.channelHint { return .channel }
         // A 1:1 chat's id is "uidA_uidB"; a group's or a channel's never has "_".
         if cid.contains("_") { return .chat }
-        if Conversation.Right.isChannel(cid) || ChannelFollows.shared.follows(cid)
+        if Conversation.Right.isChannel(cid) || ChannelFollows.shared.entry(cid) != nil
             || GroupDirectory.cachedPreview(name: nil, cid: cid)?.isChannel == true { return .channel }
         return .unknown
     }

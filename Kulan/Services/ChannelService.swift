@@ -127,7 +127,10 @@ enum ChannelService {
         // channel before this call returns, and nothing redrew it after the +1 was noted, so it was
         // known and never shown. Noted first, taken back if the follow fails or only files a request.
         let base = await MainActor.run { knownFollowerCount(cid) }
-        ChannelCountBias.note(cid, base: base, delta: 1)
+        // News "Add to Chats" (newsfeed SPEC 5.1): a News-only follower moving into Chats is already
+        // counted, so no +1 for the flip.
+        let flip = await MainActor.run { ChannelFollows.shared.isNewsOnly(cid) }
+        if !flip { ChannelCountBias.note(cid, base: base, delta: 1) }
         let status: String
         let rData: [String: Any]
         do {
@@ -135,14 +138,14 @@ enum ChannelService {
             rData = r.data as? [String: Any] ?? [:]
             status = (rData["status"] as? String) ?? "following"
         } catch {
-            ChannelCountBias.note(cid, base: base, delta: -1)
+            if !flip { ChannelCountBias.note(cid, base: base, delta: -1) }
             await MainActor.run {
                 followDone(cid)
                 ChannelFollows.shared.forgetFollowed(cid)
             }
             throw error
         }
-        if status == "requested" { ChannelCountBias.note(cid, base: base, delta: -1) }
+        if status == "requested" { if !flip { ChannelCountBias.note(cid, base: base, delta: -1) } }
         else { await adoptServerCount(cid, r: rData) }
         await MainActor.run {
             followDone(cid)
@@ -410,6 +413,9 @@ final class ChannelFollows {
         var read: Int; var muted: Bool; var pinned = false; var archived = false
         /// When a timed mute ends, ms (owner 2026-10-29: the group menu's 1 hour … 1 week); 0 = always.
         var mutedUntil: Double = 0
+        /// A light "Add to News" follow (newsfeed SPEC 4.2, server-written `news: true`): in News,
+        /// not in Chats. Only the News testers can make one.
+        var news = false
         /// Muted now: on, and its time (if any) not yet passed.
         var isMuted: Bool { muted && (mutedUntil <= 0 || mutedUntil > Date().timeIntervalSince1970 * 1000) }
     }
@@ -460,7 +466,41 @@ final class ChannelFollows {
     private(set) var muteTick = 0
 
     func entry(_ cid: String) -> Entry? { _ = muteTick; return entries[cid] }
-    func follows(_ cid: String) -> Bool { entries[cid] != nil }
+    /// Followed as a chat. ⛔ NEWS SPLIT (newsfeed SPEC 6.8, M36/M37): while News is on for me, a
+    /// News-only follow is NOT followed here, so the chat list, badges, forward picker, stories,
+    /// pushes and every other reader leave it alone. While News is off it is today's muted
+    /// followed channel, so turning the flag off strands nothing.
+    func follows(_ cid: String) -> Bool {
+        guard let e = entries[cid] else { return false }
+        return !(e.news && newsSplitOn)
+    }
+
+    // MARK: News (newsfeed SPEC 6.8)
+
+    /// News is on for the account these lists belong to. Pure inputs only (no main-actor read), so
+    /// every reader of `conversations` can ask it; reading `LiveFeatures` makes an observing view
+    /// redraw when the flag moves.
+    var newsSplitOn: Bool {
+        NewsFeature.isOn(uid: uid ?? Auth.auth().currentUser?.uid, users: LiveFeatures.shared.newsFeedUsers,
+                         off: LiveFeatures.shared.newsFeedOff)
+    }
+    /// A light follow (in News, not in Chats), whatever the flag says. The channel bars and News ask this.
+    func isNewsOnly(_ cid: String) -> Bool { entries[cid]?.news == true }
+    /// Every News-only follow.
+    var newsOnly: Set<String> { Set(entries.compactMap { $0.value.news ? $0.key : nil }) }
+    /// Every follow entry, News-only ones included (News' Added reads this; nothing else should).
+    var allIncludingNews: [String: Entry] { entries }
+    /// The channel's live document whatever kind of follow it is (restrictions fallback). Nil when it has
+    /// no live listener (News-only follows get none while News is on).
+    func liveDoc(_ cid: String) -> Conversation? { docs[cid] }
+
+    /// The News flag moved (RemoteFeatures): live slots and the chat list follow it now.
+    func newsGateChanged() {
+        guard uid != nil else { return }
+        syncLive(entries)
+        ConversationsRepository.shared.channelsChanged()
+        Task { @MainActor in StoriesRepository.shared.refreshChannelStories() }
+    }
 
     /// ⛔ LEAVE RIGHT AFTER JOIN (owner 2026-11-20: join a channel, then Leave took a long time).
     /// The channel page only offered Leave once my follow entry came back through the follow-list
@@ -471,12 +511,14 @@ final class ChannelFollows {
     func noteFollowed(_ cid: String) { if entries[cid] == nil { justFollowed.insert(cid) } }
     func forgetFollowed(_ cid: String) { justFollowed.remove(cid) }
     /// Following, as the screen should show it: the listener's entry, or the server's yes just now.
-    func followsNow(_ cid: String) -> Bool { entries[cid] != nil || justFollowed.contains(cid) }
+    func followsNow(_ cid: String) -> Bool { follows(cid) || justFollowed.contains(cid) }
 
-    /// Each followed channel as a conversation carrying my read count and mute.
+    /// Each followed channel as a conversation carrying my read count and mute. News-only follows
+    /// stay out while News is on (`NewsFollowFilter`).
     var conversations: [Conversation] {
-        docs.compactMap { cid, c in
-            guard let e = entries[cid] else { return nil }
+        let split = newsSplitOn
+        return docs.compactMap { cid, c in
+            guard let e = entries[cid], NewsFollowFilter.inChats(news: e.news, newsOn: split) else { return nil }
             var c = c
             c.followerRead = e.read
             // Muted as of this build, AND its end, so `Conversation.isMuted(me, now:)` also asks the
@@ -495,8 +537,9 @@ final class ChannelFollows {
     /// follower state under "__follow" (read, mute, pin, archive), so the next launch draws them in
     /// the first frame exactly as they were.
     var rawForDisk: [(id: String, data: [String: Any])] {
-        rawDocs.compactMap { cid, data in
-            guard let e = entries[cid] else { return nil }
+        let split = newsSplitOn
+        return rawDocs.compactMap { cid, data in
+            guard let e = entries[cid], NewsFollowFilter.inChats(news: e.news, newsOn: split) else { return nil }
             var d = data
             d["__follow"] = ["read": e.read, "muted": e.muted, "mutedUntil": e.mutedUntil,
                              "pinned": e.pinned, "archived": e.archived, "at": followedAt[cid] ?? 0]
@@ -517,6 +560,7 @@ final class ChannelFollows {
     /// answers, unless the follow list (once loaded) no longer has it. Never a blink out and back.
     func savedRowStillValid(_ cid: String) -> Bool {
         docs[cid] == nil && !answered.contains(cid) && !(listLoaded && entries[cid] == nil)
+            && !(entries[cid]?.news == true && newsSplitOn)   // a News-only follow is not a chat row
     }
 
     func start(uid: String) {
@@ -541,7 +585,8 @@ final class ChannelFollows {
                                                muted: data["muted"] as? Bool ?? false,
                                                pinned: data["pinned"] as? Bool ?? false,
                                                archived: data["archived"] as? Bool ?? false,
-                                               mutedUntil: (data["mutedUntil"] as? NSNumber)?.doubleValue ?? 0)
+                                               mutedUntil: (data["mutedUntil"] as? NSNumber)?.doubleValue ?? 0,
+                                               news: data["news"] as? Bool ?? false)
                 }
                 self.followedAt = at
                 self.apply(next, fromServer: !snap.metadata.isFromCache)
@@ -629,7 +674,8 @@ final class ChannelFollows {
         pendingReactions[cid]?[mid] = nil
         settledAt[cid + "/" + mid] = (confirmed, Date())
         // Into the source it came from, so the next snapshot of the OTHER listener's merge keeps it.
-        if follows(cid) { followRx[cid, default: [:]][mid] = confirmed }
+        // Any follow entry (a News-only one too) carries its picks in `rx`.
+        if entries[cid] != nil { followRx[cid, default: [:]][mid] = confirmed }
         else { adminRx[cid, default: [:]][mid] = confirmed }
         mergeRx()
     }
@@ -817,7 +863,9 @@ final class ChannelFollows {
         }
         // A channel just followed (or unfollowed): its stories join (or leave) the tray now, not
         // at the next five-minute ask (2026-10-29).
-        if listLoaded, Set(next.keys) != Set(entries.keys) {
+        // A follow moved between News and Chats too (the server leaves News-only channels' stories out).
+        if listLoaded, Set(next.keys) != Set(entries.keys)
+            || Set(next.compactMap { $0.value.news ? $0.key : nil }) != newsOnly {
             Task { @MainActor in StoriesRepository.shared.refreshChannelStories() }
         }
         // A channel no longer followed, by any road (my Unfollow, removed by an admin, the channel
@@ -832,23 +880,7 @@ final class ChannelFollows {
         listLoaded = true
         // The listener has these now: the stand-in from the server's yes is no longer needed.
         if !justFollowed.isDisjoint(with: next.keys) { justFollowed.subtract(next.keys) }
-        // A live document for the pinned channels first, then the most recently followed, up to
-        // `maxLive` (audit E4). The rest are still followed and known, just not listed live.
-        let ranked = next.keys.sorted { a, b in
-            let pa = next[a]?.pinned == true, pb = next[b]?.pinned == true
-            if pa != pb { return pa }
-            return (followedAt[a] ?? 0) > (followedAt[b] ?? 0)
-        }
-        let live = Set(ranked.prefix(Self.maxLive))
-        // Not listed live: no document will answer, so a saved row of it must not wait for one.
-        answered.formUnion(next.keys.filter { !live.contains($0) })
-        for (cid, l) in docListeners where !live.contains(cid) {
-            l.remove()
-            docListeners[cid] = nil
-            docs[cid] = nil
-            rawDocs[cid] = nil
-        }
-        for cid in live where docListeners[cid] == nil { attachDocListener(cid) }
+        syncLive(next)
         // Keep what I marked locally if the server has not caught up yet (a Mark as Unread is
         // taken as the server says once it has).
         var merged = next
@@ -861,6 +893,25 @@ final class ChannelFollows {
         entries = merged
         queueListRebuild()
         scheduleMuteExpiry()
+    }
+
+    /// A live document for the pinned channels first, then the most recently followed, up to
+    /// `maxLive` (audit E4). The rest are still followed and known, just not listed live.
+    /// News (SPEC 6.8, M45): normal follows rank before News-only ones, and while News is on a
+    /// News-only follow gets no live slot at all (News reads its head itself).
+    private func syncLive(_ next: [String: Entry]) {
+        let live = NewsFollowFilter.liveIds(
+            next.mapValues { NewsFollowFilter.LiveCandidate(pinned: $0.pinned, news: $0.news) },
+            followedAt: followedAt, newsOn: newsSplitOn, max: Self.maxLive)
+        // Not listed live: no document will answer, so a saved row of it must not wait for one.
+        answered.formUnion(next.keys.filter { !live.contains($0) })
+        for (cid, l) in docListeners where !live.contains(cid) {
+            l.remove()
+            docListeners[cid] = nil
+            docs[cid] = nil
+            rawDocs[cid] = nil
+        }
+        for cid in live where docListeners[cid] == nil { attachDocListener(cid) }
     }
 }
 

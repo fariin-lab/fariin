@@ -37,10 +37,32 @@ enum ChatRestriction: String, CaseIterable, Identifiable {
     /// Whether `r` is on for the chat `cid`, read from the live chat list. Viewers and sheets that
     /// only know the chat id ask here, so every screen reads the same value.
     static func isOn(_ r: ChatRestriction, cid: String) -> Bool {
-        guard let c = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) else {
-            return false
+        if let c = ConversationsRepository.shared.conversations.first(where: { $0.id == cid }) {
+            return c.isOn(r)
         }
-        return c.isOn(r)
+        // ⛔ NOT IN THE CHAT LIST IS NOT UNPROTECTED (newsfeed SPEC 6.8, M35): a News-only follow is
+        // kept out of Chats while News is on, so its channel is missing above. Its own live document
+        // (any follow), else the channel page's kept copy (Disable Sharing fields only). Only while
+        // News is on: everyone else keeps today's answer.
+        guard ChannelFollows.shared.newsSplitOn else { return false }
+        if let c = ChannelFollows.shared.liveDoc(cid) { return c.isOn(r) }
+        if let p = GroupDirectory.cachedPreview(name: nil, cid: cid) {
+            switch r {
+            case .noForwarding: return p.noForwarding
+            case .noSaving: return p.noSaving
+            case .noScreenshots: return false
+            }
+        }
+        // Nothing on the phone knows this channel's settings. A News-only follow fails CLOSED for
+        // forwarding and saving (SPEC 6.8: light follows are allowed on protected public channels);
+        // anything else keeps today's answer.
+        if ChannelFollows.shared.isNewsOnly(cid) {
+            switch r {
+            case .noForwarding, .noSaving: return true
+            case .noScreenshots: return false
+            }
+        }
+        return false
     }
 }
 

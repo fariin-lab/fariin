@@ -27,7 +27,28 @@ struct ChannelFollowerBar: View {
         return nil
     }
 
+    // ⛔ NEWS (owner-only, newsfeed SPEC 8.8): "+ Add to News" / "Added to News ›" / "Added to Chats ›"
+    // in place of Follow / Mute while News is on for me; a private or banned case keeps today's bar.
+    // With News off this is today's bar, untouched (`todayBody`).
+    private var newsBar: Bool {
+        let me = AuthService.shared.uid ?? ""
+        return NewsChannelBar.takesOver(cid: conv.id, canAddToNews: conv.isPublic,
+                                        banned: !me.isEmpty && conv.bannedUids.contains(me),
+                                        member: !me.isEmpty && conv.users.contains(me))
+    }
+
     var body: some View {
+        if newsBar {
+            let me = AuthService.shared.uid ?? ""
+            NewsChannelBar(cid: conv.id, title: conv.title, canAddToNews: conv.isPublic,
+                           banned: !me.isEmpty && conv.bannedUids.contains(me),
+                           member: !me.isEmpty && conv.users.contains(me))
+        } else {
+            todayBody
+        }
+    }
+
+    private var todayBody: some View {
         VStack(spacing: 8) {
             if let problem {
                 Text(problem).font(.system(size: 14)).foregroundStyle(.secondary)

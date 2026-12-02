@@ -676,7 +676,30 @@ struct PublicJoinBar: View {
     private var p: PublicGroupPreview { guest.preview }
     private var waiting: Bool { requestSent || p.requested }
 
+    // ⛔ NEWS (owner-only, newsfeed SPEC 8.8, B3): a channel's guest page is where For you and search
+    // open, so it gets the same "+ Add to News" bar as a followed page while News is on for me. Not
+    // for a channel that needs approval or has a request waiting, nor a refused one: today's bar.
+    // With News off this is today's bar, untouched (`todayBody`).
+    private var newsCanAdd: Bool { !p.needsApproval && !waiting }
+    private var newsBar: Bool {
+        p.isChannel && NewsChannelBar.takesOver(cid: p.cid, canAddToNews: newsCanAdd, banned: guest.refusal != nil,
+                                                member: p.isMember)
+    }
+
     var body: some View {
+        if newsBar {
+            NewsChannelBar(cid: p.cid, title: p.title, canAddToNews: newsCanAdd, banned: guest.refusal != nil,
+                           member: p.isMember, onJoinedChats: { [guest] in
+                // The Follow button's hand-over: the follower's chat in one frame (`join`).
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) { guest.joined = true }
+            })
+        } else {
+            todayBody
+        }
+    }
+
+    private var todayBody: some View {
         VStack(spacing: 8) {
             if let why = guest.refusal ?? joinError {
                 Text(why)
