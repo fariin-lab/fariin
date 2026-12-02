@@ -2672,7 +2672,9 @@ struct TopPeersRow: View {
                     .frame(width: badgeW, height: 20)
                     .background(Capsule().fill(muted ? Color(.systemGray) : Color.fariinAction))
                     .overlay(Capsule().stroke(Color(.systemBackground), lineWidth: 2))
-                    .offset(x: Self.cellWidth - badgeW * 1.8, y: 2)
+                    // The left edge stays where a one-digit dot sits and a wider pill grows to the
+                    // right (it used to grow left over the face), never past the cell.
+                    .offset(x: min(Self.cellWidth - 36, Self.cellWidth - badgeW), y: 2)
             }
         }
         .frame(width: Self.cellWidth, height: Self.height, alignment: .topLeading)
