@@ -1660,11 +1660,12 @@ struct ChatSearchPage: View {
                                   line: row.kind == .recentChat ? c.memberCountLabel : nil,
                                   groupBadge: c.showsGroupBadge,
                                   groupLabel: c.groupMod.label, squircle: c.isChannel,
-                                  unread: unread, muted: muted)
+                                  unread: unread, muted: muted,
+                                  groupKind: c.groupVerifiedType, official: OfficialChannel.isOfficial(c.id))
                 } else {
                     SearchPeerRow(name: c.displayName(me), photo: c.displayPhoto(me), uid: c.otherUid(me),
                                   lastSeen: row.kind == .recentChat, unread: unread, muted: muted,
-                                  personName: true)
+                                  personName: true, official: OfficialChannel.isOfficial(c.id))
                 }
             }
         case .person:
@@ -1728,7 +1729,9 @@ struct ChatSearchPage: View {
                                  uid: c?.isGroup == false ? c?.otherUid(me) : nil,
                                  groupBadge: c?.showsGroupBadge ?? false,
                                  groupLabel: c?.groupMod.label ?? "",
-                                 squircle: c?.isChannel ?? false)
+                                 squircle: c?.isChannel ?? false,
+                                 groupKind: c?.groupVerifiedType,
+                                 official: OfficialChannel.isOfficial(h.cid))
             }
         case .messageLoading:
             // The Messages placeholder: its own row shape, with one shine running down all six.
@@ -2129,6 +2132,10 @@ struct SearchMessageRow: View {
     var groupLabel: String = ""
     /// A channel's photo is the channel shape, as on every other row of the page.
     var squircle: Bool = false
+    /// The group's badge type: gold for a company, as in the chat list.
+    var groupKind: Verification.Kind? = nil
+    /// The official Fariin channel: its own tick, from the fixed id.
+    var official: Bool = false
 
     /// The reference app's message row, and the size every search row takes (`SearchRowMetrics`):
     /// a 60 pt face at 16, the text from 86, the chat's name 16 semibold with its mark, the date 14.
@@ -2140,10 +2147,12 @@ struct SearchMessageRow: View {
                 HStack(spacing: 4) {
                     Text(hit.chatName).font(SearchRowMetrics.titleFont)
                         .foregroundStyle(.primary).lineLimit(1)
-                    if let uid, !uid.isEmpty {
+                    if official {
+                        VerifiedTick(size: 14)
+                    } else if let uid, !uid.isEmpty {
                         VerifiedMark(uid: uid, size: 14)
                     } else {
-                        GroupVerifiedMark(on: groupBadge, size: 14, label: groupLabel)
+                        GroupVerifiedMark(on: groupBadge, size: 14, kind: groupKind, label: groupLabel)
                     }
                     Spacer(minLength: 8)
                     Text(Self.dateText(hit.date)).font(.system(size: 14))
@@ -2343,6 +2352,11 @@ struct SearchPeerRow: View {
     var groupBadge: Bool
     /// Fariin's Scam / Fake label on a group, shown in place of the tick (owner 2026-10-28).
     var groupLabel: String
+    /// The group's badge type (`Conversation.groupVerifiedType`): gold for a company, as in the chat list.
+    var groupKind: Verification.Kind?
+    /// The official Fariin channel: its own tick (`VerifiedTick`), drawn from the fixed id as the
+    /// chat list does, never from a field.
+    var official: Bool
     /// A channel's photo is the channel shape, as in the chat list (owner 2026-10-29).
     var squircle: Bool
     /// My chat's unread count, drawn at the end of the row (grey when muted), as in the chat list.
@@ -2362,7 +2376,10 @@ struct SearchPeerRow: View {
     /// the chat list (another file) builds this row for found people.
     init(name: String, photo: String?, uid: String? = nil, line: String? = nil, handle: String? = nil,
          lastSeen: Bool = false, groupBadge: Bool = false, groupLabel: String = "", squircle: Bool = false,
-         unread: Int = 0, muted: Bool = false, personName: Bool = false) {
+         unread: Int = 0, muted: Bool = false, personName: Bool = false,
+         groupKind: Verification.Kind? = nil, official: Bool = false) {
+        self.groupKind = groupKind
+        self.official = official
         self.unread = unread
         self.muted = muted
         self.personName = personName
@@ -2384,7 +2401,13 @@ struct SearchPeerRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     nameText.font(SearchRowMetrics.titleFont).foregroundStyle(.primary).lineLimit(1)
-                    if let uid { VerifiedMark(uid: uid, size: 14) } else { GroupVerifiedMark(on: groupBadge, size: 14, label: groupLabel) }
+                    if official {
+                        VerifiedTick(size: 14)
+                    } else if let uid {
+                        VerifiedMark(uid: uid, size: 14)
+                    } else {
+                        GroupVerifiedMark(on: groupBadge, size: 14, kind: groupKind, label: groupLabel)
+                    }
                 }
                 subtitle
             }
