@@ -2991,6 +2991,17 @@ final class ChatListTableController: UIViewController, UITableViewDataSource, UI
         host?.setSelected(id, false)
     }
 
+    /// Speed item 10 (2026-12-02): the finger is down on a chat's row (the system highlight comes
+    /// before the tap ends), so its chat starts loading now (`ChatHistoryPreloader.warmNow`). Only a
+    /// chat row outside Select mode: not a person from the search, the Activity row or a door. The
+    /// preloader's own rules decide whether anything is read (stale chats only, never a channel).
+    func tableView(_ tableView: UITableView, didHighlightRowAt indexPath: IndexPath) {
+        guard !tableView.isEditing, ChatListSection(rawValue: indexPath.section) != .people,
+              let id = rowId(at: indexPath), id != ActivityStore.rowId, !ChatListDoor.isDoor(id),
+              let c = conversation(at: indexPath) ?? configured[id]?.conv else { return }
+        ChatHistoryPreloader.shared.warmNow(c, reason: "touch")
+    }
+
     /// The id at a position, whichever section it is in. Bounds-checked for the same reason
     /// `conversation(at:)` is.
     private func rowId(at indexPath: IndexPath) -> String? {

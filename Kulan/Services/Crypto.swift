@@ -742,6 +742,29 @@ final class Crypto {
         return out
     }
 
+    /// Speed plan item 7 (2026-12-02): `preloadKeys`, but the caller waits at most `seconds`. The
+    /// reads go on after that and still fill the cache. For a page of old sealed group messages,
+    /// which should open with their writers' keys without a slow read holding the page for long.
+    func preloadKeys(_ uids: [String], waitingAtMost seconds: Double) async {
+        guard uids.contains(where: { !$0.isEmpty }) else { return }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let once = OnceFlag()
+            Task {
+                _ = await self.preloadKeys(uids)
+                if once.claim() { c.resume() }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if once.claim() { c.resume() }
+            }
+        }
+    }
+
+    /// Speed plan item 7: the key state now. It moves whenever any key this phone opens messages
+    /// with changes (`bumpKeyEpoch`), so a chat can tell "a key arrived since these rows were
+    /// decrypted" from "nothing changed" and skip a full re-decrypt in the second case.
+    var keyEpochNow: Int { currentKeyEpoch }
+
     /// KEY ROTATION RECOVERY (audit). Peer public keys were cached in memory AND on disk with no
     /// expiry, no listener and no refetch, so a contact who reinstalls or moves to a new phone
     /// (their per-device Keychain key does not migrate, so `initKeys` publishes a fresh pair) broke

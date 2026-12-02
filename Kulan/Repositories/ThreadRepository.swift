@@ -315,6 +315,24 @@ final class ThreadRepository {
     /// leaving and quickly reopening the same chat used to leave the old run alive with a strong
     /// `self`, and it could land after the new screen's cache was fresh and overwrite it.
     private var keyPreloadTask: Task<Void, Never>?
+    /// Speed plan 2026-12-02 (GOPEN#): when this open began, for the open's timing lines. Set when
+    /// the repository is made (the tap makes it) and again when a held one is opened anew.
+    @ObservationIgnored private var gopenT0 = Date()
+    /// The first cache window of this open has been logged (GOPEN# cacheWindow, once per open).
+    @ObservationIgnored private var gopenSawCache = false
+    /// Speed item 7 (2026-12-02): the key state (`Crypto.keyEpochNow`) the oldest window row still
+    /// held was decrypted under. A replay of the window is needed only when keys moved since.
+    /// `Int.max` = no window committed yet.
+    @ObservationIgnored private var windowKeyEpoch = Int.max
+    /// Speed item 7: a group whose new messages are not sealed. Only the writers of its old sealed
+    /// messages need their keys, so only theirs are read, not every member's.
+    @ObservationIgnored private var sealedOnly = false
+    /// Writers (and reactors) of sealed rows this repository has decrypted, groups only.
+    @ObservationIgnored private var seenSealedSenders = Set<String>()
+    /// Writers whose key was already asked for in this open, so each is read at most once.
+    @ObservationIgnored private var sealedSendersAsked = Set<String>()
+    /// Those reads, cancelled by `stop()` like `keyPreloadTask`.
+    @ObservationIgnored private var sealedKeyTasks: [Task<Void, Never>] = []
     let cid: String
     /// Where each group's chat starts for me (Conversation.historyStart), kept by the chat screen.
     /// Read and written through `cutLock` (a chat can be rebuilt off the main thread).
@@ -712,7 +730,22 @@ final class ThreadRepository {
                         self.pinnedGone.insert(id)        // the document really is not there
                         return
                     }
-                    self.keepPinned(Message(id: id, data: data, cid: self.cid, crypto: Crypto.shared))
+                    // Speed item 7: a group that reads only its sealed rows' writers' keys reads this
+                    // pinned one's first (at most 3 s), as the every-member read at the open used to.
+                    let me = Auth.auth().currentUser?.uid ?? ""
+                    let missing = self.sealedOnly
+                        ? Self.sealedSenders(data).filter { $0 != me && !Crypto.shared.hasCachedKey($0) } : []
+                    guard !missing.isEmpty else {
+                        self.keepPinned(Message(id: id, data: data, cid: self.cid, crypto: Crypto.shared))
+                        return
+                    }
+                    Task { [weak self] in
+                        await Crypto.shared.preloadKeys(Array(missing), waitingAtMost: 3)
+                        await MainActor.run {
+                            guard let self, self.pinnedMessageIds.contains(id) else { return }
+                            self.keepPinned(Message(id: id, data: data, cid: self.cid, crypto: Crypto.shared))
+                        }
+                    }
                 }
         }
     }
@@ -919,17 +952,29 @@ final class ThreadRepository {
             #if DEBUG
             NSLog("[REOPEN] repo seed MISS, reading the disk file")
             #endif
+            // ⛔ SPEED ITEM 8 (2026-12-02): BOTH LOCAL STORES AT ONCE. The phone's database was read
+            // only after the cache file had answered "none", one wait after the other. Its page is
+            // now read at the same time; the file still wins whenever it has the chat, and the page
+            // is used only when it has not, exactly as before. Warm-ups keep the old order (a page
+            // nobody shows is not worth the read).
+            let dbPage = LocalSeedRace()
+            if !warmOnly { readLocalDBPage(into: dbPage) }
             ThreadMessageCache.shared.loadAsync(cid) { [weak self] cold in
                 guard let self else { return }
                 // ⛔ No warm copy: the phone's own database (owner 2026-11-12, phase 1: a chat opens
                 // from the phone first). Same seed, same rule: the live listener stays the truth.
                 // Never for a channel, which opens from its own store above.
-                guard let cold else { self.seedFromLocalDB(); return }
+                guard let cold else {
+                    if self.warmOnly { self.seedFromLocalDB(); return }
+                    dbPage.fileMissed { [weak self] rows in self?.seedFromDBRows(rows) }
+                    return
+                }
                 // The live snapshot got here first: it is the truth, the file is only a head start.
                 guard !self.didInitialLoad, self.messages.isEmpty else { return }
                 #if DEBUG
                 NSLog("[REOPEN] repo seed from DISK rows=%ld", cold.count)
                 #endif
+                self.gopen("seed", "src=disk rows=\(cold.count)")
                 self.seed(cold)
             }
         }
@@ -940,12 +985,50 @@ final class ThreadRepository {
         guard !Conversation.Right.isChannel(cid), !didInitialLoad, messages.isEmpty,
               let me = Auth.auth().currentUser?.uid else { return }
         LocalMessageDB.shared.newest(cid: cid, uid: me, limit: pageSize) { [weak self] rows in
-            guard let self, !rows.isEmpty, !self.didInitialLoad, self.messages.isEmpty else { return }
-            #if DEBUG
-            NSLog("[REOPEN] repo seed from LOCAL DB rows=%ld", rows.count)
-            #endif
-            self.seed(rows)
+            self?.seedFromDBRows(rows)
         }
+    }
+
+    /// Speed item 8: the database's newest page, read beside the cache file (see the seed miss in
+    /// `init`). An empty page (a channel, no account, nothing stored) is handed over like any other.
+    private func readLocalDBPage(into race: LocalSeedRace) {
+        guard !Conversation.Right.isChannel(cid), let me = Auth.auth().currentUser?.uid else {
+            race.pageLanded([])
+            return
+        }
+        LocalMessageDB.shared.newest(cid: cid, uid: me, limit: pageSize) { rows in race.pageLanded(rows) }
+    }
+
+    /// The database's page as the first rows, under the same rule as always: only while nothing
+    /// (neither the live snapshot nor the file) has drawn the chat yet.
+    private func seedFromDBRows(_ rows: [Message]) {
+        guard !rows.isEmpty, !didInitialLoad, messages.isEmpty else { return }
+        #if DEBUG
+        NSLog("[REOPEN] repo seed from LOCAL DB rows=%ld", rows.count)
+        #endif
+        gopen("seed", "src=db rows=\(rows.count)")
+        seed(rows)
+    }
+
+    /// Speed item 8: the database's page and the file's "none", met in whichever order they land.
+    /// Both land on the main thread (`LocalMessageDB.newest`, `ThreadMessageCache.loadAsync`).
+    private final class LocalSeedRace {
+        private var page: [Message]?
+        private var waiting: (([Message]) -> Void)?
+        func pageLanded(_ rows: [Message]) {
+            if let waiting { self.waiting = nil; waiting(rows) } else { page = rows }
+        }
+        func fileMissed(_ use: @escaping ([Message]) -> Void) {
+            if let page { use(page) } else { waiting = use }
+        }
+    }
+
+    /// One GOPEN# timing line (speed plan 2026-12-02): the chat id's tail and the milliseconds since
+    /// the open, never message content or keys. Warm-ups (the preloader) write none.
+    private func gopen(_ mark: String, _ extra: String = "") {
+        guard !warmOnly else { return }
+        let ms = Int(Date().timeIntervalSince(gopenT0) * 1000)
+        DiagLog.add("GOPEN# \(mark) cid=\(cid.suffix(5)) ms=\(ms)" + (extra.isEmpty ? "" : " " + extra))
     }
 
     private func seed(_ cached: [Message]) {
@@ -2070,33 +2153,118 @@ final class ThreadRepository {
         // and outlive the screen that started it, so leaving and quickly reopening the same chat let
         // the OLD run's re-decrypt land after the new screen had already rebuilt from a fresh cache.
         keyPreloadTask?.cancel()
+        // ⛔ SPEED ITEM 7 (2026-12-02). A group whose new messages are not sealed (`groupIsPlain`,
+        // and the server switch `groupE2EE` off) needs keys only to open its OLD sealed messages,
+        // and only their writers' keys. Reading every member's key on every open was up to hundreds
+        // of reads beside the message window on a big group, and the replay after it redrew the
+        // whole window even when no key had changed. Such a group now reads only the writers of
+        // the sealed rows it actually holds (`noteSealedSenders`, 8 at a time). A 1:1, a channel
+        // and a group that still seals keep reading every member's key as before (a sealed send
+        // needs them all), 8 at a time. Either way the window is decrypted again only when a key
+        // really changed since its rows were opened (`redecryptIfKeysMoved`).
+        // Known here, on this turn, before any snapshot or page lands: the same answer as
+        // `ChatService.groupIsPlain` (the listed conversation's `e2eeOff`). A group not listed yet
+        // keeps the every-member read.
+        sealedOnly = !isOneToOne && !Conversation.Right.isChannel(cid) && !GroupCrypto.sealNewMessages
+            && (ConversationsRepository.shared.conversations.first { $0.id == cid }?.e2eeOff ?? false)
+        let readsSendersOnly = sealedOnly
+        let keysT0 = Date()
         keyPreloadTask = Task { [weak self] in
             try? await Crypto.shared.ensureReady()
             guard !Task.isCancelled else { return }
+            if readsSendersOnly {
+                await MainActor.run {
+                    guard let self, !Task.isCancelled else { return }
+                    self.fetchSealedSenderKeys(self.seenSealedSenders)
+                    // My own keys may only now be ready (a cold launch): the window opens again then.
+                    self.redecryptIfKeysMoved()
+                }
+                return
+            }
             // Preload EVERY member's public key (groups), not just a cid-derived "other" —
             // group messages can only be decrypted with their author's key, so all members'
             // keys must be cached or their messages render as "…".
             let members = await Self.memberUids(cid: cid, fallbackOther: other)
-            await withTaskGroup(of: Void.self) { g in
-                for m in members where m != uid { g.addTask { _ = await Crypto.shared.preloadKey(m) } }
-            }
+            let got = await Crypto.shared.preloadKeys(members.filter { $0 != uid })
             await MainActor.run {
                 // A synced channel keeps no window: its posts' own docs are decrypted again.
                 if let self, !Task.isCancelled, self.chMode == .synced { self.chRedecrypt(); return }
                 // Bail if this run was cancelled (chat left) or already gone before landing its write.
-                guard let self, !Task.isCancelled, !self.lastDocs.isEmpty else { return }
-                // Force a re-decrypt of the window (keys just arrived) WITHOUT clearing byId: emptying it
-                // blanked the whole list until the off-main decrypt finished AND dropped any paged-older
-                // history. Clearing only the sig cache makes applyLiveSnapshot re-decrypt the window while
-                // byId stays populated, so nothing ever goes blank and older messages are preserved.
-                self.rawReactions.removeAll()
-                // Owner audit 2026-10-06 chat #19: replay the window AS WHAT IT WAS. This said
-                // `fromCache: false` always, so a window that came from the local cache was treated as
-                // the server's answer and its delete pass removed newer messages until the real
-                // server snapshot put them back.
-                self.applyLiveSnapshot(self.lastDocs, fromCache: self.lastDocsFromCache, redecrypt: true)
+                guard let self, !Task.isCancelled else { return }
+                self.gopen("keys", "members=\(members.count) got=\(got.count) took=\(Int(Date().timeIntervalSince(keysT0) * 1000))")
+                self.redecryptIfKeysMoved()
             }
         }
+    }
+
+    /// Replay the window's decrypt, but only when a key changed after its rows were decrypted (speed
+    /// item 7). The key preload used to replay it on every open, a full redraw for nothing when every
+    /// key was already on the phone.
+    private func redecryptIfKeysMoved() {
+        guard !lastDocs.isEmpty else { return }
+        if windowKeyEpoch != Int.max, Crypto.shared.keyEpochNow == windowKeyEpoch {
+            gopen("keysSame")
+            return
+        }
+        // Force a re-decrypt of the window (keys just arrived) WITHOUT clearing byId: emptying it
+        // blanked the whole list until the off-main decrypt finished AND dropped any paged-older
+        // history. Clearing only the sig cache makes applyLiveSnapshot re-decrypt the window while
+        // byId stays populated, so nothing ever goes blank and older messages are preserved.
+        rawReactions.removeAll()
+        // Owner audit 2026-10-06 chat #19: replay the window AS WHAT IT WAS. This said
+        // `fromCache: false` always, so a window that came from the local cache was treated as
+        // the server's answer and its delete pass removed newer messages until the real
+        // server snapshot put them back.
+        applyLiveSnapshot(lastDocs, fromCache: lastDocsFromCache, redecrypt: true)
+    }
+
+    /// Writers of sealed rows just decrypted (groups). In a group that no longer seals, their keys
+    /// are the only ones read (speed item 7).
+    private func noteSealedSenders(_ senders: Set<String>) {
+        guard !senders.isEmpty else { return }
+        seenSealedSenders.formUnion(senders)
+        if sealedOnly { fetchSealedSenderKeys(senders) }
+    }
+
+    /// Read the keys of these writers that are not on the phone yet, 8 at a time, each once per open;
+    /// when any arrives, the window is decrypted again.
+    private func fetchSealedSenderKeys(_ senders: Set<String>) {
+        let me = Auth.auth().currentUser?.uid ?? ""
+        let want = senders.filter { !$0.isEmpty && $0 != me && !sealedSendersAsked.contains($0)
+            && !Crypto.shared.hasCachedKey($0) }
+        guard !want.isEmpty else { return }
+        sealedSendersAsked.formUnion(want)
+        let t0 = Date()
+        let task = Task { [weak self] in
+            let got = await Crypto.shared.preloadKeys(Array(want))
+            await MainActor.run {
+                guard let self, !Task.isCancelled else { return }
+                self.gopen("keys", "senders=\(want.count) got=\(got.count) took=\(Int(Date().timeIntervalSince(t0) * 1000))")
+                if !got.isEmpty { self.redecryptIfKeysMoved() }
+            }
+        }
+        sealedKeyTasks.append(task)
+    }
+
+    /// Who wrote something sealed ("encg1:") in this message doc: its author when any of its fields
+    /// is sealed (text, caption, link card, thumbnails, names), and each reactor whose reaction is.
+    /// Pure, so a snapshot can run it off the main thread. Sealed files carry their writer in their
+    /// own meta and fetch that key when they open, so they need nothing here.
+    private static func sealedSenders(_ data: [String: Any]) -> Set<String> {
+        var out = Set<String>()
+        if let r = data["reactions"] as? [String: String] {
+            for (who, v) in r where v.hasPrefix("encg1:") { out.insert(who) }
+        }
+        guard let author = data["authorId"] as? String, !author.isEmpty else { return out }
+        func sealed(_ v: Any, _ depth: Int) -> Bool {
+            if let s = v as? String { return s.hasPrefix("encg1:") }
+            guard depth < 3 else { return false }
+            if let d = v as? [String: Any] { return d.values.contains { sealed($0, depth + 1) } }
+            if let a = v as? [Any] { return a.contains { sealed($0, depth + 1) } }
+            return false
+        }
+        if data.contains(where: { $0.key != "reactions" && sealed($0.value, 0) }) { out.insert(author) }
+        return out
     }
 
     /// The live listener over the newest window (moved out of `start()` unchanged, 2026-11-09, so a
@@ -2467,15 +2635,22 @@ final class ThreadRepository {
         let knownSigs = rawReactions
         let knownIds = Set(byId.keys)
         let cidLocal = cid
+        let scanSealed = !cid.contains("_")   // speed item 7: groups only
         Task.detached(priority: .userInitiated) { [weak self] in
             let sigs = Dictionary(docs.map { ($0.documentID, Self.changeSig($0.data())) },
                                   uniquingKeysWith: { a, _ in a })
             let needBuild = docs.filter { doc in
                 !knownIds.contains(doc.documentID) || knownSigs[doc.documentID] != sigs[doc.documentID]
             }
+            // Speed item 7: the key state these rows open under, read BEFORE they are decrypted, so a
+            // key landing in the middle still counts as newer than them.
+            let epoch = Crypto.shared.keyEpochNow
             let built: [(String, Message)] = needBuild.map { doc in
                 (doc.documentID, Message(id: doc.documentID, data: doc.data(), cid: cidLocal, crypto: Crypto.shared))
             }
+            let senders: Set<String> = scanSealed
+                ? needBuild.reduce(into: Set<String>()) { acc, doc in acc.formUnion(Self.sealedSenders(doc.data())) }
+                : []
             await MainActor.run {
                 guard let self else { return }
                 // Drop this batch if a NEWER snapshot already committed (out-of-order completion).
@@ -2486,7 +2661,11 @@ final class ThreadRepository {
                     let merged = Message.merged(old: self.byId[id], new: m)
                     Self.dropStaleClip(self.byId[id], merged); self.byId[id] = merged; self.rawReactions[id] = sigs[id] ?? ""
                 }
+                // A replay rebuilt the whole window under `epoch`; any other batch adds rows to it.
+                if redecrypt { self.windowKeyEpoch = epoch }
+                else if !built.isEmpty { self.windowKeyEpoch = min(self.windowKeyEpoch, epoch) }
                 self.commitSnapshot(docs, seq: seq, fromCache: fromCache, redecrypt: redecrypt, heldBefore: knownIds)
+                self.noteSealedSenders(senders)
             }
         }
     }
@@ -2571,7 +2750,12 @@ final class ThreadRepository {
         // channel whose 60 newest docs are mostly deleted posts reaches its start inside one full
         // window, and this used to clear the seed's `cacheLooksWhole` on the first cache snapshot.
         if fromCache && !sawServerWindow { cacheLooksWhole = docs.count < pageSize || holdsSavedStart(docs) }
+        if fromCache && !sawServerWindow && !gopenSawCache {
+            gopenSawCache = true
+            gopen("cacheWindow", "docs=\(docs.count)")
+        }
         if !fromCache && !sawServerWindow {
+            gopen("serverWindow", "docs=\(docs.count)")
             // The server's window decides from here (`canLoadOlder`); one that holds the oldest
             // message of a past whole visit is whole too.
             cacheLooksWhole = holdsSavedStart(docs)
@@ -3504,7 +3688,17 @@ final class ThreadRepository {
                 // between; writing the page's older copy over it reverted a reaction or a delete.
                 let sigsBefore = self.rawReactions
                 let cidLocal = self.cid
+                // Speed item 7: a group that reads only its sealed rows' writers' keys reads this
+                // page's ones first (at most 3 s), as the every-member read at the open used to.
+                let sealedPage = self.sealedOnly
+                let me = Auth.auth().currentUser?.uid ?? ""
                 Task.detached(priority: .userInitiated) { [weak self] in
+                    if sealedPage {
+                        let missing = needBuild
+                            .reduce(into: Set<String>()) { acc, doc in acc.formUnion(Self.sealedSenders(doc.data())) }
+                            .filter { $0 != me && !Crypto.shared.hasCachedKey($0) }
+                        if !missing.isEmpty { await Crypto.shared.preloadKeys(Array(missing), waitingAtMost: 3) }
+                    }
                     let built: [(String, Message)] = needBuild.map { doc in
                         (doc.documentID, Message(id: doc.documentID, data: doc.data(), cid: cidLocal, crypto: Crypto.shared))
                     }
@@ -3693,7 +3887,13 @@ final class ThreadRepository {
         holders += 1
         // The thin-history top-up's budget is per OPEN, not per re-attach: `start()` also runs on
         // every retry and network recovery, which gave a flapping network a fresh 10 pages each time.
-        if holders == 1 { topUpPages = 0; windowLogs = 0; chSyncLogs = 0 }
+        if holders == 1 {
+            topUpPages = 0; windowLogs = 0; chSyncLogs = 0
+            // GOPEN#: a repository made more than a moment ago (a held one) times from this open.
+            if Date().timeIntervalSince(gopenT0) > 1.5 { gopenT0 = Date() }
+            gopenSawCache = false
+            gopen("open", "rows=\(messages.count)")
+        }
         start()
         // ⛔ THE NET UNDER THE TOP-UP (owner 2026-11-09, VE3 again: one open showed only the newest
         // post for 5 s and more, LISTGEO# rows=1 throughout, while the next open paged "Hello Guys"
@@ -3781,6 +3981,10 @@ final class ThreadRepository {
         userListener?.remove(); userListener = nil
         presenceListener?.remove(); presenceListener = nil
         keyPreloadTask?.cancel(); keyPreloadTask = nil
+        // Speed item 7: the writers' key reads go with it; a key that did not come is asked again
+        // on the next open.
+        sealedKeyTasks.forEach { $0.cancel() }; sealedKeyTasks = []
+        sealedSendersAsked = []
         expiryTimer?.invalidate(); expiryTimer = nil
         burnTimer?.invalidate(); burnTimer = nil
         typingExpiry?.invalidate(); typingExpiry = nil
