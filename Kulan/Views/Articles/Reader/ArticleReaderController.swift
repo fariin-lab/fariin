@@ -138,6 +138,10 @@ final class ArticleReaderController: UIViewController {
         accent = Self.accent(for: conversation)
         theme = ArticleReaderPrefs.shared.theme(accent: accent, traits: traitCollection)
         setUpCollection()
+        // The reader is a sheet (ArticleOpener). The sheet's swipe-down follows this scroll view: a
+        // drag mid-article scrolls the article, and only a pull down from the very top moves the
+        // sheet. Named here so the sheet never guesses another view (a text view in a block).
+        setContentScrollView(collectionView, for: .top)
         chrome.delegate = self
         chrome.frame = view.bounds
         chrome.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -960,7 +964,7 @@ final class ArticleReaderController: UIViewController {
         if let hero = collectionView.visibleCells.compactMap({ $0 as? ArticleHeroCell }).first { hero.applyScroll(y) }
 
         let safeTop = view.safeAreaInsets.top
-        let capsuleBottom = safeTop + 8 + 44
+        let capsuleBottom = ArticleReaderChrome.barBottom(safeTop: safeTop)
         let heroH = heroHeight
         let reveal: CGFloat
         if phase == .ready || phase == .loading {
@@ -1261,7 +1265,7 @@ final class ArticleReaderController: UIViewController {
         guard let key = blockKey[id], let ip = dataSource.indexPath(for: .block(key)),
               let f = collectionView.layoutAttributesForItem(at: ip)?.frame, let i = keyIndex[key] else { return }
         let maxY = max(0, collectionView.contentSize.height - collectionView.bounds.height)
-        let y = f.minY + gap(i) - (view.safeAreaInsets.top + 8 + 44 + 12)
+        let y = f.minY + gap(i) - (ArticleReaderChrome.barBottom(safeTop: view.safeAreaInsets.top) + 12)
         collectionView.setContentOffset(CGPoint(x: 0, y: min(max(0, y), maxY)), animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
@@ -1330,7 +1334,7 @@ extension ArticleReaderController: ArticleReaderChromeDelegate, UIPopoverPresent
         host.modalPresentationStyle = .popover
         host.preferredContentSize = CGSize(width: 320, height: min(CGFloat(list.count) * 48 + 64, 420))
         host.popoverPresentationController?.sourceView = chrome
-        host.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.safeAreaInsets.top + 52, width: 1, height: 1)
+        host.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: ArticleReaderChrome.barBottom(safeTop: view.safeAreaInsets.top), width: 1, height: 1)
         host.popoverPresentationController?.permittedArrowDirections = .up
         host.popoverPresentationController?.delegate = self
         host.overrideUserInterfaceStyle = theme.page.isDark ? .dark : .light
