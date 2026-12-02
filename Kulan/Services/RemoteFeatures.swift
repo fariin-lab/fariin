@@ -85,6 +85,12 @@ final class RemoteFeatures {
                 // 2026-12-01, SPEC.md 0.1-12): channel ids only; anything else is dropped.
                 let artChannels = Set(((snap.data()?["articlesChannels"] as? [Any]) ?? []).compactMap { $0 as? String })
                 UserDefaults.standard.set(Array(artChannels), forKey: "remoteFeatures.articlesChannels.v1")
+                // The News feed testers (owner 2026-12-02, newsfeed SPEC 2): uids only, anything else
+                // dropped; missing or not a list = nobody. `newsFeedOff: true` turns it off for everyone.
+                let newsUsers = Set(((snap.data()?["newsFeedUsers"] as? [Any]) ?? []).compactMap { $0 as? String })
+                let newsOff = (snap.data()?["newsFeedOff"] as? Bool) == true
+                UserDefaults.standard.set(Array(newsUsers), forKey: "remoteFeatures.newsFeedUsers.v1")
+                UserDefaults.standard.set(newsOff, forKey: "remoteFeatures.newsFeedOff.v1")
                 DispatchQueue.main.async {
                     LiveFeatures.shared.values = out
                     LiveFeatures.shared.memberCloud = cloud
@@ -97,6 +103,8 @@ final class RemoteFeatures {
                     if LiveFeatures.shared.chatCards != cards { LiveFeatures.shared.chatCards = cards }
                     if LiveFeatures.shared.trustedLinkChannels != trusted { LiveFeatures.shared.trustedLinkChannels = trusted }
                     if LiveFeatures.shared.articlesChannels != artChannels { LiveFeatures.shared.articlesChannels = artChannels }
+                    if LiveFeatures.shared.newsFeedUsers != newsUsers { LiveFeatures.shared.newsFeedUsers = newsUsers }
+                    if LiveFeatures.shared.newsFeedOff != newsOff { LiveFeatures.shared.newsFeedOff = newsOff }
                 }
             }
     }
@@ -150,6 +158,11 @@ final class RemoteFeatures {
     /// Channels the panel lets write articles while `articles` is off for everyone (owner
     /// 2026-12-01, `config/features.articlesChannels`); see `ArticleFeature.writerOn`.
     var articlesChannels: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "remoteFeatures.articlesChannels.v1") ?? [])
+    /// Accounts that see the News feed in the Stories page (owner 2026-12-02,
+    /// `config/features.newsFeedUsers`, uids); see `NewsFeature.isOn`. Empty = nobody.
+    var newsFeedUsers: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "remoteFeatures.newsFeedUsers.v1") ?? [])
+    /// The News kill switch (`config/features.newsFeedOff`): true = off for everyone, testers too.
+    var newsFeedOff: Bool = UserDefaults.standard.bool(forKey: "remoteFeatures.newsFeedOff.v1")
     /// The live switches as getAppConfig resolved them for this account (2026-11-13 flags); set by
     /// ConfigClient. Read through `bool(_:)`, which falls back to `values` (config/features).
     var config: [String: Bool] = ConfigClient.shared.liveBools()

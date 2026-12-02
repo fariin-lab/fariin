@@ -1,0 +1,27 @@
+import UIKit
+import Observation
+
+/// The wire between the News page (L3) and the News list (L2), newsfeed SPEC 13. The list fills the
+/// first group when it mounts; the page fills the second group. STEP 0.5 STUB: names and types are the
+/// contract; lane L2 owns this file and may add members.
+@Observable final class NewsListRouter {
+    // Filled by the list (L2).
+    @ObservationIgnored var scrollToTop: () -> Void = {}
+    @ObservationIgnored var goToTopOfAdded: () -> Void = {}
+    @ObservationIgnored var reloadCurrent: () -> Void = {}
+    /// (mode, animated)
+    @ObservationIgnored var switchMode: (NewsDisplayMode, Bool) -> Void = { _, _ in }
+    /// Runs the shutter, saves the outgoing segment's offset and restores the incoming one.
+    @ObservationIgnored var switchSegment: (NewsSegment) -> Void = { _ in }
+    /// True while the segment shutter runs; the page disables the mode button. Only the list sets it.
+    private(set) var isTransitioning: Bool = false
+
+    // Filled by the page (L3).
+    /// Appends to the page's navigation path.
+    @ObservationIgnored var push: (NewsRoute) -> Void = { _ in }
+    /// (post, media index, source view)
+    @ObservationIgnored var openMedia: (NewsPost, Int, UIView) -> Void = { _, _, _ in }
+    @ObservationIgnored var openLink: (URL, NewsPost, NewsSurface) -> Void = { _, _, _ in }
+
+    init() {}
+}
