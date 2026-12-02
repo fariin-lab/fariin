@@ -739,6 +739,9 @@ final class SearchPageMemo {
     /// The date rows worked out for one query, so a body pass does not read the date again.
     var dateSuggestFor = ""
     var dateSuggest: [SearchDateRange] = []
+    /// A suggestion tapped just emptied the field on purpose (its words became a chip): that one
+    /// empty query keeps the chips. Any other emptying (the field's X) takes them off.
+    var keepChipsOnEmpty = false
 }
 
 /// ⛔ WHAT EACH SECTION HOLDS, AND WHY IN THIS ORDER (rebuilt 2026-12-01 from the reference app's
@@ -934,6 +937,16 @@ struct ChatSearchPage: View {
         }
         .overlay(alignment: .bottomTrailing) { if query.isEmpty && !hasChips { findChannelsButton } }
         .onAppear { recents.start() }
+        // The field cleared with its X: the chips go too, and the page is back to Recent.
+        .onChange(of: query) { old, new in
+            guard new.isEmpty, !old.isEmpty else { memo.keepChipsOnEmpty = false; return }
+            if memo.keepChipsOnEmpty { memo.keepChipsOnEmpty = false; return }
+            guard hasChips else { return }
+            withAnimation(Self.chipSpring) {
+                dateChip = nil
+                personChip = nil
+            }
+        }
         // A Recent person still being fetched opens nothing once the search has closed.
         .onDisappear {
             RecentOpening.shared.token &+= 1
@@ -1640,10 +1653,12 @@ struct ChatSearchPage: View {
         case .dateSuggest:
             guard let r = m.dates[row.key] else { return }
             withAnimation(Self.chipSpring) { dateChip = r }
+            memo.keepChipsOnEmpty = r.rest.trimmingCharacters(in: .whitespaces).isEmpty
             onSuggest(r.rest)
         case .personSuggest:
             guard let p = m.suggestPeople[row.key] else { return }
             withAnimation(Self.chipSpring) { personChip = p }
+            memo.keepChipsOnEmpty = true
             onSuggest("")
         default:
             break
