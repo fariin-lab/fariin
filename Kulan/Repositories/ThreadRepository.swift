@@ -2305,6 +2305,7 @@ final class ThreadRepository {
                 }
                 self.listenerRetries = 0   // a live snapshot landed: the next error starts backoff over
                 self.listenerFailed = false
+                if !snap.metadata.isFromCache, self.sawServerWindow { RecvTiming.note(snap, cid: self.cid) }   // RECVT# (speed plan); not the first server window
                 // Don't blank an open thread on an empty offline snapshot.
                 if snap.metadata.isFromCache && snap.documents.isEmpty && !self.messages.isEmpty { return }
                 // Pass whether this is a cache/local snapshot — deletes are only trusted from the SERVER
@@ -4609,6 +4610,27 @@ extension ThreadRepository {
             }
             self.chMirrorAll()
             self.rebuild(reason: .redecrypt)
+        }
+    }
+}
+
+/// RECVT# (speed plan 2026-12-02, chat): how long after the sender's tap (`clientTs`) a new message
+/// from someone else reached this open chat's listener from the server. The two phones' clocks
+/// differ a little, so only 0 to 120 s is written down, and the old window a chat opens with (old
+/// taps) never is. Short ids and milliseconds only, never the text. Test builds only (DiagLog).
+enum RecvTiming {
+    static func note(_ snap: QuerySnapshot, cid: String) {
+        let me = ChatService.uid
+        let now = Date().timeIntervalSince1970 * 1000
+        for change in snap.documentChanges where change.type == .added {
+            let doc = change.document
+            guard !doc.metadata.hasPendingWrites else { continue }
+            let data = doc.data()
+            guard (data["authorId"] as? String) != me,
+                  let tap = (data["clientTs"] as? NSNumber)?.doubleValue else { continue }
+            let ms = Int(now - tap)
+            guard ms >= 0, ms < 120_000 else { continue }
+            DiagLog.add("RECVT# cid=\(cid.suffix(5)) mid=\(doc.documentID.suffix(5)) tapToList=\(ms)")
         }
     }
 }
