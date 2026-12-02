@@ -3049,7 +3049,10 @@ struct ChatsView: View {
         if chatFolders.canAddFolder {
             let cid = conv.id
             let create = UIAction(title: "New Tab…", image: ChatListIcon.symbol("folder.badge.plus")) { _ in
-                path.append(ChatFolderRoute.create(prefill: [cid]))
+                // Through `clearCovers`: from a search result the search closes first, so the page
+                // is not pushed under it (Back used to land on the search with the tab bar gone).
+                // On the plain chat list it still pushes at once.
+                clearCovers { path.append(ChatFolderRoute.create(prefill: [cid])) }
             }
             // Its own section under the folders, the way a menu sets its "make one" row apart.
             picks.append(UIMenu(title: "", options: .displayInline, children: [create]))
