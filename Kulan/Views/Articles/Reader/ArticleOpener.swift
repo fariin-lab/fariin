@@ -27,17 +27,19 @@ struct ArticleReaderActions {
     /// "Edit article" / "Continue editing" for the author or the channel owner.
     var edit: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil
     /// The channel's own Share sheet for this post. nil = the system share sheet with the post link.
-    var share: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil
+    /// `channel` = the channel as the reader loaded it (nil when not loaded), for a channel this
+    /// phone does not follow: its name and photo, and "Forwarded from <channel>".
+    var share: (@MainActor (_ cid: String, _ aid: String, _ channel: Conversation?) -> Void)? = nil
     /// "Quote in chat" on selected text: the forward picker, then a quote of the post with `text`.
-    var quoteInChat: (@MainActor (_ cid: String, _ aid: String, _ text: String) -> Void)? = nil
+    var quoteInChat: (@MainActor (_ cid: String, _ aid: String, _ text: String, _ channel: Conversation?) -> Void)? = nil
     /// The channel itself (byline and end card). nil = the channel opens at this post.
     var openChannel: (@MainActor (_ cid: String) -> Void)? = nil
 
     init(openComments: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil,
          report: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil,
          edit: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil,
-         share: (@MainActor (_ cid: String, _ aid: String) -> Void)? = nil,
-         quoteInChat: (@MainActor (_ cid: String, _ aid: String, _ text: String) -> Void)? = nil,
+         share: (@MainActor (_ cid: String, _ aid: String, _ channel: Conversation?) -> Void)? = nil,
+         quoteInChat: (@MainActor (_ cid: String, _ aid: String, _ text: String, _ channel: Conversation?) -> Void)? = nil,
          openChannel: (@MainActor (_ cid: String) -> Void)? = nil) {
         self.openComments = openComments
         self.report = report
@@ -67,9 +69,12 @@ struct ArticleReaderActions {
     /// - conversation: the channel, when the caller holds it. Otherwise found or read.
     /// - quoted: words quoted from the article (SPEC 11.7): the reader opens at them and lights
     ///   them for 2 s. Not found in the body = the usual open.
+    /// - coverRef / coverBlurhash: the cover the card already drew, so the hero has it on its first
+    ///   frame (the image cache holds it) instead of a flat colour until the post is read.
     static func open(cid: String, aid: String, from sourceView: UIView?, card: ArticleCard?,
                      post: Message? = nil, conversation: Conversation? = nil,
-                     actions: ArticleReaderActions? = nil, quoted: String? = nil) {
+                     actions: ArticleReaderActions? = nil, quoted: String? = nil,
+                     coverRef: String? = nil, coverBlurhash: String? = nil) {
         guard KulanApp.safeSegment(cid), KulanApp.safeSegment(aid) else { return }
         stack.removeAll { $0.vc == nil || $0.vc?.isBeingDismissed == true }
         // The same article already on top: nothing to open, but a quote still lands on its part.
@@ -80,7 +85,7 @@ struct ArticleReaderActions {
         let acts = actions ?? hostActions?(cid) ?? ArticleWiring.defaultReaderActions(cid: cid)
         let conv = conversation ?? knownConversation(cid)
         let vc = ArticleReaderController(cid: cid, aid: aid, card: card, post: post, conversation: conv, actions: acts,
-                                         quoted: quoted)
+                                         quoted: quoted, coverRef: coverRef, coverBlurhash: coverBlurhash)
         vc.modalPresentationStyle = .fullScreen
         if let sourceView, !UIAccessibility.isReduceMotionEnabled {
             var options = UIViewController.Transition.ZoomOptions()

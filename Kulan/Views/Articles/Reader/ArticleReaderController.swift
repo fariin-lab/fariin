@@ -102,13 +102,19 @@ final class ArticleReaderController: UIViewController {
 
     // MARK: Life
 
+    /// - coverRef / coverBlurhash: the cover the opening card already drew (its photo url and
+    ///   blurhash), so the hero shows that picture on its first frame instead of a flat colour
+    ///   while the body loads. The post's own fields replace them once the post is read.
     init(cid: String, aid: String, card: ArticleCard?, post: Message?, conversation: Conversation?,
-         actions: ArticleReaderActions, quoted: String? = nil) {
+         actions: ArticleReaderActions, quoted: String? = nil, coverRef: String? = nil, coverBlurhash: String? = nil) {
         self.cid = cid
         self.aid = aid
         self.actions = actions
         self.card = post?.article ?? card
-        self.post = post.map { ArticlePostState(message: $0) } ?? ArticlePostState()
+        var state = post.map { ArticlePostState(message: $0) } ?? ArticlePostState()
+        if state.imageUrl == nil, let r = coverRef, !r.isEmpty { state.imageUrl = r }
+        if state.blurhash == nil, let bh = coverBlurhash, !bh.isEmpty { state.blurhash = bh }
+        self.post = state
         self.postMessage = post
         self.conversation = conversation
         self.theme = ArticleTheme(page: .paper, accent: nil)
@@ -632,6 +638,12 @@ final class ArticleReaderController: UIViewController {
             }
             if phase == .ready, c.rev > openRev { chrome.setUpdateShown(true) }
         }
+        // The cover arrived (or changed) with the post: the hero was drawn from the card's seed or
+        // as a flat colour, so draw it again with the post's own picture.
+        if s.imageUrl != before.imageUrl || s.blurhash != before.blurhash {
+            rebuildHero()
+            reconfigure([.hero])
+        }
         if s.reactionCounts != before.reactionCounts || s.replyCount != before.replyCount
             || s.repliesOff != before.repliesOff {
             rebuildEnd()
@@ -790,10 +802,11 @@ final class ArticleReaderController: UIViewController {
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let full = ArticleReaderLayout.build(doc, prefix: nil, column: column, page: width, theme: theme, scale: scale)
-            ArticleLayoutCache.shared.put(key, full)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
+                    // Only the newest build is kept: a late one must not overwrite a newer layout.
                     guard let self, generation == self.layoutGeneration, self.doc == doc else { return }
+                    ArticleLayoutCache.shared.put(key, full)
                     self.install(full, anchor: anchor, partial: false)
                 }
             }
@@ -1133,8 +1146,8 @@ final class ArticleReaderController: UIViewController {
     private func share() {
         guard !readerProtected else { chrome.showToast(Self.protectedLine); return }
         if let s = actions.share {
-            let c = cid, a = aid
-            closeThen { s(c, a) }
+            let c = cid, a = aid, ch = conversation
+            closeThen { s(c, a, ch) }
             return
         }
         presentShare([Self.shareItem(postLink)], from: chrome.moreButton)
@@ -1535,9 +1548,9 @@ extension ArticleReaderController: ArticleReaderCellHost {
         var ours: [UIMenuElement] = []
         let text = selected.replacingOccurrences(of: "\u{2028}", with: "\n")
         if let quote = actions.quoteInChat {
-            let c = cid, a = aid
+            let c = cid, a = aid, ch = conversation
             ours.append(UIAction(title: "Quote in chat", image: ArticleIcons.image("ic_quote", system: "quote.opening")) { [weak self] _ in
-                self?.closeThen { quote(c, a, text) }
+                self?.closeThen { quote(c, a, text, ch) }
             })
         }
         // Mockup step 9: "Copy | Quote in chat | Share".

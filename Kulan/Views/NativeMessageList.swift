@@ -8417,8 +8417,9 @@ extension MessageListController: MessageRowCellDelegate {
         guard let id = cell.rowId, case .bubble(let row)? = rowModels[id]?.content,
               let a = row.body.shownArticle else { return }
         // A quoted sentence ("Quote in chat") opens the reader at those words (SPEC 11.7).
+        // The card's cover goes along so the reader's hero has it on its first frame.
         ArticleEntry.openReader(cid: a.cid, aid: a.aid, card: a.card, from: cell.articleSourceView,
-                                quoted: a.quoted)
+                                quoted: a.quoted, coverRef: a.coverUrl, coverBlurhash: a.coverBlurhash)
     }
 
     func rowCellDidTapContactMessage(_ cell: MessageRowCell) {

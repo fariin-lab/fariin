@@ -22,16 +22,20 @@ import UIKit
     /// same open (the row's tap and a quick second touch), never a second reader.
     /// - quoted: words quoted from the article; nil = a quote noted for this post by
     ///   `noteLandingQuote`, if one is still fresh (SPEC 11.7: open at the quoted part).
+    /// - coverRef / coverBlurhash: the cover the card drew, so the reader's hero starts with it.
     static func openReader(cid: String, aid: String, card: ArticleCard, from source: UIView?,
-                           quoted: String? = nil) {
+                           quoted: String? = nil, coverRef: String? = nil, coverBlurhash: String? = nil) {
         guard !cid.isEmpty, !aid.isEmpty else { return }
         let now = CACurrentMediaTime()
         if let last = lastOpen, last.aid == aid, now - last.at < 0.8 { return }
         lastOpen = (aid, now)
-        guard let from = source ?? WebLink.topViewController()?.view else { return }
+        // No source view (the long-press "Open article", a post link) = a cross-fade, never a zoom
+        // out of the whole screen.
+        guard WebLink.topViewController() != nil else { return }
         let q = quoted ?? takeLandingQuote(aid: aid)
         DiagLog.add("ARTICLE# open cid=\(cid.suffix(5)) aid=\(aid.suffix(5)) rev=\(card.rev) q=\(q != nil)")
-        ArticleOpener.open(cid: cid, aid: aid, from: from, card: card, quoted: q)
+        ArticleOpener.open(cid: cid, aid: aid, from: source, card: card, quoted: q,
+                           coverRef: coverRef, coverBlurhash: coverBlurhash)
     }
 
     // MARK: Quoted part (SPEC 11.7, quote flow step 12)

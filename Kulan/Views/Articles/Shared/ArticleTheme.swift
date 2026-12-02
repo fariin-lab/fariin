@@ -124,7 +124,12 @@ struct ArticleTheme {
     }
 
     /// For tests and previews: one cache key per look (aid@rev and width are added by the cache).
-    var cacheKey: String { "\(page.rawValue)|\(step)|\(bodyFont.rawValue)|\(contentSize.rawValue)" }
+    /// The accent and link colours are part of it: links and bullets are baked into a layout, so a
+    /// channel with another accent must not reuse it.
+    var cacheKey: String {
+        "\(page.rawValue)|\(step)|\(bodyFont.rawValue)|\(contentSize.rawValue)|"
+            + ArticleColor.hexString(accent) + ArticleColor.hexString(link)
+    }
 
     func font(_ role: ArticleTextRole) -> UIFont { fonts[role] ?? .systemFont(ofSize: 17) }
 
