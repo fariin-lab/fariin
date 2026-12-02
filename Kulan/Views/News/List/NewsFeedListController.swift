@@ -8,6 +8,11 @@ enum NewsListRow: Hashable {
     case post(NewsPost, unread: Bool)
     case divider
     case status(NewsStatus)
+    /// Stage 3, For you only: the interests block (only while `NewsInterestsStore.showsBlock`).
+    case interests
+    /// Stage 3, For you only: the "Post hidden" panel in a post's place. Its id is the store's
+    /// "hidden-<post id>", the same id `NewsForYouStore.leavingIds` uses for a leaving panel.
+    case hidden(NewsHiddenState)
 
     static let dividerId = "divider-stopped"
 
@@ -16,6 +21,8 @@ enum NewsListRow: Hashable {
         case .post(let p, _): return p.id
         case .divider: return Self.dividerId
         case .status(let s): return "status-\(s)"
+        case .interests: return NewsItem.interests.id
+        case .hidden(let h): return NewsItem.hidden(h).id
         }
     }
 
@@ -37,8 +44,11 @@ enum NewsListRow: Hashable {
 /// reader stopped, unread dots and the "You stopped here" divider; the "N new posts" pill with the
 /// newest channels' avatars; Expanded rows (gallery, cards, Show more, one floating avatar per run);
 /// the mode change as a crossfade with the anchor rule on the 0.5 s system spring; pinch with the
-/// rubber band; copy protection; VoiceOver actions. For you's own pill, swipes and menus are later
-/// stages; the full mode flight is stage 5.
+/// rubber band; copy protection; VoiceOver actions. The full mode flight is stage 5.
+/// Stages 3 + 4: For you (its "New posts" pill, caught-up buttons, the interests block, the hidden
+/// panel with leaving fades and the Undo return, the store's toast), the long-press menus (For you:
+/// vote row + Share; Added and search: Share), the For you swipes (`NewsSwipeController` per cell),
+/// search results as `.search` content, and the read/event hooks.
 @MainActor final class NewsFeedListController: UIViewController, UICollectionViewDelegate,
                                                UIGestureRecognizerDelegate {
     // MARK: Inputs
@@ -173,6 +183,18 @@ enum NewsListRow: Hashable {
     private var restingTopInset: CGFloat?
     private static let searchDrawerMax: CGFloat = 90
 
+    // For you touch (stage 3/4: hidden panel, leaving rows, Undo return, toast, long-press card).
+    /// Panels whose lens-in has played (once per panel, not on every reuse).
+    private var lensPlayed = Set<String>()
+    /// Rows already fading out as `leavingIds` asked (so a store tick does not restart the fade).
+    private var fadingIds = Set<String>()
+    /// Posts coming back from their panel (Undo): they rise in as their cell is made.
+    private var returningIds = Set<String>()
+    /// The store toast already on screen.
+    private var shownToastId: UUID?
+    /// The long-press card on screen and since when (it counts as a `whole` read, SPEC 6.7 [m24]).
+    private var previewShown: (post: NewsPost, surface: NewsSurface, at: CFTimeInterval)?
+
     // MARK: Init
 
     init(content: NewsListContent, mode: NewsDisplayMode, topContent: AnyView, topContentID: Int,
@@ -209,6 +231,8 @@ enum NewsListRow: Hashable {
         cv.register(NewsExpandedCell.self, forCellWithReuseIdentifier: NewsExpandedCell.reuse)
         cv.register(NewsDividerCell.self, forCellWithReuseIdentifier: NewsDividerCell.reuse)
         cv.register(NewsStatusCell.self, forCellWithReuseIdentifier: NewsStatusCell.reuse)
+        cv.register(NewsInterestsCell.self, forCellWithReuseIdentifier: NewsInterestsCell.reuseId)
+        cv.register(NewsHiddenCell.self, forCellWithReuseIdentifier: NewsHiddenCell.reuse)
         view.addSubview(cv)
 
         // The top content: one long-lived hosting view on the collection view, above the feed.
@@ -239,6 +263,7 @@ enum NewsListRow: Hashable {
         view.addSubview(dropClip)
 
         pill.isHidden = true
+        // Added: to the top of Added (a jump when newer posts wait); For you: scroll to row 0.
         pill.onTap = { [weak self] in self?.goToTopOfAdded() }
         view.addSubview(pill)
 
@@ -288,10 +313,12 @@ enum NewsListRow: Hashable {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         startAgeTimer()
+        showStoreToast()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        NewsSwipeController.openController?.close(animated: false)
         // The read mark goes out at once when News leaves the screen (SPEC 6.2).
         if case .feed(.added) = content { NewsAddedStore.shared.flushMark() }
         guard !isMovingFromParent, !isBeingDismissed else { return }
@@ -452,6 +479,10 @@ enum NewsListRow: Hashable {
     /// put back (the feed comes back where it was after search; a new search starts at the top).
     private func setContent(_ newContent: NewsListContent) {
         detachPull()
+        // Selecting a segment or searching closes an open swipe at once (SPEC 8.1).
+        NewsSwipeController.openController?.close(animated: false)
+        fadingIds.removeAll()
+        returningIds.removeAll()
         if case .feed(.added) = content, newContent != content { NewsAddedStore.shared.flushMark() }
         if let a = captureAnchor() { savedAnchors[Self.key(content)] = a } else { savedAnchors[Self.key(content)] = nil }
         let wasSearch: Bool = { if case .search = content { return true } else { return false } }()
@@ -483,9 +514,21 @@ enum NewsListRow: Hashable {
     /// back to the foreground are the page's (L3 calls `revalidate()` there), not repeated here.
     private func segmentSelected(_ seg: NewsSegment) {
         switch seg {
-        case .added: NewsAddedStore.shared.revalidate()
-        case .forYou: NewsForYouStore.shared.appear()
+        case .added:
+            // For you's foreground refresh runs only while it is shown (D3 integration item 1).
+            NewsForYouStore.shared.disappear()
+            NewsAddedStore.shared.revalidate()
+        case .forYou:
+            NewsForYouStore.shared.appear()
         }
+    }
+
+    /// The list picked a segment itself (caught up's "Open Added"): the shutter starts first (so
+    /// `shutterTarget` is set), then the page stores the segment; the page's next update then finds
+    /// the list already on its way there and changes nothing.
+    private func selectSegment(_ seg: NewsSegment) {
+        switchSegment(seg)
+        router?.segmentChanged(seg)
     }
 
     // MARK: Observation
@@ -554,6 +597,15 @@ enum NewsListRow: Hashable {
             _ = f.isRefreshing
             _ = f.firstLoadFailed
             _ = f.loadMoreFailed
+            // Stage 3: leaving rows fade, the toast shows, the pill follows the fresh posts.
+            _ = f.leavingIds
+            _ = f.toast
+            _ = f.freshKeys
+            _ = f.seenFresh
+            let i = NewsInterestsStore.shared
+            _ = i.categories
+            _ = i.selected
+            _ = i.ready
         case .search:
             break
         }
@@ -561,11 +613,15 @@ enum NewsListRow: Hashable {
 
     private func sourceChanged() {
         updatePill()
+        showStoreToast()
         if holdChanges {
             pendingApply = true
+            runLeavingFades()
             return
         }
         applyFromSource(slide: false)
+        runLeavingFades()
+        refreshInterestsCells()
     }
 
     /// Puts the source's rows on screen. A new Added window (first load, jump, reload) repositions to
@@ -604,10 +660,42 @@ enum NewsListRow: Hashable {
             UIView.animate(springDuration: 0.5, bounce: 0, options: [.allowUserInteraction]) {
                 self.applyRows(animated: true, preserve: false)
             }
+        } else if case .feed(.forYou) = content, isViewLoaded, collectionView.window != nil,
+                  let returning = Self.localMotion(old: ids, new: buildRows().map(\.id)) {
+            // A row swapped for its panel, a panel or a hidden channel's row leaving, a post back
+            // from Undo: rows enter and leave on the 0.4 s no-bounce spring (SPEC 6.4 step 6).
+            // Reduce Motion: no slide, the rows simply take their places.
+            returningIds.formUnion(returning)
+            if NewsMotion.reduceMotion {
+                applyRows(animated: false, preserve: true)
+            } else {
+                UIView.animate(springDuration: 0.4, bounce: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    self.applyRows(animated: true, preserve: true)
+                }
+            }
         } else {
             applyRows(animated: false, preserve: true)
         }
         reportReadSoon()
+    }
+
+    /// For you rows that changed only on this phone (no batch arrived): every new row was already
+    /// there, or is a post's panel ("hidden-<id>"), or a post back from its panel. nil for anything
+    /// else (a refresh, a load more) and for no change. The answer = the posts back from a panel.
+    nonisolated static func localMotion(old: [String], new: [String]) -> Set<String>? {
+        guard old != new, !old.isEmpty else { return nil }
+        let had = Set(old)
+        let panel = "hidden-"
+        var returning = Set<String>()
+        for id in new where !had.contains(id) {
+            if id.hasPrefix(panel), had.contains(String(id.dropFirst(panel.count))) { continue }
+            if had.contains(panel + id) {
+                returning.insert(id)
+                continue
+            }
+            return nil
+        }
+        return returning
     }
 
     private func buildRows() -> [NewsListRow] {
@@ -643,11 +731,15 @@ enum NewsListRow: Hashable {
         case .feed(.forYou):
             let f = NewsForYouStore.shared
             var r: [NewsListRow] = []
+            let interestsOK = NewsInterestsStore.shared.showsBlock
             for item in f.items {
                 switch item {
                 case .post(let p): r.append(.post(p, unread: false))
+                // Only once the categories are in and `ready` (SPEC 6.4 [M17]).
+                case .interests: if interestsOK { r.append(.interests) }
+                case .hidden(let h): r.append(.hidden(h))
                 case .status(let st) where st != .loadingSkeleton: r.append(.status(st))
-                default: break   // interests block and hidden panels arrive in stage 3
+                default: break
                 }
             }
             if r.isEmpty {
@@ -766,6 +858,7 @@ enum NewsListRow: Hashable {
                             separatorFull: !followedByPost(ip.item, in: ids, rows), protected: protected)
                 wireExpanded(c, post: p)
                 c.accessibilityCustomActions = accessibilityActions(for: p, cell: c, cut: m.shape.isCut)
+                wireTouch(c, id: row.id)
                 return c
             }
             let c = cv.dequeueReusableCell(withReuseIdentifier: NewsCompactCell.reuse, for: ip) as! NewsCompactCell
@@ -773,6 +866,7 @@ enum NewsListRow: Hashable {
             c.configure(post: p, lines: m.lines, display: m.display, nowMs: NewsClock.nowMs(), unread: unread,
                         reaction: NewsReactionPick.forViewsLine(p.topReaction), protected: protected)
             c.accessibilityCustomActions = accessibilityActions(for: p, cell: c, cut: false)
+            wireTouch(c, id: row.id)
             return c
         case .divider:
             return cv.dequeueReusableCell(withReuseIdentifier: NewsDividerCell.reuse, for: ip)
@@ -780,7 +874,58 @@ enum NewsListRow: Hashable {
             let c = cv.dequeueReusableCell(withReuseIdentifier: NewsStatusCell.reuse, for: ip) as! NewsStatusCell
             c.configure(s)
             c.onButton = { [weak self] in self?.statusAction(s) }
+            c.onSecondButton = { [weak self] in self?.statusSecondAction(s) }
             return c
+        case .interests:
+            let c = cv.dequeueReusableCell(withReuseIdentifier: NewsInterestsCell.reuseId, for: ip) as! NewsInterestsCell
+            c.configure()
+            return c
+        case .hidden(let h):
+            let c = cv.dequeueReusableCell(withReuseIdentifier: NewsHiddenCell.reuse, for: ip) as! NewsHiddenCell
+            let made = c.show(h)
+            // The lens-in plays once per panel, when it first takes the row's place (ANIMATIONS 12.4).
+            if made, lensPlayed.insert(h.post.id).inserted, h.phase == .asking { c.panel?.playLensIn() }
+            if NewsForYouStore.shared.leavingIds.contains(row.id) { c.panel?.alpha = 0 } else { c.panel?.alpha = 1 }
+            return c
+        }
+    }
+
+    /// The For you swipe (stage 4) and the leaving / Undo motion (stage 3) on a post cell. The swipe is
+    /// made once per cell and asks for the cell's CURRENT post on every use, so reuse needs nothing
+    /// but its `reset()` (in the cell's prepareForReuse). Added and search rows never swipe.
+    private func wireTouch<C: UICollectionViewCell & NewsSwipeRow>(_ c: C, id: String) {
+        if c.swipe == nil {
+            let sw = NewsSwipeController(
+                host: c, content: c.contentView, separator: c.separatorView,
+                onInteresting: { [weak c] in
+                    guard let p = c?.post else { return }
+                    let store = NewsForYouStore.shared
+                    // The swipe only ever ADDS the like; taking it back is the menu's checked row.
+                    if store.voteState(p) != .liked { store.vote(p, like: true) }
+                },
+                onNotInterested: { [weak c] in
+                    guard let p = c?.post else { return }
+                    NewsForYouStore.shared.notInterested(p)
+                },
+                canBegin: { [weak self, weak c] point in
+                    guard let self, let c, let p = c.post, !self.morphing, self.shutterTarget == nil,
+                          case .feed(.forYou) = self.content, !NewsForYouStore.shared.isLeaving(p.id) else { return false }
+                    if let e = c as? NewsExpandedCell, e.galleryCanScroll(at: point) { return false }
+                    return true
+                })
+            // The floating avatar rides the row's offset (SPEC 8.3 [M55]).
+            sw.offsetChanged = { [weak self] _ in self?.updateFloatingAvatars() }
+            c.swipe = sw
+        }
+        c.swipe?.isEnabled = surface == .feed
+        // A reused cell starts whole; a row still leaving stays faded; a post back from Undo rises in.
+        let v = c.motionView
+        if surface == .feed, NewsForYouStore.shared.isLeaving(id) {
+            v.alpha = 0
+        } else if returningIds.remove(id) != nil {
+            NewsHiddenMotion.undoReturn(v)
+        } else if !fadingIds.contains(id) {
+            v.alpha = 1
         }
     }
 
@@ -806,6 +951,10 @@ enum NewsListRow: Hashable {
             return NewsDividerMetrics.height
         case .status(let s):
             return NewsStatusMetrics.height(s, width: w)
+        case .interests:
+            return NewsInterestsView.height(categories: NewsInterestsStore.shared.categories, width: w)
+        case .hidden:
+            return NewsHiddenPanelView.height(width: w)
         }
     }
 
@@ -818,6 +967,14 @@ enum NewsListRow: Hashable {
            Self.sameBody(m.post, p) {
             return m
         }
+        let m = computeExpanded(p, width: width, open: open)
+        expandedMeasured[p.id] = m
+        return m
+    }
+
+    /// The expanded shape without the cache (the long-press card is measured at its own width).
+    private func computeExpanded(_ p: NewsPost, width: CGFloat, open: Bool) -> ExpandedMeasure {
+        let font = BubbleMetrics.bodyFont
         let pitch = NewsExpandedMetrics.pitch(for: font)
         let col = NewsExpandedMetrics.columnWidth(width)
         let body = NewsExpandedText.trimmedEnd(p.text)
@@ -842,9 +999,7 @@ enum NewsListRow: Hashable {
         let shape = NewsExpandedMetrics.layout(width: width, forwarded: !(p.forwardedFrom ?? "").isEmpty,
                                                textLines: lines, summary: summary, expanded: open, pitch: pitch,
                                                media: Array(media), hasCard: p.card != nil)
-        let m = ExpandedMeasure(post: p, width: width, open: open, fontSize: font.pointSize, shape: shape, text: text)
-        expandedMeasured[p.id] = m
-        return m
+        return ExpandedMeasure(post: p, width: width, open: open, fontSize: font.pointSize, shape: shape, text: text)
     }
 
     private static func sameBody(_ a: NewsPost, _ b: NewsPost) -> Bool {
@@ -856,12 +1011,12 @@ enum NewsListRow: Hashable {
         let id = p.id
         c.onShowMore = { [weak self] in self?.showMore(postId: id) }
         c.onLink = { [weak self] url in
-            guard let self, !self.morphing, let r = self.router else { return }
+            guard let self, !self.morphing, self.touchAllowed(p), let r = self.router else { return }
             r.openLink(url, p, self.surface)
         }
         c.onMedia = { [weak self] i, v in
-            guard let self, !self.morphing else { return }
-            self.router?.openMedia(p, i, v)
+            guard let self, !self.morphing, self.touchAllowed(p) else { return }
+            self.openMedia(p, index: i, from: v)
         }
         c.onCard = { [weak self, weak c] in self?.cardTapped(p, from: c) }
         c.onRowTap = { [weak self] in self?.openPost(p) }
@@ -880,7 +1035,30 @@ enum NewsListRow: Hashable {
     }
 
     private func openPost(_ p: NewsPost) {
-        guard !morphing, shutterTarget == nil, let router else { return }
+        guard !morphing, shutterTarget == nil, touchAllowed(p), let router else { return }
+        NewsOpenRouter.openPost(p, surface: surface, push: router.push)
+    }
+
+    /// SPEC 8.7 tap order: a leaving row ignores taps [M53]; with a row swiped open, a tap anywhere
+    /// only closes it (a tap ON its revealed button is the swipe's own recognizer).
+    private func touchAllowed(_ p: NewsPost) -> Bool {
+        if let open = NewsSwipeController.openController, open.isOpen {
+            open.close(animated: true)
+            return false
+        }
+        if case .feed(.forYou) = content, NewsForYouStore.shared.isLeaving(p.id) { return false }
+        return true
+    }
+
+    /// A gallery item (SPEC 8.3): `open_media` with its kind, then the post itself, where the chat's
+    /// own viewer opens it (the News list has no media viewer of its own in v1).
+    private func openMedia(_ p: NewsPost, index: Int, from v: UIView) {
+        guard shutterTarget == nil, let router else { return }
+        let kind = index >= 0 && index < p.media.count ? p.media[index].kind.rawValue : nil
+        NewsEvents.shared.report(NewsEvent(cid: p.channel.cid, mid: p.pos.mid, action: .open_media, surface: surface,
+                                           kind: kind, recId: p.rec?.recId, rank: p.rec?.rank,
+                                           t: Int64(Date().timeIntervalSince1970 * 1000),
+                                           rid: UUID().uuidString))
         NewsOpenRouter.openPost(p, surface: surface, push: router.push)
     }
 
@@ -955,8 +1133,8 @@ enum NewsListRow: Hashable {
             if !p.media.isEmpty {
                 out.append(UIAccessibilityCustomAction(name: p.media.count > 1 ? "Open photos" : "Open media") {
                     [weak self, weak cell] _ in
-                    guard let self, let cell, let r = self.router else { return false }
-                    r.openMedia(p, 0, cell)
+                    guard let self, let cell else { return false }
+                    self.openMedia(p, index: 0, from: cell)
                     return true
                 })
             }
@@ -992,14 +1170,21 @@ enum NewsListRow: Hashable {
                 store.loadNewer(force: true)
             }
         case (.feed(.forYou), .loadMoreFailed):
-            NewsForYouStore.shared.loadMore()
+            NewsForYouStore.shared.retry()
         case (.feed(.forYou), .error), (.feed(.forYou), .emptyForYou):
             Task { @MainActor in _ = await NewsForYouStore.shared.refresh(reason: .reload) }
         case (.feed(.forYou), .caughtUp):
-            router?.switchSegment(.added)
+            // "Open Added": the page's segment follows (SPEC 6.4 [M13]).
+            selectSegment(.added)
         default:
             break
         }
+    }
+
+    /// The second button of a status row: caught up's "Find channels" (today's channel directory).
+    private func statusSecondAction(_ s: NewsStatus) {
+        guard s == .caughtUp, shutterTarget == nil else { return }
+        router?.openFindChannels()
     }
 
     // MARK: Taps
@@ -1010,17 +1195,158 @@ enum NewsListRow: Hashable {
         openPost(post)
     }
 
-    /// A row in the middle of a mode change ignores touches. (Highlight stays allowed in Expanded
-    /// because a refused highlight also refuses the tap; the expanded cell simply draws no press plate,
-    /// SPEC 8.3.)
+    /// A row in the middle of a mode change ignores touches, and so does a For you row on its way out
+    /// [M53]. (Highlight stays allowed in Expanded because a refused highlight also refuses the tap;
+    /// the expanded cell simply draws no press plate, SPEC 8.3.)
     func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
         guard let id = dataSource.itemIdentifier(for: indexPath), rows[id]?.post != nil else { return false }
-        return shutterTarget == nil && !morphing
+        return shutterTarget == nil && !morphing && !isLeavingRow(id)
     }
 
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
         guard let id = dataSource.itemIdentifier(for: indexPath), rows[id]?.post != nil else { return false }
-        return shutterTarget == nil && !morphing
+        return shutterTarget == nil && !morphing && !isLeavingRow(id)
+    }
+
+    private func isLeavingRow(_ id: String) -> Bool {
+        guard case .feed(.forYou) = content else { return false }
+        return NewsForYouStore.shared.isLeaving(id)
+    }
+
+    // MARK: Long press (SPEC 8.7, ANIMATIONS 10)
+
+    /// For you: the vote row (Interesting | Not Interested, with the post's vote checked) and Share;
+    /// Added and search: Share only. None on a link (its own menu wins), on a leaving row, mid-morph,
+    /// mid-shutter or while a row is swiped open.
+    func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+                        point: CGPoint) -> UIContextMenuConfiguration? {
+        guard indexPaths.count == 1, let ip = indexPaths.first, ip.item < ids.count, !morphing,
+              shutterTarget == nil, pinch.state != .changed, pinch.state != .began else { return nil }
+        let id = ids[ip.item]
+        guard let p = rows[id]?.post, !isLeavingRow(id) else { return nil }
+        if let open = NewsSwipeController.openController, open.isOpen { return nil }
+        let cell = collectionView.cellForItem(at: ip)
+        if let e = cell as? NewsExpandedCell, e.link(at: collectionView.convert(point, to: e)) != nil { return nil }
+        let surface = self.surface
+        let vote = NewsForYouStore.shared.voteState(p)
+        let win = view.window
+        let screenW = win?.bounds.width ?? collectionView.bounds.width
+        let width = NewsPostPreviewController.previewWidth(screenWidth: screenW)
+        let maxH = NewsPostPreviewController.maxHeight(windowHeight: win?.bounds.height ?? view.bounds.height,
+                                                       safeTop: win?.safeAreaInsets.top ?? 0,
+                                                       safeBottom: win?.safeAreaInsets.bottom ?? 0,
+                                                       forYou: surface == .feed)
+        return NewsPostMenu.configuration(
+            for: p, surface: surface, mode: mode, restrictions: NewsRestrictions.lookup(cid: p.channel.cid),
+            liked: vote == .liked, disliked: vote == .disliked,
+            previewProvider: { [weak self] in self?.previewCard(for: p, surface: surface, width: width, maxHeight: maxH) },
+            onVote: { like in
+                let store = NewsForYouStore.shared
+                if like { store.vote(p, like: true) } else { store.notInterested(p) }
+            },
+            onShare: { [weak self] in
+                guard let self else { return }
+                let from: UIView = self.visibleCell(id: id) ?? self.collectionView
+                NewsOpenRouter.share(p, from: from)
+            })
+    }
+
+    /// A tap on the card opens the post the ordinary way, once the menu is down.
+    func collectionView(_ collectionView: UICollectionView,
+                        willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
+                        animator: UIContextMenuInteractionCommitAnimating) {
+        guard let ns = configuration.identifier as? NSString, let p = rows[ns as String]?.post,
+              let router else { return }
+        NewsPostMenu.commitPreview(animator, post: p, surface: surface, push: router.push)
+    }
+
+    /// The card was up: it counts as a `whole` read of its post (SPEC 6.7 [m24]).
+    func collectionView(_ collectionView: UICollectionView,
+                        willEndContextMenuInteraction configuration: UIContextMenuConfiguration,
+                        animator: UIContextMenuInteractionAnimating?) {
+        guard let shown = previewShown else { return }
+        previewShown = nil
+        let ms = Int(((CACurrentMediaTime() - shown.at) * 1000).rounded())
+        NewsReadMetrics.shared.cardRead(shown.post, surface: shown.surface, durationMs: ms)
+    }
+
+    /// The long-press card: the post's Expanded row at the card's width and exact height, read-only.
+    private func previewCard(for p: NewsPost, surface: NewsSurface, width: CGFloat, maxHeight: CGFloat) -> UIViewController? {
+        guard width > 0 else { return nil }
+        // The whole post (no "Show more" cut): the card scrolls inside when it is taller than the room.
+        let m = computeExpanded(p, width: width, open: true)
+        let h = max(1, m.shape.height)
+        let card = NewsExpandedCell(frame: CGRect(x: 0, y: 0, width: width, height: h))
+        card.configure(post: p, shape: m.shape, text: m.text, nowMs: NewsClock.nowMs(), unread: false,
+                       separatorFull: true, protected: NewsRestrictions.lookup(cid: p.channel.cid).noScreenshots)
+        card.separatorView.isHidden = true
+        card.isUserInteractionEnabled = false
+        card.isAccessibilityElement = false
+        card.layoutIfNeeded()
+        previewShown = (p, surface, CACurrentMediaTime())
+        NewsReadMetrics.shared.noteInput()
+        return NewsPostPreviewController(content: card, contentHeight: h, width: width, maxHeight: maxHeight)
+    }
+
+    private func visibleCell(id: String) -> UICollectionViewCell? {
+        guard let i = ids.firstIndex(of: id) else { return nil }
+        return collectionView.cellForItem(at: IndexPath(item: i, section: 0))
+    }
+
+    // MARK: For you motion (SPEC 6.4, ANIMATIONS 12)
+
+    /// Rows the store marks as leaving fade out (0.16 s): a Not Interested row before its panel takes
+    /// its place, a hidden channel's other rows one by one, a panel on its way out. The store removes
+    /// them itself afterwards; the rows then close up on the 0.4 s spring (`applyFromSource`).
+    private func runLeavingFades() {
+        guard isViewLoaded, case .feed(.forYou) = content else {
+            fadingIds.removeAll()
+            return
+        }
+        let leaving = NewsForYouStore.shared.leavingIds
+        fadingIds.formIntersection(leaving)
+        guard !leaving.isEmpty else { return }
+        for cell in collectionView.visibleCells {
+            guard let ip = collectionView.indexPath(for: cell), ip.item < ids.count else { continue }
+            let id = ids[ip.item]
+            guard leaving.contains(id), fadingIds.insert(id).inserted else { continue }
+            if let c = cell as? NewsHiddenCell {
+                c.panel?.playLeave {}
+            } else if let c = cell as? NewsCompactCell {
+                NewsHiddenMotion.fadeOut(c.motionView)
+            } else if let c = cell as? NewsExpandedCell {
+                NewsHiddenMotion.fadeOut(c.motionView)
+            }
+        }
+    }
+
+    /// The interests block follows the store (chips, selection); a new chip count can change its height.
+    private var interestsKey = ""
+    private func refreshInterestsCells() {
+        guard isViewLoaded, case .feed(.forYou) = content else { return }
+        let store = NewsInterestsStore.shared
+        let key = store.categories.map { "\($0.id)" }.joined(separator: ",")
+        if key != interestsKey {
+            interestsKey = key
+            if ids.contains(NewsItem.interests.id) { layout.invalidateLayout() }
+        }
+        for case let c as NewsInterestsCell in collectionView.visibleCells { c.configure() }
+    }
+
+    /// The store's toast (SPEC 6.4: "No new posts right now"; "<channel> hidden" with Undo for 5 s), drawn
+    /// once each, as the glass toast above the tab bar. Undo goes back to the store.
+    private func showStoreToast() {
+        guard isViewLoaded, collectionView.window != nil, case .feed(.forYou) = content else { return }
+        let store = NewsForYouStore.shared
+        guard let t = store.toast, t.id != shownToastId else { return }
+        shownToastId = t.id
+        let undo: (() -> Void)? = t.actionTitle == nil ? nil : { NewsForYouStore.shared.performToastAction(t) }
+        NewsUndoToast.show(in: view, text: t.text, symbol: t.actionTitle == nil ? nil : "eye.slash",
+                           duration: t.duration, onUndo: undo,
+                           onExpire: {
+                               let s = NewsForYouStore.shared
+                               if s.toast?.id == t.id { s.dismissToast() }
+                           })
     }
 
     // MARK: Top content
@@ -1584,6 +1910,11 @@ enum NewsListRow: Hashable {
         let viewport = CGRect(x: 0, y: top, width: cv.bounds.width,
                               height: max(0, cv.bounds.height - cv.adjustedContentInset.top - cv.adjustedContentInset.bottom))
         NewsReadMetrics.shared.visible(rows: seen, viewport: viewport, surface: surface, mode: mode)
+        if case .feed(.forYou) = content {
+            // The "seen" rule for fresh posts (SPEC 6.4): the pill goes once they have been on screen.
+            NewsForYouStore.shared.noteVisible(rows: seen.map { (pk: $0.post.pk, frame: $0.frame) }, viewport: viewport)
+            updatePill()
+        }
     }
 
     // MARK: Read mark (SPEC 6.2)
@@ -1632,6 +1963,22 @@ enum NewsListRow: Hashable {
         return nil
     }
 
+    /// The id of the first post row on screen (For you's pill counts fresh posts above it).
+    private func firstVisiblePostId() -> String? {
+        let cv = collectionView
+        let visibleTop = cv.contentOffset.y + cv.adjustedContentInset.top
+        for ip in cv.indexPathsForVisibleItems.sorted() {
+            guard ip.item < ids.count, let f = layout.frame(atItem: ip.item), f.maxY > visibleTop + 1 else { continue }
+            var j = ip.item
+            while j < ids.count {
+                if rows[ids[j]]?.post != nil { return ids[j] }
+                j += 1
+            }
+            return nil
+        }
+        return nil
+    }
+
     /// Added: "New posts" while newer posts exist that the window does not hold; else "N new posts"
     /// for the unread rows above the first visible one, counting down as they are read (L1 counts).
     /// Up to three avatars of the newest channels lead it. Hidden during a jump, the shutter, a pull
@@ -1669,6 +2016,16 @@ enum NewsListRow: Hashable {
                         }
                     }
                 }
+            }
+        } else if case .feed(.forYou) = content, shutterTarget == nil, pullPhase == .idle, !holdChanges,
+                  !searchFieldActive, !ids.isEmpty {
+            // For you (SPEC 6.3): "New posts", no count, while unseen fresh posts lie above the first
+            // visible row. A tap scrolls to the first row.
+            if NewsForYouStore.shared.freshPillVisible(above: firstVisiblePostId()) {
+                key = "fresh"
+                if key == pillKey, !pill.isHidden { return }
+                text = NewsPillText.label(count: 0, hasNewer: true)
+                spoken = NewsPillText.spoken(count: 0, hasNewer: true)
             }
         }
         if key == pillKey, key == "none" { return }
@@ -1715,7 +2072,8 @@ enum NewsListRow: Hashable {
             for i in run {
                 guard let f = layout.frame(atItem: i), f.maxY > y else { continue }
                 if let c = cv.cellForItem(at: IndexPath(item: i, section: 0)) as? NewsExpandedCell {
-                    dx = c.avatarPush(avatarTop: y - f.minY)
+                    // Pushed by the gallery under it, and carried by that row's swipe (SPEC 8.3 [M55]).
+                    dx = c.avatarPush(avatarTop: y - f.minY) + c.contentView.transform.tx
                 }
                 break
             }
@@ -1796,6 +2154,8 @@ enum NewsListRow: Hashable {
     // MARK: Scrolling
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        // A scroll closes a row left swiped open (ANIMATIONS 11).
+        NewsSwipeController.openController?.close(animated: true)
         userScrolledSinceReposition = true
         if case .feed(.added) = content { NewsAddedStore.shared.noteUserScrolled() }
         needsOpening = false

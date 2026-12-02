@@ -24,6 +24,13 @@ final class NewsCompactCell: UICollectionViewCell {
     private let separator = UIView()
 
     private(set) var post: NewsPost?
+    /// Stage 3/4: the For you swipe, made once per cell by the list and kept for the cell's life. It
+    /// moves `contentView` (clear), so the row's fades and the Undo rise go on `motionView` inside it.
+    var swipe: NewsSwipeController?
+    /// The view the hidden-panel fade, the leaving fade and the Undo return animate (inside the swipe's
+    /// moving `contentView`, never `contentView` itself).
+    var motionView: UIView { root }
+    var separatorView: UIView { separator }
     private var lines = 1
     private var display = ""
     private var ageText = ""
@@ -118,6 +125,10 @@ final class NewsCompactCell: UICollectionViewCell {
         highlight.alpha = 0
         post = nil
         accessibilityCustomActions = nil
+        swipe?.reset()
+        root.layer.removeAllAnimations()
+        root.alpha = 1
+        root.transform = .identity
     }
 
     // MARK: Content
@@ -316,6 +327,13 @@ final class NewsStatusCell: UICollectionViewCell {
     }()
     private(set) var status: NewsStatus?
     var onButton: (() -> Void)?
+    /// Caught up's "Find channels" (stage 3).
+    var onSecondButton: (() -> Void)?
+    private let secondButton: OutsetHitButton = {
+        let b = OutsetHitButton(type: .system)
+        b.hitOutset = UIEdgeInsets(top: 11, left: 8, bottom: 11, right: 8)
+        return b
+    }()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -329,6 +347,12 @@ final class NewsStatusCell: UICollectionViewCell {
         button.setTitleColor(.fariinAction, for: .normal)
         button.addAction(UIAction { [weak self] _ in self?.onButton?() }, for: .primaryActionTriggered)
         contentView.addSubview(button)
+
+        secondButton.titleLabel?.font = NewsStatusMetrics.buttonFont
+        secondButton.setTitleColor(.fariinAction, for: .normal)
+        secondButton.addAction(UIAction { [weak self] _ in self?.onSecondButton?() }, for: .primaryActionTriggered)
+        secondButton.isHidden = true
+        contentView.addSubview(secondButton)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -336,6 +360,7 @@ final class NewsStatusCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         onButton = nil
+        onSecondButton = nil
     }
 
     func configure(_ status: NewsStatus) {
@@ -347,6 +372,12 @@ final class NewsStatusCell: UICollectionViewCell {
         } else {
             button.isHidden = true
         }
+        if let title = NewsStatusMetrics.secondButton(status) {
+            secondButton.setTitle(title, for: .normal)
+            secondButton.isHidden = false
+        } else {
+            secondButton.isHidden = true
+        }
         setNeedsLayout()
     }
 
@@ -356,9 +387,20 @@ final class NewsStatusCell: UICollectionViewCell {
         let m = NewsStatusMetrics.self
         let th = m.textHeight(label.text ?? "", width: w)
         label.frame = CGRect(x: m.side, y: m.top, width: max(0, w - 2 * m.side), height: th)
-        if !button.isHidden {
-            let bw = min(w - 2 * m.side, ceil(button.sizeThatFits(CGSize(width: w, height: m.buttonHeight)).width) + 16)
-            button.frame = CGRect(x: (w - bw) / 2, y: label.frame.maxY + m.buttonGap, width: bw, height: m.buttonHeight)
+        guard !button.isHidden else { return }
+        let fit = CGSize(width: w, height: m.buttonHeight)
+        let bw = min(w - 2 * m.side, ceil(button.sizeThatFits(fit).width) + 16)
+        let y = label.frame.maxY + m.buttonGap
+        if secondButton.isHidden {
+            button.frame = CGRect(x: (w - bw) / 2, y: y, width: bw, height: m.buttonHeight)
+        } else {
+            // Two buttons on one line, centred as a pair.
+            let room = max(0, (w - 2 * m.side - m.buttonSpacing) / 2)
+            let b1 = min(room, bw)
+            let b2 = min(room, ceil(secondButton.sizeThatFits(fit).width) + 16)
+            let x = (w - (b1 + m.buttonSpacing + b2)) / 2
+            button.frame = CGRect(x: x, y: y, width: b1, height: m.buttonHeight)
+            secondButton.frame = CGRect(x: x + b1 + m.buttonSpacing, y: y, width: b2, height: m.buttonHeight)
         }
     }
 }

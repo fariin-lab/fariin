@@ -49,6 +49,28 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     var onRowTap: (() -> Void)?
     /// The gallery moved (the floating avatar follows it).
     var onGalleryScroll: (() -> Void)?
+    /// Stage 3/4: the For you swipe, made once per cell by the list and kept for the cell's life. It
+    /// moves `contentView` (clear), so the row's fades and the Undo rise go on `motionView` inside it.
+    var swipe: NewsSwipeController?
+    var motionView: UIView { root }
+    var separatorView: UIView { separator }
+
+    /// SPEC 8.7: no swipe starts on a gallery that can scroll. `point` is in this cell's coordinates.
+    func galleryCanScroll(at point: CGPoint) -> Bool {
+        guard !gallery.isHidden, gallery.window != nil,
+              gallery.contentSize.width + gallery.contentInset.left + gallery.contentInset.right > gallery.bounds.width + 1
+        else { return false }
+        return gallery.bounds.contains(convert(point, to: gallery))
+    }
+
+    /// The link under `point` (this cell's coordinates), nil when there is none: the long-press menu
+    /// stays off links, whose own menu wins (SPEC 8.7 [m15]).
+    func link(at point: CGPoint) -> URL? {
+        guard let post, !shape.isSummary, !post.links.isEmpty, !textLabel.isHidden else { return nil }
+        let p = convert(point, to: textLabel)
+        guard textLabel.bounds.contains(p) else { return nil }
+        return linkURL(atLabelPoint: p)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -139,6 +161,10 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         post = nil
         layer.removeAllAnimations()
         clipsToBounds = false
+        swipe?.reset()
+        root.layer.removeAllAnimations()
+        root.alpha = 1
+        root.transform = .identity
     }
 
     // MARK: Content
@@ -294,11 +320,20 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     /// A link opens; any other text of a cut post shows the rest (ANIMATIONS 13.1), of a whole one is a
     /// row tap (mentions, hashtags and code do nothing of their own).
     @objc private func textTapped(_ g: UITapGestureRecognizer) {
-        guard let post, !shape.isSummary, !post.links.isEmpty, let a = textLabel.attributedText, a.length > 0 else {
+        guard let post, !shape.isSummary, !post.links.isEmpty else {
             plainTextTapped()
             return
         }
-        let p = g.location(in: textLabel)
+        if let url = linkURL(atLabelPoint: g.location(in: textLabel)) {
+            onLink?(url)
+            return
+        }
+        plainTextTapped()
+    }
+
+    /// The link drawn under `p` (in `textLabel`'s coordinates), nil when none.
+    private func linkURL(atLabelPoint p: CGPoint) -> URL? {
+        guard let post, let a = textLabel.attributedText, a.length > 0 else { return nil }
         let storage = NSTextStorage(attributedString: a)
         let manager = NSLayoutManager()
         storage.addLayoutManager(manager)
@@ -313,11 +348,10 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         if box.insetBy(dx: -4, dy: -4).contains(p) {
             let ch = manager.characterIndexForGlyph(at: glyph)
             if let l = NewsExpandedText.link(at: ch, in: post.links), let url = Self.url(l.url) {
-                onLink?(url)
-                return
+                return url
             }
         }
-        plainTextTapped()
+        return nil
     }
 
     private func plainTextTapped() {

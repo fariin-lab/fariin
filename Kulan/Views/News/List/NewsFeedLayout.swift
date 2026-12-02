@@ -140,7 +140,7 @@ enum NewsStatusMetrics {
         }
     }
 
-    /// The button under the text, nil when there is none. (Caught up's second button is stage 3.)
+    /// The button under the text, nil when there is none.
     static func button(_ status: NewsStatus) -> String? {
         switch status {
         case .emptyForYou: return "Refresh"
@@ -149,6 +149,14 @@ enum NewsStatusMetrics {
         case .loadingSkeleton, .emptyAdded: return nil
         }
     }
+
+    /// A second button beside the first (SPEC 6.4 [M13]: caught up -> "Find channels"), nil for the rest.
+    static func secondButton(_ status: NewsStatus) -> String? {
+        status == .caughtUp ? "Find channels" : nil
+    }
+
+    /// Space between two buttons on one line.
+    static let buttonSpacing: CGFloat = 24
 
     static func textHeight(_ text: String, width: CGFloat) -> CGFloat {
         guard !text.isEmpty else { return 0 }

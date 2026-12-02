@@ -66,7 +66,26 @@ enum NewsRoute: Hashable {
     }
 
     static func openMedia(_ post: NewsPost, index: Int, from: UIView) {}
-    static func openLink(_ url: URL, post: NewsPost, surface: NewsSurface) {}
+
+    /// A link in a post (SPEC 8.3, 6.7): web links open in the app's own browser (`WebLink`, the chat's
+    /// way); `open_link` (kind `in_app`) is reported when the browser closes, with the time it was up.
+    /// Any other scheme does nothing, as in the chat.
+    static func openLink(_ url: URL, post: NewsPost, surface: NewsSurface) {
+        let scheme = url.scheme?.lowercased()
+        guard scheme == "https" || scheme == "http" else { return }
+        NewsSwipeController.openController?.close(animated: false)
+        let started = Date()
+        WebLink.open(url) {
+            let ms = max(0, Int((Date().timeIntervalSince(started) * 1000).rounded()))
+            Task { @MainActor in
+                NewsEvents.shared.report(NewsEvent(cid: post.channel.cid, mid: post.pos.mid, action: .open_link,
+                                                   surface: surface, kind: "in_app", recId: post.rec?.recId,
+                                                   rank: post.rec?.rank, durationMs: ms,
+                                                   t: Int64(Date().timeIntervalSince1970 * 1000),
+                                                   rid: UUID().uuidString))
+            }
+        }
+    }
     static func openArticle(_ post: NewsPost) {}
     /// Share (newsfeed SPEC 8.7, stage 3): the app's "Share with" sheet for the post's own link (its
     /// Copy Link and the round system-share button). Nothing for a `noForwarding` channel (the menu

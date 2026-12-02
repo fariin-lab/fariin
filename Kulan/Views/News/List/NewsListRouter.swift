@@ -22,6 +22,11 @@ import Observation
     /// (post, media index, source view)
     @ObservationIgnored var openMedia: (NewsPost, Int, UIView) -> Void = { _, _, _ in }
     @ObservationIgnored var openLink: (URL, NewsPost, NewsSurface) -> Void = { _, _, _ in }
+    /// Stage 3: the list chose a segment itself (caught up's "Open Added"); the page stores it BEFORE
+    /// the list runs its shutter, so its next update agrees with the list.
+    @ObservationIgnored var segmentChanged: (NewsSegment) -> Void = { _ in }
+    /// Stage 3: caught up's "Find channels" pushes today's channel directory on the page's path.
+    @ObservationIgnored var openFindChannels: () -> Void = {}
 
     init() {}
 
