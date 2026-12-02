@@ -3170,6 +3170,22 @@ final class MessageRowView: UIView {
         return card.contains(point)
     }
 
+    /// ⛔ AN ARTICLE INSIDE A CHANNEL QUOTE CARD (owner 2026-12-02): only its "Open article" button
+    /// opens the reader. The rest of the card (cover, title, summary) is the quote card's own tap,
+    /// which opens the source post in its channel. True on that rest; false on the button, on an
+    /// article that is not inside a quote card, and off the card.
+    func hitsQuotedArticleBody(_ point: CGPoint) -> Bool {
+        guard let p = plan, case .bubble(let b) = p.body, let f = b.articleFrame,
+              b.articleBox == nil, let l = b.linkPlan, linkCardIsQuote else { return false }
+        let frame = f.offsetBy(dx: b.bubble.minX, dy: b.bubble.minY)
+        guard frame.contains(point) else { return false }
+        let button: CGRect? = b.articlePlan?.button ?? l.articleCompact?.button
+        guard let button else { return true }
+        // A little slack round the button, as a finger lands.
+        let hit = button.offsetBy(dx: frame.minX, dy: frame.minY).insetBy(dx: -4, dy: -6)
+        return !hit.contains(point)
+    }
+
     func setArticlePressed(_ on: Bool) { articleView?.setPressed(on) }
 
     /// The view the reader grows out of and shrinks back into (the card's cover or colour panel).

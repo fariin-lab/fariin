@@ -989,8 +989,10 @@ final class MessageRowCell: UICollectionViewCell {
                 return
             }
             // An article inside a chat bubble (owner 2026-12-01, SPEC 11.7): its card or its quote
-            // box opens the reader, before the quote card it may sit in.
-            if case .text = b.body, rowView.hitsArticle(p) {
+            // box opens the reader, before the quote card it may sit in. Inside a channel quote card
+            // only the card's "Open article" button does; the rest of it falls through to the quote
+            // card below, which opens the source post (owner 2026-12-02).
+            if case .text = b.body, rowView.hitsArticle(p), !rowView.hitsQuotedArticleBody(p) {
                 delegate?.rowCellDidTapArticle(self)
                 return
             }
@@ -1022,7 +1024,7 @@ final class MessageRowCell: UICollectionViewCell {
             }
             // A channel article: a reply quote inside it still jumps (tested just below), the rest
             // of the card opens the reader.
-            if rowView.hitsArticle(p), !(rowView.hitsQuote(p) && b.quote != nil) {
+            if rowView.hitsArticle(p), !(rowView.hitsQuote(p) && b.quote != nil), !rowView.hitsQuotedArticleBody(p) {
                 delegate?.rowCellDidTapArticle(self)
                 return
             }

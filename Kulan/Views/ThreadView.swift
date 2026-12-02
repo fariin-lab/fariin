@@ -6456,7 +6456,10 @@ struct ThreadView: View {
         return page
     }
 
-    private func openQuote(_ qid: String, words: String? = nil) {
+    /// ⛔ THE POST, NEVER THE READER (owner 2026-12-02): a quoted article's card opens its post in
+    /// its channel like any quote; only the card's "Open article" button opens the reader
+    /// (`MessageRowView.hitsQuotedArticleBody`, `rowCellDidTapArticle`).
+    private func openQuote(_ qid: String) {
         // No server answer yet (offline, or getQuotes slow or failing), or a "private" still being
         // asked again: the copy the message carries, the same card the row draws
         // (`MessageRowModelBuilder.quoteBody`). It only says where to go; the chat it opens still
@@ -6471,10 +6474,6 @@ struct ThreadView: View {
         }
         // A private channel's post I see only through this chat: no way into the channel.
         if c.locked == true { showJumpToast("This channel is private"); return }
-        // A quoted article: the reader that opens on the post looks for these words and opens there.
-        if c.state == .ok, ArticleQuotes.isArticle(c), let words, !words.isEmpty {
-            ArticleEntry.noteLandingQuote(mid: c.mid, text: words)
-        }
         switch c.state {
         case .ok where c.cid == cid:
             // The quoted post is in THIS chat (owner 2026-11-06: his own post quoted in his own
@@ -6487,7 +6486,6 @@ struct ThreadView: View {
                     return
                 }
                 flashAndScroll(target)
-                if ArticleQuotes.isArticle(c) { openArticleIfLanded(target) }   // a quoted article (2026-12-01; the server's kind is the old-app one)
             }
         case .ok:
             // Leaving for the other channel closes my keyboard, so it is not still up when I swipe
@@ -6499,8 +6497,6 @@ struct ThreadView: View {
                 || ChannelFollows.shared.conversations.contains { $0.id == c.cid }
             let r = AppRouter.shared
             r.pendingMessageId = c.mid
-            // A quoted article opens its reader once its channel lands on it (SPEC 4.4.2).
-            if ArticleQuotes.isArticle(c) { ArticleEntry.openReaderOnLanding() }
             // ⛔ BY CID, NOT BY ITS fariin.com/<name> LINK (owner 2026-11-30: seconds of a frozen
             // screen). The link path awaited a `resolveUsername` call before any push, though the
             // card already holds the cid; it also returned before the post above was handed over,
@@ -6946,8 +6942,8 @@ struct ThreadView: View {
                 guard let m = repo.items.first(where: { $0.rowId == id }) else { return }
                 // A quoted channel post opens the post in its channel, when this reader may see it.
                 if let q = m.quoteId {
-                    // A quote of an article opens the reader at the quoted words (SPEC 11.7).
-                    openQuote(q, words: m.text)
+                    // A quoted article's card too: its post, not the reader (owner 2026-12-02).
+                    openQuote(q)
                     return
                 }
                 guard let lp = m.linkPreview, let u = URL(string: lp.url) else { return }
