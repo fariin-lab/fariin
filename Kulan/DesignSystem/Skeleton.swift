@@ -307,8 +307,23 @@ struct ThreadSkeleton: View {
     /// ⛔ owner 2026-11-29 ("this skeleton loading is hard"): a full screen of solid grey slabs up
     /// to 240pt tall buried the wallpaper. Now three soft see-through cards at the foot, the way a
     /// channel's last posts sit, and the rest of the screen stays wallpaper.
-    private let posts: [(h: CGFloat, w: CGFloat)] = [(120, 0.86), (58, 0.62), (84, 0.78)]
+    /// ⛔ owner 2026-12-02 (VE3: "only ~3 small grey bubbles at the bottom, the rest empty"): the
+    /// cards now repeat up to the top of the chat, the way a loading list fills the screen. They stay
+    /// the soft see-through cards of 11-29, so the wallpaper still shows through them.
+    private let posts: [(h: CGFloat, w: CGFloat)] = [(150, 0.86), (70, 0.7), (120, 0.86), (58, 0.62), (84, 0.78)]
     @State private var shown = false
+
+    /// Enough cards to fill `height` (each card plus its 8pt gap), never fewer than the pattern.
+    private func postCount(_ height: CGFloat) -> Int {
+        let avg = posts.reduce(0) { $0 + $1.h } / CGFloat(posts.count) + 8
+        return max(posts.count, Int((height / avg).rounded(.up)) + 1)
+    }
+
+    /// Card `i` of `count`, laid so the pattern's last card is always the one at the foot.
+    private func post(_ i: Int, of count: Int) -> (h: CGFloat, w: CGFloat) {
+        let n = posts.count
+        return posts[((i - (count - n)) % n + n) % n]
+    }
 
     var body: some View {
         Group {
@@ -321,14 +336,17 @@ struct ThreadSkeleton: View {
         .overlay(alignment: .top) { SlowLoadNote().padding(.top, 110) }
     }
 
-    /// Bottom-anchored like the bubbles: a few soft cards at the foot, faded in.
+    /// Bottom-anchored like the bubbles: soft cards from the foot up to the top, faded in; clipped,
+    /// so a partial card at the top is fine.
     private var channelPosts: some View {
         GeometryReader { g in
             let full = min(max(g.size.width - 28 - 44, 0), 380)
+            let count = postCount(g.size.height)
             VStack(alignment: .leading, spacing: 8) {
                 Spacer(minLength: 0)
-                ForEach(posts.indices, id: \.self) { i in
-                    SkeletonBlock(width: full * posts[i].w, height: posts[i].h, radius: 18, soft: true)
+                ForEach(0..<count, id: \.self) { i in
+                    let p = post(i, of: count)
+                    SkeletonBlock(width: full * p.w, height: p.h, radius: 18, soft: true)
                 }
             }
             .padding(.horizontal, 14)

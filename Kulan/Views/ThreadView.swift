@@ -1248,6 +1248,16 @@ struct ThreadView: View {
         return top + 44
     }
 
+    /// The least the loading skeleton keeps clear at the foot: the home strip (from the WINDOW, as
+    /// `skeletonTopInset`) plus a resting bar (the 40pt pill and its pad, less the 5pt it dips into
+    /// the strip). A taller bar or the keyboard reports a bigger lift, which then wins.
+    private static var skeletonBottomFloor: CGFloat {
+        let bottom = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.safeAreaInsets.bottom }
+            .max() ?? 34
+        return bottom + 52
+    }
+
     private var wallpaperBlur: WallpaperBlurState? {
         WallpaperBlur.state(for: cid, dark: dark, frame: WallpaperBlur.windowFrame)
     }
@@ -1468,7 +1478,12 @@ struct ThreadView: View {
                             .padding(.top, Self.skeletonTopInset)
                             // 2026-10-27: the skeleton now fills from the bottom, so it stops above the
                             // composer (the same lift the jump arrow uses) instead of running under it.
-                            .padding(.bottom, lift + 10)
+                            // ⛔ NEVER UNDER THE BAR (owner 2026-12-02, VE3: the last placeholder sat
+                            // behind "Broadcast"). While a chat loads the lift is often not the bar's
+                            // yet: the box's starting 48 before the composer has reported, or 0 under a
+                            // SwiftUI bar, whose safe area this full-bleed overlay does not get. The
+                            // floor is a resting bar over the home strip, read off the window.
+                            .padding(.bottom, max(lift, Self.skeletonBottomFloor) + 10)
                     }
                     .allowsHitTesting(false)
                 }
