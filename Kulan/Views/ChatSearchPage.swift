@@ -956,7 +956,10 @@ struct ChatSearchPage: View {
         .onChange(of: query) { old, new in
             guard new.isEmpty, !old.isEmpty else { memo.keepChipsOnEmpty = false; return }
             if memo.keepChipsOnEmpty { memo.keepChipsOnEmpty = false; return }
-            guard hasChips else { return }
+            // Search review: backspacing the last letter (one character gone) keeps the chips, so
+            // fixing the word under "From: Abdi" does not drop the filter; each chip has its own X.
+            // The field's X (or cutting the whole word) empties more than one letter at once.
+            guard hasChips, old.count > 1 else { return }
             withAnimation(Self.chipSpring) {
                 dateChip = nil
                 personChip = nil
@@ -1541,15 +1544,20 @@ struct ChatSearchPage: View {
         for u in serverMine where u.id != me && !seen.contains(u.id) && !BlockList.shared.contains(u.id) {
             let cid = ChatService.convId(me, u.id)
             guard !seen.contains(cid) else { continue }
-            if let c = repo.conversations.first(where: { $0.id == cid }) {
+            if let c = repo.conversations.first(where: { $0.id == cid }), listable(c) || !c.isCleared(me)
+                || MessageRequests.stance(c, myUid: me) == .incoming
+                || MessageRequests.rawStance(c, myUid: me) == .incoming {
                 // The server counts any 1:1 doc as a shared chat, a pending request and a chat I
-                // cleared too. Those stay off the page here as they do in the chat list, and no
-                // person row stands in for them (a tap would open the request past Requests).
+                // cleared too. A pending request stays off the page as it does in the chat list,
+                // and no person row stands in for it (a tap would open the request past Requests).
                 guard listable(c) else { continue }
                 m.chats[cid] = c
                 mark(c)
                 localRows.append(SearchPageRow(kind: .chat, key: cid))
             } else {
+                // No chat on this phone, or one I cleared (search review): the chat list hides a
+                // cleared chat, but the person must stay findable, the same as for anybody else,
+                // or "delete the chat, then search to write again" finds nobody.
                 m.people[u.id] = u
                 seen.insert(u.id)
                 seen.insert(cid)
