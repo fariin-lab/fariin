@@ -707,6 +707,12 @@ extension ArticleEditorController {
             // The session already turned read only and raised `.gone` (offer to publish as new).
             publishHost?.dismiss(animated: true)
         case .stale?, .takenOver?, .notAdmin?:
+            if e.reason == .stale, session.conflict == nil {
+                // No conflict to show: keep the sheet open with the reason, never close it silently.
+                model.errorText = e.text
+                model.errorBlockId = nil
+                return
+            }
             publishHost?.dismiss(animated: true)
             if e.reason == .stale, let c = session.conflict { showConflict(c) }
         default:

@@ -458,9 +458,16 @@ enum ArticleDraftStore {
         guard local.mode == .new else { throw ArticleError(reason: .stale) }
         let (aid, wire) = try await prepareSend(mode: .publish)
         let opId = opIdFor(wire)
-        let rev = try await ArticleService.publish(cid: cid, aid: aid, drev: local.drev ?? 1, opId: opId, doc: wire, silent: silent)
-        finishSent()
-        return rev
+        do {
+            let rev = try await ArticleService.publish(cid: cid, aid: aid, drev: local.drev ?? 1, opId: opId, doc: wire, silent: silent)
+            finishSent()
+            return rev
+        } catch let e as ArticleError {
+            // As submitUpdate: stale raises the conflict, gone restores, notAdmin turns read only.
+            // A refusal without a reason (offline, server hiccup) leaves the saved status alone.
+            if e.reason != nil { handleFlowError(e) }
+            throw e
+        }
     }
 
     /// Updates the published article from this working copy. `force` only after "Replace their changes?".
