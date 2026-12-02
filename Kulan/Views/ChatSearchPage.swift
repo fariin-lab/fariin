@@ -2106,6 +2106,15 @@ struct ChatSearchPage: View {
     /// tried again on the next query, and the rest of the index does not wait for it.
     private static let chatTimeout: Double = 10
 
+    /// When each chat was last read WHOLE from the server. Search review (regression): a top-up
+    /// reads only messages newer than the index's newest, so a delete for everyone (a `deleted`
+    /// tombstone) or an edit of an OLDER message made on another phone was never seen, and the
+    /// gone text stayed findable until relaunch. A changed chat is read whole again once this is
+    /// older than `fullEvery`: at most one 250-message read per busy chat per 10 minutes, not
+    /// one per letter as before fix #23.
+    @ObservationIgnored private var fullAt: [String: Date] = [:]
+    private static let fullEvery: TimeInterval = 600
+
     /// Build the index, or catch it up with the chats that changed. Free when nothing did.
     ///
     /// ⛔ SEARCH FIX #23 (2026-12-02): this used to read the newest 250 messages of every changed
@@ -2149,7 +2158,8 @@ struct ChatSearchPage: View {
                     // copy did not hold.
                     let room = kept.capped.contains(cid) ? 0 : max(0, MessageSearch.perChatLimit - (count[cid] ?? 0))
                     newer[cid] = MessageSearch.TopUp(since: since, orFull: false, before: oldest[cid], room: room)
-                } else if Self.sameFrame(stamps[cid], live[cid]), !fromCache.contains(cid) {
+                } else if Self.sameFrame(stamps[cid], live[cid]), !fromCache.contains(cid),
+                          let full = fullAt[cid], Date().timeIntervalSince(full) < Self.fullEvery {
                     // New messages; none newer means something else moved.
                     newer[cid] = MessageSearch.TopUp(since: since, orFull: true)
                 }
@@ -2200,6 +2210,8 @@ struct ChatSearchPage: View {
         if let only {
             let read = only.subtracting(loaded.failed)
             let replaced = read.subtracting(loaded.topUp)
+            let readAt = Date()
+            for cid in replaced { fullAt[cid] = readAt }
             let drop = replaced.union(gone)
             if let kept = MessageSearch.kept, kept.uid == me {
                 var corpus = kept.corpus.filter { !drop.contains($0.cid) }
@@ -2241,6 +2253,12 @@ struct ChatSearchPage: View {
             // A chat whose read failed counts as changed, so the next query tries it again.
             for cid in loaded.failed.union(loaded.retry) { s[cid] = nil }
             stamps = s
+            // Read whole from the server: every chat but the failed ones and the phone-copy ones.
+            let readAt = Date()
+            fullAt = [:]
+            for cid in live.keys where !loaded.failed.contains(cid) && !loaded.fromCache.contains(cid) {
+                fullAt[cid] = readAt
+            }
             // Read from the phone's copy: top them up from the server now, newer messages only.
             fromCache = loaded.fromCache.subtracting(loaded.failed)
             topUpNext = !fromCache.isEmpty
