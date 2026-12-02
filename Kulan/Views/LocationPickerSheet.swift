@@ -11,6 +11,13 @@ final class LocationFetcher: NSObject, ObservableObject, CLLocationManagerDelega
     /// one-time request for a precise fix was declined (or not answered). A fix under reduced
     /// accuracy can be kilometres off, so the picker says so and does not name it as a place.
     @Published var approximate = false
+    /// Goes up by one on every fix that lands, even one at the same spot as the last (2026-12-02: the
+    /// story weather pill watched `location`'s latitude, and a fix equal to the one before changed
+    /// nothing it could see, so it waited for its timer).
+    @Published private(set) var fixCount = 0
+    /// Goes up by one each time a one-shot fix fails. Watchers that need a fix (the weather pill) stop
+    /// waiting at once instead of on a timer. The map picker does not watch it.
+    @Published private(set) var failCount = 0
     /// 2026-09-24 fix-all #210: set by the chat's location picker only. Sharing where you are needs
     /// metres; the story sticker's "places near you" does not, so it never asks.
     var wantsFullAccuracy = false
@@ -106,8 +113,10 @@ final class LocationFetcher: NSObject, ObservableObject, CLLocationManagerDelega
     }
     func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) {
         location = locs.last?.coordinate
+        if location != nil { fixCount += 1 }
     }
-    func locationManager(_ m: CLLocationManager, didFailWithError error: Error) { /* one-shot; ignore */ }
+    /// A one-shot request ends here when it fails; nothing else changes (the picker keeps what it had).
+    func locationManager(_ m: CLLocationManager, didFailWithError error: Error) { failCount += 1 }
 }
 
 /// The window's top inset — the status bar and, on a phone that has one, the island. Read from the
