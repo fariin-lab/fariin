@@ -29,8 +29,16 @@ final class ArticleTextSegment: UITextView {
     var blocks: [ArticleBlock] = []
     /// The list labels it was rendered with (a numbered run elsewhere can change them).
     var labels: [String: String] = [:]
-    /// The emoji keyboard toggle on the bottom row.
-    var wantsEmoji = false
+    /// What the bottom-row emoji button asked for: true = emoji, false = letters, nil = follow the
+    /// keyboard the person picked (the globe key clears it, see `ArticleTyping`).
+    var emojiRequest: Bool?
+    /// True while the emoji keyboard is the one in use: the bottom-row button's state.
+    var wantsEmoji: Bool {
+        guard isFirstResponder else { return false }
+        return emojiRequest ?? (super.textInputMode?.primaryLanguage == Self.emojiLanguage)
+    }
+
+    static let emojiLanguage = "emoji"
 
     private let layoutDelegate: ArticleTextLayoutDelegate
     private let placeholder = UILabel()
@@ -215,10 +223,23 @@ final class ArticleTextSegment: UITextView {
     override var undoManager: UndoManager? { host?.editorUndoManager ?? super.undoManager }
 
     override var textInputMode: UITextInputMode? {
-        if wantsEmoji, let m = UITextInputMode.activeInputModes.first(where: { $0.primaryLanguage == "emoji" }) {
-            return m
+        let current = super.textInputMode
+        switch emojiRequest {
+        case true?:
+            if let m = UITextInputMode.activeInputModes.first(where: { $0.primaryLanguage == Self.emojiLanguage }) {
+                return m
+            }
+        case false?:
+            if current?.primaryLanguage == Self.emojiLanguage,
+               let m = UITextInputMode.activeInputModes.first(where: {
+                   $0.primaryLanguage != Self.emojiLanguage && $0.primaryLanguage != "dictation"
+               }) {
+                return m
+            }
+        case nil:
+            break
         }
-        return super.textInputMode
+        return current
     }
 
     override func deleteBackward() {

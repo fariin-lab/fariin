@@ -39,6 +39,7 @@ extension ArticleEditorController {
             focusedSegment = seg
             refreshTypingAttributes(seg)
         }
+        observeInputModeChanges()
         clearObjectSelection()
         refreshChrome()
     }
@@ -816,9 +817,36 @@ extension ArticleEditorController {
             }
             return
         }
+        observeInputModeChanges()
+        // The title has no emoji switch: move the caret to the body first (end of the text the
+        // person was last in, else the first text block).
+        if titleView.isFirstResponder {
+            if let seg = focusedSegment ?? textSegments.first, let b = seg.blocks.last {
+                setCaret(ArticleCaret(blockId: b.id, offset: (b.text as NSString).length))
+            }
+        }
         guard let seg = focusedSegment, seg.isFirstResponder else { return }
-        seg.wantsEmoji.toggle()
+        let emojiOn = seg.wantsEmoji
+        if !emojiOn, !UITextInputMode.activeInputModes.contains(where: { $0.primaryLanguage == ArticleTextSegment.emojiLanguage }) {
+            return
+        }
+        seg.emojiRequest = !emojiOn
         seg.reloadInputViews()
+        refreshChrome()
+    }
+
+    /// Keeps the emoji button in step with the real keyboard (the globe key switches it too).
+    /// Selector-based, so it goes away with the controller; removed first so it is added once.
+    func observeInputModeChanges() {
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: UITextInputMode.currentInputModeDidChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(articleInputModeChanged(_:)),
+                           name: UITextInputMode.currentInputModeDidChangeNotification, object: nil)
+    }
+
+    @objc func articleInputModeChanged(_ note: Notification) {
+        // The keyboard now shows what the person (or our request) picked: follow it from here on.
+        for seg in textSegments { seg.emojiRequest = nil }
         refreshChrome()
     }
 
