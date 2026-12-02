@@ -768,8 +768,8 @@ struct StoryLibraryPicker: View {
             // race it through PhotoKit for the tab nobody is looking at; `load()` chains it once the
             // grid has its list. See both.
             // Before the first frame, so the + never shows Recents first. See `reopenLastAlbum`.
-            .onAppear { reopenLastAlbum() }
-            .task { store.load(); seedFromPost() }
+            .onAppear { store.photosOnly = photosOnly; reopenLastAlbum() }
+            .task { store.photosOnly = photosOnly; store.load(); seedFromPost() }
             // The albums arrive after the grid (`load` chains `loadAlbums`); the + lands in the last
             // folder the moment they are here.
             .onChange(of: store.pinned.count + store.albums.count) { _, _ in reopenLastAlbum() }
@@ -802,13 +802,58 @@ struct StoryLibraryPicker: View {
         ScrollView {
             // The Text card and the Camera tile are gone: the camera screen in front of this one owns
             // both, and offering them twice is how a picker turns back into a menu.
-            LazyVGrid(columns: cols, spacing: 2) {
-                ForEach(shown(store.assets), id: \.localIdentifier) { asset in tile(asset) }
+            VStack(spacing: 0) {
+                if store.limited { limitedAccessRow }
+                LazyVGrid(columns: cols, spacing: 2) {
+                    ForEach(shown(store.assets), id: \.localIdentifier) { asset in tile(asset) }
+                }
+                .padding(.horizontal, 2)
             }
-            .padding(.horizontal, 2)
         }
         .background { gridAnchor }
         .overlay { if store.accessDenied { photosAccessOff } }
+    }
+
+    /// LIMITED PHOTOS ACCESS (only some photos shared with the app): the system's own Select More
+    /// Photos sheet, then the grid and the albums are fetched again so the new picks show at once.
+    /// Without this a person who shared a few photos had no way, from here, to reach the rest.
+    private var limitedAccessRow: some View {
+        HStack(spacing: 10) {
+            Text("You've allowed access to some photos only.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            Button("Select More") { presentLimitedPicker() }
+                .font(.footnote.weight(.semibold))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func presentLimitedPicker() {
+        var top = AppWindow.rootViewController
+        while let p = top?.presentedViewController { top = p }
+        guard let top else { return }
+        PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top) { _ in
+            DispatchQueue.main.async { store.reload() }
+        }
+    }
+
+    /// An album (or the whole library) with nothing this picker can show: say so, never a blank page.
+    private var emptyAlbumNotice: some View {
+        VStack(spacing: 12) {
+            Text(photosOnly ? "No Photos" : "No Photos or Videos").font(.headline)
+            if store.limited {
+                Text("You've allowed access to some photos only.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Select More Photos") { presentLimitedPicker() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(32)
     }
 
     /// Everything, or only the photos for a door that asked for them (`photosOnly`).
@@ -1050,7 +1095,11 @@ struct StoryLibraryPicker: View {
         // replaces the spinner here too.
         .overlay {
             if store.accessDenied { photosAccessOff }
-            else if store.pinned.isEmpty && store.albums.isEmpty { ProgressView() }
+            else if store.pinned.isEmpty && store.albums.isEmpty {
+                // Loaded and still nothing (a photos-only door on a library of videos, or limited
+                // access with nothing shared): say so instead of spinning for ever.
+                if store.albumsLoaded { emptyAlbumNotice } else { ProgressView() }
+            }
         }
     }
 
@@ -1110,12 +1159,20 @@ struct StoryLibraryPicker: View {
         // A `safeAreaInset` rather than another VStack: it lays the bar over the bottom edge and
         // insets the grid's scroll content by exactly its height, so the last row can still be
         // scrolled clear of it instead of hiding underneath.
-        ScrollView {
-            LazyVGrid(columns: cols, spacing: 2) {
-                ForEach(shown(store.assets(in: album.collection)), id: \.localIdentifier) { asset in tile(asset) }
+        // ONE FETCH PER DRAW, held in `items`, so the grid and the empty notice cannot disagree.
+        let items = shown(store.assets(in: album.collection))
+        return ScrollView {
+            VStack(spacing: 0) {
+                if store.limited { limitedAccessRow }
+                LazyVGrid(columns: cols, spacing: 2) {
+                    ForEach(items, id: \.localIdentifier) { asset in tile(asset) }
+                }
+                .padding(.horizontal, 2)
             }
-            .padding(.horizontal, 2)
         }
+        // ⛔ NEVER A BLANK PAGE (owner 2026-12-02, the empty "Videos" album): an album with nothing
+        // this door can pick says so.
+        .overlay { if items.isEmpty { emptyAlbumNotice } }
         .background { gridAnchor }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if allowsMultiple, !picked.isEmpty { selectionBar }
@@ -1438,12 +1495,35 @@ final class PhotoGridStore: ObservableObject {
     @Published var albums: [AlbumInfo] = []
     /// 2026-09-24 decision D22: Photos access was refused (denied or restricted).
     @Published var accessDenied = false
+    /// Photos access is "selected photos only": the picker offers the system's Select More Photos.
+    @Published var limited = false
+    /// The album list has been fetched at least once (so an empty list is the truth, not loading).
+    @Published var albumsLoaded = false
+    /// ⛔ SET BY THE PICKER BEFORE `load()` (owner 2026-12-02: "Videos album is showing empty" in
+    /// Create Sticker). A photos-only door used to fetch photos AND videos here and filter the videos
+    /// out only when drawing a grid, so the album list still offered Videos (counted with its videos)
+    /// and its page drew nothing at all. Now every fetch here, the album counts included, asks for
+    /// photos only, so an album with no photos is simply not listed.
+    var photosOnly = false
     private let manager = PHCachingImageManager()
 
-    // Photos AND videos (stories take both, like every big app).
-    private static let mediaPredicate = NSPredicate(
-        format: "mediaType == %d OR mediaType == %d",
-        PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+    /// Photos AND videos (stories take both, like every big app), or photos only for a door that
+    /// takes no video (`photosOnly`). Nonisolated: the fetches below run off the main thread.
+    nonisolated private static func predicate(photosOnly: Bool) -> NSPredicate {
+        photosOnly
+            ? NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+            : NSPredicate(format: "mediaType == %d OR mediaType == %d",
+                          PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+    }
+
+    /// After the system's Select More Photos sheet: everything again, so new picks show at once.
+    func reload() {
+        assets = []
+        pinned = []
+        albums = []
+        albumsLoaded = false
+        load()
+    }
 
     /// ⚠️ THE GRID IS EMPTY UNTIL THIS PUBLISHES, AND IT USED TO PUBLISH ONCE, AT THE END — his
     /// 2026-08-16 report, with a photograph of the picker showing nothing but its two tabs.
@@ -1470,14 +1550,16 @@ final class PhotoGridStore: ObservableObject {
     /// rather than one, and both pieces are in the same order they always were.
     func load() {
         guard assets.isEmpty else { return }   // a re-opened sheet already has its list
+        let only = photosOnly
         Self.authorized { ok in
             // 2026-09-24 decision D22: a refusal is published, so the sheet can say so and offer
             // Settings instead of showing an empty grid (and an albums spinner that never ends).
-            Task { @MainActor in self.accessDenied = !ok }
+            let isLimited = PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited
+            Task { @MainActor in self.accessDenied = !ok; self.limited = ok && isLimited }
             guard ok else { return }
             let opts = PHFetchOptions()
             opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-            opts.predicate = Self.mediaPredicate
+            opts.predicate = Self.predicate(photosOnly: only)
             let result = PHAsset.fetchAssets(with: opts)
             // ENOUGH TO FILL THE SCREEN, AND NOT ONE MORE. Three columns of square tiles is about
             // eighteen rows on the tallest phone; sixty is comfortably past the fold with room for
@@ -1539,7 +1621,7 @@ final class PhotoGridStore: ObservableObject {
               let coll = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
         else { return nil }
         let opts = PHFetchOptions()
-        opts.predicate = Self.mediaPredicate
+        opts.predicate = Self.predicate(photosOnly: photosOnly)
         let assets = PHAsset.fetchAssets(in: coll, options: opts)
         guard assets.count > 0 else { return nil }
         return AlbumInfo(id: coll.localIdentifier, collection: coll,
@@ -1549,10 +1631,11 @@ final class PhotoGridStore: ObservableObject {
 
     func loadAlbums() {
         guard pinned.isEmpty, albums.isEmpty else { return }
+        let only = photosOnly
         Self.authorized { ok in
             guard ok else { return }
             let imgOpts = PHFetchOptions()
-            imgOpts.predicate = Self.mediaPredicate
+            imgOpts.predicate = Self.predicate(photosOnly: only)
             // An album with nothing this picker can post is not shown at all — the count and the
             // cover both come from the SAME filtered fetch, so neither can promise something the
             // grid behind it would not have.
@@ -1581,14 +1664,14 @@ final class PhotoGridStore: ObservableObject {
             }
             collect(PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .any, options: nil))
             collect(PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil))
-            Task { @MainActor in self.pinned = pinnedOut; self.albums = out }
+            Task { @MainActor in self.pinned = pinnedOut; self.albums = out; self.albumsLoaded = true }
         }
     }
 
     func assets(in collection: PHAssetCollection) -> [PHAsset] {
         let opts = PHFetchOptions()
         opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        opts.predicate = Self.mediaPredicate
+        opts.predicate = Self.predicate(photosOnly: photosOnly)
         let result = PHAsset.fetchAssets(in: collection, options: opts)
         var arr: [PHAsset] = []
         result.enumerateObjects { a, _, _ in arr.append(a) }
