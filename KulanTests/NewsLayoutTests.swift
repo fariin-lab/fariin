@@ -24,21 +24,39 @@ final class NewsLayoutTests: XCTestCase {
 
     // MARK: Row heights (8.2)
 
+    // Stage 2: the views line (4 gap + 18) sits under the text, so every compact row is 22 taller.
     func testCompactHeightsByLineCount() {
-        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 1, hasThumb: false), 58)
-        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 2, hasThumb: false), 78)
-        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 3, hasThumb: false), 98)
+        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 1, hasThumb: false), 80)
+        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 2, hasThumb: false), 100)
+        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 3, hasThumb: false), 120)
     }
 
     func testCompactHeightClampsLines() {
-        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 0, hasThumb: false), 58)
-        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 7, hasThumb: false), 98)
+        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 0, hasThumb: false), 80)
+        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 7, hasThumb: false), 120)
     }
 
     func testThumbnailRowIsAtLeast98() {
         XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 1, hasThumb: true), 98)
-        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 2, hasThumb: true), 98)
-        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 3, hasThumb: true), 98)
+        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 2, hasThumb: true), 100)
+        XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 3, hasThumb: true), 120)
+    }
+
+    func testViewsLineSitsUnderTheText() {
+        XCTAssertEqual(NewsRowMetrics.viewsFrame(width: 393, hasThumb: false, lines: 1),
+                       CGRect(x: 16, y: 55, width: 361, height: 18))
+        XCTAssertEqual(NewsRowMetrics.viewsFrame(width: 393, hasThumb: true, lines: 3),
+                       CGRect(x: 16, y: 95, width: 263, height: 18))
+        // The line ends 7 pt above the row's bottom.
+        XCTAssertEqual(NewsRowMetrics.viewsFrame(width: 393, hasThumb: false, lines: 2).maxY + 7,
+                       NewsRowMetrics.compactHeight(lines: 2, hasThumb: false))
+    }
+
+    func testUnreadDotSitsLeftOfTheAvatarOnTheHeaderLine() {
+        let d = NewsRowMetrics.unreadDotFrame()
+        XCTAssertEqual(d.size, CGSize(width: 6, height: 6))
+        XCTAssertEqual(d.midY, NewsRowMetrics.headerCenterY)
+        XCTAssertLessThan(d.maxX, NewsRowMetrics.side)
     }
 
     func testTextWidthWithAndWithoutThumbnail() {
@@ -189,7 +207,7 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertEqual(noThumb[3].rect.height, 11)
         XCTAssertEqual(noThumb[5].rect.minY, 75.5)
         XCTAssertEqual(thumb[6].rect, NewsRowMetrics.thumbFrame(width: 393))
-        XCTAssertEqual(NewsSkeletonMetrics.rowHeight, 98)
+        XCTAssertEqual(NewsSkeletonMetrics.rowHeight, 120)
     }
 
     // MARK: Status rows (8.4)
@@ -290,5 +308,346 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertEqual(layout.feedTop, 0)
         layout.topHeight = 8
         XCTAssertEqual(layout.feedTop, 8)
+    }
+
+    @MainActor
+    func testLayoutFrameByItemMatchesTheSearch() {
+        let layout = NewsFeedLayout()
+        let heights: [CGFloat] = [80, 120, 28, 98]
+        layout.heightForItem = { heights[$0.item] }
+        layout.topHeight = 40
+        let cv = UICollectionView(frame: CGRect(x: 0, y: 0, width: 393, height: 800), collectionViewLayout: layout)
+        cv.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "c")
+        let source = Source(count: 4)
+        cv.dataSource = source
+        cv.layoutIfNeeded()
+        for i in 0..<4 {
+            XCTAssertEqual(layout.frame(atItem: i), layout.frame(at: IndexPath(item: i, section: 0)))
+        }
+        XCTAssertEqual(layout.frame(atItem: 2), CGRect(x: 0, y: 240, width: 393, height: 28))
+        XCTAssertNil(layout.frame(atItem: 4))
+        XCTAssertNil(layout.frame(atItem: -1))
+        withExtendedLifetime(source) {}
+    }
+
+    // MARK: Views line (stage 2, owner pick "Views C")
+
+    func testShortCounts() {
+        XCTAssertEqual(NewsCount.short(0), "0")
+        XCTAssertEqual(NewsCount.short(-5), "0")
+        XCTAssertEqual(NewsCount.short(980), "980")
+        XCTAssertEqual(NewsCount.short(1000), "1K")
+        XCTAssertEqual(NewsCount.short(1250), "1.2K")
+        XCTAssertEqual(NewsCount.short(12_400), "12.4K")
+        XCTAssertEqual(NewsCount.short(99_999), "99.9K")
+        XCTAssertEqual(NewsCount.short(123_456), "123K")
+        XCTAssertEqual(NewsCount.short(1_500_000), "1.5M")
+        XCTAssertEqual(NewsCount.short(2_000_000), "2M")
+    }
+
+    func testViewsLineDrawsOnlyTextReactions() {
+        let fire = NewsReactionPick.forViewsLine(NewsTopReaction(emoji: "\u{1F525}", count: 88, total: 90))
+        XCTAssertEqual(fire?.emoji, "\u{1F525}")
+        XCTAssertEqual(fire?.count, 88)
+        XCTAssertNil(NewsReactionPick.forViewsLine(nil))
+        XCTAssertNil(NewsReactionPick.forViewsLine(NewsTopReaction(emoji: "ce_1", count: 9, total: 9)))
+        XCTAssertNil(NewsReactionPick.forViewsLine(NewsTopReaction(emoji: "cu_abc", count: 12, total: 12)))
+        XCTAssertNil(NewsReactionPick.forViewsLine(NewsTopReaction(emoji: "\u{1F44D}", count: 0, total: 0)))
+    }
+
+    func testViewsLineIsSpoken() {
+        XCTAssertEqual(NewsViewsLineMetrics.spoken(views: 1, reaction: nil), "1 view")
+        XCTAssertEqual(NewsViewsLineMetrics.spoken(views: 12_400, reaction: ("\u{1F525}", 88)), "12.4K views, \u{1F525} 88")
+    }
+
+    // MARK: Read mark, divider, pill (6.2, 6.3)
+
+    private func entries(_ ms: [Int64]) -> [NewsPost] {
+        ms.enumerated().map { i, t in
+            NewsPost(id: "post-c\(i)-m\(i)", pos: NewsPosition(ms: t, cid: "c\(i)", mid: "m\(i)"), postSeq: i,
+                     channel: NewsChannelRef(cid: "c\(i)", title: "C\(i)", photoRef: nil, photoUrl: nil, verified: false,
+                                             colorIndex: nil),
+                     type: .text, text: "t", truncated: false, links: [], summary: "", media: [], card: nil,
+                     forwardedFrom: nil, views: 0, edited: false, rec: nil)
+        }
+    }
+
+    func testUnreadPrefixCountsRowsNewerThanTheMark() {
+        let list = entries([5000, 4000, 3000, 2000, 1000])
+        XCTAssertEqual(NewsReadMath.unreadPrefix(list, mark: nil), 0)
+        XCTAssertEqual(NewsReadMath.unreadPrefix(list, mark: list[2].pos), 2)
+        XCTAssertEqual(NewsReadMath.unreadPrefix(list, mark: NewsPosition(ms: 10, cid: "x", mid: "y")), 5)
+        XCTAssertEqual(NewsReadMath.unreadPrefix(list, mark: NewsPosition(ms: 9000, cid: "x", mid: "y")), 0)
+    }
+
+    func testNewestWhollyVisibleRowCountsWithHalfAPointSlack() {
+        let rows: [(index: Int, frame: CGRect)] = [
+            (0, CGRect(x: 0, y: 0, width: 393, height: 80)),
+            (1, CGRect(x: 0, y: 80, width: 393, height: 100)),
+            (2, CGRect(x: 0, y: 180, width: 393, height: 80)),
+        ]
+        XCTAssertEqual(NewsReadMath.newestFullyVisible(rows, top: 10, bottom: 300), 1)
+        XCTAssertEqual(NewsReadMath.newestFullyVisible(rows, top: 0.4, bottom: 300), 0)
+        XCTAssertEqual(NewsReadMath.newestFullyVisible(rows, top: 10, bottom: 179.6), 1)
+        XCTAssertNil(NewsReadMath.newestFullyVisible(rows, top: 100, bottom: 150))
+    }
+
+    func testOpeningPutsTheRowBottomOnTheViewportBottom() {
+        XCTAssertEqual(NewsReadMath.openingDelta(viewportHeight: 700, rowHeight: 120), 580)
+        XCTAssertEqual(NewsReadMath.openingDelta(viewportHeight: 100, rowHeight: 200), 0)
+    }
+
+    func testPillWords() {
+        XCTAssertEqual(NewsPillText.label(count: 0, hasNewer: true), "New posts")
+        XCTAssertEqual(NewsPillText.label(count: 4, hasNewer: true), "New posts")
+        XCTAssertNil(NewsPillText.label(count: 0, hasNewer: false))
+        XCTAssertEqual(NewsPillText.label(count: 1, hasNewer: false), "1 new post")
+        XCTAssertEqual(NewsPillText.label(count: 3, hasNewer: false), "3 new posts")
+        XCTAssertEqual(NewsPillText.spoken(count: 3, hasNewer: false), "3 new posts, scroll to top")
+        XCTAssertEqual(NewsPillText.spoken(count: 0, hasNewer: true), "New posts")
+    }
+
+    // MARK: Expanded rows (8.3)
+
+    func testGallerySizes() {
+        let col: CGFloat = 323
+        XCTAssertEqual(NewsGalleryMath.sizes([CGSize(width: 800, height: 600)], column: col),
+                       [CGSize(width: 323, height: 242)])
+        XCTAssertEqual(NewsGalleryMath.sizes([CGSize(width: 600, height: 800)], column: col),
+                       [CGSize(width: 202, height: 269)])
+        // A very tall single item: at least 120 wide, at most 270 tall.
+        XCTAssertEqual(NewsGalleryMath.sizes([CGSize(width: 100, height: 1000)], column: col),
+                       [CGSize(width: 120, height: 270)])
+        // Unknown size: square.
+        XCTAssertEqual(NewsGalleryMath.sizes([CGSize.zero], column: col), [CGSize(width: 270, height: 270)])
+        // Several: 270 tall, width clamped to 120 ... column.
+        XCTAssertEqual(NewsGalleryMath.sizes([CGSize(width: 800, height: 600), CGSize(width: 100, height: 1000),
+                                              CGSize(width: 4000, height: 1000)], column: col),
+                       [CGSize(width: 323, height: 270), CGSize(width: 120, height: 270), CGSize(width: 323, height: 270)])
+        XCTAssertEqual(NewsGalleryMath.sizes([], column: col), [])
+    }
+
+    func testExpandedTextRow() {
+        let l = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 3, summary: false, expanded: false,
+                                           pitch: 22, media: [], hasCard: false)
+        XCTAssertEqual(l.channelLine, CGRect(x: 54, y: 6, width: 323, height: 18))
+        XCTAssertEqual(l.text, CGRect(x: 54, y: 27, width: 323, height: 66))
+        XCTAssertFalse(l.isCut)
+        XCTAssertNil(l.showMore)
+        XCTAssertEqual(l.height, 101)
+    }
+
+    func testExpandedCutAtTenLinesWithShowMore() {
+        let cut = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 12, summary: false, expanded: false,
+                                             pitch: 22, media: [], hasCard: false)
+        XCTAssertTrue(cut.isCut)
+        XCTAssertEqual(cut.textLines, 10)
+        XCTAssertEqual(cut.text?.height, 220)
+        XCTAssertEqual(cut.showMore, CGRect(x: 54, y: 249, width: 323, height: 22))
+        XCTAssertEqual(cut.height, 279)
+        let open = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 12, summary: false, expanded: true,
+                                              pitch: 22, media: [], hasCard: false)
+        XCTAssertFalse(open.isCut)
+        XCTAssertNil(open.showMore)
+        XCTAssertEqual(open.height, 299)
+        // Exactly ten lines is not cut.
+        let ten = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 10, summary: false, expanded: false,
+                                             pitch: 22, media: [], hasCard: false)
+        XCTAssertFalse(ten.isCut)
+    }
+
+    func testExpandedForwardedLineMovesTheText() {
+        let l = NewsExpandedMetrics.layout(width: 393, forwarded: true, textLines: 1, summary: false, expanded: false,
+                                           pitch: 22, media: [], hasCard: false)
+        XCTAssertEqual(l.forward, CGRect(x: 54, y: 28, width: 323, height: 16))
+        XCTAssertEqual(l.text?.minY, 45)
+        XCTAssertEqual(l.height, 75)
+    }
+
+    func testExpandedSummaryCardAndEmptyRows() {
+        let summary = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: true,
+                                                 expanded: false, pitch: 22, media: [], hasCard: false)
+        XCTAssertTrue(summary.isSummary)
+        XCTAssertEqual(summary.text, CGRect(x: 54, y: 27, width: 323, height: 20))
+        XCTAssertEqual(summary.height, 55)
+        let card = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
+                                              expanded: false, pitch: 22, media: [], hasCard: true)
+        XCTAssertEqual(card.card, CGRect(x: 54, y: 27, width: 323, height: 56))
+        XCTAssertEqual(card.height, 91)
+        // Nothing to show still fits the 36 pt avatar.
+        let empty = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
+                                               expanded: false, pitch: 22, media: [], hasCard: false)
+        XCTAssertEqual(empty.height, 49)
+    }
+
+    func testExpandedGalleryRows() {
+        let photo = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 0, summary: false,
+                                               expanded: false, pitch: 22, media: [CGSize(width: 800, height: 600)],
+                                               hasCard: false)
+        XCTAssertEqual(photo.gallery, CGRect(x: 0, y: 27, width: 393, height: 242))
+        XCTAssertEqual(photo.galleryItems, [CGRect(x: 0, y: 0, width: 323, height: 242)])
+        XCTAssertEqual(photo.galleryContentWidth, 323)
+        XCTAssertEqual(photo.height, 277)
+        let album = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: false,
+                                               expanded: false, pitch: 22,
+                                               media: [CGSize(width: 800, height: 600), CGSize(width: 600, height: 800)],
+                                               hasCard: false)
+        // 6 pt under the text, items 4 pt apart.
+        XCTAssertEqual(album.gallery, CGRect(x: 0, y: 55, width: 393, height: 270))
+        XCTAssertEqual(album.galleryItems, [CGRect(x: 0, y: 0, width: 323, height: 270),
+                                            CGRect(x: 327, y: 0, width: 202, height: 270)])
+        XCTAssertEqual(album.galleryContentWidth, 529)
+        XCTAssertEqual(album.height, 333)
+    }
+
+    func testExpandedPitchFollowsTheChatTextSize() {
+        XCTAssertEqual(NewsExpandedMetrics.pitch(for: UIFont.systemFont(ofSize: 17)), 22)
+        XCTAssertEqual(NewsExpandedMetrics.pitch(for: UIFont.systemFont(ofSize: 25.5)), 33)
+    }
+
+    func testExpandedTextHelpers() {
+        XCTAssertEqual(NewsExpandedText.trimmedEnd("hi there \n \n"), "hi there")
+        XCTAssertEqual(NewsExpandedText.trimmedEnd("  lead"), "  lead")
+        let links = [NewsLink(location: 6, length: 5, url: "https://a.b")]
+        XCTAssertEqual(NewsExpandedText.link(at: 6, in: links)?.url, "https://a.b")
+        XCTAssertEqual(NewsExpandedText.link(at: 10, in: links)?.url, "https://a.b")
+        XCTAssertNil(NewsExpandedText.link(at: 11, in: links))
+        let font = UIFont.systemFont(ofSize: 17)
+        // A link range past the end is dropped, not a crash.
+        let a = NewsExpandedText.body("short", links: [NewsLink(location: 2, length: 40, url: "x")], font: font,
+                                      pitch: 22, color: .label)
+        XCTAssertEqual(a.length, 5)
+        XCTAssertEqual(NewsExpandedText.lineCount(NSAttributedString(string: ""), width: 300, pitch: 22), 0)
+        XCTAssertEqual(NewsExpandedText.lineCount(a, width: 300, pitch: 22), 1)
+    }
+
+    func testExpandedTextKeepsTheRightToLeftDirection() {
+        let a = NewsExpandedText.body("\u{0645}\u{0631}\u{062D}\u{0628}\u{0627} world", links: [],
+                                      font: UIFont.systemFont(ofSize: 17), pitch: 22, color: .label)
+        let p = a.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual(p?.baseWritingDirection, .rightToLeft)
+        XCTAssertEqual(p?.alignment, .natural)
+        let b = NewsExpandedText.body("hello", links: [], font: UIFont.systemFont(ofSize: 17), pitch: 22, color: .label)
+        let q = b.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual(q?.baseWritingDirection, .leftToRight)
+    }
+
+    func testChannelColourIsStablePerChannel() {
+        let pal = BubblePalette.senderPalette
+        XCTAssertEqual(NewsChannelColor.color(cid: "abc", colorIndex: nil), BubblePalette.senderColor("abc"))
+        XCTAssertEqual(NewsChannelColor.color(cid: "abc", colorIndex: 1), pal[1])
+        XCTAssertEqual(NewsChannelColor.color(cid: "abc", colorIndex: -1), pal[pal.count - 1])
+        XCTAssertEqual(NewsChannelColor.color(cid: "abc", colorIndex: pal.count), pal[0])
+    }
+
+    func testExpandedTimeWords() {
+        let cal = Calendar.current
+        let now = cal.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let earlier = cal.date(byAdding: .hour, value: -2, to: now)!
+        let yesterday = cal.date(byAdding: .day, value: -1, to: now)!
+        let threeDays = cal.date(byAdding: .day, value: -3, to: now)!
+        let old = cal.date(byAdding: .day, value: -10, to: now)!
+        func ms(_ d: Date) -> Int64 { Int64(d.timeIntervalSince1970 * 1000) }
+        let today = NewsExpandedTime.string(postMs: ms(earlier), nowMs: nowMs)
+        XCTAssertFalse(today.isEmpty)
+        XCTAssertNotEqual(today, "Yesterday")
+        XCTAssertEqual(NewsExpandedTime.string(postMs: ms(yesterday), nowMs: nowMs), "Yesterday")
+        let weekday = NewsExpandedTime.string(postMs: ms(threeDays), nowMs: nowMs)
+        XCTAssertFalse(weekday.isEmpty)
+        XCTAssertNotEqual(weekday, "Yesterday")
+        XCTAssertEqual(NewsExpandedTime.string(postMs: ms(old), nowMs: nowMs),
+                       NewsAge.compactDate(postMs: ms(old), nowMs: nowMs))
+    }
+
+    // MARK: Floating avatar (8.3)
+
+    func testFloatingAvatarSlotStickAndPark() {
+        // In its slot while the run's top is on screen.
+        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 0), 105)
+        // Stuck 5 pt under the visible top while the run passes.
+        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 300), 305)
+        // Parked at the run's end (8 pt bottom inset, 36 pt avatar) and leaving with it.
+        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 500, visibleTop: 480), 456)
+        // A run shorter than the avatar never moves.
+        XCTAssertEqual(NewsFloatMath.avatarY(runTop: 100, runBottom: 140, visibleTop: 120), 105)
+    }
+
+    func testGalleryPushesTheAvatarAtMostTheColumn() {
+        XCTAssertEqual(NewsFloatMath.galleryPush(scrollX: 0), 0)
+        XCTAssertEqual(NewsFloatMath.galleryPush(scrollX: -5), 0)
+        XCTAssertEqual(NewsFloatMath.galleryPush(scrollX: 20), -20)
+        XCTAssertEqual(NewsFloatMath.galleryPush(scrollX: 300), -54)
+    }
+
+    // MARK: Mode change anchor (8.5)
+
+    func testMorphKeepsTheCentreRow() {
+        let rows: [(id: String, frame: CGRect)] = [
+            ("a", CGRect(x: 0, y: 0, width: 393, height: 100)),
+            ("b", CGRect(x: 0, y: 100, width: 393, height: 200)),
+            ("c", CGRect(x: 0, y: 300, width: 393, height: 100)),
+        ]
+        let hit = NewsMorphMath.centreAnchor(rows, visibleTop: 50, visibleHeight: 300)
+        XCTAssertEqual(hit?.id, "b")
+        XCTAssertEqual(hit?.mid, 150)
+        // The row's centre stays: a row now 100 tall starts 100 under the viewport top.
+        XCTAssertEqual(NewsMorphMath.topDelta(mid: 150, newHeight: 100), 100)
+        // No row crosses the centre: the nearest one.
+        let near = NewsMorphMath.centreAnchor([("a", CGRect(x: 0, y: 0, width: 393, height: 10))],
+                                              visibleTop: 100, visibleHeight: 100)
+        XCTAssertEqual(near?.id, "a")
+        XCTAssertEqual(near?.mid, -95)
+        XCTAssertNil(NewsMorphMath.centreAnchor([], visibleTop: 0, visibleHeight: 100))
+    }
+
+    // MARK: Pinch (8.5 [M50])
+
+    func testPinchProgress() {
+        XCTAssertEqual(NewsPinchMath.progress(ratio: 1), 0, accuracy: 1e-9)
+        // Pinch in to 0.8 = -1 (Compact), spread to 1.25 = +1 (Expanded).
+        XCTAssertEqual(NewsPinchMath.progress(ratio: 0.8), -1, accuracy: 1e-9)
+        XCTAssertEqual(NewsPinchMath.progress(ratio: 1.25), 1, accuracy: 1e-9)
+        XCTAssertEqual(NewsPinchMath.progress(ratio: 0), 0)
+    }
+
+    func testPinchScaleFollowsTheFingersThenRubberBands() {
+        XCTAssertEqual(NewsPinchMath.scale(ratio: 1.1), 1.1, accuracy: 1e-9)
+        XCTAssertEqual(NewsPinchMath.scale(ratio: 0.9), 0.9, accuracy: 1e-9)
+        XCTAssertEqual(NewsPinchMath.scale(ratio: 0.8), 0.8, accuracy: 1e-6)
+        // Past the switch the band adds at most 6.25 %.
+        let inward = NewsPinchMath.scale(ratio: 0.5)
+        XCTAssertLessThan(inward, 0.8)
+        XCTAssertGreaterThan(inward, 0.8 * (1 - 0.0625))
+        XCTAssertEqual(inward, 0.8 * (1 - 0.0625 * (1 - exp(-(abs(log(0.5) / -log(0.8)) - 1)))), accuracy: 1e-9)
+        XCTAssertEqual(NewsPinchMath.scale(ratio: 0.0001), 0.75, accuracy: 0.001)
+        let outward = NewsPinchMath.scale(ratio: 3)
+        XCTAssertGreaterThan(outward, 1.25)
+        XCTAssertLessThan(outward, 1.25 * 1.0625)
+    }
+
+    func testPinchSwitchTargets() {
+        XCTAssertEqual(NewsPinchMath.target(progress: 1), .expanded)
+        XCTAssertEqual(NewsPinchMath.target(progress: 2.5), .expanded)
+        XCTAssertEqual(NewsPinchMath.target(progress: -1), .compact)
+        XCTAssertEqual(NewsPinchMath.target(progress: NewsPinchMath.progress(ratio: 0.7)), .compact)
+        XCTAssertNil(NewsPinchMath.target(progress: 0.99))
+        XCTAssertNil(NewsPinchMath.target(progress: -0.5))
+        XCTAssertEqual(NewsPinchMath.rearm, 0.5)
+    }
+
+    func testPinchSpringBackEndsAtHalfASecond() {
+        XCTAssertEqual(NewsPinchMath.springRemaining(0), 1)
+        XCTAssertEqual(NewsPinchMath.springRemaining(0.5), 0)
+        XCTAssertEqual(NewsPinchMath.springRemaining(0.8), 0)
+        var last: CGFloat = 1
+        for i in 1..<50 {
+            let r = NewsPinchMath.springRemaining(Double(i) * 0.01)
+            XCTAssertLessThanOrEqual(r, last)
+            XCTAssertGreaterThanOrEqual(r, 0)
+            last = r
+        }
+        // Critically damped: well settled by the end, no overshoot.
+        XCTAssertLessThan(NewsPinchMath.springRemaining(0.49), 0.01)
     }
 }

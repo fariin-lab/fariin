@@ -213,8 +213,10 @@ final class NewsPullDropView: UIView {
 
 // MARK: - New posts pill (SPEC 6.3, ANIMATIONS 6.1-6.5)
 
-/// "New posts" with an up arrow: 36 tall, label 15 semibold accent, arrow 13 semibold, 16 pt side
-/// padding, glass capsule. Shows and hides instantly (`NewsMotion.pillFade` = 0).
+/// "New posts" / "N new posts" with an up arrow: 36 tall, label 15 semibold accent, arrow 13 semibold,
+/// 16 pt side padding, glass capsule. Stage 2 (the owner's design): up to 3 stacked 20 pt avatars of
+/// the newest channels before the label (overlapping 6 pt), and the arrow after it. Shows and hides
+/// instantly (`NewsMotion.pillFade` = 0); the count changes in place (ANIMATIONS 6.3).
 final class NewsNewPostsPill: UIView {
     private let glass: UIVisualEffectView = {
         let g = UIGlassEffect(style: .regular)
@@ -225,11 +227,18 @@ final class NewsNewPostsPill: UIView {
     }()
     private let arrow = UIImageView()
     private let label = UILabel()
+    private var avatarViews: [UIImageView] = []
+    private var avatarRefs: [String] = []
+    private var avatarTasks: [Task<Void, Never>] = []
     var onTap: (() -> Void)?
 
     static let height: CGFloat = 36
     static let sidePadding: CGFloat = 16
+    static let avatarPadding: CGFloat = 8
     static let arrowGap: CGFloat = 6
+    static let avatar: CGFloat = 20
+    static let avatarOverlap: CGFloat = 6
+    static let maxAvatars = 3
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -239,37 +248,129 @@ final class NewsNewPostsPill: UIView {
         arrow.tintColor = .fariinAction
         arrow.contentMode = .center
         glass.contentView.addSubview(arrow)
-        label.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
-        label.textColor = .fariinAction
+        // 15 semibold at the default size, scaling with Dynamic Type up to accessibility2 (SPEC 6.3 [m21]);
+        // the capsule grows taller with it (`pillHeight`).
+        label.font = UIFontMetrics(forTextStyle: .subheadline)
+            .scaledFont(for: UIFont.systemFont(ofSize: 15, weight: .semibold))
+        label.adjustsFontForContentSizeCategory = true
+        label.maximumContentSizeCategory = .accessibilityLarge
         glass.contentView.addSubview(label)
-        setText("New posts")
+        for _ in 0..<Self.maxAvatars {
+            let v = UIImageView()
+            v.contentMode = .scaleAspectFill
+            v.clipsToBounds = true
+            v.layer.cornerRadius = Self.avatar / 2
+            v.layer.borderWidth = 2
+            v.backgroundColor = .secondarySystemFill
+            v.isHidden = true
+            glass.contentView.addSubview(v)
+            avatarViews.append(v)
+        }
+        // Later avatars sit under the earlier ones.
+        for v in avatarViews.reversed() { glass.contentView.bringSubviewToFront(v) }
+        setText("New posts", spoken: "New posts")
         isAccessibilityElement = true
         accessibilityTraits = .button
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        _ = registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: NewsNewPostsPill, _: UITraitCollection) in
+            view.updateBorders()
+        }
+        // A text size change resizes the capsule: the list places it again on its next layout.
+        _ = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: NewsNewPostsPill, _: UITraitCollection) in
+            view.setNeedsLayout()
+            view.superview?.setNeedsLayout()
+        }
+        updateBorders()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func setText(_ text: String) {
+    func setText(_ text: String, spoken: String) {
+        guard label.text != text || accessibilityLabel != spoken else { return }
         label.text = text
-        accessibilityLabel = text
+        accessibilityLabel = spoken
         setNeedsLayout()
+    }
+
+    /// The channels whose avatars lead the label (newest first, at most 3, one per channel).
+    func setAvatars(_ channels: [NewsChannelRef]) {
+        let list = Array(channels.prefix(Self.maxAvatars))
+        let refs = list.map { $0.cid + "|" + ($0.photoRef ?? "") }
+        guard refs != avatarRefs else { return }
+        avatarRefs = refs
+        avatarTasks.forEach { $0.cancel() }
+        avatarTasks.removeAll()
+        let size = CGSize(width: Self.avatar, height: Self.avatar)
+        for (i, v) in avatarViews.enumerated() {
+            guard i < list.count else {
+                v.isHidden = true
+                v.image = nil
+                continue
+            }
+            v.isHidden = false
+            v.image = nil
+            let ch = list[i]
+            guard let ref = ch.photoRef, !ref.isEmpty else { continue }
+            if let hit = NewsMediaLoader.shared.cached(ref: ref, size: size) {
+                v.image = hit
+                continue
+            }
+            let key = refs[i]
+            avatarTasks.append(Task { @MainActor [weak self, weak v] in
+                let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: ch.cid)
+                guard !Task.isCancelled, let self, let v, i < self.avatarRefs.count, self.avatarRefs[i] == key else { return }
+                v.image = img
+            })
+        }
+        setNeedsLayout()
+    }
+
+    private func updateBorders() {
+        let c = UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor
+        for v in avatarViews { v.layer.borderColor = c }
     }
 
     @objc private func tapped() { onTap?() }
 
+    private var shownAvatars: Int { avatarViews.filter { !$0.isHidden }.count }
+
+    private var avatarsWidth: CGFloat {
+        let n = CGFloat(shownAvatars)
+        return n > 0 ? n * Self.avatar - (n - 1) * Self.avatarOverlap : 0
+    }
+
+    /// 36 at the default text size; taller when Dynamic Type makes the label taller (8 pt above and below).
+    private var pillHeight: CGFloat {
+        max(Self.height, ceil(label.font.lineHeight) + 16)
+    }
+
     override func sizeThatFits(_ size: CGSize) -> CGSize {
-        let lw = ceil(label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: Self.height)).width)
+        let h = pillHeight
+        let lw = ceil(label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: h)).width)
         let aw = ceil(arrow.image?.size.width ?? 12)
-        return CGSize(width: Self.sidePadding * 2 + aw + Self.arrowGap + lw, height: Self.height)
+        let lead = shownAvatars > 0 ? Self.avatarPadding + avatarsWidth + Self.arrowGap : Self.sidePadding
+        let w = lead + lw + Self.arrowGap + aw + Self.sidePadding
+        // Never wider than the screen allows (16 pt each side); the label truncates inside.
+        return CGSize(width: size.width > 32 ? min(w, size.width - 32) : w, height: h)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         glass.frame = bounds
+        var x: CGFloat
+        if shownAvatars > 0 {
+            x = Self.avatarPadding
+            for v in avatarViews where !v.isHidden {
+                v.frame = CGRect(x: x, y: (bounds.height - Self.avatar) / 2, width: Self.avatar, height: Self.avatar)
+                x += Self.avatar - Self.avatarOverlap
+            }
+            x += Self.avatarOverlap + Self.arrowGap
+        } else {
+            x = Self.sidePadding
+        }
         let aw = ceil(arrow.image?.size.width ?? 12)
-        arrow.frame = CGRect(x: Self.sidePadding, y: 0, width: aw, height: bounds.height)
-        let lx = arrow.frame.maxX + Self.arrowGap
-        label.frame = CGRect(x: lx, y: 0, width: max(0, bounds.width - lx - Self.sidePadding), height: bounds.height)
+        let lw = max(0, bounds.width - x - Self.arrowGap - aw - Self.sidePadding)
+        label.frame = CGRect(x: x, y: 0, width: lw, height: bounds.height)
+        arrow.frame = CGRect(x: label.frame.maxX + Self.arrowGap, y: 0, width: aw, height: bounds.height)
     }
 }
