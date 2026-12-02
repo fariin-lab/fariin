@@ -2191,8 +2191,9 @@ struct ChatsView: View {
 
     /// The same found person on the search page, in its compact row (2026-12-01, `SearchPeerRow`).
     /// Same photo rule as `newPersonRow`; the @name stays blue (owner 2026-10-29).
+    /// A person I saved as a contact shows under my name for them, as their chat row would.
     @ViewBuilder private func searchPersonRow(_ u: UserProfile) -> some View {
-        SearchPeerRow(name: u.name.isEmpty ? u.handle : u.name,
+        SearchPeerRow(name: ContactNames.shared.name(for: u.id) ?? (u.name.isEmpty ? u.handle : u.name),
                       photo: PrivacyPrefs.allows(u.privacy, "photo",
                                                  contactOfMine: PrivacyPrefs.mayViewPhotoOf(u.id))
                           ? u.photoUrl : nil,
