@@ -6682,7 +6682,9 @@ enum ChatService {
             // server has no answer for two letters, so then the exact handle stands alone, as before.
             let named: Task<SearchReply, Never>? = (q.count == 2 && !typedAt)
                 ? Task { await askSearch(sent, groups: groups) } : nil
-            let u = await findByHandle(q)
+            // Somebody I blocked is not a search result (search fix #28). The server's search drops
+            // them from 3 letters on; this exact lookup reads the profile directly and never checked.
+            let u = await findByHandle(q).flatMap { BlockList.snapshot.contains($0.id) ? nil : $0 }
             var out = GlobalAnswer()
             if let u, u.id != uid { out.people = [u] }
             out.failed = u == nil && handleLookupFailed
@@ -6723,7 +6725,8 @@ enum ChatService {
             // skeleton does not wait the 8 s and then the lookup's own reads on top (fix #25).
             let slow = Date().timeIntervalSince(asked) >= 3
             var out = GlobalAnswer(failed: true)
-            if let u = await findByHandle(q, cacheOnly: slow), u.id != uid { out.people = [u] }
+            if let u = await findByHandle(q, cacheOnly: slow), u.id != uid,
+               !BlockList.snapshot.contains(u.id) { out.people = [u] }   // fix #28
             return out
         }
     }
