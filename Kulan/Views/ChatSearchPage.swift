@@ -1731,7 +1731,8 @@ struct ChatSearchPage: View {
                                  groupLabel: c?.groupMod.label ?? "",
                                  squircle: c?.isChannel ?? false,
                                  groupKind: c?.groupVerifiedType,
-                                 official: OfficialChannel.isOfficial(h.cid))
+                                 official: OfficialChannel.isOfficial(h.cid),
+                                 face: c.map { (name: $0.displayName(me), photo: $0.displayPhoto(me)) })
             }
         case .messageLoading:
             // The Messages placeholder: its own row shape, with one shine running down all six.
@@ -2114,7 +2115,7 @@ struct ChatSearchPage: View {
         var out: [String: String] = [:]
         for c in MessageSearch.searchableConversations(me: me) {
             out[c.id] = "\(c.updatedAtMillis)|\(c.lastMessageCipher.hashValue)|\(c.clearedAt[me] ?? 0)|"
-                + "\(c.isBlockedByMe(me))|\(c.name(for: me))|\(c.photoUrl(for: me) ?? "")"
+                + "\(c.isBlockedByMe(me))|\(c.displayName(me))|\(c.displayPhoto(me) ?? "")"
         }
         return out
     }
@@ -2136,16 +2137,22 @@ struct SearchMessageRow: View {
     var groupKind: Verification.Kind? = nil
     /// The official Fariin channel: its own tick, from the fixed id.
     var official: Bool = false
+    /// The chat's name and photo as they are NOW (a group's title, not a member's). The index's
+    /// copy is the fallback, for a chat no longer in the list.
+    var face: (name: String, photo: String?)? = nil
+
+    private var chatName: String { face?.name ?? hit.chatName }
+    private var chatPhoto: String? { face.map { $0.photo } ?? hit.photoUrl }
 
     /// The reference app's message row, and the size every search row takes (`SearchRowMetrics`):
     /// a 60 pt face at 16, the text from 86, the chat's name 16 semibold with its mark, the date 14.
     var body: some View {
         HStack(alignment: .top, spacing: SearchRowMetrics.gap) {
-            AvatarView(name: hit.chatName, photoUrl: hit.photoUrl, size: SearchRowMetrics.avatar)
+            AvatarView(name: chatName, photoUrl: chatPhoto, size: SearchRowMetrics.avatar)
                 .avatarSquircle(squircle)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text(hit.chatName).font(SearchRowMetrics.titleFont)
+                    Text(chatName).font(SearchRowMetrics.titleFont)
                         .foregroundStyle(.primary).lineLimit(1)
                     if official {
                         VerifiedTick(size: 14)

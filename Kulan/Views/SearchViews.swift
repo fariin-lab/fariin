@@ -278,7 +278,7 @@ struct ChatSearchView: View {
         var out: [String: String] = [:]
         for c in MessageSearch.searchableConversations(me: me) {
             out[c.id] = "\(c.updatedAtMillis)|\(c.lastMessageCipher.hashValue)|\(c.clearedAt[me] ?? 0)|"
-                + "\(c.isBlockedByMe(me))|\(c.name(for: me))|\(c.photoUrl(for: me) ?? "")"
+                + "\(c.isBlockedByMe(me))|\(c.displayName(me))|\(c.displayPhoto(me) ?? "")"
         }
         return out
     }
@@ -443,7 +443,10 @@ enum MessageSearch {
                     } else {
                         _ = await Crypto.shared.preloadKey(c.otherUid(me))
                     }
-                    let name = c.name(for: me), photo = c.photoUrl(for: me)
+                    // The CHAT's name and photo: a group's or channel's own title and picture
+                    // (`displayName`), not one member's. `name(for:)` is the 1:1 helper and gave a
+                    // group's rows a member's face, or "User" in a channel with one admin.
+                    let name = c.displayName(me), photo = c.displayPhoto(me)
                     // Silent block: the thread hides everything that arrived after the block, and the
                     // chat list freezes at that moment — but search indexed the newest 250 docs
                     // regardless, so a blocked person's new messages were fully readable here and
