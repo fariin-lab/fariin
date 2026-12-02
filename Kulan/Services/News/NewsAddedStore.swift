@@ -125,10 +125,22 @@ import FirebaseFirestore
     /// older one): the next revalidate loads a window around it (once the channel documents have
     /// settled), unless the person scrolls first.
     @ObservationIgnored private var pendingMarkReload = false
-    /// The document cannot be read here (the listener was refused, or a refused write's re-read
-    /// failed too: rules not deployed, or the gate is off on the server). The mark stays on this
-    /// phone (disk copy) and writes stop until the next account start, so nothing hammers a rule.
-    @ObservationIgnored private var markWritesOff = false
+    /// The listener was refused (permission-denied: rules not deployed, or the gate is off on the
+    /// server). Cleared by the next listener answer from the server (attached again on appear).
+    @ObservationIgnored private var listenerRefused = false
+    /// A write was refused for something other than order (the document is not at or past it: gate
+    /// off on the server, a pk too far ahead), or its re-read failed. Cleared on the next appear, so
+    /// a refused write costs at most one write and one read per visit, never a loop while reading.
+    @ObservationIgnored private var writesRefused = false
+    /// No writes while either holds: the mark stays on this phone (disk copy) meanwhile.
+    private var markWritesOff: Bool { listenerRefused || writesRefused }
+    /// Marks made while the server's mark is not known yet AND the window was built without a mark
+    /// (cold open from the newest, a stage 1 disk copy, a jump): they move the dot and pill on this
+    /// phone but are not saved or sent, and they never beat the server's mark when it arrives (the
+    /// account's real mark from another device would be lost). With no document on the server they
+    /// become the mark and are sent. `markBeforeProvisional` is the mark they started from.
+    @ObservationIgnored private var markProvisional = false
+    @ObservationIgnored private var markBeforeProvisional: NewsPosition?
     @ObservationIgnored private var backgroundObserver: NSObjectProtocol?
     @ObservationIgnored private var swapObserver: NSObjectProtocol?
     /// After a restore, a short wait for the live channel documents before the first merge (so
@@ -151,6 +163,7 @@ import FirebaseFirestore
         guard NewsFeature.isOn, let me = Auth.auth().currentUser?.uid else { return }
         if uid != me { resetForAccount(me) }
         visible = true
+        writesRefused = false
         startObserving()
         startMarkListener()
         if !didLoadSnapshot {
@@ -169,6 +182,11 @@ import FirebaseFirestore
     func disappear() {
         visible = false
         flushMark()
+        // News was switched off while on screen: the mark document is not followed any more.
+        if !NewsFeature.isOn, markListener != nil {
+            FirestoreHub.drop([markListener])
+            markListener = nil
+        }
     }
 
     /// The Stories page is on screen with News but ADDED is not selected (stage 3's For you): keeps
@@ -280,6 +298,13 @@ import FirebaseFirestore
         hasError = false
         let epoch = loadEpoch
         let sourcesLoaded = sources.loaded
+        if markProvisional {
+            // A new window is built around the real mark, never one read off a window from the newest.
+            readMark = markBeforeProvisional
+            markProvisional = false
+            markBeforeProvisional = nil
+            recompute()
+        }
         let mark = readMark
         pendingMarkReload = false
         markWaitTask?.cancel()
@@ -547,22 +572,52 @@ import FirebaseFirestore
 
     /// Forward only: moves at once on this phone (dot, pill, disk copy); the document is written by
     /// a one-shot 5 s timer, or at once by `flushMark`. The window's frozen mark does not move.
+    /// Before the server's mark is known, in a window built without a mark, the move is
+    /// provisional (see `markProvisional`).
     func markRead(upTo pos: NewsPosition) {
-        guard NewsFeature.isOn, uid != nil, NewsReadMarkMath.isForward(pos, over: readMark) else { return }
-        readMark = pos
-        markKnown = true
-        if NewsReadMarkMath.writable(pos), markQueue.mark(pos.pk, now: Date()) { armMarkTimer() }
-        recompute()
-        save()
+        guard NewsFeature.isOn, uid != nil else { return }
+        applyMark(pos, sure: false)
     }
 
     /// News menu "Mark All as Read": the newest post known (a channel head past the window, or the
-    /// top row), written at once.
+    /// top row), written at once. The rows' dots and the "You stopped here" divider go too (the
+    /// frozen mark moves with it; no new generation, so the list stays where it is).
     func markAllRead() {
+        guard NewsFeature.isOn, uid != nil else { return }
         let tops = [newestKnown, entries.first?.pos].compactMap { $0 }
         guard let newest = tops.max() else { return }
-        markRead(upTo: newest)
+        applyMark(newest, sure: true)
+        if let m = readMark, NewsReadMarkMath.isForward(m, over: windowReadMark) {
+            windowReadMark = m
+            save()
+        }
         flushMark()
+    }
+
+    /// `sure`: the person asked for it (Mark All), so it is never provisional and makes a
+    /// provisional mark real.
+    private func applyMark(_ pos: NewsPosition, sure: Bool) {
+        let forward = NewsReadMarkMath.isForward(pos, over: readMark)
+        if !sure && !markServerKnown && windowReadMark == nil {
+            guard forward else { return }
+            if !markProvisional {
+                markProvisional = true
+                markBeforeProvisional = readMark
+            }
+            readMark = pos
+            markKnown = true
+            recompute()
+            return
+        }
+        let wasProvisional = markProvisional
+        markProvisional = false
+        markBeforeProvisional = nil
+        guard forward || wasProvisional else { return }
+        if forward { readMark = pos }
+        markKnown = true
+        if let m = readMark, NewsReadMarkMath.writable(m), markQueue.mark(m.pk, now: Date()) { armMarkTimer() }
+        recompute()
+        save()
     }
 
     /// Writes a waiting mark now (News leaving the screen, the segment changing, background).
@@ -629,21 +684,33 @@ import FirebaseFirestore
         case .ok:
             markQueue.sent(pk)
         case .failed:
-            // Kept: the next mark or flush sends it. Nothing retries on its own.
+            // Kept: the next mark or flush sends it. Nothing retries on its own. (Offline does not
+            // land here: the write waits in flight until the network is back.)
             markQueue.failed(pk, refused: false)
         case .refused:
             // The document holds this pk or a later one (another device), or the gate is off on the
             // server: drop it, and read the document ONCE to adopt what it holds. Never a loop.
             markQueue.failed(pk, refused: true)
             Task { @MainActor [weak self] in
-                guard let got = await NewsReadMarkDoc.read(uid: me) else {
-                    if self?.uid == me { self?.markWritesOff = true }
-                    return
-                }
-                self?.markAdopted(got, uid: me)
+                let got = await NewsReadMarkDoc.read(uid: me)
+                self?.refusedReadBack(got, refusedPk: pk, uid: me)
             }
         }
         if markQueue.takeAgain() { sendMark() }
+    }
+
+    /// The one re-read after a refused write. When the document is not at or past the refused pk,
+    /// the refusal was not about order (gate off on the server, a pk too far ahead): writes stop
+    /// until the next appear, so reading on does not repeat write, refusal and read every 5 s.
+    private func refusedReadBack(_ got: NewsPosition??, refusedPk pk: String, uid me: String) {
+        guard uid == me else { return }
+        guard let server = got else {
+            writesRefused = true
+            return
+        }
+        markAdopted(server, uid: me)
+        let covered = server.map { $0.pk >= pk } ?? false
+        if !covered { writesRefused = true }
     }
 
     /// A forward move from the server (listener after the first answer, or the re-read).
@@ -660,8 +727,8 @@ import FirebaseFirestore
 
     private func startMarkListener() {
         guard markListener == nil, NewsFeature.isOn, let me = uid else { return }
-        markListener = NewsReadMarkDoc.listen(uid: me) { pk, fromCache, failed in
-            Task { @MainActor in NewsAddedStore.shared.markArrived(pk, fromCache: fromCache, failed: failed, uid: me) }
+        markListener = NewsReadMarkDoc.listen(uid: me) { pk, fromCache, failure in
+            Task { @MainActor in NewsAddedStore.shared.markArrived(pk, fromCache: fromCache, failure: failure, uid: me) }
         }
         if swapObserver == nil {
             swapObserver = NotificationCenter.default.addObserver(
@@ -679,16 +746,23 @@ import FirebaseFirestore
         startMarkListener()
     }
 
-    private func markArrived(_ pk: String?, fromCache: Bool, failed: Bool, uid me: String) {
+    private func markArrived(_ pk: String?, fromCache: Bool, failure: NewsReadMarkDoc.ListenFailure?, uid me: String) {
         guard uid == me else { return }
-        if failed {
-            // Refused or broken: this phone's mark stands; the cold wait ends. Attached again on
-            // the next appear.
+        if let failure {
+            // This phone's mark stands (a provisional one becomes the mark); the cold wait ends.
+            // Attached again on the next appear. Only a refusal stops the writes, and only until a
+            // later listener answers from the server; a passing error (unavailable, ...) does not.
             FirestoreHub.drop([markListener])
             markListener = nil
             markServerKnown = true
             markKnown = true
-            markWritesOff = true
+            if failure == .refused { listenerRefused = true }
+            if markProvisional {
+                markProvisional = false
+                markBeforeProvisional = nil
+                if let m = readMark, NewsReadMarkMath.writable(m), markQueue.mark(m.pk, now: Date()) { armMarkTimer() }
+                save()
+            }
             endMarkWait()
             recompute()
             return
@@ -697,13 +771,20 @@ import FirebaseFirestore
         // A cache answer may be old: it only moves the mark forward, the server's first answer
         // decides the rest.
         guard !fromCache else {
-            if let s = server, NewsReadMarkMath.isForward(s, over: readMark) {
-                readMark = s
-                markKnown = true
-                recompute()
+            if let s = server {
+                if markProvisional, NewsReadMarkMath.isForward(s, over: markBeforeProvisional) {
+                    markBeforeProvisional = s
+                }
+                if NewsReadMarkMath.isForward(s, over: readMark) {
+                    readMark = s
+                    markKnown = true
+                    recompute()
+                }
             }
             return
         }
+        // The server answered: the rule lets this account read its mark again.
+        listenerRefused = false
         guard !markServerKnown else {
             markAdopted(server, uid: me)
             return
@@ -711,18 +792,34 @@ import FirebaseFirestore
         markServerKnown = true
         markKnown = true
         markQueue.serverSays(server?.pk)
-        let local = readMark
+        // Provisional marks (read off a window built without a mark) never beat the server's: with
+        // a document, the mark from before them stands against it (and the list reloads around the
+        // server's); with none, what was read here is the mark, and it is sent.
+        var local = readMark
+        // Marks were read off a window from the newest and the server holds the real one: the list
+        // goes around the server's even after a scroll (else the next rows on screen would move the
+        // account's mark past everything it never showed).
+        var provisionalDropped = false
+        if markProvisional {
+            if server != nil {
+                local = markBeforeProvisional
+                provisionalDropped = true
+            }
+            markProvisional = false
+            markBeforeProvisional = nil
+        }
         let plan = NewsReadMarkMath.firstArrival(server: server, local: local, entries: entries,
                                                  windowMark: windowReadMark)
         if plan.readMark != readMark { readMark = plan.readMark }
         if plan.resend { resendIfAhead() }
         recompute()
         save()
-        if plan.reload && !userScrolled {
+        if plan.reload && (!userScrolled || provisionalDropped) {
             // A cached open whose window was built around another mark [M18]: a new window around
             // the server's, placed at its oldest unread row, unless the person already scrolled
             // (then the mark alone moves). Through revalidate, so it waits for the channel
             // documents to settle and never runs beside another first load.
+            if provisionalDropped { userScrolled = false }
             pendingMarkReload = true
             if didLoadSnapshot && settleTask == nil && !isLoadingInitial && !isJumping { revalidate() }
         }
@@ -1016,7 +1113,9 @@ import FirebaseFirestore
 
     private func save() {
         guard let me = uid else { return }
-        NewsAddedCache.save(NewsAddedSnapshot(entries: entries, readPk: readMark?.pk, windowReadPk: windowReadMark?.pk,
+        // A provisional mark is never kept on disk (it must not come back as this phone's mark).
+        let kept = markProvisional ? markBeforeProvisional : readMark
+        NewsAddedCache.save(NewsAddedSnapshot(entries: entries, readPk: kept?.pk, windowReadPk: windowReadMark?.pk,
                                               savedAt: NewsTime.nowMs(), hasOlder: hasOlder), uid: me)
     }
 
@@ -1077,6 +1176,9 @@ import FirebaseFirestore
     // MARK: - Account
 
     /// Everything back to empty (sign-out, another account). The disk copy is the caller's business.
+    /// A mark still waiting for its 5 s timer is dropped on purpose: SessionWipe runs after
+    /// Auth has signed out (and an account switch after the new one signed in), so it could not be
+    /// written as the leaving account anyway. At most 5 s of reading is lost.
     func reset() {
         loadEpoch += 1
         restoreTask?.cancel(); restoreTask = nil
@@ -1100,7 +1202,10 @@ import FirebaseFirestore
         markResent = false
         userScrolled = false
         pendingMarkReload = false
-        markWritesOff = false
+        listenerRefused = false
+        writesRefused = false
+        markProvisional = false
+        markBeforeProvisional = nil
         uid = nil
         sources = NewsSourceSnapshot()
         fetchedHeads = [:]

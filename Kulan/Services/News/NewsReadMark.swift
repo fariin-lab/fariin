@@ -183,8 +183,10 @@ struct NewsMarkQueue: Equatable {
     }
 
     /// The write failed. `refused` (permission-denied: the rule saw a pk at or past this one, or
-    /// the gate is off there): that pk is dropped, never retried. A network failure keeps it for the
-    /// next mark or flush; nothing retries on a timer.
+    /// the gate is off there): that pk is dropped, never retried. Any other failure keeps it for the
+    /// next mark or flush; nothing retries on a timer. (Offline is NOT a failure: `setData` waits
+    /// for the server, so the write stays in flight and the SDK sends it when the network is back;
+    /// do not add a retry timer for it.)
     mutating func failed(_ pk: String, refused: Bool) {
         if inFlight == pk { inFlight = nil }
         if refused, let p = pending, p <= pk { pending = nil }
@@ -208,6 +210,10 @@ struct NewsMarkQueue: Equatable {
 /// The document itself.
 enum NewsReadMarkDoc {
     enum WriteResult: Equatable { case ok, refused, failed }
+    /// Why the listener stopped: `refused` = permission-denied (rule not deployed, or the gate is
+    /// off on the server); `broken` = anything else (unavailable, resource-exhausted, ...), which
+    /// passes.
+    enum ListenFailure: Equatable { case refused, broken }
 
     static func ref(uid: String) -> DocumentReference {
         FirestoreHub.db.collection("users").document(uid).collection("news").document("added")
@@ -219,18 +225,23 @@ enum NewsReadMarkDoc {
         return NewsPosition(pk: pk)
     }
 
-    /// Changes from every device. `onChange(pk, fromCache, failed)`, on the main queue.
-    static func listen(uid: String, onChange: @escaping (String?, Bool, Bool) -> Void) -> ListenerRegistration {
+    /// Changes from every device. `onChange(pk, fromCache, failure)`, on the main queue.
+    static func listen(uid: String, onChange: @escaping (String?, Bool, ListenFailure?) -> Void) -> ListenerRegistration {
         ref(uid: uid).addSnapshotListener { snap, error in
-            if error != nil || snap == nil {
-                onChange(nil, false, true)
+            if let e = error as NSError? {
+                let denied = e.domain == FirestoreErrorDomain && e.code == FirestoreErrorCode.permissionDenied.rawValue
+                onChange(nil, false, denied ? .refused : .broken)
+                return
+            }
+            if snap == nil {
+                onChange(nil, false, .broken)
                 return
             }
             // This phone's own write echoed before the server took it: not news from the server
             // (the write's own answer says whether it landed).
             if snap?.metadata.hasPendingWrites == true { return }
             let pk = NewsReadMarkDoc.parse(snap?.data())?.pk
-            onChange(pk, snap?.metadata.isFromCache ?? false, false)
+            onChange(pk, snap?.metadata.isFromCache ?? false, nil)
         }
     }
 

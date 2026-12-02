@@ -540,6 +540,27 @@ final class NewsDataTests: XCTestCase {
         XCTAssertEqual(r, NewsMarkArrival(readMark: nil, resend: false, reload: false))
     }
 
+    /// Review fix: marks read off a window from the newest before the server answered are
+    /// provisional. The store passes the mark from BEFORE them as `local`, so the server's mark
+    /// wins and the list reloads around it; passed as local they would have overwritten it.
+    func testProvisionalMarkNeverBeatsTheServer() {
+        let rows = window()                                  // ms 100 ... 10, built with no mark
+        let server = pos("c", "m5", 50)
+        let provisional = rows[0].pos                        // the newest row, seen on screen
+        let wrong = NewsReadMarkMath.firstArrival(server: server, local: provisional, entries: rows, windowMark: nil)
+        XCTAssertEqual(wrong.readMark, provisional)          // what the store must not do
+        XCTAssertTrue(wrong.resend)
+        let r = NewsReadMarkMath.firstArrival(server: server, local: nil, entries: rows, windowMark: nil)
+        XCTAssertEqual(r.readMark, server)
+        XCTAssertTrue(r.reload)
+        XCTAssertFalse(r.resend)
+        // No document on the server: what was read here becomes the mark and is sent.
+        let none = NewsReadMarkMath.firstArrival(server: nil, local: provisional, entries: rows, windowMark: nil)
+        XCTAssertEqual(none.readMark, provisional)
+        XCTAssertTrue(none.resend)
+        XCTAssertFalse(none.reload)
+    }
+
     func testUnreadDotAndWritableMarks() {
         let m = pos("c", "m5", 50)
         XCTAssertFalse(NewsReadMarkMath.hasUnread(newest: pos("c", "m6", 60), readMark: m, markKnown: false))
@@ -573,10 +594,22 @@ final class NewsDataTests: XCTestCase {
         XCTAssertEqual(p.topReaction?.count, 7)
         XCTAssertEqual(p.topReaction?.emoji, "\u{2764}\u{FE0F}")
         XCTAssertEqual(p.topReaction?.total, 13)
+        // The raw counts stay on the row (positive, well-formed only) for the list's own overlay.
+        XCTAssertEqual(p.reactionCounts, ["\u{2764}\u{FE0F}": 4, "\u{2764}": 3, "\u{1F525}": 6])
         var plain = doc
         plain["reactionCounts"] = nil
         XCTAssertNil(NewsPostBuilder.build(cid: "c1", mid: "m1", data: plain, channel: ref("c1"), nowMs: 1_764_700_000_000)?.topReaction)
+        XCTAssertNil(NewsPostBuilder.build(cid: "c1", mid: "m1", data: plain, channel: ref("c1"), nowMs: 1_764_700_000_000)?.reactionCounts)
         XCTAssertNil(NewsTopReaction.from(["\u{1F525}": 0]))
+        // Custom reactions are animations, never drawn as text: skipped for the top one, still in
+        // the total.
+        let custom = NewsTopReaction.from(["\u{1F525}": 5, "ce_1": 9, "cu_abcdefghij": 12])
+        XCTAssertEqual(custom?.emoji, "\u{1F525}")
+        XCTAssertEqual(custom?.count, 5)
+        XCTAssertEqual(custom?.total, 26)
+        XCTAssertNil(NewsTopReaction.from(["ce_1": 9]))
+        XCTAssertTrue(NewsTopReaction.customKey("ce_7"))
+        XCTAssertFalse(NewsTopReaction.customKey("\u{1F525}"))
         // Ties go to the greater key, like the chat's chips.
         XCTAssertEqual(NewsTopReaction.from(["a": 2, "b": 2])?.emoji, "b")
     }

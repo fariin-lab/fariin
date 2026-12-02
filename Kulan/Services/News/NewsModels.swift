@@ -97,12 +97,16 @@ struct NewsPost: Codable, Hashable, Identifiable {
     /// of the message doc already read (no extra read). nil = no reactions. Optional with a
     /// default, so older disk copies still decode and the memberwise init keeps its old shape.
     var topReaction: NewsTopReaction? = nil
+    /// Stage 2 review fix: the post's reaction counts as read (positive counts only, at most 200
+    /// keys), so the list can lay my own fresh pick over them (`ChannelFollows.displayCounts`) and
+    /// pick the top one again. Optional with a default for the same reasons as `topReaction`.
+    var reactionCounts: [String: Int]? = nil
 
     var pk: String { pos.pk }
 }
 
-/// A post's most picked reaction (stage 2 views line). `emoji` is the reaction key as the post
-/// stores it (an emoji, or a custom emoji key the chat's reaction chips already know how to draw).
+/// A post's most picked reaction (stage 2 views line). `emoji` is always a plain emoji the views
+/// line can draw as text: custom reactions (`ce_` / `cu_` keys) are skipped.
 struct NewsTopReaction: Codable, Hashable {
     let emoji: String
     let count: Int
@@ -110,14 +114,22 @@ struct NewsTopReaction: Codable, Hashable {
     let total: Int
 
     /// The top one of a post's counts: same emoji written with or without the variation selector
-    /// folded into one (as the chat's chips do), then the highest count; a tie goes to the
-    /// greater key (the chips' order). nil when nothing counts.
+    /// folded into one (as the chat's chips do), custom reactions left out (they are animations,
+    /// not text), then the highest count; a tie goes to the greater key (the chips' order). nil
+    /// when nothing counts. `total` counts every reaction, custom ones included.
     static func from(_ counts: [String: Int]) -> NewsTopReaction? {
         let merged = ChannelEmoji.merged(counts.filter { $0.value > 0 }, mine: nil, held: nil)
-        guard let best = merged.max(by: { a, b in a.value != b.value ? a.value < b.value : a.key < b.key }),
+        let drawable = merged.filter { !$0.key.isEmpty && !customKey($0.key) }
+        guard let best = drawable.max(by: { a, b in a.value != b.value ? a.value < b.value : a.key < b.key }),
               best.value > 0 else { return nil }
         let total = merged.values.reduce(0) { min(SafeNum.countCap, $0 + $1) }
         return NewsTopReaction(emoji: best.key, count: best.value, total: total)
+    }
+
+    /// A custom reaction's key (built-in `ce_N` or uploaded `cu_...`), never drawn as text. Any
+    /// `ce_` / `cu_` key counts, known or not, so an unknown one is never shown as raw letters.
+    static func customKey(_ key: String) -> Bool {
+        key.hasPrefix("ce_") || key.hasPrefix("cu_") || CustomReaction.isCustom(key)
     }
 }
 
