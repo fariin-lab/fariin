@@ -84,6 +84,12 @@ final class ChatVideoStream: NSObject {
         DiagLog.add("VSTREAM# " + line())
     }
 
+    /// Milliseconds since `t` (an uptime stamp), -1 when there is none.
+    private static func msSince(_ t: UInt64?) -> Int {
+        guard let t else { return -1 }
+        return Int((DispatchTime.now().uptimeNanoseconds &- t) / 1_000_000)
+    }
+
     // MARK: - State (queue only)
 
     private let queue = DispatchQueue(label: "chat.video.stream", qos: .userInitiated)
@@ -140,6 +146,11 @@ final class ChatVideoStream: NSObject {
         var signGen = 0
         /// A 403 already made us sign again; a second one on the fresh link fails the clip.
         var resigned = false
+        /// When the newest player asked for this clip (uptime ns), for the VSTREAM# ttfb, info and
+        /// fulldone marks (speed plan 2026-12-02). Ids and milliseconds only.
+        var openedAt: UInt64?
+        var ttfbLogged = false
+        var infoLogged = false
         init(id: String, urlString: String, remote: URL, dataURL: URL, metaURL: URL) {
             self.id = id; self.urlString = urlString; self.remote = remote
             self.dataURL = dataURL; self.metaURL = metaURL
@@ -257,6 +268,9 @@ final class ChatVideoStream: NSObject {
             e.watchers += 1
             e.failed = false
             e.errors = 0
+            e.openedAt = DispatchTime.now().uptimeNanoseconds
+            e.ttfbLogged = false
+            e.infoLogged = false
             loaders[key] = loader
             // A preload still waiting for a slot is not needed any more: the player fetches now.
             if !e.holdsPreloadSlot {
@@ -316,6 +330,10 @@ final class ChatVideoStream: NSObject {
             info.contentType = "public.mpeg-4"
             info.contentLength = total
             info.isByteRangeAccessSupported = true
+            if !e.infoLogged {
+                e.infoLogged = true
+                Self.diag("info id=\(e.id) ms=\(Self.msSince(e.openedAt))")
+            }
         }
         guard let total = e.total else { return false }
         guard let d = request.dataRequest else { request.finishLoading(); return true }
@@ -463,7 +481,7 @@ final class ChatVideoStream: NSObject {
             if forget { await R2Media.forget(ref) }
             let signed = try? await R2Media.signedLink(ref)
             let ms = (DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000
-            ChatVideoStream.diag("r2 sign ms=\(ms) ok=\(signed != nil)")
+            ChatVideoStream.diag("sign id=\(id) ms=\(ms) ok=\(signed != nil)")
             let me = ChatVideoStream.shared
             me.queue.async { me.didSign(id, signed) }
         }
@@ -661,7 +679,7 @@ final class ChatVideoStream: NSObject {
         e.promoted = true
         e.unsaved = 0
         try? FileManager.default.removeItem(at: e.metaURL)
-        Self.diag("complete id=\(e.id) bytes=\(total)")
+        Self.diag("fulldone id=\(e.id) bytes=\(total) ms=\(Self.msSince(e.openedAt))")
         let url = e.urlString
         Task { @MainActor in MediaDownloads.shared.noteStoredElsewhere(url) }
     }
@@ -731,6 +749,10 @@ extension ChatVideoStream: URLSessionDataDelegate {
         guard let f = fetches[dataTask.taskIdentifier], let e = entries[f.entryId],
               let http = response as? HTTPURLResponse else { completionHandler(.cancel); return }
         if (200..<300).contains(http.statusCode), f.gen == e.signGen { e.resigned = false }
+        if !e.ttfbLogged, e.watchers > 0 {
+            e.ttfbLogged = true
+            Self.diag("ttfb id=\(e.id) status=\(http.statusCode) ms=\(Self.msSince(e.openedAt))")
+        }
         switch http.statusCode {
         case 206:
             if let t = Self.totalLength(http) {

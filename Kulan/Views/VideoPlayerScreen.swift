@@ -135,6 +135,10 @@ struct VideoPlayerScreen: View {
         /// The stream failed or stalled: this viewer downloads the whole clip instead.
         var noStream = false
         var itemStatus: NSKeyValueObservation?
+        /// The streamed item's stall notices, counted for the VSTREAM# stall line (speed plan
+        /// 2026-12-02). Removed on close and on fallback.
+        var stallObserver: NSObjectProtocol?
+        var stalls = 0
         /// The audio session is up, so `play()` may run (see `startPlayer`).
         var audioReady = false
         /// The controller presenting this viewer, for the PiP close's UIKit fallback (`closeForPiP`).
@@ -1292,11 +1296,22 @@ struct VideoPlayerScreen: View {
         life.streamHeld = made.held
         life.mode = "stream"
         streaming = true
-        ChatVideoStream.diag("open id=\(message.id) held=\(made.held)")
+        let mid = message.id
+        ChatVideoStream.diag("open id=\(mid) held=\(made.held) ms=\(Int(Date().timeIntervalSince(life.openedAt) * 1000))")
         let item = AVPlayerItem(asset: asset)
         life.itemStatus = item.observe(\.status, options: [.new]) { item, _ in
+            if item.status == .readyToPlay {
+                ChatVideoStream.diag("ready id=\(mid) ms=\(Int(Date().timeIntervalSince(life.openedAt) * 1000))")
+                return
+            }
             guard item.status == .failed else { return }
             Task { @MainActor in streamFallback("item failed") }
+        }
+        Self.removeStallObserver(life)
+        life.stallObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { _ in
+            life.stalls += 1
+            ChatVideoStream.diag("stall id=\(mid) n=\(life.stalls) ms=\(Int(Date().timeIntervalSince(life.openedAt) * 1000))")
         }
         startPlayer(item: item)
         // The watchdog: a stream that shows nothing in 8 s is not going to beat a plain download.
@@ -1306,6 +1321,11 @@ struct VideoPlayerScreen: View {
             streamFallback("no first frame in 8s")
         }
         return true
+    }
+
+    private static func removeStallObserver(_ life: Lifetime) {
+        if let o = life.stallObserver { NotificationCenter.default.removeObserver(o) }
+        life.stallObserver = nil
     }
 
     /// Lets go of a streaming asset, whichever stream made it (each ignores the other's assets).
@@ -1321,6 +1341,7 @@ struct VideoPlayerScreen: View {
         let ms = Int(Date().timeIntervalSince(life.openedAt) * 1000)
         ChatVideoStream.diag("fallback id=\(message.id) why=\(why) ms=\(ms)")
         life.itemStatus = nil
+        Self.removeStallObserver(life)
         life.stream = nil
         life.noStream = true
         life.firstFrameLogged = false
@@ -1453,6 +1474,7 @@ struct VideoPlayerScreen: View {
         lifetime.closed = true
         holdTask?.cancel(); holdTask = nil
         lifetime.itemStatus = nil
+        Self.removeStallObserver(lifetime)
         // Picture in Picture took this clip (owner 2026-11-28): the window keeps the player playing
         // and the stream's bytes coming; the keeper lets both go when its window closes.
         let floating = VideoPiP.shared.owns(player)
