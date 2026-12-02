@@ -6040,6 +6040,9 @@ struct ChatRow: View, Equatable {
     private var articleTitle: String? {
         guard conv.isChannel, !conv.lastMessageCipher.isEmpty,
               !lastEventHiddenByBlock(author: conv.lastSender, atMillis: conv.updatedAtMillis) else { return nil }
+        // A follower's row carries the server's own answer (postPreview.kind): only "article" is one.
+        // The "Article: " prefix alone is kept for an admin's row (lastMessage), which has no kind.
+        if let kind = conv.postPreviewKind, kind != "article" { return nil }
         return ArticleEntry.titleFromLastLine(decodedLast)
     }
 

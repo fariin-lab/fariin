@@ -7783,6 +7783,12 @@ struct ThreadView: View {
         var serverIds: [String] = []
         var pastWindow = 0   // my own, too old to go for everyone (remote limit deleteForEveryoneHours)
         var hideIds: [String] = []   // delivered ones hidden for me, all in one store + one rebuild
+        // A channel article goes through the server's articleDelete, the same as the single delete
+        // (deleteForEveryone): it removes the body, drafts and cover files server side and keeps the
+        // report pins. The plain delete would treat the card as a photo post and remove the cover
+        // file from this phone, with no op id.
+        let articleDeletes = conversation?.isChannel != false
+        var articleIds: Set<String> = []
         for id in selectedIds {
             guard let m = repo.items.first(where: { $0.id == id }) else { continue }
             if everyone, m.authorId == me, m.sendState == nil, !m.deleted, !m.isCall,
@@ -7791,6 +7797,7 @@ struct ThreadView: View {
             }
             if everyone && canDeleteForEveryone(m) {
                 serverIds.append(id)
+                if articleDeletes && m.isArticle { articleIds.insert(id) }
             } else if !isGroup || m.sendState != nil {
                 // A group has no Delete for Me (owner 2026-10-26): what I may not delete for all stays.
                 if m.sendState != nil {
@@ -7817,18 +7824,31 @@ struct ThreadView: View {
         }
         guard !toServer.isEmpty else { return }
         let cid = self.cid
+        let articles = articleIds
+        // One delete for one id: an article through articleDelete (its own op id), the rest as before.
+        let deleteOne: @Sendable (String) async -> Bool = { id in
+            if articles.contains(id) {
+                do {
+                    try await ArticleService.delete(cid: cid, aid: id, opId: ArticleService.newOpId())
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            return await ChatService.deleteMessage(cid: cid, messageId: id)
+        }
         Task {
             let refused = await withTaskGroup(of: (String, Bool).self, returning: [String].self) { group in
                 var queue = toServer[...]
                 var out: [String] = []
                 for _ in 0..<4 {
                     guard let id = queue.popFirst() else { break }
-                    group.addTask { (id, await ChatService.deleteMessage(cid: cid, messageId: id)) }
+                    group.addTask { (id, await deleteOne(id)) }
                 }
                 while let result = await group.next() {
                     if !result.1 { out.append(result.0) }
                     if let id = queue.popFirst() {
-                        group.addTask { (id, await ChatService.deleteMessage(cid: cid, messageId: id)) }
+                        group.addTask { (id, await deleteOne(id)) }
                     }
                 }
                 return out
