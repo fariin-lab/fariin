@@ -317,7 +317,7 @@ final class NewsNewPostsPill: UIView {
             }
             let key = refs[i]
             avatarTasks.append(Task { @MainActor [weak self, weak v] in
-                let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: ch.cid)
+                let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: ch.cid, direct: ch.photoUrl)
                 guard !Task.isCancelled, let self, let v, i < self.avatarRefs.count, self.avatarRefs[i] == key else { return }
                 v.image = img
             })

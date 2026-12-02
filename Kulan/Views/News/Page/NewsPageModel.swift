@@ -229,5 +229,9 @@ struct NewsModeButton: View {
         .accessibilityAction(named: "Mark All as Read") {
             MainActor.assumeIsolated { model.run(.markAllRead, searchActive: searching) }
         }
+        // The News menu's third choice, for VoiceOver too (review fix).
+        .accessibilityAction(named: "Hidden Channels") {
+            MainActor.assumeIsolated { model.run(.hiddenChannels, searchActive: searching) }
+        }
     }
 }

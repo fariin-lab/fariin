@@ -220,8 +220,9 @@ final class NewsCompactCell: UICollectionViewCell {
         }
         let id = post.id
         let cid = ch.cid
+        let direct = ch.photoUrl
         avatarTask = Task { @MainActor [weak self] in
-            let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: cid)
+            let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: cid, direct: direct)
             guard !Task.isCancelled, let self, self.post?.id == id, let img else { return }
             self.avatarView.image = img
         }
@@ -251,7 +252,7 @@ final class NewsCompactCell: UICollectionViewCell {
         guard let post else { return }
         accessibilityLabel = "\(post.channel.title), \(ageText)"
         var value = display
-        if post.media.count > 1 { value += ", \(post.media.count) photos" }
+        if post.totalMedia > 1 { value += ", \(post.totalMedia) photos" }
         value += ", " + viewsSpoken
         if unread { value += ", unread" }
         accessibilityValue = value

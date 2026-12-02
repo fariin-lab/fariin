@@ -56,8 +56,22 @@ import UIKit.UIGestureRecognizerSubclass
     private let surface = UIView()
     /// The revealed gap's tint, pinned to the row (approved stage 3 phone: the side's colour at 18 %).
     private let underlay = UIView()
-    /// #ff453a, the approved phone's Not Interested red.
-    private static let rightTint = UIColor(red: 1, green: 69 / 255.0, blue: 58 / 255.0, alpha: 1)
+    /// The Not Interested red: the system red, so light mode gets its own value (#ff3b30) and dark
+    /// mode the approved phone's #ff453a.
+    private static let rightTint = UIColor.systemRed
+    /// The grey plate made opaque: the list's ground with the tertiary fill laid over it, resolved
+    /// per trait. A see-through plate let the tinted underlay wash over the whole moving row; the
+    /// approved design keeps the row opaque and shows the tint only in the revealed gap.
+    private static let plate = UIColor { t in
+        let base = UIColor.systemBackground.resolvedColor(with: t)
+        let over = UIColor.tertiarySystemFill.resolvedColor(with: t)
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        guard base.getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
+              over.getRed(&r2, green: &g2, blue: &b2, alpha: &a2) else { return base }
+        return UIColor(red: r1 * (1 - a2) + r2 * a2, green: g1 * (1 - a2) + g2 * a2,
+                       blue: b1 * (1 - a2) + b2 * a2, alpha: 1)
+    }
     private let leftButton = NewsSwipeButton(symbol: "hand.thumbsup.fill", fill: .fariinAction,
                                              glyph: .onFariinAction, label: "Interesting")
     private let rightButton = NewsSwipeButton(symbol: "hand.thumbsdown.fill", fill: NewsSwipeController.rightTint,
@@ -92,7 +106,7 @@ import UIKit.UIGestureRecognizerSubclass
         super.init()
 
         surface.isUserInteractionEnabled = false
-        surface.backgroundColor = .tertiarySystemFill
+        surface.backgroundColor = NewsSwipeController.plate
         surface.alpha = 0
         surface.layer.cornerCurve = .continuous
         underlay.isUserInteractionEnabled = false
@@ -389,7 +403,14 @@ import UIKit.UIGestureRecognizerSubclass
         let b = host.bounds
         let progress = max(0, min(1, surfaceSpring.value))
         surface.frame = b.offsetBy(dx: x, dy: 0)
-        underlay.frame = b
+        // Only the revealed gap is tinted; the moving row (on its opaque plate) covers the rest.
+        if x > 0.5 {
+            underlay.frame = CGRect(x: 0, y: 0, width: x, height: b.height)
+        } else if x < -0.5 {
+            underlay.frame = CGRect(x: b.width + x, y: 0, width: -x, height: b.height)
+        } else {
+            underlay.frame = CGRect(x: 0, y: 0, width: 0, height: b.height)
+        }
         let tintSide: NewsSwipeSide? = x > 0.5 ? .left : (x < -0.5 ? .right : side)
         if let tintSide {
             let tint: UIColor = tintSide == .left ? .fariinAction : Self.rightTint

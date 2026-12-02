@@ -63,6 +63,9 @@ struct NewsStoriesPage: View {
                                   // SPEC 6.3 [M30]: the accent dot after "Added" while Added has unread.
                                   showsUnreadDot: NewsAddedStore.shared.hasUnread,
                                   onTap: { tapped in segmentTapped(tapped) })
+                // Search shows its own results: the island is dimmed and read as dimmed until it ends.
+                .opacity(query.isEmpty ? 1 : 0.5)
+                .disabled(!query.isEmpty)
             }
             // The island is its own glass; without this iOS 26 wraps it in a second capsule [m31].
             .sharedBackgroundVisibility(.hidden)
@@ -80,10 +83,26 @@ struct NewsStoriesPage: View {
             wireRouter()
             NewsAddedStore.shared.appear()
             // The very first open (SPEC 6.3): Added if it has unread, else For you; later the stored one.
+            // The disk copy restores asynchronously: decide once it is in (at most 2 s), or the
+            // unread dot would always read false here and the first open would always be For you.
+            let added = NewsAddedStore.shared
             if !model.hasStoredSegment {
-                model.setSegment(NewsPageRules.firstSegment(addedHasUnread: NewsAddedStore.shared.hasUnread))
+                if added.didLoadSnapshot {
+                    model.setSegment(NewsPageRules.firstSegment(addedHasUnread: added.hasUnread))
+                } else {
+                    let model = self.model
+                    Task { @MainActor in
+                        for _ in 0..<40 where !added.didLoadSnapshot {
+                            try? await Task.sleep(nanoseconds: 50_000_000)
+                        }
+                        guard !model.hasStoredSegment else { return }
+                        let s = NewsPageRules.firstSegment(addedHasUnread: added.hasUnread)
+                        model.setSegment(s)
+                        if s == .forYou { NewsForYouStore.shared.appear() }
+                    }
+                }
             }
-            if model.segment == .forYou { NewsForYouStore.shared.appear() }
+            if model.segment == .forYou, model.hasStoredSegment { NewsForYouStore.shared.appear() }
         }
         // A push, a tab switch or the page going away (flag off) all land here: the store stops its
         // foreground revalidation until the page is back. SPEC 6.2 [M20]'s foreground revalidate is
@@ -281,7 +300,7 @@ struct NewsFriendsHeading: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                Text("Friends").font(.system(size: 17, weight: .bold)).foregroundStyle(.primary)
+                Text("Friends").font(.headline.weight(.bold)).foregroundStyle(.primary)
                 Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -319,11 +338,11 @@ struct NewsSearchHeader: View {
         VStack(alignment: .leading, spacing: 0) {
             if !friends.isEmpty {
                 HStack {
-                    Text("Friends").font(.system(size: 17, weight: .bold))
+                    Text("Friends").font(.headline.weight(.bold))
                     Spacer(minLength: 0)
                     if friends.count > Self.friendsShown && !showAll {
                         Button("Show all") { showAll = true }
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Color.fariinAction)
                     }
                 }
@@ -351,17 +370,33 @@ struct NewsSearchHeader: View {
             }
             if !posts.isEmpty {
                 Text("Posts")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.headline.weight(.bold))
                     .padding(.horizontal, NewsRowMetrics.side)
                     .padding(.top, friends.isEmpty ? 12 : 20)
                     .padding(.bottom, 4)
                     .accessibilityAddTraits(.isHeader)
-            } else if friends.isEmpty && !search.isLoading {
+            } else if friends.isEmpty && !search.isLoading && search.failed {
+                // The server part failed: say so, not "No Results" (review fix).
+                VStack(spacing: 8) {
+                    Text("Couldn't search posts.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Button("Retry") { search.retry() }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.fariinAction)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 40)
+                .transition(.opacity)
+            } else if friends.isEmpty && !search.isLoading && !search.isShort {
                 ContentUnavailableView.search(text: query)
                     .padding(.top, 40)
+                    .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // ANIMATIONS 16.6: the empty state fades in and out (0.2 s easeInOut).
+        .animation(.easeInOut(duration: 0.2), value: search.isLoading || search.failed || posts.isEmpty)
         .onChange(of: query) { _, _ in showAll = false }
     }
 }

@@ -380,4 +380,28 @@ final class NewsForYouTests: XCTestCase {
         let out = NewsSearch.merge(server: [a, b], local: [c, b, post("z", "d", 9)])
         XCTAssertEqual(out.map(\.pos.mid), ["a", "b", "d", "c"])
     }
+
+    // Review fix: the server refuses a query over 100 UTF-16 units; the app cuts it at a whole character.
+    func testServerQueryCap() {
+        XCTAssertEqual(NewsSearchStore.serverQuery("abc"), "abc")
+        let long = String(repeating: "a", count: 99) + "\u{1F600}" + "bbb"
+        XCTAssertEqual(NewsSearchStore.serverQuery(long), String(repeating: "a", count: 99))
+        XCTAssertEqual(NewsSearchStore.serverQuery(String(repeating: "x", count: 300)).utf16.count, 100)
+    }
+
+    // Review fix: an album's full size rides on `mediaCount` (the server keeps 2 media).
+    func testWireReadsMediaCount() {
+        let raw: [String: Any] = [
+            "cid": "a", "mid": "m", "t": 5, "mt": "album",
+            "media": [["ref": "r1", "kind": "photo"] as [String: Any],
+                      ["ref": "r2", "kind": "photo"] as [String: Any]] as [Any],
+            "mediaCount": 7,
+        ]
+        let p = NewsWire.post(raw, recId: nil, rank: nil)
+        XCTAssertEqual(p?.mediaCount, 7)
+        XCTAssertEqual(p?.totalMedia, 7)
+        let plain = NewsWire.post(["cid": "a", "mid": "m", "t": 5] as [String: Any], recId: nil, rank: nil)
+        XCTAssertNil(plain?.mediaCount)
+        XCTAssertEqual(plain?.totalMedia, 0)
+    }
 }

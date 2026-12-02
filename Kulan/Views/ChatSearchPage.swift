@@ -1374,11 +1374,16 @@ struct ChatSearchPage: View {
                                         skip: Set<String>) -> SearchPageSection? {
         var taken = skip
         for c in repo.conversations where SearchKindFilter.of(c) == .channels || c.isGroup { taken.insert(c.id) }
-        for cid in ChannelFollows.shared.entries.keys { taken.insert(cid) }
+        // A News-only follow is not a chat while News is on: it may show here as a channel hit
+        // (newsfeed SPEC 6.8 consumer table); `follows` answers false for it then.
+        for cid in ChannelFollows.shared.entries.keys where ChannelFollows.shared.follows(cid) { taken.insert(cid) }
         var candidates: [ChannelService.Discovered] = discoverChannels.filter { d in
             query.isEmpty || ChatSearch.peerMatch(query: query, names: [d.title, d.handle])
         }
-        for g in hits where g.isChannel && !g.isMember { candidates.append(Self.discovered(from: g)) }
+        let follows = ChannelFollows.shared
+        for g in hits where g.isChannel && (!g.isMember || (follows.isNewsOnly(g.cid) && !follows.follows(g.cid))) {
+            candidates.append(Self.discovered(from: g))
+        }
         var rows: [SearchPageRow] = []
         for d in candidates {
             guard rows.count < Self.globalMax else { break }

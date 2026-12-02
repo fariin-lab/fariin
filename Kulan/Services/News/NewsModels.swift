@@ -101,6 +101,12 @@ struct NewsPost: Codable, Hashable, Identifiable {
     /// keys), so the list can lay my own fresh pick over them (`ChannelFollows.displayCounts`) and
     /// pick the top one again. Optional with a default for the same reasons as `topReaction`.
     var reactionCounts: [String: Int]? = nil
+    /// Review fix: how many pictures the whole album holds (the server keeps at most 2 in
+    /// `media`, an album may hold 10), for the "+N" on the last tile. nil = `media.count`.
+    var mediaCount: Int? = nil
+
+    /// The album's full size: never less than the media we hold.
+    var totalMedia: Int { max(media.count, mediaCount ?? 0) }
 
     var pk: String { pos.pk }
 }

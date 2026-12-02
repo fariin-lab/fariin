@@ -196,7 +196,9 @@ struct NewsOutboxSnapshot: Codable {
             if events.count >= NewsEvents.flushAt || bgTask != .invalid { flush() } else { endBackgroundTask() }
             return
         }
-        if failure.isTransient {
+        // NEWS_FAILED twice in a row: the batch itself may be what crashes the server, so it goes
+        // down the refusal path below (halve, drop a lone row after three) instead of blocking.
+        if failure.isTransient, !(failure.isServerFailure && failures >= 2) {
             failures += 1
             let wait = NewsEvents.backoff(failures)
             let ep = epoch

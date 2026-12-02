@@ -138,6 +138,15 @@ enum NewsSearch {
 
     /// The query's tokens (for highlighting rows).
     var tokens: [String] { NewsSearch.tokens(query) }
+    /// Too short for the server: only Added's local matches can show, so "No Results" would be
+    /// premature while the person is still typing.
+    var isShort: Bool { tokens.reduce(0) { $0 + $1.count } < NewsSearchStore.minChars }
+
+    /// The server part failed: ask again (Retry under "Couldn't search").
+    func retry() {
+        guard !query.isEmpty else { return }
+        schedule()
+    }
 
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
@@ -159,6 +168,23 @@ enum NewsSearch {
     }
 
     func reset() { clear() }
+
+    /// The server refuses a query longer than 100 UTF-16 units
+    /// (NEWS_BAD_ARGS). Cut at a whole character so a pasted sentence
+    /// still searches.
+    nonisolated static let serverQueryMax = 100
+    nonisolated static func serverQuery(_ q: String) -> String {
+        if q.utf16.count <= serverQueryMax { return q }
+        var out = ""
+        var used = 0
+        for ch in q {
+            let n = String(ch).utf16.count
+            if used + n > serverQueryMax { break }
+            out.append(ch)
+            used += n
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     private func schedule() {
         generation += 1
@@ -190,7 +216,8 @@ enum NewsSearch {
             guard !Task.isCancelled, let self, self.generation == gen else { return }
             var server: [NewsPost]? = nil
             do {
-                server = try await NewsAPI.forYou(refresh: false, restore: false, query: q,
+                server = try await NewsAPI.forYou(refresh: false, restore: false,
+                                                  query: NewsSearchStore.serverQuery(q),
                                                   limit: NewsSearchStore.serverLimit).posts
             } catch {}
             guard !Task.isCancelled, self.generation == gen else { return }

@@ -29,6 +29,10 @@ struct NewsVoteJob: Codable, Equatable {
     private var uid: String?
     private var inFlightRid: String?
     private var failures = 0
+    /// NEWS_FAILED answers per job (rid), so one job that always crashes the server is dropped
+    /// after `maxServerFailures` tries instead of holding every later vote for 24 h.
+    private var serverFailures: [String: Int] = [:]
+    static let maxServerFailures = 3
     private var retryTask: Task<Void, Never>?
     private var epoch = 0
     private var observing = false
@@ -107,6 +111,7 @@ struct NewsVoteJob: Codable, Equatable {
         retryTask = nil
         inFlightRid = nil
         failures = 0
+        serverFailures = [:]
         jobs = []
         uid = nil
     }
@@ -147,7 +152,13 @@ struct NewsVoteJob: Codable, Equatable {
             do {
                 _ = try await NewsAPI.vote(cid: job.cid, mid: job.mid, action: job.action, rid: job.rid)
             } catch {
-                retry = NewsError(error).isTransient
+                let e = NewsError(error)
+                retry = e.isTransient
+                if e.isServerFailure, let self {
+                    let n = (self.serverFailures[job.rid] ?? 0) + 1
+                    self.serverFailures[job.rid] = n
+                    if n >= NewsVoteQueue.maxServerFailures { retry = false }
+                }
             }
             guard let self, self.epoch == ep, self.uid == me else { return }
             self.finished(job, retry: retry)
@@ -170,6 +181,7 @@ struct NewsVoteJob: Codable, Equatable {
         }
         // Sent, or refused (a refusal would be refused again): either way it is done.
         failures = 0
+        serverFailures[job.rid] = nil
         jobs.removeAll { $0.rid == job.rid }
         save()
         pump()

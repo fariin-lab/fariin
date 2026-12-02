@@ -351,6 +351,8 @@ private final class NewsHiddenChoiceButton: UIControl {
     static let undoReturnDelay: TimeInterval = 0.16 + 0.08
     /// 12.13: the returning post rises from +12 pt.
     static let undoRise: CGFloat = 12
+    /// 12.13: the gap between the panel's fade ending and the post's rise.
+    static let returnGap: TimeInterval = 0.08
 
     /// 12.2 on a row's inner content view: alpha to 0 over 0.16 s easeOut, then `completion`.
     static func fadeOut(_ view: UIView, completion: (() -> Void)? = nil) {
@@ -363,11 +365,12 @@ private final class NewsHiddenChoiceButton: UIControl {
 
     /// 12.13 on the restored row's content: opacity 0 -> 1 and up from +12 pt on `NewsMotion.appear`
     /// (smooth 0.45 s). Reduce Motion: fade only. The selection haptic is played by the panel's Undo.
-    static func undoReturn(_ view: UIView) {
+    /// `delay`: the list passes `returnGap` (0.08 s after the panel's 0.16 s fade).
+    static func undoReturn(_ view: UIView, delay: TimeInterval = 0) {
         let rm = NewsMotion.reduceMotion
         view.alpha = 0
         view.transform = rm ? .identity : CGAffineTransform(translationX: 0, y: undoRise)
-        UIView.animate(springDuration: 0.45, bounce: 0, initialSpringVelocity: 0, delay: 0,
+        UIView.animate(springDuration: 0.45, bounce: 0, initialSpringVelocity: 0, delay: delay,
                        options: [.allowUserInteraction], animations: {
             view.alpha = 1
             view.transform = .identity

@@ -188,9 +188,14 @@ struct NewsChannelBar: View {
     }
 
     /// The outcome's toast, also spoken: the island is hidden from VoiceOver, so nothing else says it.
+    /// Drawn with News's one toast (NewsUndoToast, ANIMATIONS 18.1), lifted over the bar; it
+    /// announces itself to VoiceOver.
     @MainActor static func say(_ words: String) {
-        ToastNotice.show(words)
-        UIAccessibility.post(notification: .announcement, argument: words)
+        guard let window = AppWindow.keyWindow else {
+            UIAccessibility.post(notification: .announcement, argument: words)
+            return
+        }
+        NewsUndoToast.show(in: window, text: words, duration: 2.5, lift: 62)
     }
 
     /// One request through the state machine: ignored while another runs; the toast says the outcome.

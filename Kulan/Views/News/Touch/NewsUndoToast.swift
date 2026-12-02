@@ -23,12 +23,13 @@ import UIKit
     /// `hideChannel`), never a second one: `show(in:text: t.text, onUndo: { store.performToastAction(t) })`.
     @discardableResult
     static func show(in host: UIView, text: String, symbol: String? = nil, undoTitle: String = "Undo",
-                     duration: TimeInterval = defaultDuration,
+                     duration: TimeInterval = defaultDuration, lift: CGFloat = 0,
                      onUndo: (() -> Void)? = nil, onExpire: (() -> Void)? = nil) -> NewsUndoToast {
         current?.finish(expired: true, animated: false)
         let t = NewsUndoToast(text: text, symbol: symbol, undoTitle: onUndo == nil ? nil : undoTitle,
                               onUndo: onUndo, onExpire: onExpire)
         current = t
+        t.lift = lift
         let shown = UIAccessibility.isVoiceOverRunning ? max(duration, 10) : duration
         t.present(in: stableHost(for: host), duration: shown)
         return t
@@ -58,12 +59,15 @@ import UIKit
     private var onExpire: (() -> Void)?
     private var done = false
     private var generation = 0
+    /// Extra room above the bottom safe area (a channel's bar sits there).
+    private var lift: CGFloat = 0
+    /// 50 pt at the default text size, taller with Dynamic Type (review fix).
+    private var barHeight: CGFloat { max(Self.height, ceil(label.font.lineHeight) + 30) }
 
     private init(text: String, symbol: String?, undoTitle: String?, onUndo: (() -> Void)?, onExpire: (() -> Void)?) {
         self.onUndo = onUndo
         self.onExpire = onExpire
         super.init(frame: .zero)
-        glass.layer.cornerRadius = Self.height / 2
         glass.layer.cornerCurve = .continuous
         glass.clipsToBounds = true
         addSubview(glass)
@@ -78,7 +82,8 @@ import UIKit
         }
 
         label.text = text
-        label.font = .systemFont(ofSize: 15, weight: .regular)
+        label.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .regular))
+        label.adjustsFontForContentSizeCategory = true
         label.textColor = .label
         label.numberOfLines = 1
         label.lineBreakMode = .byTruncatingMiddle
@@ -86,7 +91,9 @@ import UIKit
 
         if let undoTitle {
             undoButton.setTitle(undoTitle, for: .normal)
-            undoButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+            undoButton.titleLabel?.font = UIFontMetrics(forTextStyle: .subheadline)
+                .scaledFont(for: .systemFont(ofSize: 15, weight: .semibold))
+            undoButton.titleLabel?.adjustsFontForContentSizeCategory = true
             undoButton.setTitleColor(.fariinAction, for: .normal)
             undoButton.addAction(UIAction { [weak self] _ in self?.undoTapped() }, for: .touchUpInside)
             glass.contentView.addSubview(undoButton)
@@ -121,18 +128,20 @@ import UIKit
     private func layoutIn(_ host: UIView) {
         let side: CGFloat = 16
         let w = max(0, host.bounds.width - side * 2)
-        let y = host.bounds.height - host.safeAreaInsets.bottom - 8 - Self.height
-        frame = CGRect(x: side, y: y, width: w, height: Self.height)
+        let h = barHeight
+        let y = host.bounds.height - host.safeAreaInsets.bottom - 8 - lift - h
+        frame = CGRect(x: side, y: y, width: w, height: h)
+        glass.layer.cornerRadius = h / 2
         autoresizingMask = [.flexibleTopMargin, .flexibleWidth]
         glass.frame = bounds
         glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         let undoW: CGFloat = undoButton.superview == nil ? 0 : 72
-        undoButton.frame = CGRect(x: w - undoW - 4, y: 0, width: undoW, height: Self.height)
+        undoButton.frame = CGRect(x: w - undoW - 4, y: 0, width: undoW, height: h)
         undoButton.autoresizingMask = [.flexibleLeftMargin]
         let iconW: CGFloat = icon.superview == nil ? 0 : 28
-        icon.frame = CGRect(x: 16, y: 0, width: iconW, height: Self.height)
+        icon.frame = CGRect(x: 16, y: 0, width: iconW, height: h)
         let textX: CGFloat = iconW > 0 ? 16 + iconW + 6 : 20
-        label.frame = CGRect(x: textX, y: 0, width: max(0, w - textX - undoW - 8), height: Self.height)
+        label.frame = CGRect(x: textX, y: 0, width: max(0, w - textX - undoW - 8), height: h)
         label.autoresizingMask = [.flexibleWidth]
     }
 

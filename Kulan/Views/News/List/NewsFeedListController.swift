@@ -190,6 +190,8 @@ enum NewsListRow: Hashable {
     private var fadingIds = Set<String>()
     /// Posts coming back from their panel (Undo): they rise in as their cell is made.
     private var returningIds = Set<String>()
+    /// Posts back from Undo whose floating avatar (Expanded) still has to rise in with them.
+    private var avatarReturnIds = Set<String>()
     /// The store toast already on screen.
     private var shownToastId: UUID?
     /// The long-press card on screen and since when (it counts as a `whole` read, SPEC 6.7 [m24]).
@@ -286,6 +288,19 @@ enum NewsListRow: Hashable {
         }
         applyRows(animated: false, preserve: false)
         observe()
+        // A text size change re-measures the rows whose height follows Dynamic Type (the hidden
+        // panel's choices clipped until the list re-measured).
+        NotificationCenter.default.addObserver(self, selector: #selector(contentSizeChanged),
+                                               name: UIContentSizeCategory.didChangeNotification, object: nil)
+    }
+
+    @objc private func contentSizeChanged() {
+        guard let ds = dataSource else { return }
+        var snap = ds.snapshot()
+        guard !snap.itemIdentifiers.isEmpty else { return }
+        snap.reconfigureItems(snap.itemIdentifiers)
+        layout.invalidateLayout()
+        ds.apply(snap, animatingDifferences: false)
     }
 
     // ⛔ SEARCH FOLD: THE BAR WATCHES THIS COLLECTION VIEW (SPEC 8.5 [M60]). Copied from
@@ -483,6 +498,7 @@ enum NewsListRow: Hashable {
         NewsSwipeController.openController?.close(animated: false)
         fadingIds.removeAll()
         returningIds.removeAll()
+        avatarReturnIds.removeAll()
         if case .feed(.added) = content, newContent != content { NewsAddedStore.shared.flushMark() }
         if let a = captureAnchor() { savedAnchors[Self.key(content)] = a } else { savedAnchors[Self.key(content)] = nil }
         let wasSearch: Bool = { if case .search = content { return true } else { return false } }()
@@ -666,6 +682,7 @@ enum NewsListRow: Hashable {
             // from Undo: rows enter and leave on the 0.4 s no-bounce spring (SPEC 6.4 step 6).
             // Reduce Motion: no slide, the rows simply take their places.
             returningIds.formUnion(returning)
+            avatarReturnIds.formUnion(returning)
             if NewsMotion.reduceMotion {
                 applyRows(animated: false, preserve: true)
             } else {
@@ -923,7 +940,15 @@ enum NewsListRow: Hashable {
         if surface == .feed, NewsForYouStore.shared.isLeaving(id) {
             v.alpha = 0
         } else if returningIds.remove(id) != nil {
-            NewsHiddenMotion.undoReturn(v)
+            NewsHiddenMotion.undoReturn(v, delay: NewsHiddenMotion.returnGap)
+            // VoiceOver lands on the post that came back (review fix).
+            if UIAccessibility.isVoiceOverRunning {
+                Task { @MainActor [weak c] in
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard let c, c.window != nil else { return }
+                    UIAccessibility.post(notification: .layoutChanged, argument: c)
+                }
+            }
         } else if !fadingIds.contains(id) {
             v.alpha = 1
         }
@@ -1104,8 +1129,13 @@ enum NewsListRow: Hashable {
     private func accessibilityActions(for p: NewsPost, cell: UIView, cut: Bool) -> [UIAccessibilityCustomAction] {
         var out: [UIAccessibilityCustomAction] = []
         if surface == .feed {
-            out.append(UIAccessibilityCustomAction(name: "Interesting") { _ in
-                NewsForYouStore.shared.vote(p, like: true)
+            // Named from the state now, and checked again when run: a second "Interesting" (or a
+            // stale name) never silently takes a like away (vote(like:) toggles a liked post off).
+            let likedNow = NewsForYouStore.shared.voteState(p) == .liked
+            out.append(UIAccessibilityCustomAction(name: likedNow ? "Remove Interesting" : "Interesting") { _ in
+                let store = NewsForYouStore.shared
+                guard (store.voteState(p) == .liked) == likedNow else { return false }
+                store.vote(p, like: true)
                 return true
             })
             out.append(UIAccessibilityCustomAction(name: "Not Interested") { _ in
@@ -1311,13 +1341,28 @@ enum NewsListRow: Hashable {
             let id = ids[ip.item]
             guard leaving.contains(id), fadingIds.insert(id).inserted else { continue }
             if let c = cell as? NewsHiddenCell {
-                c.panel?.playLeave {}
+                // VoiceOver re-reads the screen once the panel has gone (its focus went with it).
+                c.panel?.playLeave {
+                    guard UIAccessibility.isVoiceOverRunning else { return }
+                    UIAccessibility.post(notification: .layoutChanged, argument: nil)
+                }
             } else if let c = cell as? NewsCompactCell {
                 NewsHiddenMotion.fadeOut(c.motionView)
             } else if let c = cell as? NewsExpandedCell {
                 NewsHiddenMotion.fadeOut(c.motionView)
+                fadeAvatarIfRunLeaves(item: ip.item, leaving: leaving)
             }
         }
+    }
+
+    /// Expanded: a run's floating avatar fades with its rows when every row of the run is leaving
+    /// (a lone Not Interested post, or all of a hidden channel's posts), instead of staying solid
+    /// over a fading row and vanishing in one frame when the panel takes the slot.
+    private func fadeAvatarIfRunLeaves(item: Int, leaving: Set<String>) {
+        guard mode == .expanded, let run = runs.first(where: { $0.contains(item) }),
+              run.upperBound < ids.count, run.allSatisfy({ leaving.contains(ids[$0]) }),
+              let v = avatarViews[ids[run.lowerBound]] else { return }
+        NewsHiddenMotion.fadeOut(v)
     }
 
     /// The interests block follows the store (chips, selection); a new chip count can change its height.
@@ -1779,7 +1824,7 @@ enum NewsListRow: Hashable {
         detachPull()
         updatePill()
 
-        if UIAccessibility.isReduceMotionEnabled {
+        if NewsMotion.reduceMotion {
             // Reduce Motion: one plain 0.2 s crossfade of the list, no shutter (SPEC 8.1).
             shutter.layer.removeAllAnimations()
             shutter.alpha = 0
@@ -2048,6 +2093,7 @@ enum NewsListRow: Hashable {
     private func updateFloatingAvatars() {
         guard isViewLoaded else { return }
         guard mode == .expanded, !runs.isEmpty else {
+            avatarReturnIds.removeAll()
             if !avatarLayer.isHidden {
                 avatarLayer.isHidden = true
                 for key in Array(avatarViews.keys) { recycleAvatar(key) }
@@ -2078,7 +2124,22 @@ enum NewsListRow: Hashable {
                 break
             }
             let v = avatarView(for: key, channel: p.channel)
-            v.frame = CGRect(x: m.avatarX + dx, y: y, width: m.avatar, height: m.avatar)
+            // Bounds and center, not frame: the Undo rise animates this view's transform.
+            v.bounds = CGRect(x: 0, y: 0, width: m.avatar, height: m.avatar)
+            v.center = CGPoint(x: m.avatarX + dx + m.avatar / 2, y: y + m.avatar / 2)
+            if !avatarReturnIds.isEmpty, run.upperBound < ids.count {
+                let back = run.filter { avatarReturnIds.contains(ids[$0]) }
+                if !back.isEmpty {
+                    for i in back { avatarReturnIds.remove(ids[i]) }
+                    // The run's only row came back: its avatar rises in with it (12.13).
+                    if back.count == run.count { NewsHiddenMotion.undoReturn(v, delay: NewsHiddenMotion.returnGap) }
+                }
+            }
+            // A fade that was taken back (Undo while the row was still fading): whole again.
+            if v.alpha < 1, v.layer.animationKeys() == nil, run.upperBound < ids.count,
+               !run.contains(where: { NewsForYouStore.shared.isLeaving(ids[$0]) }) {
+                v.alpha = 1
+            }
             used.insert(key)
         }
         for key in Array(avatarViews.keys) where !used.contains(key) { recycleAvatar(key) }
@@ -2113,8 +2174,9 @@ enum NewsListRow: Hashable {
             return v
         }
         let cid = ch.cid
+        let direct = ch.photoUrl
         Task { @MainActor [weak self, weak v] in
-            let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: cid)
+            let img = await NewsMediaLoader.shared.avatar(ref: ref, size: size, cid: cid, direct: direct)
             guard let self, let v, self.avatarViews[key] === v, self.avatarRefs[key] == ref else { return }
             v.image = img
         }
@@ -2126,6 +2188,9 @@ enum NewsListRow: Hashable {
         avatarRefs[key] = nil
         v.removeFromSuperview()
         v.image = nil
+        v.layer.removeAllAnimations()
+        v.alpha = 1
+        v.transform = .identity
         if avatarPool.count < 12 { avatarPool.append(v) }
     }
 
@@ -2372,7 +2437,7 @@ enum NewsListRow: Hashable {
         let cv = collectionView
         let atTop = !cv.isTracking && cv.contentOffset.y <= -cv.adjustedContentInset.top + 1
         if pendingApply {
-            applyFromSource(slide: atTop && !UIAccessibility.isReduceMotionEnabled)
+            applyFromSource(slide: atTop && !NewsMotion.reduceMotion)
         }
         updatePill()
         checkEdgesSoon()

@@ -25,6 +25,9 @@ struct NewsError: Error, Equatable {
 
     /// NEWS_RETRY: no pool yet and its build is busy (the app asks once more after 2 s).
     var isServerRetry: Bool { server == "NEWS_RETRY" }
+    /// NEWS_FAILED (`internal`): the server hit an unexpected error on this request. Worth a few
+    /// more tries, but a job that always crashes it must not block a queue (review fix).
+    var isServerFailure: Bool { server == "NEWS_FAILED" }
     /// Network trouble or a busy server: worth trying again later.
     var isRetryable: Bool { reason == .network || isServerRetry }
     /// `invalid-argument` / NEWS_BAD_ARGS: the request itself is wrong (the outbox halves its batch).
@@ -199,11 +202,13 @@ enum NewsWire {
                                    durationSec: int(m["dur"]) ?? int(m["durationSec"])))
         }
         let rec: NewsRec? = recId.map { NewsRec(recId: $0, rank: rank ?? 0) }
-        return NewsPost(id: "post-\(cid)-\(mid)", pos: pos, postSeq: max(0, int(d["s"]) ?? 0), channel: channel,
-                        type: type, text: text, truncated: NewsPostFilter.flag(d["tl"]), links: links,
-                        summary: d["summary"] as? String ?? "", media: media, card: card(d["card"]),
-                        forwardedFrom: string(d["fw"]), views: max(0, int(d["views"]) ?? 0),
-                        edited: NewsPostFilter.flag(d["edited"]), rec: rec)
+        var out = NewsPost(id: "post-\(cid)-\(mid)", pos: pos, postSeq: max(0, int(d["s"]) ?? 0), channel: channel,
+                            type: type, text: text, truncated: NewsPostFilter.flag(d["tl"]), links: links,
+                            summary: d["summary"] as? String ?? "", media: media, card: card(d["card"]),
+                            forwardedFrom: string(d["fw"]), views: max(0, int(d["views"]) ?? 0),
+                            edited: NewsPostFilter.flag(d["edited"]), rec: rec)
+        if let n = int(d["mediaCount"]), n > media.count { out.mediaCount = min(n, 100) }
+        return out
     }
 
     /// `card`: `{k: "poll", q}` | `{k: "file", name, size?}` | `{k: "voice", d}` | `{k: "article", title, cover?}`

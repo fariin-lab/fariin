@@ -453,10 +453,28 @@ struct NewsToast: Identifiable, Equatable {
         }
         saveHidden()
         leavingIds.remove(post.id)
-        leavingIds.remove("hidden-" + post.id)
-        if let i = indexOfPanel(post.id) { core[i] = .post(post) }
-        saveCache()
+        let leaveId = "hidden-" + post.id
+        // 12.13: the panel fades first (0.16 s), then the post takes its slot and rises in (the
+        // list delays that rise by 0.08 s). A row still fading (no panel yet) comes back at once.
+        guard indexOfPanel(post.id) != nil, !leavingIds.contains(leaveId) else {
+            leavingIds.remove(leaveId)
+            if let i = indexOfPanel(post.id) { core[i] = .post(post) }
+            saveCache()
+            publish()
+            return
+        }
+        leavingIds.insert(leaveId)
         publish()
+        after(NewsForYouStore.fadeOut) { s in
+            s.leavingIds.remove(leaveId)
+            guard !s.hiddenPostKeys.contains(post.pk), let i = s.indexOfPanel(post.id) else {
+                s.publish()
+                return
+            }
+            s.core[i] = .post(post)
+            s.saveCache()
+            s.publish()
+        }
     }
 
     // MARK: - Toast
@@ -622,7 +640,8 @@ struct NewsToast: Identifiable, Equatable {
     private func removePanel(_ post: NewsPost, after seconds: Double, thenToast: NewsToast?) {
         let leaveId = "hidden-" + post.id
         after(seconds) { s in
-            guard s.indexOfPanel(post.id) != nil else { return }
+            // Gone, or already leaving for an Undo: nothing to do (and no toast after an Undo).
+            guard s.indexOfPanel(post.id) != nil, !s.leavingIds.contains(leaveId) else { return }
             s.leavingIds.insert(leaveId)
             s.after(NewsForYouStore.fadeOut) { s in
                 s.leavingIds.remove(leaveId)

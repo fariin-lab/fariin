@@ -56,9 +56,11 @@ import FirebaseAuth
     }
 
     /// A channel's photo (`photoRef`) for a row's avatar.
-    func avatar(ref: String?, size: CGSize, cid: String) async -> UIImage? {
+    /// `direct` is the signed `channel.photoUrl` the For you answer carries; an expired one
+    /// falls back to the app loader after the 403.
+    func avatar(ref: String?, size: CGSize, cid: String, direct: URL? = nil) async -> UIImage? {
         guard let ref, !ref.isEmpty else { return nil }
-        return await load(ref: ref, direct: nil, size: size, cid: cid, mid: nil)
+        return await load(ref: ref, direct: direct, size: size, cid: cid, mid: nil)
     }
 
     /// Already in memory (for a first frame with no flash), nil otherwise.

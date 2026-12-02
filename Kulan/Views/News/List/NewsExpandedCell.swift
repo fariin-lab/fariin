@@ -277,6 +277,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
             gallery.addSubview(v)
             items.append(v)
         }
+        let shown = min(frames.count, post.media.count)
+        let more = max(0, post.totalMedia - shown)
         for (i, v) in items.enumerated() {
             guard i < frames.count, i < post.media.count else {
                 v.isHidden = true
@@ -284,7 +286,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
             }
             v.isHidden = false
             v.frame = frames[i]
-            v.show(post.media[i], cid: post.channel.cid, mid: post.pos.mid)
+            v.show(post.media[i], cid: post.channel.cid, mid: post.pos.mid, more: i == shown - 1 ? more : 0)
         }
         gallery.contentSize = CGSize(width: shape.galleryContentWidth, height: shape.gallery?.height ?? 0)
         // The gallery's scroll is not kept across reuse (SPEC 8.3).
@@ -382,8 +384,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
             let w = NewsCardView.words(c)
             parts.append(w.title + ", " + w.subtitle)
         }
-        if post.media.count > 1 {
-            parts.append("\(post.media.count) photos")
+        if post.totalMedia > 1 {
+            parts.append("\(post.totalMedia) photos")
         } else if post.media.count == 1, spokenText.isEmpty {
             parts.append(post.media[0].kind == .video ? "Video" : "Photo")
         }
@@ -435,6 +437,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
 final class NewsGalleryItemView: UIView {
     private let image = UIImageView()
     private let videoLabel = UILabel()
+    /// "+N" over the last tile when the album holds more than the feed carries.
+    private let moreLabel = UILabel()
     private var ref: String?
     private var task: Task<Void, Never>?
     var onTap: (() -> Void)?
@@ -456,6 +460,12 @@ final class NewsGalleryItemView: UIView {
         videoLabel.layer.shadowOffset = .zero
         videoLabel.isHidden = true
         addSubview(videoLabel)
+        moreLabel.font = UIFont.systemFont(ofSize: 22, weight: .semibold)
+        moreLabel.textColor = .white
+        moreLabel.textAlignment = .center
+        moreLabel.backgroundColor = UIColor.black.withAlphaComponent(0.4)
+        moreLabel.isHidden = true
+        addSubview(moreLabel)
         isAccessibilityElement = false
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
     }
@@ -471,7 +481,9 @@ final class NewsGalleryItemView: UIView {
         image.image = nil
     }
 
-    func show(_ m: NewsMedia, cid: String, mid: String) {
+    func show(_ m: NewsMedia, cid: String, mid: String, more: Int = 0) {
+        moreLabel.isHidden = more <= 0
+        moreLabel.text = more > 0 ? "+\(more)" : nil
         if m.kind == .video {
             videoLabel.text = "\u{25B6}\u{FE0E} " + NewsRowMetrics.durationLabel(m.durationSec ?? 0)
             videoLabel.isHidden = false
@@ -515,6 +527,7 @@ final class NewsGalleryItemView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         image.frame = bounds
+        moreLabel.frame = bounds
         let inset = NewsExpandedMetrics.videoLabelInset
         let vs = videoLabel.sizeThatFits(CGSize(width: bounds.width, height: 20))
         videoLabel.frame = CGRect(x: inset, y: bounds.height - inset - vs.height,

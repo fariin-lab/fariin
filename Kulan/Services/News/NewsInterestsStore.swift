@@ -57,6 +57,9 @@ struct NewsInterestsSnapshot: Codable, Equatable {
         fetch()
     }
 
+    /// The server's INTERESTS_MAX (functions-groups lib/news/state.js).
+    static let maxSelected = 16
+
     func isSelected(_ id: Int) -> Bool { selected.contains(id) }
 
     func toggle(_ id: Int) {
@@ -64,6 +67,8 @@ struct NewsInterestsSnapshot: Codable, Equatable {
         if let i = selected.firstIndex(of: id) {
             selected.remove(at: i)
         } else {
+            // The server refuses more than INTERESTS_MAX (16) picks: a 17th tap does nothing.
+            guard selected.count < NewsInterestsStore.maxSelected else { return }
             selected.append(id)
         }
         saveGen += 1
