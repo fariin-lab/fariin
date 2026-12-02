@@ -1056,8 +1056,8 @@ private enum PlusPreviewArt {
 
     /// The Plus star at a name, drawn the way `PlusBadge` draws it in a `side` slot.
     static func star(_ side: CGFloat) -> some View {
-        PlusBadgeImage(size: side * VerifiedMark.scale * PlusBadgeStyle.artScale)
-            .frame(width: side, height: side)
+        PlusBadgeImage(size: PlusBadgeStyle.side(slot: side))
+            .frame(width: PlusBadgeStyle.width(slot: side), height: side)
     }
 
     /// The verified seal in the chat list's 15pt slot.

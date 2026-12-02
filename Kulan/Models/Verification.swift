@@ -499,6 +499,14 @@ struct VerifiedMark: View {
             .image { _ in symbol.draw(at: .zero) }
             .withRenderingMode(.alwaysOriginal)
     }
+
+    /// The seal's drawn height for a badge in a `slot`-point slot: the height of the picture
+    /// `badge(size: slot * scale, ...)` makes. The Plus star takes its size from this
+    /// (`PlusBadgeStyle.side(slot:)`), so the two badges by a name are one size.
+    static func drawnHeight(slot: CGFloat) -> CGFloat {
+        let config = UIImage.SymbolConfiguration(pointSize: slot * scale, weight: weight)
+        return UIImage(systemName: "checkmark.seal.fill", withConfiguration: config)?.size.height ?? slot
+    }
 }
 
 /// WHAT THE TICK CLAIMS, in words, one tap away.
