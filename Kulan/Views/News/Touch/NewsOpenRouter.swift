@@ -23,7 +23,10 @@ enum NewsRoute: Hashable {
         let mine = ConversationsRepository.shared.conversations.first {
             $0.id == cid && ($0.users.contains(me) || $0.isFollower(me))
         } ?? ChannelFollows.shared.conversations.first { $0.id == cid }
-        let photo = post.channel.photoUrl?.absoluteString
+        // Added rows carry the channel doc's raw `avatarUrl` in `photoRef` (the same string a
+        // Conversation's `avatarUrl` holds, which the chat and guest headers already resolve);
+        // `photoUrl` is only a resolved link, filled by surfaces that have one.
+        let photo = post.channel.photoRef.flatMap { $0.isEmpty ? nil : $0 } ?? post.channel.photoUrl?.absoluteString
         if let mine {
             return .followed(ChatTarget(id: cid, name: mine.title, photo: mine.avatarUrl ?? photo), mid: mid)
         }
