@@ -107,10 +107,26 @@ final class ArticleMedia {
         guard out.count <= ArticleLimits.imgBytesMax else { throw ArticleMediaError.tooBig }
         let small = scaled(cg, maxSide: 32)
         let blurhash = small.flatMap { BlurHash.encode(UIImage(cgImage: $0), componentsX: 4, componentsY: 3) }
-        let validHash = blurhash.flatMap { ArticleCoding.blurhash($0) }
+        let tint = averageTint(cg)
+        // The server requires cover.bh, so a picture whose own hash failed gets a flat one in its tint.
+        let validHash = blurhash.flatMap { ArticleCoding.blurhash($0) } ?? flatBlurhash(tint: tint)
         let preview = scaled(cg, maxSide: 1_024).map { UIImage(cgImage: $0) }
         return ArticlePreparedPicture(data: out, width: cg.width, height: cg.height, blurhash: validHash,
-                                      tint: averageTint(cg), isPNG: isPNG, firstFrameOnly: frames > 1, preview: preview)
+                                      tint: tint, isPNG: isPNG, firstFrameOnly: frames > 1, preview: preview)
+    }
+
+    /// A valid 4x3 BlurHash of one flat colour ("#RRGGBB", mid grey when nil): size flag "L"
+    /// (4x3), max-AC "0", the colour as the 4-digit base-83 DC, then eleven zero ACs ("fQ" = 9/9/9).
+    static func flatBlurhash(tint: String?) -> String {
+        var rgb = 0x808080
+        if let t = ArticleCoding.tint(tint), let v = Int(t.dropFirst(), radix: 16) { rgb = v }
+        let alphabet = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~")
+        var dc = ""
+        for _ in 0..<4 {
+            dc = String(alphabet[rgb % 83]) + dc
+            rgb /= 83
+        }
+        return "L0" + dc + String(repeating: "fQ", count: 11)
     }
 
     private static func encode(_ cg: CGImage, png: Bool, quality: CGFloat) -> Data? {
