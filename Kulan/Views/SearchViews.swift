@@ -240,7 +240,7 @@ struct ChatSearchView: View {
                     fullLoadRunning = false
                     if AuthService.shared.uid == owner { MessageSearch.kept = (owner, corpus, cappedChats) }
                     var s = stamps
-                    for cid in loaded.failed { s[cid] = nil }   // failed chats count as changed: retried below
+                    for cid in loaded.failed.union(loaded.retry) { s[cid] = nil }   // failed chats count as changed: retried below
                     corpusStamps = s
                     refreshCorpus()   // anything that changed while this was loading
                 }
@@ -278,7 +278,7 @@ struct ChatSearchView: View {
         var out: [String: String] = [:]
         for c in MessageSearch.searchableConversations(me: me) {
             out[c.id] = "\(c.updatedAtMillis)|\(c.lastMessageCipher.hashValue)|\(c.clearedAt[me] ?? 0)|"
-                + "\(c.isBlockedByMe(me))|\(c.name(for: me))|\(c.photoUrl(for: me) ?? "")"
+                + "\(c.isBlockedByMe(me))|\(c.displayName(me))|\(c.displayPhoto(me) ?? "")"
         }
         return out
     }
@@ -305,7 +305,7 @@ struct ChatSearchView: View {
                 corpus = corpus.filter { !drop.contains($0.cid) } + loaded.messages
                 cappedChats = cappedChats.subtracting(drop).union(loaded.capped)
                 for cid in gone { corpusStamps[cid] = nil }
-                for cid in reloaded { corpusStamps[cid] = live[cid] }
+                for cid in reloaded { corpusStamps[cid] = loaded.retry.contains(cid) ? nil : live[cid] }
                 if !me.isEmpty { MessageSearch.kept = (me, corpus, cappedChats) }
             }
         }
@@ -382,6 +382,8 @@ struct SearchableMessage {
     var tokens: [String] = []
     /// Who wrote it, so the search page's "Messages from" chip can keep one person's messages.
     var authorId: String = ""
+    /// A disappearing message's end: an index topped up rather than re-read still lets it go on time.
+    var expiresAt: Date? = nil
 }
 
 /// 2026-09-24 decision D6: what one load produced, plus which chats hit `perChatLimit` and so were
@@ -391,13 +393,34 @@ struct SearchCorpus {
     var capped: Set<String> = []
     /// Chats whose fetch failed: a refresh keeps what it already had for them.
     var failed: Set<String> = []
+    /// Chats that loaded, but some of whose messages could not be opened yet (keys still loading,
+    /// offline): what did open is kept, and the chat counts as changed so the next query reads it
+    /// again instead of keeping the gap for good.
+    var retry: Set<String> = []
+    /// Chats read from the phone's own copy (`cacheFirst`): newer messages may be on the server.
+    var fromCache: Set<String> = []
+    /// Chats whose messages here are ADDED to what the index already holds (`newer`), not a
+    /// replacement for it.
+    var topUp: Set<String> = []
+}
+
+/// Settles a race once (`MessageSearch.fetch`).
+private final class SearchFetchOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func claim() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
+    }
 }
 
 // Loads the recent messages across all chats ONCE (decrypting ONLY the text field, not
 // reactions/replies), so typing filters this in memory instead of re-querying Firestore
 // and re-decrypting on every keystroke (the cause of the lag/freeze).
 enum MessageSearch {
-    private static let perChatLimit = 250
+    static let perChatLimit = 250
 
     /// Loading audit 2026-11-17: the last global-search index, for this run only and for one
     /// account, so reopening search finds at once. Decrypted text: cleared by `SessionWipe`.
@@ -409,10 +432,92 @@ enum MessageSearch {
         ConversationsRepository.shared.conversations
             .filter { !$0.isCleared(me) }
             .filter { Flags.groupsEnabled || !$0.isGroup }
+            // A message request waiting for my answer lives on the Requests page, not in my chats:
+            // its words are not searchable, and a hit would open it past Accept / Delete. Once I
+            // accept, the chat joins this list and is indexed like any other.
+            .filter { MessageRequests.stance($0, myUid: me) != .incoming }
+    }
+
+    /// One stored message text, opened for the index. `Crypto.decrypt` never returns "" on a
+    /// failure: it gives "…" (keys not ready), "🔒" (did not open) or "[old message]" (a legacy
+    /// `enc:` value), and those used to be indexed as the message's words.
+    enum Opened { case text(String), skip, retry }
+
+    static func openText(_ raw: String, cid: String, isGroup: Bool, authorId: String) -> Opened {
+        // A legacy value has no words to find; "[old message]" matched every search for "old".
+        if raw.hasPrefix("enc:") { return .skip }
+        let text = isGroup
+            ? Crypto.shared.decrypt(raw, cid: cid, authorId: authorId)
+            : Crypto.shared.decrypt(raw, cid: cid)
+        guard !text.isEmpty else { return .skip }
+        let sealed = raw.hasPrefix("enc1:") || raw.hasPrefix("encg1:")
+        guard sealed else { return .text(text) }
+        // Keys not ready yet (cold start, offline): try this chat again on the next query.
+        if text == "…" { return .retry }
+        // Did not open. Unless "🔒" are the very words the sender sealed, there is nothing to find.
+        // Not retried on every query: a lock does not heal by reading again (the key refetch it
+        // triggers lands before the chat's next change, which re-reads it anyway).
+        if text == "🔒", Crypto.shared.sealedTextLocked(raw, cid: cid, authorId: authorId) { return .skip }
+        return .text(text)
+    }
+
+    /// A chat the index already holds: read only what it lacks (`loadCorpus`'s `newer`).
+    struct TopUp {
+        /// The newest message the index holds: read what came after it.
+        var since: Date
+        /// Nothing newer means something else moved (an edit, a delete): read the chat whole.
+        var orFull: Bool
+        /// Indexed from the phone's copy: also read older than this, up to `room` messages, so the
+        /// chat still covers its newest `perChatLimit` like a whole read does.
+        var before: Date? = nil
+        var room = 0
+    }
+
+    /// One chat's read, as `loadCorpus` hands it back.
+    private struct ChatLoad {
+        let cid: String
+        var capped = false
+        /// nil: the read failed (or timed out).
+        var found: [SearchableMessage]? = nil
+        var unopened = false
+        var cached = false
+        var topUp = false
+    }
+
+    /// A server read with a time limit (0 = none). Firestore's read does not stop when its task
+    /// is cancelled, so the limit is a race on a continuation, not a task group that would wait
+    /// for the slow read anyway.
+    private static func fetch(_ q: Query, within seconds: Double) async -> QuerySnapshot? {
+        guard seconds > 0 else { return try? await q.getDocuments() }
+        return await withCheckedContinuation { (cont: CheckedContinuation<QuerySnapshot?, Never>) in
+            let once = SearchFetchOnce()
+            Task {
+                let snap = try? await q.getDocuments()
+                if once.claim() { cont.resume(returning: snap) }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if once.claim() { cont.resume(returning: nil) }
+            }
+        }
     }
 
     /// `only`: reload just these chats (2026-09-24 decision D1); nil loads every chat.
-    static func loadCorpus(me: String, only: Set<String>? = nil) async -> SearchCorpus {
+    ///
+    /// Search fix #23 (2026-12-02), all optional, so the old message search screen reads as before:
+    /// - `newer`: for these chats read only what came after `since` (the newest message already
+    ///   indexed) and hand it back as a top-up (`SearchCorpus.topUp`). With `orFull`, an empty answer
+    ///   means something else moved (an edit, a delete) and the chat is read whole instead.
+    /// - `cacheFirst`: a whole read tries the phone's own copy first (free, instant); a chat with
+    ///   nothing cached goes to the server. Chats read from the cache are in `fromCache`, to be
+    ///   topped up from the server after.
+    /// - `timeout`: each server read gives up after this many seconds (the chat counts as failed).
+    /// - `progress`: called now and then with what has loaded so far, so the first build shows hits
+    ///   before the slowest chat answers.
+    static func loadCorpus(me: String, only: Set<String>? = nil,
+                           newer: [String: TopUp] = [:],
+                           cacheFirst: Bool = false, timeout: Double = 0,
+                           progress: (@MainActor (SearchCorpus) -> Void)? = nil) async -> SearchCorpus {
         let convs = await MainActor.run {
             searchableConversations(me: me).filter { only?.contains($0.id) ?? true }
         }
@@ -420,30 +525,67 @@ enum MessageSearch {
         var out = SearchCorpus()
         // Fetch all chats CONCURRENTLY instead of sequentially — N serial round-trips
         // become a parallel fan-out, so the search index loads much faster on big accounts.
-        await withTaskGroup(of: (String, Bool, [SearchableMessage]?).self) { group in
+        await withTaskGroup(of: ChatLoad.self) { group in
             for c in convs {
+                let since = newer[c.id]
                 group.addTask {
-                    if Task.isCancelled { return (c.id, false, nil) }
-                    guard let snap = try? await HistoryCut.bound(db.collection("conversations").document(c.id)
+                    var load = ChatLoad(cid: c.id)
+                    if Task.isCancelled { return load }
+                    let base = HistoryCut.bound(db.collection("conversations").document(c.id)
                         .collection("messages")
                         .order(by: "createdAt", descending: true), cid: c.id)
-                        .limit(to: perChatLimit)
-                        .getDocuments() else { return (c.id, false, nil) }
-                    let capped = snap.documents.count >= perChatLimit
+                    var got: [QueryDocumentSnapshot]?
+                    var olderFull = false
+                    if let since {
+                        // Only what is newer than the index's newest for this chat.
+                        guard let s = await fetch(base.whereField("createdAt", isGreaterThan: Timestamp(date: since.since))
+                            .limit(to: perChatLimit), within: timeout) else { return load }
+                        if s.documents.count >= perChatLimit {
+                            got = s.documents             // a full page of newer ones IS the newest page
+                        } else if !(s.documents.isEmpty && since.orFull) {
+                            var docs = s.documents
+                            // A chat indexed from the phone's copy: the older messages the copy did
+                            // not hold, down to `perChatLimit` in all.
+                            if let before = since.before, since.room > 0 {
+                                guard let o = await fetch(base.whereField("createdAt", isLessThan: Timestamp(date: before))
+                                    .limit(to: since.room), within: timeout) else { return load }
+                                docs += o.documents
+                                olderFull = o.documents.count >= since.room
+                            }
+                            got = docs; load.topUp = true
+                        }
+                    }
+                    if got == nil, cacheFirst,
+                       let s = try? await base.limit(to: perChatLimit).getDocuments(source: .cache),
+                       !s.documents.isEmpty {
+                        got = s.documents; load.cached = true
+                    }
+                    if got == nil {
+                        guard let s = await fetch(base.limit(to: perChatLimit), within: timeout) else { return load }
+                        got = s.documents
+                    }
+                    guard let docs = got else { return load }
+                    let capped = olderFull || (!load.topUp && docs.count >= perChatLimit)
                     // Warm the keys needed to decrypt: the 1:1 peer, or EVERY author in a group
                     // (group messages are sealed per-sender). Without this, group search indexed
                     // raw ciphertext and could never match plaintext.
                     let isGroup = c.isGroup
                     if isGroup {
-                        let authors = Set(snap.documents.compactMap { $0.data()["authorId"] as? String })
+                        let authors = Set(docs.compactMap { $0.data()["authorId"] as? String })
                         // All authors' keys at once (loading audit 2026-11-17), not one after another.
                         await withTaskGroup(of: Void.self) { keys in
                             for a in authors where a != me { keys.addTask { _ = await Crypto.shared.preloadKey(a) } }
                         }
+                        // Old sealed history whose keys were RELEASED to later members (`rk`): note
+                        // them first, as the thread does, or those messages never open here.
+                        for doc in docs { Crypto.shared.noteReleased(cid: c.id, rk: doc.data()["rk"]) }
                     } else {
                         _ = await Crypto.shared.preloadKey(c.otherUid(me))
                     }
-                    let name = c.name(for: me), photo = c.photoUrl(for: me)
+                    // The CHAT's name and photo: a group's or channel's own title and picture
+                    // (`displayName`), not one member's. `name(for:)` is the 1:1 helper and gave a
+                    // group's rows a member's face, or "User" in a channel with one admin.
+                    let name = c.displayName(me), photo = c.displayPhoto(me)
                     // Silent block: the thread hides everything that arrived after the block, and the
                     // chat list freezes at that moment — but search indexed the newest 250 docs
                     // regardless, so a blocked person's new messages were fully readable here and
@@ -451,7 +593,8 @@ enum MessageSearch {
                     let blockCutoff = c.isBlockedByMe(me) ? c.blockedAtMillis(me) : 0
                     // Clear Chat: nothing up to my `clearedAt` is in the chat, so nothing is found.
                     let clearedMs = c.clearedAt[me] ?? 0
-                    let found = snap.documents.compactMap { doc -> SearchableMessage? in
+                    var unopened = false
+                    let found = docs.compactMap { doc -> SearchableMessage? in
                         let data = doc.data()
                         // View-once is NEVER searchable — the in-chat corpus in this same file
                         // enforces that rule; the global one didn't, so view-once captions leaked
@@ -464,10 +607,12 @@ enum MessageSearch {
                         // Nor a disappearing message whose time is up (bug hunt J-32).
                         if let e = data["expiresAt"] as? Timestamp, e.dateValue() <= ServerClock.now { return nil }   // server time (triple check 2026-11-26)
                         let author = data["authorId"] as? String ?? ""
-                        let text = isGroup
-                            ? Crypto.shared.decrypt(data["text"] as? String ?? "", cid: c.id, authorId: author)
-                            : Crypto.shared.decrypt(data["text"] as? String ?? "", cid: c.id)
-                        guard !text.isEmpty else { return nil }
+                        let text: String
+                        switch openText(data["text"] as? String ?? "", cid: c.id, isGroup: isGroup, authorId: author) {
+                        case .text(let t): text = t
+                        case .skip: return nil
+                        case .retry: unopened = true; return nil
+                        }
                         let date = (data["createdAt"] as? Timestamp)?.dateValue() ?? Date()
                         if blockCutoff > 0, author != me,
                            date.timeIntervalSince1970 * 1000 > blockCutoff { return nil }
@@ -481,15 +626,28 @@ enum MessageSearch {
                         let safe = quoteSafeLabel(text)
                         return SearchableMessage(id: doc.documentID, cid: c.id, chatName: name,
                                                  photoUrl: photo, text: safe, date: date,
-                                                 tokens: ChatSearch.tokens(safe), authorId: author)
+                                                 tokens: ChatSearch.tokens(safe), authorId: author,
+                                                 expiresAt: (data["expiresAt"] as? Timestamp)?.dateValue())
                     }
-                    return (c.id, capped, found)
+                    load.capped = capped
+                    load.found = found
+                    load.unopened = unopened
+                    return load
                 }
             }
-            for await (cid, capped, chunk) in group {
-                guard let chunk else { out.failed.insert(cid); continue }
+            var published = Date()
+            for await load in group {
+                let cid = load.cid
+                guard let chunk = load.found else { out.failed.insert(cid); continue }
                 out.messages.append(contentsOf: chunk)
-                if capped { out.capped.insert(cid) }
+                if load.capped { out.capped.insert(cid) }
+                if load.unopened { out.retry.insert(cid) }
+                if load.cached { out.fromCache.insert(cid) }
+                if load.topUp { out.topUp.insert(cid) }
+                if let progress, Date().timeIntervalSince(published) > 0.4 {
+                    published = Date()
+                    await progress(out)
+                }
             }
         }
         return out
@@ -531,9 +689,27 @@ extension MessageSearch {
     private static var corpusCache: [String: (at: Date, corpus: [InChatMessage])] = [:]
 
     /// Drop one chat's cached plaintext — a delete, an edit, or an expiry in that conversation.
-    static func invalidateChat(_ cid: String) { corpusCache.removeValue(forKey: cid) }
+    static func invalidateChat(_ cid: String) {
+        corpusCache.removeValue(forKey: cid)
+        // The chat list's index reads this chat whole again on its next query: a delete or edit
+        // in it may not move the chat's stamp, and its top-up reads only newer messages.
+        dirtyLock.lock(); dirtyChats.insert(cid); dirtyLock.unlock()
+    }
     /// Drop everything — sign-out, account deletion, account switch.
-    static func invalidateAll() { corpusCache.removeAll() }
+    static func invalidateAll() {
+        corpusCache.removeAll()
+        dirtyLock.lock(); dirtyChats.removeAll(); dirtyLock.unlock()
+    }
+
+    /// Chats `invalidateChat` named since the chat list's index last asked (Search fix #23).
+    private static var dirtyChats: Set<String> = []
+    private static let dirtyLock = NSLock()
+    static func takeDirtyChats() -> Set<String> {
+        dirtyLock.lock(); defer { dirtyLock.unlock() }
+        let out = dirtyChats
+        dirtyChats = []
+        return out
+    }
 
     static func loadChat(cid: String, isGroup: Bool, me: String, limit: Int = 1000) async -> [InChatMessage] {
         if let hit = corpusCache[cid], Date().timeIntervalSince(hit.at) < 120 { return hit.corpus }
@@ -546,6 +722,8 @@ extension MessageSearch {
         if isGroup {
             let authors = Set(snap.documents.compactMap { $0.data()["authorId"] as? String })
             for a in authors where a != me { _ = await Crypto.shared.preloadKey(a) }
+            // Released keys of old sealed history (`rk`), noted before decrypting, as the thread does.
+            for doc in snap.documents { Crypto.shared.noteReleased(cid: cid, rk: doc.data()["rk"]) }
         } else {
             let other = cid.split(separator: "_").map(String.init).first { $0 != me } ?? ""
             _ = await Crypto.shared.preloadKey(other)
@@ -554,13 +732,17 @@ extension MessageSearch {
         let clearedMs = await MainActor.run {
             ConversationsRepository.shared.conversations.first { $0.id == cid }?.clearedAt[me] ?? 0
         }
+        var unopened = false
         let out = snap.documents.compactMap { doc -> InChatMessage? in
             let data = doc.data()
             let author = data["authorId"] as? String ?? ""
-            let text = isGroup
-                ? Crypto.shared.decrypt(data["text"] as? String ?? "", cid: cid, authorId: author)
-                : Crypto.shared.decrypt(data["text"] as? String ?? "", cid: cid)
-            guard !text.isEmpty else { return nil }
+            // A message that did not open is not indexed as "…" / "🔒" / "[old message]".
+            let text: String
+            switch openText(data["text"] as? String ?? "", cid: cid, isGroup: isGroup, authorId: author) {
+            case .text(let t): text = t
+            case .skip: return nil
+            case .retry: unopened = true; return nil
+            }
             if data["viewOnce"] as? Bool == true { return nil }   // view-once is never searchable
             // ⛔ NOR IS ANYTHING THE READER HAS DELETED FOR THEMSELVES. This corpus reads Firestore
             // directly, and "Delete for me" is a LOCAL hide — the document survives untouched. So a
@@ -585,7 +767,8 @@ extension MessageSearch {
             return InChatMessage(id: doc.documentID, text: safe, authorId: author, date: date,
                                  tokens: ChatSearch.tokens(safe), expiresAt: expires)
         }
-        corpusCache[cid] = (Date(), out)
+        // Keys still loading: not cached, so the next search in this chat reads it again.
+        if !unopened { corpusCache[cid] = (Date(), out) }
         return out
     }
 }

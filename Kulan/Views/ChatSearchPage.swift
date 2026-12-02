@@ -332,6 +332,9 @@ struct SearchPageRow: Identifiable, Equatable {
         case dateSuggest, personSuggest
         /// `postLink`: a pasted channel post link, resolved to its post. key = "cid/messageId".
         case postLink
+        /// `messagesCapped`: the note under the last found message that only each chat's newest
+        /// messages are searched (Search fix #42). Not a result, not tappable. key = "".
+        case messagesCapped
     }
     let kind: Kind
     /// Conversation id for a chat or a group (a public group too), uid for a person.
@@ -1107,6 +1110,7 @@ struct ChatSearchPage: View {
             sections.contains { $0.rows.contains { r in
                 r.kind != .findChannels && r.kind != .messageLoading
                     && r.kind != .dateSuggest && r.kind != .personSuggest
+                    && r.kind != .messagesCapped
             } }
         }
     }
@@ -1504,6 +1508,12 @@ struct ChatSearchPage: View {
             m.messages[k] = h
             rows.append(SearchPageRow(kind: .message, key: k))
         }
+        // Search fix #42: some chat was searched only back to its newest `perChatLimit` messages.
+        // Said once, under the last hit (not mid-list while more are still to page in).
+        if messageHits.count <= messagePage, !ChatSearch.queryTerms(query).isEmpty,
+           !SearchMessageStore.shared.capped.isEmpty {
+            rows.append(SearchPageRow(kind: .messagesCapped, key: ""))
+        }
         return SearchPageSection(title: "Messages", rows: rows)
     }
 
@@ -1522,13 +1532,14 @@ struct ChatSearchPage: View {
             messageHitsQuery = ""
             return
         }
-        // Catch the index up once per query (it re-reads only the chats that changed).
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        if Task.isCancelled { return }
+        // Catch the index up once per query (it re-reads only the chats that changed), AFTER the
+        // 0.2 s pause (Search fix #23): a letter typed within it no longer costs a catch-up.
         if memo.messagesStartedFor != key {
             memo.messagesStartedFor = key
             store.start(me: me)
         }
-        try? await Task.sleep(nanoseconds: 200_000_000)
-        if Task.isCancelled { return }
         // No words but a chip: every message the chips let through.
         let terms = ChatSearch.queryTerms(q)
         guard !terms.isEmpty || chips else {
@@ -1540,8 +1551,11 @@ struct ChatSearchPage: View {
         // here too, and so is everything up to my own Clear Chat.
         var floor: [String: Double] = [:]
         for c in MessageSearch.searchableConversations(me: me) { floor[c.id] = c.clearedAt[me] ?? 0 }
+        let now = ServerClock.now
         let found = store.corpus.filter { msg in
             guard let f = floor[msg.cid], msg.date.timeIntervalSince1970 * 1000 > f else { return false }
+            // A disappearing message whose time is up has left the chat (kept across top-ups).
+            if let e = msg.expiresAt, e <= now { return false }
             guard Self.chipsTake(msg, date: date, person: person) else { return false }
             return terms.isEmpty || ChatSearch.matches(tokens: msg.tokens, terms: terms)
         }.sorted { a, b in a.date != b.date ? a.date > b.date : a.id > b.id }
@@ -1549,6 +1563,15 @@ struct ChatSearchPage: View {
         if messageHitsQuery != key { messagePage = Self.messagesFirstPage }
         messageHits = found
         messageHitsQuery = key
+        // Search fix #22: chats still paging in (the whole list) when this query began are indexed
+        // once the list is complete, so their messages show for the query on screen. The index's
+        // news re-runs this (its version is in the task id); by then nothing is paging.
+        guard repo.loadingWholeList else { return }
+        while repo.loadingWholeList {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if Task.isCancelled { return }
+        }
+        store.start(me: me)
     }
 
     // MARK: Suggestions
@@ -1649,6 +1672,8 @@ struct ChatSearchPage: View {
             return g.isChannel ? .channels : .groups
         case .findChannels, .message, .messageLoading, .invitePhone, .dateSuggest, .personSuggest, .postLink:
             return nil
+        case .messagesCapped:
+            return nil
         }
     }
 
@@ -1688,11 +1713,12 @@ struct ChatSearchPage: View {
                                   line: row.kind == .recentChat ? c.memberCountLabel : nil,
                                   groupBadge: c.showsGroupBadge,
                                   groupLabel: c.groupMod.label, squircle: c.isChannel,
-                                  unread: unread, muted: muted)
+                                  unread: unread, muted: muted,
+                                  groupKind: c.groupVerifiedType, official: OfficialChannel.isOfficial(c.id))
                 } else {
                     SearchPeerRow(name: c.displayName(me), photo: c.displayPhoto(me), uid: c.otherUid(me),
                                   lastSeen: row.kind == .recentChat, unread: unread, muted: muted,
-                                  personName: true)
+                                  personName: true, official: OfficialChannel.isOfficial(c.id))
                 }
             }
         case .person:
@@ -1756,8 +1782,19 @@ struct ChatSearchPage: View {
                                  uid: c?.isGroup == false ? c?.otherUid(me) : nil,
                                  groupBadge: c?.showsGroupBadge ?? false,
                                  groupLabel: c?.groupMod.label ?? "",
-                                 squircle: c?.isChannel ?? false)
+                                 squircle: c?.isChannel ?? false,
+                                 groupKind: c?.groupVerifiedType,
+                                 official: OfficialChannel.isOfficial(h.cid),
+                                 face: c.map { (name: $0.displayName(me), photo: $0.displayPhoto(me)) })
             }
+        case .messagesCapped:
+            Text("Only recent messages in each chat are searched.")
+                .font(.footnote).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, SearchRowMetrics.leading)
+                .padding(.vertical, 12)
+                .accessibilityAddTraits(.isStaticText)
         case .messageLoading:
             // The Messages placeholder: its own row shape, with one shine running down all six.
             SearchShimmer(kind: .message, slice: (index: Int(row.key) ?? 0, count: 6))
@@ -1843,7 +1880,7 @@ struct ChatSearchPage: View {
         switch row.kind {
         case .findChannels:
             showFindChannels = true
-        case .messageLoading:
+        case .messageLoading, .messagesCapped:
             return
         case .message:
             guard let h = m.messages[row.key],
@@ -2099,8 +2136,18 @@ struct ChatSearchPage: View {
     @ObservationIgnored private var stamps: [String: String] = [:]
     @ObservationIgnored private var owner = ""
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// Asked to catch up while a build was running: run once more when it ends (Search fix #22).
+    @ObservationIgnored private var pending = false
 
     private init() {}
+
+    /// Chats searched only back to their newest `MessageSearch.perChatLimit` messages.
+    var capped: Set<String> {
+        _ = version
+        let uid = AuthService.shared.uid ?? ""
+        guard !uid.isEmpty, let kept = MessageSearch.kept, kept.uid == uid else { return [] }
+        return kept.capped
+    }
 
     /// The index for whoever is signed in now; empty when it belongs to nobody or someone else.
     var corpus: [SearchableMessage] {
@@ -2110,57 +2157,184 @@ struct ChatSearchPage: View {
         return kept.corpus
     }
 
+    /// Chats indexed from the phone's own copy on the first build: the server may hold newer
+    /// messages, so the next catch-up reads only those for them.
+    @ObservationIgnored private var fromCache: Set<String> = []
+
+    /// A server read for one chat gives up after this long; that chat counts as failed and is
+    /// tried again on the next query, and the rest of the index does not wait for it.
+    private static let chatTimeout: Double = 10
+
+    /// When each chat was last read WHOLE from the server. Search review (regression): a top-up
+    /// reads only messages newer than the index's newest, so a delete for everyone (a `deleted`
+    /// tombstone) or an edit of an OLDER message made on another phone was never seen, and the
+    /// gone text stayed findable until relaunch. A changed chat is read whole again once this is
+    /// older than `fullEvery`: at most one 250-message read per busy chat per 10 minutes, not
+    /// one per letter as before fix #23.
+    @ObservationIgnored private var fullAt: [String: Date] = [:]
+    private static let fullEvery: TimeInterval = 600
+
     /// Build the index, or catch it up with the chats that changed. Free when nothing did.
+    ///
+    /// ⛔ SEARCH FIX #23 (2026-12-02): this used to read the newest 250 messages of every changed
+    /// chat from the server on every query, so a busy group cost 250 reads per letter and a cold
+    /// first build was one full server read per chat. Now:
+    /// - the first build reads the phone's own copy first and the server only for chats with
+    ///   nothing cached, shows hits as chats finish, then tops the cached chats up from the server
+    ///   with only what is newer;
+    /// - a changed chat whose clear point, block, name and photo did not move reads only messages
+    ///   newer than the newest it already has (nothing newer means an edit or a delete: read whole);
+    /// - a chat with a delete or edit made on this phone (`MessageSearch.invalidateChat`) is read whole;
+    /// - every server read has a time limit.
     func start(me: String) {
-        guard !me.isEmpty, task == nil else { return }
+        guard !me.isEmpty else { return }
+        // A build is running: chats that arrived since (paging) are read when it ends.
+        guard task == nil else { pending = true; return }
         let live = Self.liveStamps(me: me)
         let warm = owner == me && MessageSearch.kept?.uid == me
+        let dirty = MessageSearch.takeDirtyChats()
         var only: Set<String>? = nil
         var gone = Set<String>()
-        if warm {
+        var newer: [String: MessageSearch.TopUp] = [:]
+        if warm, let kept = MessageSearch.kept {
             let changed = Set(live.filter { stamps[$0.key] != $0.value }.keys)
             gone = Set(stamps.keys).subtracting(live.keys)
-            guard !changed.isEmpty || !gone.isEmpty else { return }
-            only = changed
+            let topUp = fromCache.intersection(live.keys)
+            let redo = dirty.intersection(live.keys)
+            let read = changed.union(topUp).union(redo)
+            guard !read.isEmpty || !gone.isEmpty else { return }
+            // The newest and oldest message the index holds, and how many, for each chat to read.
+            var newest: [String: Date] = [:], oldest: [String: Date] = [:], count: [String: Int] = [:]
+            for m in kept.corpus where read.contains(m.cid) {
+                if m.date > newest[m.cid] ?? .distantPast { newest[m.cid] = m.date }
+                if m.date < oldest[m.cid] ?? .distantFuture { oldest[m.cid] = m.date }
+                count[m.cid, default: 0] += 1
+            }
+            for cid in read where !redo.contains(cid) {
+                guard let since = newest[cid] else { continue }
+                if !changed.contains(cid) {
+                    // Read from the phone's copy: the server's newer ones, and the older ones the
+                    // copy did not hold.
+                    let room = kept.capped.contains(cid) ? 0 : max(0, MessageSearch.perChatLimit - (count[cid] ?? 0))
+                    newer[cid] = MessageSearch.TopUp(since: since, orFull: false, before: oldest[cid], room: room)
+                } else if Self.sameFrame(stamps[cid], live[cid]), !fromCache.contains(cid),
+                          let full = fullAt[cid], Date().timeIntervalSince(full) < Self.fullEvery {
+                    // New messages; none newer means something else moved.
+                    newer[cid] = MessageSearch.TopUp(since: since, orFull: true)
+                }
+            }
+            only = read
         } else {
             stamps = [:]
+            fromCache = []
             loading = true
         }
         owner = me
         let reload = only
         let dropped = gone
+        let reads = newer
+        let feed: (@MainActor (SearchCorpus) -> Void)?
+        if reload == nil {
+            feed = { [weak self] part in self?.publish(me: me, part) }
+        } else {
+            feed = nil
+        }
         task = Task {
             var loaded = SearchCorpus()
             if reload.map({ !$0.isEmpty }) ?? true {
-                loaded = await MessageSearch.loadCorpus(me: me, only: reload)
+                loaded = await MessageSearch.loadCorpus(me: me, only: reload, newer: reads,
+                                                        cacheFirst: reload == nil, timeout: Self.chatTimeout,
+                                                        progress: feed)
             }
-            self.finish(me: me, live: live, only: reload, gone: dropped, loaded: loaded)
+            self.finish(me: me, live: live, only: reload, gone: dropped, dirty: dirty, loaded: loaded)
         }
     }
 
+    /// The first build's hits so far, while the slowest chats are still answering.
+    private func publish(me: String, _ part: SearchCorpus) {
+        guard task != nil, loading, AuthService.shared.uid == me, owner == me else { return }
+        MessageSearch.kept = (me, part.messages, part.capped)
+        version &+= 1
+    }
+
     private func finish(me: String, live: [String: String], only: Set<String>?, gone: Set<String>,
-                        loaded: SearchCorpus) {
+                        dirty: Set<String>, loaded: SearchCorpus) {
         task = nil
         loading = false
+        let again = pending
+        pending = false
         // Signed out or switched meanwhile: nothing of this load is kept.
         guard AuthService.shared.uid == me, owner == me else { version &+= 1; return }
+        var topUpNext = again
         if let only {
-            let reloaded = only.subtracting(loaded.failed)
-            let drop = reloaded.union(gone)
+            let read = only.subtracting(loaded.failed)
+            let replaced = read.subtracting(loaded.topUp)
+            let readAt = Date()
+            for cid in replaced { fullAt[cid] = readAt }
+            let drop = replaced.union(gone)
             if let kept = MessageSearch.kept, kept.uid == me {
-                MessageSearch.kept = (me, kept.corpus.filter { !drop.contains($0.cid) } + loaded.messages,
-                                      kept.capped.subtracting(drop).union(loaded.capped))
+                var corpus = kept.corpus.filter { !drop.contains($0.cid) }
+                var capped = kept.capped.subtracting(drop).union(loaded.capped)
+                if loaded.topUp.isEmpty {
+                    corpus += loaded.messages
+                } else {
+                    // A top-up adds to what the chat already has: no doubles, and still only the
+                    // newest `perChatLimit` per chat.
+                    let have = Set(corpus.lazy.filter { loaded.topUp.contains($0.cid) }.map { $0.cid + "/" + $0.id })
+                    corpus += loaded.messages.filter { !have.contains($0.cid + "/" + $0.id) }
+                    var counts: [String: Int] = [:]
+                    for m in corpus where loaded.topUp.contains(m.cid) { counts[m.cid, default: 0] += 1 }
+                    let over = Set(counts.filter { $0.value > MessageSearch.perChatLimit }.keys)
+                    if !over.isEmpty {
+                        var keep: [String: Set<String>] = [:]
+                        for cid in over {
+                            let newest = corpus.filter { $0.cid == cid }.sorted { $0.date > $1.date }
+                                .prefix(MessageSearch.perChatLimit)
+                            keep[cid] = Set(newest.map { $0.id })
+                        }
+                        corpus = corpus.filter { m in keep[m.cid].map { $0.contains(m.id) } ?? true }
+                        capped.formUnion(over)
+                    }
+                }
+                MessageSearch.kept = (me, corpus, capped)
             }
-            for cid in gone { stamps[cid] = nil }
-            for cid in reloaded { stamps[cid] = live[cid] }
+            for cid in gone { stamps[cid] = nil; fromCache.remove(cid) }
+            // A chat with messages that did not open yet stays "changed": read again next query.
+            for cid in read {
+                stamps[cid] = loaded.retry.contains(cid) ? nil : live[cid]
+                fromCache.remove(cid)
+            }
+            // A chat with a delete or edit made here whose read failed: read whole next time.
+            for cid in dirty.intersection(loaded.failed) { stamps[cid] = nil }
         } else {
             MessageSearch.kept = (me, loaded.messages, loaded.capped)
             var s = live
             // A chat whose read failed counts as changed, so the next query tries it again.
-            for cid in loaded.failed { s[cid] = nil }
+            for cid in loaded.failed.union(loaded.retry) { s[cid] = nil }
             stamps = s
+            // Read whole from the server: every chat but the failed ones and the phone-copy ones.
+            let readAt = Date()
+            fullAt = [:]
+            for cid in live.keys where !loaded.failed.contains(cid) && !loaded.fromCache.contains(cid) {
+                fullAt[cid] = readAt
+            }
+            // Read from the phone's copy: top them up from the server now, newer messages only.
+            fromCache = loaded.fromCache.subtracting(loaded.failed)
+            topUpNext = !fromCache.isEmpty
         }
         version &+= 1
+        if topUpNext { start(me: me) }
+    }
+
+    /// Two stamps that differ only in the newest message (time, cipher): same clear point, block,
+    /// name and photo, so what the index holds for the chat is still right and only newer
+    /// messages need reading.
+    private static func sameFrame(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return false }
+        func frame(_ s: String) -> Substring? {
+            s.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).dropFirst(2).first
+        }
+        return frame(a) != nil && frame(a) == frame(b)
     }
 
     /// One comparable value per searchable chat, the message search screen's rule: it moves when
@@ -2170,7 +2344,7 @@ struct ChatSearchPage: View {
         var out: [String: String] = [:]
         for c in MessageSearch.searchableConversations(me: me) {
             out[c.id] = "\(c.updatedAtMillis)|\(c.lastMessageCipher.hashValue)|\(c.clearedAt[me] ?? 0)|"
-                + "\(c.isBlockedByMe(me))|\(c.name(for: me))|\(c.photoUrl(for: me) ?? "")"
+                + "\(c.isBlockedByMe(me))|\(c.displayName(me))|\(c.displayPhoto(me) ?? "")"
         }
         return out
     }
@@ -2188,21 +2362,33 @@ struct SearchMessageRow: View {
     var groupLabel: String = ""
     /// A channel's photo is the channel shape, as on every other row of the page.
     var squircle: Bool = false
+    /// The group's badge type: gold for a company, as in the chat list.
+    var groupKind: Verification.Kind? = nil
+    /// The official Fariin channel: its own tick, from the fixed id.
+    var official: Bool = false
+    /// The chat's name and photo as they are NOW (a group's title, not a member's). The index's
+    /// copy is the fallback, for a chat no longer in the list.
+    var face: (name: String, photo: String?)? = nil
+
+    private var chatName: String { face?.name ?? hit.chatName }
+    private var chatPhoto: String? { face.map { $0.photo } ?? hit.photoUrl }
 
     /// The reference app's message row, and the size every search row takes (`SearchRowMetrics`):
     /// a 60 pt face at 16, the text from 86, the chat's name 16 semibold with its mark, the date 14.
     var body: some View {
         HStack(alignment: .top, spacing: SearchRowMetrics.gap) {
-            AvatarView(name: hit.chatName, photoUrl: hit.photoUrl, size: SearchRowMetrics.avatar)
+            AvatarView(name: chatName, photoUrl: chatPhoto, size: SearchRowMetrics.avatar)
                 .avatarSquircle(squircle)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text(hit.chatName).font(SearchRowMetrics.titleFont)
+                    Text(chatName).font(SearchRowMetrics.titleFont)
                         .foregroundStyle(.primary).lineLimit(1)
-                    if let uid, !uid.isEmpty {
+                    if official {
+                        VerifiedTick(size: 14)
+                    } else if let uid, !uid.isEmpty {
                         VerifiedMark(uid: uid, size: 14)
                     } else {
-                        GroupVerifiedMark(on: groupBadge, size: 14, label: groupLabel)
+                        GroupVerifiedMark(on: groupBadge, size: 14, kind: groupKind, label: groupLabel)
                     }
                     Spacer(minLength: 8)
                     Text(Self.dateText(hit.date)).font(.system(size: 14))
@@ -2402,6 +2588,11 @@ struct SearchPeerRow: View {
     var groupBadge: Bool
     /// Fariin's Scam / Fake label on a group, shown in place of the tick (owner 2026-10-28).
     var groupLabel: String
+    /// The group's badge type (`Conversation.groupVerifiedType`): gold for a company, as in the chat list.
+    var groupKind: Verification.Kind?
+    /// The official Fariin channel: its own tick (`VerifiedTick`), drawn from the fixed id as the
+    /// chat list does, never from a field.
+    var official: Bool
     /// A channel's photo is the channel shape, as in the chat list (owner 2026-10-29).
     var squircle: Bool
     /// My chat's unread count, drawn at the end of the row (grey when muted), as in the chat list.
@@ -2421,7 +2612,10 @@ struct SearchPeerRow: View {
     /// the chat list (another file) builds this row for found people.
     init(name: String, photo: String?, uid: String? = nil, line: String? = nil, handle: String? = nil,
          lastSeen: Bool = false, groupBadge: Bool = false, groupLabel: String = "", squircle: Bool = false,
-         unread: Int = 0, muted: Bool = false, personName: Bool = false) {
+         unread: Int = 0, muted: Bool = false, personName: Bool = false,
+         groupKind: Verification.Kind? = nil, official: Bool = false) {
+        self.groupKind = groupKind
+        self.official = official
         self.unread = unread
         self.muted = muted
         self.personName = personName
@@ -2443,7 +2637,13 @@ struct SearchPeerRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     nameText.font(SearchRowMetrics.titleFont).foregroundStyle(.primary).lineLimit(1)
-                    if let uid { VerifiedMark(uid: uid, size: 14) } else { GroupVerifiedMark(on: groupBadge, size: 14, label: groupLabel) }
+                    if official {
+                        VerifiedTick(size: 14)
+                    } else if let uid {
+                        VerifiedMark(uid: uid, size: 14)
+                    } else {
+                        GroupVerifiedMark(on: groupBadge, size: 14, kind: groupKind, label: groupLabel)
+                    }
                 }
                 subtitle
             }
@@ -3122,7 +3322,7 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
         guard let c = cell as? SearchResultCell else { return cell }
         c.backgroundColor = .clear
         c.contentConfiguration = UIHostingConfiguration { host.parent.content(r) }.margins(.all, 0)
-        c.selectionStyle = r.kind == .messageLoading ? .none : .default
+        c.selectionStyle = r.kind == .messageLoading || r.kind == .messagesCapped ? .none : .default
         configureSeparator(c, at: indexPath)
         return c
     }
@@ -3138,7 +3338,7 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
         switch r.kind {
         case .message:
             c.setSeparator(hidden: last, leading: SearchRowMetrics.textInset, trailing: SearchRowMetrics.trailing)
-        case .messageLoading, .findChannels:
+        case .messageLoading, .findChannels, .messagesCapped:
             c.setSeparator(hidden: true, leading: 0, trailing: 0)
         default:
             c.setSeparator(hidden: last, leading: SearchRowMetrics.textInset, trailing: SearchRowMetrics.trailing)
@@ -3214,7 +3414,8 @@ final class SearchResultsTableController: UIViewController, UITableViewDataSourc
     }
 
     func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
-        row(at: indexPath)?.kind != .messageLoading
+        let kind = row(at: indexPath)?.kind
+        return kind != .messageLoading && kind != .messagesCapped
     }
 
     /// No swipe actions on this page. The reference offers its chat and group results the same
