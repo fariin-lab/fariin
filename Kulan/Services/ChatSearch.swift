@@ -142,9 +142,28 @@ enum ChatSearch {
     /// any of the three, including a digits-only query that isn't at the start of the word.
     static func tokens(_ text: String) -> [String] {
         var out: [String] = []
+        // A number written in pieces ("061 234 5678", "061-234-5678") is also indexed joined, from
+        // every piece onward ("0612345678", "2345678"), because a digits-only query is ONE joined
+        // term (`queryTerms`): "234 5678" looks for "2345678". Capped so a long list of numbers
+        // does not grow the index without end.
+        var numberRun: [String] = []
+        func flushNumberRun() {
+            if numberRun.count > 1 {
+                for start in 0..<(numberRun.count - 1) {
+                    let joined = numberRun[start..<min(numberRun.count, start + 6)].joined()
+                    if joined.count <= 32 { out.append(joined) }
+                }
+            }
+            numberRun.removeAll()
+        }
         for word in normalize(text).split(separator: " ") {
             let whole = String(word)
             out.append(whole)
+            if whole.allSatisfy({ $0.isNumber }) {
+                numberRun.append(whole)
+            } else {
+                flushNumberRun()
+            }
             var runs: [String] = []
             var current = ""
             var currentIsDigit: Bool?
@@ -161,6 +180,7 @@ enum ChatSearch {
             if !current.isEmpty { runs.append(current) }
             if runs.count > 1 { out.append(contentsOf: runs) }
         }
+        flushNumberRun()
         return out
     }
 
@@ -196,7 +216,15 @@ enum ChatSearch {
     /// at the start of a word, which is exactly where the prefix matcher counts it.
     static func highlightRanges(in text: String, query: String) -> [Range<String.Index>] {
         var out: [Range<String.Index>] = []
-        for term in queryTerms(query) {
+        var terms = queryTerms(query)
+        // A number typed in pieces ("234 5678") is one joined term that is never in the text as
+        // written; highlight its pieces instead.
+        let norm = normalize(query)
+        if !norm.contains(where: { $0.isLetter }) {
+            let pieces = norm.split(separator: " ").map(String.init)
+            if pieces.count > 1 { terms.append(contentsOf: pieces) }
+        }
+        for term in terms {
             var from = text.startIndex
             while from < text.endIndex,
                   let r = text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
