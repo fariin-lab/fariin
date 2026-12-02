@@ -89,8 +89,10 @@ final class NewsSkeletonView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
-        isAccessibilityElement = false
-        accessibilityElementsHidden = true
+        // VoiceOver: the grey rows read as one "Loading posts" element while they show.
+        isAccessibilityElement = true
+        accessibilityLabel = "Loading posts"
+        accessibilityTraits = .staticText
         clipsToBounds = true
         layer.addSublayer(fill)
         layer.addSublayer(lines)

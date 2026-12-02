@@ -219,6 +219,11 @@ enum NewsFreshMath {
     private func addDrift() {
         let (a, b) = NewsFreshMath.driftEnds(size: size)
         spot.position = a
+        // Reduce Motion: the glow's light holds still at its start (the card and ring still fade).
+        guard !NewsMotion.reduceMotion else {
+            spot.removeAnimation(forKey: "newsFreshDrift")
+            return
+        }
         let drift = CABasicAnimation(keyPath: "position")
         drift.fromValue = NSValue(cgPoint: a)
         drift.toValue = NSValue(cgPoint: b)

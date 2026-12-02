@@ -11,6 +11,9 @@ struct NewsChannelIsland: View {
     let filled: Bool
     /// Pressed (a Button over it reports it): scale 1.07.
     var pressed = false
+    /// Bumped by the bar as a menu opens out of the island (ANIMATIONS 17.11): every running roll and
+    /// paint change finishes at once, so the menu grows out of the settled capsule.
+    var settle = 0
 
     static let height: CGFloat = 46
     static let minWidth: CGFloat = 185
@@ -51,7 +54,9 @@ struct NewsChannelIsland: View {
         .frame(height: Self.height)
         .frame(maxWidth: Self.width(for: started ? toText : text))
         .animation(reduceMotion ? nil : .spring(duration: 0.6, bounce: 0), value: started ? toText : text)
-        .scaleEffect(pressed ? 1.07 : 1)
+        // 17.5 / 17.6: down 0.14 s damping 0.7, release 0.34 s damping 0.32 (bounce 0.68). Reduce
+        // Motion: no scale (fade only), the menu and the tap still work.
+        .scaleEffect(pressed && !reduceMotion ? 1.07 : 1)
         .animation(pressed ? .spring(response: 0.14, dampingFraction: 0.7)
                            : .spring(response: 0.34, dampingFraction: 0.32), value: pressed)
         .onAppear {
@@ -62,6 +67,7 @@ struct NewsChannelIsland: View {
         }
         .onChange(of: text) { _, new in change(to: new) }
         .onChange(of: filled) { _, new in repaint(new) }
+        .onChange(of: settle) { _, _ in settleNow() }
         .task(id: token) {
             // Let go of the timeline once both motions are done.
             try? await Task.sleep(nanoseconds: UInt64(max(Self.rollDuration, Self.paintDuration) * 1_000_000_000) + 50_000_000)
@@ -87,6 +93,15 @@ struct NewsChannelIsland: View {
         } else {
             toText = new
         }
+        token &+= 1
+    }
+
+    /// 17.11: the island finishes every running motion at once before a menu morphs out of it.
+    private func settleNow() {
+        guard started, rollStart != nil || paintStart != nil else { return }
+        rollStart = nil
+        if paintStart != nil { paintStart = nil; paint = paintTarget }
+        fromText = toText
         token &+= 1
     }
 

@@ -61,6 +61,10 @@ final class NewsHiddenPanelView: UIView {
     private let postChoice = NewsHiddenChoiceButton(symbol: "hand.thumbsdown")
     private let checkmark = UIImageView()
     private let doneLabel = UILabel()
+    /// The 6 pt blurred copies the panel lays over its card (lens-in) and over its asking half (a
+    /// choice): iOS has no public blur filter for one view, so a blurred picture crossfades instead.
+    private static let blurCoverTag = 0x4E_48_42
+    static let blurRadius: CGFloat = 6
 
     init(state: NewsHiddenState, onHideChannel: @escaping () -> Void,
          onHidePost: @escaping () -> Void, onUndo: @escaping () -> Void) {
@@ -207,6 +211,7 @@ final class NewsHiddenPanelView: UIView {
         asking.isUserInteractionEnabled = !isDone
         asking.accessibilityElementsHidden = isDone
         doneView.accessibilityElementsHidden = !isDone
+        asking.viewWithTag(Self.blurCoverTag)?.removeFromSuperview()
         guard animated else {
             asking.alpha = isDone ? 0 : 1
             doneView.alpha = isDone ? 1 : 0
@@ -215,6 +220,13 @@ final class NewsHiddenPanelView: UIView {
             return
         }
         let rm = NewsMotion.reduceMotion
+        // 12.8: the asking half blurs 0 -> 6 as it fades (the blurred copy inside it comes up while
+        // the half goes down; kept under Reduce Motion, a blur is not motion).
+        let askingBlur = isDone ? blurCover(of: asking) : nil
+        if let askingBlur {
+            askingBlur.alpha = 0
+            asking.addSubview(askingBlur)
+        }
         if isDone {
             doneView.alpha = 0
             doneView.transform = rm ? .identity : CGAffineTransform(scaleX: 0.92, y: 0.92)
@@ -223,6 +235,7 @@ final class NewsHiddenPanelView: UIView {
         UIView.animate(springDuration: 0.4, bounce: 0, initialSpringVelocity: 0, delay: 0,
                        options: [.beginFromCurrentState, .allowUserInteraction], animations: {
             self.asking.alpha = isDone ? 0 : 1
+            askingBlur?.alpha = 1
             self.doneView.alpha = isDone ? 1 : 0
             self.doneView.transform = .identity
         }, completion: nil)
@@ -242,8 +255,28 @@ final class NewsHiddenPanelView: UIView {
     /// VoiceOver: the row that had focus is gone, so focus moves to "Post hidden" as the panel lands.
     func playLensIn() {
         let rm = NewsMotion.reduceMotion
+        // 12.5: the card's content unblurs 6 -> 0 on a 0.5 s smooth spring (no bounce, so the blur
+        // never goes past sharp), 0.08 s after the swap like the lens. The same under Reduce Motion.
+        card.viewWithTag(Self.blurCoverTag)?.removeFromSuperview()
+        // A cell just made has not sized the panel yet: its cell lays it out first.
+        var host: UIView? = self
+        while let v = host, !(v is UICollectionViewCell) { host = v.superview }
+        (host ?? self).layoutIfNeeded()
+        layoutIfNeeded()
+        let cover = blurCover(of: card)
+        if let cover {
+            cover.alpha = 1
+            card.addSubview(cover)
+        }
         card.alpha = 0
         card.transform = rm ? .identity : CGAffineTransform(scaleX: 0.94, y: 0.94)
+        UIView.animate(springDuration: 0.5, bounce: 0, initialSpringVelocity: 0,
+                       delay: NewsHiddenMotion.lensDelay,
+                       options: [.allowUserInteraction], animations: {
+            cover?.alpha = 0
+        }, completion: { _ in
+            cover?.removeFromSuperview()
+        })
         UIView.animate(springDuration: 0.5, bounce: rm ? 0 : 0.3, initialSpringVelocity: 0,
                        delay: NewsHiddenMotion.lensDelay,
                        options: [.allowUserInteraction], animations: {
@@ -253,6 +286,20 @@ final class NewsHiddenPanelView: UIView {
             guard let self, self.window != nil, self.state.phase == .asking else { return }
             UIAccessibility.post(notification: .layoutChanged, argument: self.titleLabel)
         })
+    }
+
+    /// A 6 pt blurred picture of `view`, sized to it, tagged so the next use replaces it. Not an
+    /// accessibility element and never touchable.
+    private func blurCover(of view: UIView) -> UIImageView? {
+        guard let img = NewsMorphRender.blurred(NewsMorphRender.image(of: view, scale: 1),
+                                                radius: Self.blurRadius) else { return nil }
+        let v = UIImageView(image: img)
+        v.tag = Self.blurCoverTag
+        v.frame = view.bounds
+        v.isUserInteractionEnabled = false
+        v.isAccessibilityElement = false
+        v.accessibilityElementsHidden = true
+        return v
     }
 
     /// ANIMATIONS 12.12 / 12.13: the card fades from where it is NOW (its presented opacity and scale,
@@ -317,10 +364,12 @@ private final class NewsHiddenChoiceButton: UIControl {
         didSet {
             guard isHighlighted != oldValue else { return }
             let on = isHighlighted
+            // Reduce Motion: the dim only, no shrink.
+            let shrink = on && !NewsMotion.reduceMotion
             UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction]) {
                 self.alpha = on ? 0.8 : 1
-                self.transform = on ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
+                self.transform = shrink ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
             }
         }
     }
@@ -355,9 +404,29 @@ private final class NewsHiddenChoiceButton: UIControl {
     static let returnGap: TimeInterval = 0.08
 
     /// 12.2 on a row's inner content view: alpha to 0 over 0.16 s easeOut, then `completion`.
-    static func fadeOut(_ view: UIView, completion: (() -> Void)? = nil) {
+    /// `blurID` (the post's id; nil for a No Screenshots channel's row, never drawn outside the
+    /// secure canvas, and for the floating avatar): the content also blurs 0 -> 6 pt as it fades, a
+    /// blurred copy coming up inside it. The copy carries the lens cover's tag, so the list drops it
+    /// when the cell is reused for another row (`playEntrance`) or the post comes back (Undo).
+    static func fadeOut(_ view: UIView, blurID: String? = nil, completion: (() -> Void)? = nil) {
+        var cover: UIImageView?
+        if let blurID, view.alpha > 0.01,
+           let img = NewsMorphRender.blurred(NewsMorphRender.image(of: view, scale: 1),
+                                             radius: NewsHiddenPanelView.blurRadius) {
+            view.viewWithTag(NewsRowEntrance.lensCoverTag)?.removeFromSuperview()
+            let v = UIImageView(image: img)
+            v.tag = NewsRowEntrance.lensCoverTag
+            v.accessibilityIdentifier = "fade-" + blurID
+            v.frame = view.bounds
+            v.alpha = 0
+            v.isUserInteractionEnabled = false
+            v.isAccessibilityElement = false
+            view.addSubview(v)
+            cover = v
+        }
         UIView.animate(withDuration: fadeDuration, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
             view.alpha = 0
+            cover?.alpha = 1
         } completion: { _ in
             completion?()
         }
@@ -367,6 +436,11 @@ private final class NewsHiddenChoiceButton: UIControl {
     /// (smooth 0.45 s). Reduce Motion: fade only. The selection haptic is played by the panel's Undo.
     /// `delay`: the list passes `returnGap` (0.08 s after the panel's 0.16 s fade).
     static func undoReturn(_ view: UIView, delay: TimeInterval = 0) {
+        // The blurred copy left by the fade-out (12.2) goes; the post returns sharp.
+        if let cover = view.viewWithTag(NewsRowEntrance.lensCoverTag),
+           cover.accessibilityIdentifier?.hasPrefix("fade-") == true {
+            cover.removeFromSuperview()
+        }
         let rm = NewsMotion.reduceMotion
         view.alpha = 0
         view.transform = rm ? .identity : CGAffineTransform(translationX: 0, y: undoRise)

@@ -5,8 +5,8 @@ import UIKit
 /// halves, "For you" | "Added". The selected half is a filled pill inset 3; tap only. Stage 1 passes
 /// `[.added]`, so the capsule holds the one half (For you hidden until stage 3).
 ///
-/// The selected pill slides on the 0.4 s bezier (ANIMATIONS 1.5 rides the header transition), the
-/// same under Reduce Motion.
+/// The selected pill slides on the 0.4 s bezier (ANIMATIONS 1.5 rides the header transition). Reduce
+/// Motion (stage 5 pass, fade only): the pill fades out of one half and into the other over 0.2 s.
 struct NewsSegmentIsland: View {
     let segments: [NewsSegment]
     let selected: NewsSegment
@@ -15,6 +15,7 @@ struct NewsSegmentIsland: View {
     let onTap: (NewsSegment) -> Void
 
     @Namespace private var lens
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Two halves make the spec's 228 minimum width; one half is half of it.
     static let halfWidth: CGFloat = 114
@@ -36,9 +37,9 @@ struct NewsSegmentIsland: View {
             }
         }
         .liquidGlass(Capsule())
-        // ANIMATIONS 1.4/1.5: the pill rides the header transition, the 0.4 s bezier (not a spring),
-        // and the same under Reduce Motion.
-        .animation(NewsMotion.curve(0.4), value: selected)
+        // ANIMATIONS 1.4/1.5: the pill rides the header transition, the 0.4 s bezier (not a spring).
+        // Reduce Motion: a 0.2 s crossfade (the pill is not matched, so it does not travel).
+        .animation(reduceMotion ? Animation.easeInOut(duration: 0.2) : NewsMotion.curve(0.4), value: selected)
     }
 
     /// Screen 9: the selected half is solid white in light mode, a soft white lift in dark mode.
@@ -66,10 +67,17 @@ struct NewsSegmentIsland: View {
             .frame(width: Self.halfWidth, height: Self.height)
             .background {
                 if isSelected {
-                    Capsule()
-                        .fill(Self.pillFill)
-                        .padding(Self.pillInset)
-                        .matchedGeometryEffect(id: "newsIslandLens", in: lens)
+                    if reduceMotion {
+                        Capsule()
+                            .fill(Self.pillFill)
+                            .padding(Self.pillInset)
+                            .transition(.opacity)
+                    } else {
+                        Capsule()
+                            .fill(Self.pillFill)
+                            .padding(Self.pillInset)
+                            .matchedGeometryEffect(id: "newsIslandLens", in: lens)
+                    }
                 }
             }
             .contentShape(Capsule())

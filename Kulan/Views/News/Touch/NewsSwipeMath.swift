@@ -116,6 +116,13 @@ enum NewsSwipeMath {
         min(1, max(0, (d - edgeInset) / (openDistance - edgeInset)))
     }
 
+    /// 11.3: the button's width as it widens: 50 at rest, the whole revealed gap less the edge inset
+    /// on both sides when `progress` is 1 (never under 50; overshoot past 1 is clamped).
+    static func widenedWidth(reveal: CGFloat, progress: CGFloat) -> CGFloat {
+        let full = max(buttonWidth, reveal - 2 * edgeInset)
+        return buttonWidth + (full - buttonWidth) * min(1, max(0, progress))
+    }
+
     /// The grey surface's corner: `min(26, h / 2) * progress`.
     static func surfaceCorner(height: CGFloat, progress: CGFloat) -> CGFloat {
         min(26, height / 2) * min(1, max(0, progress))

@@ -45,7 +45,8 @@ struct NewsHiddenChannelsPage: View {
                                 .truncationMode(.middle)
                             Spacer(minLength: 8)
                             Button("Unhide") {
-                                withAnimation(NewsMotion.rows) { store.unhideChannel(row.id) }
+                                // Reduce Motion: the row just goes, no slide.
+                                withAnimation(NewsMotion.reduceMotion ? nil : NewsMotion.rows) { store.unhideChannel(row.id) }
                             }
                             .buttonStyle(.borderless)
                             .font(.system(size: 15, weight: .semibold))

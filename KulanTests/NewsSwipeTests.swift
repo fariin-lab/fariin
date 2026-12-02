@@ -171,6 +171,33 @@ final class NewsSwipeTests: XCTestCase {
         XCTAssertEqual(NewsInterestsLayout.layout(widths: [], maxWidth: 343).lines, 0)
     }
 
+    /// Stage 5 (ANIMATIONS 11.3): the armed button widens from 50 to the revealed gap less 10 a side.
+    func testButtonWidens() {
+        XCTAssertEqual(NewsSwipeMath.widenedWidth(reveal: 292.5, progress: 0), 50, accuracy: acc)
+        XCTAssertEqual(NewsSwipeMath.widenedWidth(reveal: 292.5, progress: 1), 272.5, accuracy: acc)
+        XCTAssertEqual(NewsSwipeMath.widenedWidth(reveal: 292.5, progress: 0.5), 161.25, accuracy: acc)
+        // Never under 50, and a spring overshoot past 1 is clamped.
+        XCTAssertEqual(NewsSwipeMath.widenedWidth(reveal: 40, progress: 1), 50, accuracy: acc)
+        XCTAssertEqual(NewsSwipeMath.widenedWidth(reveal: 292.5, progress: 1.2), 272.5, accuracy: acc)
+    }
+
+    /// Stage 5 (ANIMATIONS 17.1-17.3): the island's glyph curves.
+    @MainActor func testIslandGlyphCurves() {
+        let out = NewsChannelIsland.outgoing(0.5)
+        XCTAssertEqual(out.dy, -4, accuracy: acc)
+        XCTAssertEqual(out.alpha, 0.3, accuracy: 0.0001)
+        XCTAssertEqual(NewsChannelIsland.outgoing(1).alpha, 0, accuracy: 0.0001)
+        let inEnd = NewsChannelIsland.incoming(1)
+        XCTAssertEqual(inEnd.dy, 0, accuracy: acc)
+        XCTAssertEqual(inEnd.alpha, 1, accuracy: 0.0001)
+        XCTAssertEqual(NewsChannelIsland.incoming(0).dy, 16, accuracy: acc)
+        // backOut 1.7 overshoots: the glyph goes a little above its place before settling.
+        XCTAssertLessThan(NewsChannelIsland.incoming(0.8).dy, 0)
+        // The wave: the first glyph leads, the last starts at p = 0.55 / 1.55.
+        XCTAssertEqual(NewsChannelIsland.local(0.5, index: 0, count: 10), 0.775, accuracy: 0.0001)
+        XCTAssertEqual(NewsChannelIsland.local(0.3, index: 9, count: 10), 0, accuracy: 0.0001)
+    }
+
     @MainActor func testHiddenPanelTimings() {
         XCTAssertEqual(NewsHiddenMotion.channelRowFadeStart(index: 0), 0.45, accuracy: 0.0001)
         XCTAssertEqual(NewsHiddenMotion.channelRowFadeStart(index: 3), 0.81, accuracy: 0.0001)

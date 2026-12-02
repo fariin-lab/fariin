@@ -86,6 +86,10 @@ import UIKit.UIGestureRecognizerSubclass
     private var surfaceSpring = NewsSwipeSpring(response: 0.66, damping: 0.95)
     private var scaleSpring = NewsSwipeSpring(response: 0.5, damping: 0.7)
     private var alphaSpring = NewsSwipeSpring(response: 0.25, damping: 1.0)
+    /// 11.5: the plate's opacity, from a held row's highlight to 1 and back (0.66 / 0.95).
+    private var opacitySpring = NewsSwipeSpring(response: 0.66, damping: 0.95)
+    /// 11.3: the revealed button widens to fill the revealed gap while armed (0.5 / 1.0).
+    private var widenSpring = NewsSwipeSpring(response: 0.5, damping: 1.0)
 
     private var side: NewsSwipeSide?
     private var dragging = false
@@ -191,7 +195,7 @@ import UIKit.UIGestureRecognizerSubclass
         if on || NewsMotion.reduceMotion {
             apply()
         } else {
-            let to = max(0, min(1, surfaceSpring.value))
+            let to = max(0, min(1, opacitySpring.value))
             UIView.animate(withDuration: 0.4, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
                 self.surface.alpha = to
             }
@@ -227,6 +231,8 @@ import UIKit.UIGestureRecognizerSubclass
             // Regrab mid-settle starts from what is on screen (11.1).
             dragBase = body.value * (side?.sign ?? 1)
             alphaSpring.response = 0.25
+            // 11.5: the plate starts from the press highlight already on it, not from 0.
+            if highlight > opacitySpring.value { opacitySpring.value = highlight }
             Self.openController = self
             drag(g, width: w)
         case .changed:
@@ -326,6 +332,8 @@ import UIKit.UIGestureRecognizerSubclass
     private func setTargets(body b: CGFloat?, surface s: CGFloat, settle: Bool) {
         if let b { body.target = b }
         surfaceSpring.target = s
+        opacitySpring.target = s
+        widenSpring.target = armed ? 1 : 0
         let along = abs(body.target)
         let p = NewsSwipeMath.buttonProgress(along)
         scaleSpring.target = max(0.01, p)
@@ -336,6 +344,8 @@ import UIKit.UIGestureRecognizerSubclass
     private func snapAll() {
         body.snap(to: body.target)
         surfaceSpring.snap(to: surfaceSpring.target)
+        opacitySpring.snap(to: opacitySpring.target)
+        widenSpring.snap(to: widenSpring.target)
         scaleSpring.snap(to: scaleSpring.target)
         alphaSpring.snap(to: alphaSpring.target)
         apply()
@@ -361,7 +371,8 @@ import UIKit.UIGestureRecognizerSubclass
     }
 
     private var settled: Bool {
-        body.isSettled && surfaceSpring.isSettled && scaleSpring.isSettled && alphaSpring.isSettled
+        body.isSettled && surfaceSpring.isSettled && opacitySpring.isSettled && widenSpring.isSettled
+            && scaleSpring.isSettled && alphaSpring.isSettled
     }
 
     private func run() {
@@ -380,11 +391,15 @@ import UIKit.UIGestureRecognizerSubclass
         }
         if NewsMotion.reduceMotion {
             surfaceSpring.snap(to: surfaceSpring.target)
+            opacitySpring.snap(to: opacitySpring.target)
+            widenSpring.snap(to: widenSpring.target)
             scaleSpring.snap(to: scaleSpring.target)
             alphaSpring.snap(to: alphaSpring.target)
             if !dragging { body.snap(to: body.target) }
         } else {
             surfaceSpring.step(dt)
+            opacitySpring.step(dt)
+            widenSpring.step(dt)
             scaleSpring.step(dt)
             alphaSpring.step(dt)
         }
@@ -418,7 +433,7 @@ import UIKit.UIGestureRecognizerSubclass
         }
         underlay.alpha = tintSide == nil ? 0 : progress
         surface.layer.cornerRadius = NewsSwipeMath.surfaceCorner(height: b.height, progress: progress)
-        surface.alpha = max(highlight, progress)
+        surface.alpha = max(highlight, max(0, min(1, opacitySpring.value)))
         separator?.alpha = 1 - progress
 
         let showing: NewsSwipeSide? = x > 0.5 ? .left : (x < -0.5 ? .right : side)
@@ -434,13 +449,14 @@ import UIKit.UIGestureRecognizerSubclass
     }
 
     /// The revealed button's frame in `host`: pinned at the edge inset until the row passes the open
-    /// distance, then it keeps the inset from the content's edge.
+    /// distance, then it keeps the inset from the content's edge. Armed, it widens on its spring to
+    /// fill the revealed gap (11.3: a capsule, `NewsSwipeMath.widenedWidth`).
     private func buttonFrame(for s: NewsSwipeSide) -> CGRect {
         guard let host else { return .zero }
         let b = host.bounds
-        let bw = NewsSwipeMath.buttonWidth
-        let inset = NewsSwipeMath.edgeInset
         let x = body.value
+        let bw = NewsSwipeMath.widenedWidth(reveal: abs(x), progress: widenSpring.value)
+        let inset = NewsSwipeMath.edgeInset
         let minX: CGFloat
         switch s {
         case .left:
@@ -578,8 +594,11 @@ private final class NewsSwipeButton: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // A 50 pt circle at rest; widened while armed (11.3) it stretches into a capsule of the same
+        // height, the glyph staying in its middle.
         let d = min(NewsSwipeMath.buttonWidth, bounds.width, bounds.height)
-        circle.frame = CGRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2, width: d, height: d)
+        let cw = max(d, bounds.width)
+        circle.frame = CGRect(x: (bounds.width - cw) / 2, y: (bounds.height - d) / 2, width: cw, height: d)
         circle.layer.cornerRadius = d / 2
         icon.frame = circle.bounds
     }

@@ -1061,6 +1061,11 @@ enum NewsListRow: Hashable {
         freshLensPlayed.removeAll()
         collectionView.addSubview(b.fill)
         collectionView.addSubview(b.glow)
+        // VoiceOver: the glow is not seen, so the pull's result is said.
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement,
+                                 argument: fresh.count == 1 ? "1 new post" : "\(fresh.count) new posts")
+        }
         let work = DispatchWorkItem { [weak self] in self?.endFreshBlock() }
         freshEndWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + NewsFreshMath.marksDropped, execute: work)
@@ -1249,7 +1254,15 @@ enum NewsListRow: Hashable {
         cell?.reveal(shape: m.shape)
         cell?.accessibilityCustomActions = cell.map { accessibilityActions(for: p, cell: $0, cut: false) }
         layout.invalidateLayout()
-        // The same spring under Reduce Motion (ANIMATIONS 13.1): a clip growing is not motion to cut.
+        // Reduce Motion (stage 5 pass, fade only): the grown row and the rows below it take their
+        // places under a 0.2 s crossfade instead of sliding on the spring.
+        if NewsMotion.reduceMotion {
+            UIView.transition(with: cv, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction],
+                              animations: { [weak self] in self?.showMorePass(cell) },
+                              completion: { _ in cell?.revealEnded() })
+            UIAccessibility.post(notification: .layoutChanged, argument: cell)
+            return
+        }
         UIView.animate(withDuration: NewsMotion.systemSpringDuration, delay: 0,
                        options: [NewsMotion.systemSpringOptions, .allowUserInteraction, .beginFromCurrentState],
                        animations: { [weak self] in self?.showMorePass(cell) },
@@ -1278,6 +1291,9 @@ enum NewsListRow: Hashable {
                 let store = NewsForYouStore.shared
                 guard (store.voteState(p) == .liked) == likedNow else { return false }
                 store.vote(p, like: true)
+                // The swipe's button is not seen: say what changed.
+                UIAccessibility.post(notification: .announcement,
+                                     argument: likedNow ? "Removed from Interesting" : "Marked Interesting")
                 return true
             })
             out.append(UIAccessibilityCustomAction(name: "Not Interested") { _ in
@@ -1489,12 +1505,19 @@ enum NewsListRow: Hashable {
                     UIAccessibility.post(notification: .layoutChanged, argument: nil)
                 }
             } else if let c = cell as? NewsCompactCell {
-                NewsHiddenMotion.fadeOut(c.motionView)
+                NewsHiddenMotion.fadeOut(c.motionView, blurID: fadeBlurID(id))
             } else if let c = cell as? NewsExpandedCell {
-                NewsHiddenMotion.fadeOut(c.motionView)
+                NewsHiddenMotion.fadeOut(c.motionView, blurID: fadeBlurID(id))
                 fadeAvatarIfRunLeaves(item: ip.item, leaving: leaving)
             }
         }
+    }
+
+    /// A leaving row blurs as it fades (ANIMATIONS 12.2), except a No Screenshots channel's post,
+    /// which is never drawn outside its secure canvas.
+    private func fadeBlurID(_ id: String) -> String? {
+        guard let p = rows[id]?.post, !NewsRestrictions.lookup(cid: p.channel.cid).noScreenshots else { return nil }
+        return id
     }
 
     /// Expanded: a run's floating avatar fades with its rows when every row of the run is leaving
@@ -2208,6 +2231,12 @@ enum NewsListRow: Hashable {
         }
         pinchFoldY = nil
         let target = CGPoint(x: cv.contentOffset.x, y: -(restingTop() + hold))
+        // Reduce Motion: the field is simply back (no scroll).
+        if NewsMotion.reduceMotion {
+            cv.contentOffset = target
+            noteVisibleRows()
+            return
+        }
         UIView.animate(withDuration: NewsMotion.systemSpringDuration, delay: 0,
                        options: [NewsMotion.systemSpringOptions, .allowUserInteraction, .beginFromCurrentState],
                        animations: { cv.contentOffset = target },
@@ -2237,6 +2266,11 @@ enum NewsListRow: Hashable {
         pinchFolded = true
         pinchFoldY = y
         let target = CGPoint(x: cv.contentOffset.x, y: y)
+        if NewsMotion.reduceMotion {
+            cv.contentOffset = target
+            noteVisibleRows()
+            return
+        }
         UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState],
                        animations: { cv.contentOffset = target },
                        completion: { [weak self] _ in self?.noteVisibleRows() })
@@ -2794,8 +2828,10 @@ enum NewsListRow: Hashable {
             ? NewsPullMath.restTop + max(0, g - NewsPullMath.threshold) * 0.45
             : NewsPullMath.restTop + (g - NewsPullMath.hold)
         let t = CGFloat(CACurrentMediaTime() - pullStartedAt)
-        let top = NewsPullMath.mix(loadingFromTop, place, NewsPullMath.centreProgress(t)) + NewsPullMath.bob(t)
-        dropRotation = NewsPullMath.wobble(t)
+        // Reduce Motion: no bob and no wobble; the drop rests in its place while it loads.
+        let still = NewsMotion.reduceMotion
+        let top = NewsPullMath.mix(loadingFromTop, place, NewsPullMath.centreProgress(t)) + (still ? 0 : NewsPullMath.bob(t))
+        dropRotation = still ? 0 : NewsPullMath.wobble(t)
         setDrop(top: top, diameter: NewsPullMath.dropDiameter, alpha: 1)
     }
 

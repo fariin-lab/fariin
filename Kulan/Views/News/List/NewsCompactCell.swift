@@ -328,6 +328,10 @@ final class NewsCompactCell: UICollectionViewCell {
             if isHighlighted {
                 highlight.layer.removeAllAnimations()
                 highlight.alpha = 1
+            } else if NewsMotion.reduceMotion {
+                // ANIMATIONS 10.2: under Reduce Motion the plate goes at once.
+                highlight.layer.removeAllAnimations()
+                highlight.alpha = 0
             } else {
                 UIView.animate(withDuration: 0.4, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState,
                                                                        .allowUserInteraction]) {

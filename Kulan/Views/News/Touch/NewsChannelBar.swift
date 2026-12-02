@@ -26,6 +26,8 @@ struct NewsChannelBar: View {
     @State private var undo = LeaveGroupUndo.shared
     @State private var state = NewsBarState()
     @State private var pressed = false
+    /// Bumped when a menu opens out of the island (it settles its motion first, ANIMATIONS 17.11).
+    @State private var settle = 0
 
     /// What the listeners say about `cid` now.
     @MainActor static func facts(cid: String, canAddToNews: Bool, banned: Bool, member: Bool) -> NewsBarFacts {
@@ -57,7 +59,7 @@ struct NewsChannelBar: View {
         let f = facts
         let label = state.label(f)
         VStack(spacing: 8) {
-            NewsChannelIsland(text: label.text, filled: label.filled, pressed: pressed)
+            NewsChannelIsland(text: label.text, filled: label.filled, pressed: pressed, settle: settle)
                 .overlay { control(label, f) }
                 .padding(.horizontal, 16)
         }
@@ -95,16 +97,31 @@ struct NewsChannelBar: View {
                 Button("Add to Chats") { addToChats() }
                 Button("Remove from News", role: .destructive) { removeFromNews() }
             } label: { hitArea }
+            // The menu opens out of the island: it presses like the button (17.5 / 17.6) and the
+            // island settles first (17.11).
+            .menuStyle(.button)
+            .buttonStyle(NewsIslandPressStyle { menuPress($0) })
             // While a request runs taps do nothing: say so (VoiceOver reads them dimmed).
             .disabled(state.isBusy)
             .accessibilityLabel("Added to News")
+            .accessibilityHint("Shows choices for this channel")
         case .addedToChats:
             Menu { chatsMenu(f) } label: { hitArea }
+                .menuStyle(.button)
+                .buttonStyle(NewsIslandPressStyle { menuPress($0) })
                 .disabled(state.isBusy)
                 .accessibilityLabel("Added to Chats")
+                .accessibilityHint("Shows choices for this channel")
         case .legacy:
             EmptyView()
         }
+    }
+
+    /// A menu's press: the island scales, and on the way down (a menu opens on touch-down) it
+    /// finishes any running roll or paint so the menu grows out of the settled capsule.
+    private func menuPress(_ down: Bool) {
+        pressed = down
+        if down { settle &+= 1 }
     }
 
     @ViewBuilder private func chatsMenu(_ f: NewsBarFacts) -> some View {
