@@ -19,10 +19,21 @@ import UIKit
     }
 
     /// Our own `ic_*` drawing when the asset exists, else the system glyph of the same meaning.
+    /// The own drawing is scaled aspect-fit into a `size` x `size` box: the ic_* files come at
+    /// different native sizes (most 24, ic_sticker / ic_camera 64), and the buttons use zero
+    /// content insets, so the native size would otherwise spill out of the capsule.
     nonisolated static func icon(_ asset: String, system: String, size: CGFloat = 20,
                                  weight: UIImage.SymbolWeight = .medium) -> UIImage? {
         if let own = UIImage(named: asset) {
-            return own.withRenderingMode(.alwaysTemplate)
+            let box = CGSize(width: size, height: size)
+            let src = own.size
+            guard src.width > 0, src.height > 0 else { return own.withRenderingMode(.alwaysTemplate) }
+            let scale = min(box.width / src.width, box.height / src.height)
+            let fit = CGSize(width: src.width * scale, height: src.height * scale)
+            let rect = CGRect(x: (box.width - fit.width) / 2, y: (box.height - fit.height) / 2,
+                              width: fit.width, height: fit.height)
+            let drawn = UIGraphicsImageRenderer(size: box).image { _ in own.draw(in: rect) }
+            return drawn.withRenderingMode(.alwaysTemplate)
         }
         return UIImage(systemName: system, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: weight))
     }

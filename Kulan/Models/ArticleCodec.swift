@@ -1007,7 +1007,8 @@ enum ArticleValidator {
         guard (1...ArticleContract.maxImageSide).contains(c.w), (1...ArticleContract.maxImageSide).contains(c.h) else {
             return ArticleIssue(reason: .badDoc, field: "cover")
         }
-        if let bh = c.bh, ArticleCoding.blurhash(bh) == nil { return ArticleIssue(reason: .badDoc, field: "cover.bh") }
+        // The server requires cover.bh (a body picture's bh stays optional).
+        guard let bh = c.bh, ArticleCoding.blurhash(bh) != nil else { return ArticleIssue(reason: .badDoc, field: "cover.bh") }
         if let t = c.tint, ArticleCoding.tint(t) == nil { return ArticleIssue(reason: .badDoc, field: "cover.tint") }
         for v in [c.fx, c.fy] { if let v, !(v.isFinite && v >= 0 && v <= 1) { return ArticleIssue(reason: .badDoc, field: "cover.f") } }
         if let issue = metaIssue(c.cap, max: ArticleContract.maxCaptionLength, blockId: nil, field: "cover.cap") { return issue }
