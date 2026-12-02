@@ -76,7 +76,7 @@ extension ArticleEditorController {
         }
         items.append(pictures)
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
-            let camera = UIAction(title: "Camera", image: ArticleEditorUI.icon("ic_camera", system: "camera")) { [weak self] _ in
+            let camera = UIAction(title: "Camera", image: ArticleEditorUI.icon("ic_camera_line", system: "camera")) { [weak self] _ in
                 self?.openCamera(at: caret)
             }
             if full { camera.attributes = .disabled }
