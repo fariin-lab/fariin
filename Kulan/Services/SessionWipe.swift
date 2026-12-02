@@ -236,6 +236,7 @@ enum SessionWipe {
         QuotesCache.shared.wipe()   // 2026-11-15: the Quotes sheet's kept first pages
         ThreadMessageCache.shared.removeAll()   // decrypted messages
         ChannelHistoryStore.shared.removeAll()   // 2026-11-09: channel stores (decrypted posts), memory + disk
+        NewsSession.wipeAll()   // 2026-12-02 News: the Added window, thumbnails, every account's News folder
         GalleryCache.removeAll()   // 2026-10-17: All Media's decrypted items, memory + disk
         StickerStore.shared.wipe() // 2026-10-17: my made stickers + recents belong to the account
         ProfileStore.shared.me = nil

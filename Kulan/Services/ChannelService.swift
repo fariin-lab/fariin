@@ -504,6 +504,15 @@ final class ChannelFollows {
         }
     }
 
+    /// News ADDED (newsfeed SPEC 6.2): a followed channel's own document as Firestore last sent it
+    /// (its `postPreview` is the channel's head), nil when it has no live document. Reading it costs
+    /// nothing; ADDED reads the head of a channel without one itself.
+    func newsRawDoc(_ cid: String) -> [String: Any]? {
+        entries[cid] != nil ? rawDocs[cid] : nil
+    }
+    /// The follow list has answered at least once (News must not drop a channel's rows before it has).
+    var newsListLoaded: Bool { listLoaded }
+
     /// A followed channel drawn from the disk copy may stay on screen until its live document
     /// answers, unless the follow list (once loaded) no longer has it. Never a blink out and back.
     func savedRowStillValid(_ cid: String) -> Bool {

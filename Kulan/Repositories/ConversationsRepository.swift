@@ -1031,6 +1031,14 @@ final class ConversationsRepository {
         writeDiskCache(uid: me)   // the channels' rows ride the disk copy too
     }
 
+    /// News ADDED (newsfeed SPEC 6.2): a chat's own document as the list's listener last had it (the
+    /// window, or a pinned chat below it), for the `postPreview` head of a channel I run. nil when
+    /// the list holds no live copy (ADDED then reads the head itself). No read.
+    func newsRawDoc(_ id: String) -> [String: Any]? {
+        if let d = pinnedExtraRaw[id] { return d.data }
+        return lastRawDocs.first(where: { $0.id == id })?.data
+    }
+
     /// L10: the same merge `withPinnedExtras` makes for the live list, but as the raw Firestore
     /// documents `ConversationsDiskCache.store` needs. Storing only the window's `docs` left a
     /// pinned chat below it out of the very cache that exists to answer the first frame instantly —
