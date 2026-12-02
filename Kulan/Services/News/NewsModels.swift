@@ -92,8 +92,97 @@ struct NewsPost: Codable, Hashable, Identifiable {
     let views: Int
     let edited: Bool
     var rec: NewsRec?
+    /// Stage 2 (L1): the post's most picked reaction and its count, for the views line under the
+    /// text (owner's "Views C": eye + views, then this emoji + count). From the `reactionCounts`
+    /// of the message doc already read (no extra read). nil = no reactions. Optional with a
+    /// default, so older disk copies still decode and the memberwise init keeps its old shape.
+    var topReaction: NewsTopReaction? = nil
+    /// Stage 2 review fix: the post's reaction counts as read (positive counts only, at most 200
+    /// keys), so the list can lay my own fresh pick over them (`ChannelFollows.displayCounts`) and
+    /// pick the top one again. Optional with a default for the same reasons as `topReaction`.
+    var reactionCounts: [String: Int]? = nil
 
     var pk: String { pos.pk }
+}
+
+/// A post's most picked reaction (stage 2 views line). `emoji` is always a plain emoji the views
+/// line can draw as text: custom reactions (`ce_` / `cu_` keys) are skipped.
+struct NewsTopReaction: Codable, Hashable {
+    let emoji: String
+    let count: Int
+    /// Every reaction on the post together (the top one included).
+    let total: Int
+
+    /// The top one of a post's counts: same emoji written with or without the variation selector
+    /// folded into one (as the chat's chips do), custom reactions left out (they are animations,
+    /// not text), then the highest count; a tie goes to the greater key (the chips' order). nil
+    /// when nothing counts. `total` counts every reaction, custom ones included.
+    static func from(_ counts: [String: Int]) -> NewsTopReaction? {
+        let merged = ChannelEmoji.merged(counts.filter { $0.value > 0 }, mine: nil, held: nil)
+        let drawable = merged.filter { !$0.key.isEmpty && !customKey($0.key) }
+        guard let best = drawable.max(by: { a, b in a.value != b.value ? a.value < b.value : a.key < b.key }),
+              best.value > 0 else { return nil }
+        let total = merged.values.reduce(0) { min(SafeNum.countCap, $0 + $1) }
+        return NewsTopReaction(emoji: best.key, count: best.value, total: total)
+    }
+
+    /// A custom reaction's key (built-in `ce_N` or uploaded `cu_...`), never drawn as text. Any
+    /// `ce_` / `cu_` key counts, known or not, so an unknown one is never shown as raw letters.
+    static func customKey(_ key: String) -> Bool {
+        key.hasPrefix("ce_") || key.hasPrefix("cu_") || CustomReaction.isCustom(key)
+    }
+}
+
+// MARK: - Stage 2 (L1): expanded body data
+
+extension NewsMedia {
+    /// Width / height for the gallery (8.3). Unknown sizes count as square; extreme ratios are held
+    /// to 1:5 .. 5:1 so a broken size never draws a hairline or a wall.
+    var aspect: CGFloat {
+        guard w > 0, h > 0 else { return 1 }
+        return min(5, max(0.2, CGFloat(w) / CGFloat(h)))
+    }
+}
+
+extension NewsChannelRef {
+    /// A channel's colour slot: Fariin channels carry no colour of their own, so it comes from the
+    /// cid with the same arithmetic the chat uses for a sender's name (sum of the scalars into the
+    /// fixed palette), so a channel keeps one colour everywhere.
+    static func paletteIndex(for cid: String) -> Int {
+        let n = BubblePalette.senderPalette.count
+        guard n > 0 else { return 0 }
+        // A cid is at most 128 characters (the pk rule), so the plain sum cannot overflow.
+        return cid.unicodeScalars.prefix(4096).reduce(0) { $0 + Int($1.value) } % n
+    }
+
+    /// The expanded row's channel name colour (8.3, 8.9).
+    var nameColor: UIColor {
+        let palette = BubblePalette.senderPalette
+        guard !palette.isEmpty else { return .label }
+        let i = colorIndex ?? Self.paletteIndex(for: cid)
+        return palette[((i % palette.count) + palette.count) % palette.count]
+    }
+}
+
+extension NewsPost {
+    /// The expanded gallery: photo, video and GIF items only (the builder already skipped audio and
+    /// files), at most 10.
+    var gallery: [NewsMedia] { media }
+
+    /// For VoiceOver (8.11): "3 photos", "Video", nil when there is no gallery.
+    var mediaSummary: String? {
+        guard !media.isEmpty else { return nil }
+        if media.count == 1 {
+            switch media[0].kind {
+            case .photo: return "Photo"
+            case .video: return "Video"
+            case .gif: return "GIF"
+            }
+        }
+        let photos = media.filter { $0.kind == .photo }.count
+        if photos == media.count { return "\(photos) photos" }
+        return "\(media.count) items"
+    }
 }
 
 enum NewsStatus: Hashable { case loadingSkeleton, emptyForYou, emptyAdded, caughtUp, error, loadMoreFailed }

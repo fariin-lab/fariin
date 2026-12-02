@@ -249,7 +249,26 @@ enum NewsPostBuilder {
         return NewsPost(id: "post-\(cid)-\(mid)", pos: pos,
                         postSeq: SafeNum.count(d["postSeq"]) ?? 0, channel: channel, type: type, text: text,
                         truncated: truncated, links: links, summary: summary, media: media, card: card,
-                        forwardedFrom: forwardedFrom, views: SafeNum.count(d["views"]) ?? 0, edited: edited, rec: nil)
+                        forwardedFrom: forwardedFrom, views: SafeNum.count(d["views"]) ?? 0, edited: edited, rec: nil,
+                        topReaction: topReaction(d["reactionCounts"]),
+                        reactionCounts: reactionCounts(d["reactionCounts"]))
+    }
+
+    /// Stage 2 views line: the post's `reactionCounts` (counts only, as the server keeps them on
+    /// a channel post), clamped like the chat's own parse.
+    static func topReaction(_ raw: Any?) -> NewsTopReaction? {
+        reactionCounts(raw).flatMap { NewsTopReaction.from($0) }
+    }
+
+    /// The counts kept on the row: positive counts only, keys of 1...64 characters, at most 200
+    /// keys. nil when none is left.
+    static func reactionCounts(_ raw: Any?) -> [String: Int]? {
+        guard let map = raw as? [String: Any], !map.isEmpty else { return nil }
+        var counts: [String: Int] = [:]
+        for (k, v) in map.prefix(200) where !k.isEmpty && k.count <= 64 {
+            if let n = SafeNum.count(v), n > 0 { counts[k] = n }
+        }
+        return counts.isEmpty ? nil : counts
     }
 
     /// Gallery items of an album: photos and videos, audio items (a playlist) skipped, at most 10.
