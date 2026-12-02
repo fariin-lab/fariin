@@ -416,6 +416,27 @@ struct NewsToast: Identifiable, Equatable {
         saveHidden()
     }
 
+    /// The server's hidden channels (`newsInterests`, oldest first; S2 review fix 12): channels hidden
+    /// before a reinstall or on another phone join the local list (no title known: the page names them
+    /// from a chat it knows, else "Channel"), so they can be unhidden here. Nothing is sent.
+    func seedServerHidden(_ cids: [String]) {
+        guard ensureAccount() != nil else { return }
+        var added = false
+        for cid in cids where !cid.isEmpty && !hiddenChannels.contains(cid) {
+            hiddenChannels.insert(cid)
+            hiddenChannelList.append(NewsHiddenChannel(cid: cid, title: "", photoRef: nil, mid: "", at: 0))
+            added = true
+        }
+        guard added else { return }
+        if hiddenChannelList.count > NewsHiddenSnapshot.cap {
+            let drop = hiddenChannelList.suffix(hiddenChannelList.count - NewsHiddenSnapshot.cap).map(\.cid)
+            hiddenChannelList.removeLast(hiddenChannelList.count - NewsHiddenSnapshot.cap)
+            hiddenChannels.subtract(drop)
+        }
+        saveHidden()
+        publish()
+    }
+
     /// Undo on the panel (or on a row still fading out): `undo` sent (never a like), the post back.
     func undoHidden(_ post: NewsPost) {
         guard ensureAccount() != nil else { return }

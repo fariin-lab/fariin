@@ -116,6 +116,8 @@ struct NewsInterestsSnapshot: Codable, Equatable {
             let pending = self.saveTask != nil ? self.selected : nil
             self.apply(answer)
             if let pending { self.selected = pending.filter { id in answer.list.contains { $0.id == id } } }
+            // The server's own hidden channels, so the Hidden Channels page can unhide them here too.
+            if let hidden = answer.hidden { NewsForYouStore.shared.seedServerHidden(hidden) }
             NewsDisk.save(NewsInterestsSnapshot(answer: answer), name: NewsInterestsSnapshot.name, uid: me)
         }
     }

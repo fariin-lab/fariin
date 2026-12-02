@@ -122,6 +122,9 @@ struct NewsInterestsAnswer: Codable, Equatable {
     var list: [NewsCategory]
     var selected: [Int]
     var ready: Bool
+    /// The server's hidden channels (newsInterests without `set`, oldest first, ids only), nil when
+    /// the answer has none. Seeds the Hidden Channels page after a reinstall or on another phone.
+    var hidden: [String]? = nil
 }
 
 /// One `newsSign` answer row (SPEC 5.7).
@@ -254,8 +257,15 @@ enum NewsWire {
         }
         let known = Set(list.map(\.id))
         let selected = (d["selected"] as? [Any] ?? []).compactMap { int($0) }.filter { known.contains($0) }
+        // `hidden: [{cid}]` (S2 review fix 12); absent = nil, so older answers compare as before.
+        let hidden: [String]? = (d["hidden"] as? [Any]).map { rows in
+            rows.compactMap { row -> String? in
+                guard let r = row as? [String: Any], let cid = string(r["cid"]), !cid.isEmpty else { return nil }
+                return cid
+            }
+        }
         return NewsInterestsAnswer(v: int(d["v"]) ?? 0, list: list, selected: selected,
-                                   ready: NewsPostFilter.flag(d["ready"]))
+                                   ready: NewsPostFilter.flag(d["ready"]), hidden: hidden)
     }
 
     /// The signed links of article covers in a `newsForYou` answer (`card.coverUrl` / `card.exp` next
