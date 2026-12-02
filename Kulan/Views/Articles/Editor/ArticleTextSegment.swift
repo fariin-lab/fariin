@@ -198,10 +198,15 @@ final class ArticleTextSegment: UITextView {
     }
 
     /// The blocks the current text holds (view -> model). `fallback` = the attribute for an empty
-    /// last paragraph, which has no character to carry it.
+    /// last paragraph, which has no character to carry it. An already-empty last block keeps its own
+    /// type and id; the caret's typing attributes count only when the caret is at the very end
+    /// (they belong to whatever block the caret is in).
     func derivedBlocks() -> [ArticleBlock] {
-        let fallback = (typingAttributes[.fariinBlock] as? ArticleBlockAttribute)
-            ?? blocks.last.flatMap { ArticleBlockAttribute(block: $0) }
+        let atEnd = selectedRange.location == textStorage.length
+        let lastAttr = blocks.last.flatMap { ArticleBlockAttribute(block: $0) }
+        let fallback = (blocks.last?.text.isEmpty == true ? lastAttr : nil)
+            ?? (atEnd ? typingAttributes[.fariinBlock] as? ArticleBlockAttribute : nil)
+            ?? lastAttr
         return ArticleText.blocks(from: textStorage, fallbackAttribute: fallback)
     }
 
