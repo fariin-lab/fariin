@@ -307,6 +307,14 @@ final class CallService: NSObject {
         timeline[label] = Int(now.timeIntervalSince(origin) * 1000)
     }
 
+    /// Speed (2026-12-02): a dial or ring milestone, marked on the timeline and written to the
+    /// diag log as well, so tap-to-ring can be read off a test phone. Ids and milliseconds only.
+    /// Main thread, like `mark`.
+    private func markAndLog(_ label: String) {
+        mark(label)
+        DiagLog.add("CALLTIME# \(label) call=\(callId ?? "-") +\(timeline[label] ?? -1)ms")
+    }
+
     // MARK: - Pre-negotiation: the connection is built while the phone rings
     //
     // ⭐ WHAT SIGNAL DOES, IN THEIR OWN WORDS: rather than waiting for the recipient to answer, the
@@ -1040,7 +1048,11 @@ final class CallService: NSObject {
     /// 1:1 audit r3 A6, 2026-10-08: `.noKey` (their phone never finished setup) is told apart from a
     /// key this phone could not get, and the whole check has one deadline (3 s + at most 2 s).
     enum SignalKeyCheck { case ready, noKey, unavailable }
-    private func ensureSignalKey(_ peer: String) async -> SignalKeyCheck {
+    /// Speed (2026-12-02): `read` is the fresh server read the dial already started at the tap
+    /// (`startDialKeyRead`). It is the same server-only read this check used to start a second time
+    /// after the TURN and trust waits, so the check now joins it instead of paying another round
+    /// trip. nil = read now, as before. The 3 s cap and everything after it are unchanged.
+    private func ensureSignalKey(_ peer: String, read: Task<Crypto.FreshKey, Never>? = nil) async -> SignalKeyCheck {
         guard !peer.isEmpty else { return .unavailable }
         // 1:1 audit r2 check, 2026-10-08: the fresh read gets 3 s, then the cached key is used
         // (a poor link left "Calling..." hanging). 0 = key, 1 = no key, 2 = unreachable, nil = slow.
@@ -1053,9 +1065,15 @@ final class CallService: NSObject {
         let fresh: Int? = await withCheckedContinuation { (cont: CheckedContinuation<Int?, Never>) in
             let once = Once()
             Task.detached {
-                try? await Crypto.shared.ensureReady()   // r3 A6: inside the 3 s cap
+                let answer: Crypto.FreshKey
+                if let read {
+                    answer = await read.value   // the tap's read, already in flight (speed 2026-12-02)
+                } else {
+                    try? await Crypto.shared.ensureReady()   // r3 A6: inside the 3 s cap
+                    answer = await Crypto.shared.fetchFreshKey(peer)
+                }
                 let r: Int
-                switch await Crypto.shared.fetchFreshKey(peer) {
+                switch answer {
                 case .key: r = 0
                 case .noKey: r = 1
                 case .unreachable: r = 2
@@ -1097,6 +1115,20 @@ final class CallService: NSObject {
             try? await Crypto.shared.ensureReady()
             if fresh, case .key = await Crypto.shared.fetchFreshKey(peer) { return }
             _ = await Crypto.shared.preloadKey(peer)
+        }
+    }
+
+    /// Speed (2026-12-02): the dial's fresh key read, started at the tap. Same work as
+    /// `warmSignalKey(fresh: true)` (a server read, then the cached path if that found no key), but
+    /// the server's answer is handed back so `ensureSignalKey` can use it instead of reading again.
+    /// The cache fill on a miss runs on its own, so the answer is never held behind it.
+    private func startDialKeyRead(_ peer: String) -> Task<Crypto.FreshKey, Never> {
+        Task.detached { () -> Crypto.FreshKey in
+            try? await Crypto.shared.ensureReady()
+            let answer = await Crypto.shared.fetchFreshKey(peer)
+            if case .key = answer { return answer }
+            Task.detached { _ = await Crypto.shared.preloadKey(peer) }
+            return answer
         }
     }
 
@@ -4856,7 +4888,10 @@ final class CallService: NSObject {
         isCaller = true
         otherUid = uid
         resolvePeerTrust()   // decide direct-vs-relay now, while we are off the WebRTC threads
-        warmSignalKey(fresh: true)   // #27: the callee's key, fresh, while the dial waits on TURN
+        // #27: the callee's key, fresh, while the dial waits on TURN. Speed (2026-12-02): the read is
+        // kept, so the key check before the offer joins it instead of reading a second time.
+        let tapKeyRead = startDialKeyRead(uid)
+        let tappedAt = Date()
         otherName = Self.displayName(for: uid, fallback: name)
         otherRawName = name   // audit M-151: never the nickname
         otherPhotoUrl = photo
@@ -4888,10 +4923,23 @@ final class CallService: NSObject {
             guard granted else { self.endForDeniedMic(); return }   // no mic -> don't start a dead call
             // TURN creds must be in hand BEFORE makePeerConnection reads `config` — see awaitIceServers.
             Task { @MainActor in
+                // Speed (2026-12-02): the key check runs beside the TURN, trust and relay waits
+                // instead of after them. Its answer is still required before anything is sent.
+                let waitStart = Date()
+                let keyCheck = Task { () -> (SignalKeyCheck, Date) in
+                    let r = await self.ensureSignalKey(uid, read: tapKeyRead)   // 1:1 audit r2 G2, 2026-10-08
+                    return (r, Date())
+                }
                 await self.awaitIceServers()
+                let iceMs = Int(Date().timeIntervalSince(waitStart) * 1000)
                 await self.awaitPeerTrust()   // 2026-09-24 fix-all #231
+                let trustMs = Int(Date().timeIntervalSince(waitStart) * 1000)
                 await self.awaitRelayForStranger()
-                let keyOk = await self.ensureSignalKey(uid)   // 1:1 audit r2 G2, 2026-10-08
+                let relayMs = Int(Date().timeIntervalSince(waitStart) * 1000)
+                let (keyOk, keyAt) = await keyCheck.value
+                let keyMs = Int(keyAt.timeIntervalSince(waitStart) * 1000)
+                DiagLog.add("CALLDIAL# attempt=\(attempt) tap+\(Int(waitStart.timeIntervalSince(tappedAt) * 1000))ms "
+                    + "ice=\(iceMs)ms trust=\(trustMs)ms relay=\(relayMs)ms key=\(keyMs)ms")
                 // cancelled while we waited, or cancelled and redialled (#10: same state, other call)
                 guard self.state == .outgoing, self.dialAttempt == attempt else { return }
                 // 2026-09-24 audit: no relay for a stranger → fail, never go direct.
@@ -4994,7 +5042,10 @@ final class CallService: NSObject {
                     // thread, and a stand-down that finished just before it left the flag true for
                     // the next dial.
                     DispatchQueue.main.async {
-                        if self.dialAttempt == attempt, self.state == .outgoing { self.dialCreateStarted = true }
+                        if self.dialAttempt == attempt, self.state == .outgoing {
+                            self.dialCreateStarted = true
+                            self.markAndLog("offerMade")   // speed 2026-12-02: offer sealed, create sent
+                        }
                     }
                     self.db.runTransaction({ txn, _ -> Any? in
                         txn.setData(createData, forDocument: ref)
@@ -5043,6 +5094,7 @@ final class CallService: NSObject {
                             return
                         }
                         self.callDocCreated = true
+                        self.markAndLog("docCreated")   // speed 2026-12-02
                         self.flushGlareBusy()   // 1:1 audit #25: my call exists now, the loser may stand down
                         // THE LIVE RING ROW (owner's 2026-08-12 reference): the chat shows the call
                         // while it happens — "Ringing" now, finalised in place by recordCall.
@@ -7081,6 +7133,7 @@ final class CallService: NSObject {
             // short fallback starts it anyway. Whichever of the two signals lands second does the start.
             if self.isCaller, d["ringingAt"] != nil, !self.calleeRinging, self.state == .outgoing {
                 self.calleeRinging = true
+                self.markAndLog("ringingSeen")   // speed 2026-12-02: tap-to-ring ends here
                 if self.callAudioLive { self.startRingbackIfDue() } else { self.armRingbackFallback() }
             }
             // Caller: they TAPPED ACCEPT — flip to "Connecting…" and stop the ring immediately,
