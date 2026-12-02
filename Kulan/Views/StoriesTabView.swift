@@ -68,8 +68,9 @@ struct StoriesTabView: View {
     @Environment(\.colorScheme) private var colorScheme
     /// NEWS (owner-only, newsfeed SPEC 8.1): the News page shows only at compact width.
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    /// NEWS: the wire to the News list (tab re-tap scrolls it to the top). Unused off the News page.
-    @State private var newsRouter = NewsListRouter()
+    /// NEWS: the page's state (the wire to the list, the segment, the stored Compact/Expanded mode),
+    /// shared by the News page, its mode button, the ••• menu and the tab re-tap. Unused off the News page.
+    @State private var newsModel = NewsPageModel()
     /// The person a long press asked to hide, and the alert that asks before it happens. The strip
     /// puts up a `UIAlertController` from its own presenter; a SwiftUI grid says it this way, with
     /// the same title, the same message and the same destructive button.
@@ -157,7 +158,7 @@ struct StoriesTabView: View {
                 .onReceive(NotificationCenter.default.publisher(for: TabReselect.note)) { note in
                     guard (note.object as? Int) == 0 else { return }
                     if !path.isEmpty { path = NavigationPath() }
-                    else if newsActive { newsRouter.scrollToTop() }   // News page (SPEC 8.1 [m7])
+                    else if newsActive { newsModel.tabReselected() }   // News: top of Added (SPEC 8.1 [m7])
                     else { TabReselect.popOrScrollToTop() }
                 }
                 // A story's "View post" opened from this tab: the channel goes on THIS stack, under
@@ -455,6 +456,10 @@ struct StoriesTabView: View {
         NewsPageRules.showsNews(isOn: NewsFeature.isOn, sizeClass: horizontalSizeClass)
     }
 
+    /// The search field holds text. With `newsModel.searchActive` (field up, even empty, reported by
+    /// the News page) the ••• menu's mode choice then applies without the morph.
+    private var newsSearchHasText: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
+
     /// The News page is drawing the stories strip (it presents its own upload alert).
     private var newsShowsStrip: Bool { newsActive && NewsPageRules.showsStrip(storiesOptedOut: storiesOptedOut) }
 
@@ -464,7 +469,7 @@ struct StoriesTabView: View {
         let showsStrip = NewsPageRules.showsStrip(storiesOptedOut: storiesOptedOut)
         let searching = !search.trimmingCharacters(in: .whitespaces).isEmpty
         return AnyView(NewsStoriesPage(
-            router: newsRouter,
+            model: newsModel,
             path: $path,
             showsStrip: showsStrip,
             // Stories off: the field still takes text, so it answers "No Results" instead of nothing.
@@ -1432,6 +1437,11 @@ struct StoriesTabView: View {
                 NavigationLink(value: GlowRoute.publicStories) {
                     Label("Public Stories", systemImage: "safari")
                 }
+            }
+            // News page only: the News menu (SPEC 8.6), the same entries as the mode button's long press.
+            if newsActive {
+                Divider()
+                NewsMenuItems(model: newsModel, searchActive: { newsModel.searchActive || newsSearchHasText })
             }
         } label: {
             Image(systemName: "ellipsis")

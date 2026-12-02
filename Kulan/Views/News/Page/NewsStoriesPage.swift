@@ -15,17 +15,19 @@ struct NewsStripActions {
     var onFriends: () -> Void
 }
 
-/// THE NEWS PAGE INSIDE THE STORIES TAB (owner-only, newsfeed SPEC 8.1, stage 1 of SPEC 16).
+/// THE NEWS PAGE INSIDE THE STORIES TAB (owner-only, newsfeed SPEC 8.1, stages 1-2 of SPEC 16).
 ///
 /// Its own view type, handed to `StoriesTabView` as an `AnyView` slice, so nothing here adds a single
 /// modifier to that file's long chain (the view-type depth crashes of builds 919/920, 1290, 1293). The
 /// one `navigationDestination(for: NewsRoute.self)` and the island's toolbar item live on THIS chain.
 ///
-/// Stage 1: Added only, read only, Compact only. The island shows "Added" alone (For you hidden), the
-/// mode button is not drawn, the News menu is not built. Everyone without the gate never builds this
-/// view at all: `StoriesTabView` keeps today's page in its `else` branches.
+/// Stage 2: the island still shows "Added" alone (For you hidden until stage 3). The mode button sits in
+/// the bar's trailing slot (tap = Compact <-> Expanded, long press = the News menu); the same menu is in
+/// the ••• menu. The mode and the segment live in `NewsPageModel`, held by `StoriesTabView`. Everyone
+/// without the gate never builds this view at all: `StoriesTabView` keeps today's page in its `else`
+/// branches.
 struct NewsStoriesPage: View {
-    let router: NewsListRouter
+    let model: NewsPageModel
     @Binding var path: NavigationPath
     let showsStrip: Bool
     /// Today's friend-story search results while the field has text (stage 1 has no post search,
@@ -33,12 +35,14 @@ struct NewsStoriesPage: View {
     let searchOverlay: AnyView?
     let actions: NewsStripActions
 
-    /// Stage 1 has one segment; kept as state so stage 3 only has to add the second one.
-    @State private var segment: NewsSegment = .added
+    /// True while the search field is up (the `.searchable` on the Stories page is above this view).
+    @Environment(\.isSearching) private var isSearching
 
-    init(router: NewsListRouter, path: Binding<NavigationPath>, showsStrip: Bool,
+    private var router: NewsListRouter { model.router }
+
+    init(model: NewsPageModel, path: Binding<NavigationPath>, showsStrip: Bool,
          searchOverlay: AnyView?, actions: NewsStripActions) {
-        self.router = router
+        self.model = model
         self._path = path
         self.showsStrip = showsStrip
         self.searchOverlay = searchOverlay
@@ -56,12 +60,17 @@ struct NewsStoriesPage: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 NewsSegmentIsland(segments: NewsPageRules.stageSegments,
-                                  selected: segment,
-                                  showsUnreadDot: false,
+                                  selected: model.segment,
+                                  // SPEC 6.3 [M30]: the accent dot after "Added" while Added has unread.
+                                  showsUnreadDot: NewsAddedStore.shared.hasUnread,
                                   onTap: { tapped in segmentTapped(tapped) })
             }
             // The island is its own glass; without this iOS 26 wraps it in a second capsule [m31].
             .sharedBackgroundVisibility(.hidden)
+            // SPEC 8.1: the mode button in the trailing slot; its long press is the News menu (8.6).
+            ToolbarItem(placement: .topBarTrailing) {
+                NewsModeButton(model: model, searchActive: searchActive)
+            }
         }
         .navigationDestination(for: NewsRoute.self) { route in destination(route) }
         // appear() restores the disk copy once, then revalidates; it is also what sets the store's uid
@@ -76,25 +85,36 @@ struct NewsStoriesPage: View {
         .onDisappear {
             NewsAddedStore.shared.disappear()
         }
+        // The ••• menu lives above the `.searchable` and cannot read `isSearching`; it reads this copy
+        // when a choice runs, so a focused EMPTY field blocks its morph too (ANIMATIONS 2.3).
+        .onChange(of: searchActive, initial: true) { _, now in
+            model.searchActive = now
+        }
     }
 
     /// The list (L2). Section 0 is the top content (Friends heading + the ONE long-lived strip);
     /// `topContentID` only changes when the strip comes or goes, so the strip is never rebuilt.
     private var feed: some View {
-        NewsFeedListView(content: .feed(segment),
-                         mode: .compact,
+        NewsFeedListView(content: .feed(model.segment),
+                         mode: model.mode,
                          topContent: AnyView(NewsTopContent(showsStrip: showsStrip, actions: actions)),
                          topContentID: showsStrip ? 1 : 0,
                          router: router,
-                         // Stage 1 is Compact only; a pinch has nothing to switch to yet.
-                         onModeChange: { _ in })
+                         // A pinch switched the mode in the list (morph + haptic done there): the
+                         // page only stores it, so the button's arrows and the disk copy follow.
+                         onModeChange: { m in
+                             MainActor.assumeIsolated { model.listChangedMode(m) }
+                         })
             // Under the bars, like the chat list's table, so the search field folds with the list
             // and the bar's glass has content under it.
             .ignoresSafeArea(.container, edges: [.top, .bottom])
     }
 
+    /// Search is up: the field is active or holds text (ANIMATIONS 2.3 blocks a mode TAP then).
+    private var searchActive: Bool { isSearching || searchOverlay != nil }
+
     private func segmentTapped(_ tapped: NewsSegment) {
-        switch NewsPageRules.segmentTap(tapped, selected: segment, transitioning: router.isTransitioning) {
+        switch NewsPageRules.segmentTap(tapped, selected: model.segment, transitioning: router.isTransitioning) {
         case .ignore:
             return
         case .goToTopOfAdded:
@@ -103,7 +123,7 @@ struct NewsStoriesPage: View {
             router.scrollToTop()
         case .switchTo(let s):
             // Stage 3 (For you): the shutter, offsets and revalidate/appear are the list's (L2).
-            segment = s
+            model.segment = s
             router.switchSegment(s)
         }
     }

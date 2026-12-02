@@ -65,4 +65,73 @@ final class NewsPageTests: XCTestCase {
         XCTAssertEqual(NewsPageRules.segmentTap(.forYou, selected: .added, transitioning: false), .switchTo(.forYou))
         XCTAssertEqual(NewsPageRules.segmentTap(.added, selected: .added, transitioning: true), .ignore)
     }
+
+    // MARK: Stage 2: tab re-tap, mode, News menu (SPEC 8.1, 8.6, ANIMATIONS 1.7, 2.3)
+
+    func testTabReselectGoesToTopOfAddedAndWaitsForShutter() {
+        XCTAssertEqual(NewsPageRules.tabReselect(segment: .added, transitioning: false), .goToTopOfAdded)
+        XCTAssertEqual(NewsPageRules.tabReselect(segment: .forYou, transitioning: false), .scrollToTop)
+        XCTAssertEqual(NewsPageRules.tabReselect(segment: .added, transitioning: true), .ignore)
+    }
+
+    func testStoredModeDefaultsToCompact() {
+        XCTAssertEqual(NewsPageRules.modeKey, "news.displayMode.v1")
+        XCTAssertEqual(NewsPageRules.storedMode(nil), .compact)
+        XCTAssertEqual(NewsPageRules.storedMode("junk"), .compact)
+        XCTAssertEqual(NewsPageRules.storedMode("expanded"), .expanded)
+        XCTAssertEqual(NewsPageRules.toggled(.compact), .expanded)
+        XCTAssertEqual(NewsPageRules.toggled(.expanded), .compact)
+    }
+
+    func testModeSymbolAndLabelSayWhatATapDoes() {
+        XCTAssertEqual(NewsPageRules.modeSymbol(.compact), "arrow.up.left.and.arrow.down.right")
+        XCTAssertEqual(NewsPageRules.modeSymbol(.expanded), "arrow.down.right.and.arrow.up.left")
+        XCTAssertEqual(NewsPageRules.modeButtonLabel(.compact), "Expand")
+        XCTAssertEqual(NewsPageRules.modeButtonLabel(.expanded), "Collapse")
+    }
+
+    func testModeTapBlockedBySearchOrShutterButMenuStillApplies() {
+        XCTAssertTrue(NewsPageRules.modeTapAllowed(searchActive: false, transitioning: false))
+        XCTAssertFalse(NewsPageRules.modeTapAllowed(searchActive: true, transitioning: false))
+        XCTAssertFalse(NewsPageRules.modeTapAllowed(searchActive: false, transitioning: true))
+        XCTAssertTrue(NewsPageRules.menuModeAnimates(searchActive: false, transitioning: false))
+        XCTAssertFalse(NewsPageRules.menuModeAnimates(searchActive: true, transitioning: false))
+        XCTAssertEqual(NewsPageRules.menuActionDelay, 0.25)
+    }
+
+    func testMenuEntriesInOrder() {
+        XCTAssertEqual(NewsPageRules.menuActions(segment: .added),
+                       [.reload, .markAllRead, .mode(.compact), .mode(.expanded)])
+        XCTAssertEqual(NewsPageRules.menuActions(segment: .forYou),
+                       [.reload, .mode(.compact), .mode(.expanded)])
+    }
+
+    @MainActor func testModelStoresModeAndPinchOnlyRemembers() {
+        let suite = "NewsPageTests.mode"
+        let d = UserDefaults(suiteName: suite)!
+        d.removePersistentDomain(forName: suite)
+        defer { d.removePersistentDomain(forName: suite) }
+
+        let m = NewsPageModel(defaults: d)
+        XCTAssertEqual(m.mode, .compact)
+        var sent: [NewsDisplayMode] = []
+        m.router.switchMode = { mode, _ in sent.append(mode) }
+
+        m.setMode(.expanded, animated: false)
+        XCTAssertEqual(m.mode, .expanded)
+        XCTAssertEqual(d.string(forKey: NewsPageRules.modeKey), "expanded")
+        XCTAssertEqual(sent, [.expanded])
+
+        m.setMode(.expanded, animated: false)   // same mode: nothing sent again
+        XCTAssertEqual(sent, [.expanded])
+
+        m.listChangedMode(.compact)             // the list already switched: stored, not sent back
+        XCTAssertEqual(m.mode, .compact)
+        XCTAssertEqual(d.string(forKey: NewsPageRules.modeKey), "compact")
+        XCTAssertEqual(sent, [.expanded])
+
+        XCTAssertEqual(NewsPageModel(defaults: d).mode, .compact)
+        m.modeButtonTapped(searchActive: true)  // blocked while search is up
+        XCTAssertEqual(m.mode, .compact)
+    }
 }

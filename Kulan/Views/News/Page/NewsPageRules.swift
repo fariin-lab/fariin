@@ -13,7 +13,7 @@ enum NewsPageRules {
     /// field (SPEC 8.1).
     static func showsStrip(storiesOptedOut: Bool) -> Bool { !storiesOptedOut }
 
-    /// The segments the island shows. Stage 1 (SPEC 16): "Added" only, For you hidden until stage 3.
+    /// The segments the island shows. Stages 1 and 2 (SPEC 16): "Added" only, For you hidden until stage 3.
     static let stageSegments: [NewsSegment] = [.added]
 
     /// Who the story viewer walks when a strip card is tapped: the strip's order AS DRAWN (owner
@@ -34,4 +34,60 @@ enum NewsPageRules {
         if tapped != selected { return .switchTo(tapped) }
         return tapped == .added ? .goToTopOfAdded : .scrollToTop
     }
+
+    /// A second tap on the Stories tab with the News page at its root (SPEC 8.1 [m7], ANIMATIONS 1.7 /
+    /// 4.1): the same as a tap on the selected segment. Added goes to the top of Added (a jump to the
+    /// newest window when newer posts wait), For you scrolls to row 0. Ignored while a shutter runs.
+    static func tabReselect(segment: NewsSegment, transitioning: Bool) -> SegmentTap {
+        segmentTap(segment, selected: segment, transitioning: transitioning)
+    }
+
+    // MARK: Display mode (stage 2, SPEC 8.1 / 8.6, ANIMATIONS 2.1-2.4)
+
+    /// UserDefaults key of the stored mode (SPEC 6.1). Missing or unknown = Compact.
+    static let modeKey = "news.displayMode.v1"
+    static func storedMode(_ raw: String?) -> NewsDisplayMode {
+        raw.flatMap(NewsDisplayMode.init(rawValue:)) ?? .compact
+    }
+
+    static func toggled(_ m: NewsDisplayMode) -> NewsDisplayMode { m == .compact ? .expanded : .compact }
+
+    /// Two arrows: pointing out in Compact (tap expands), pointing in in Expanded (tap collapses).
+    static func modeSymbol(_ m: NewsDisplayMode) -> String {
+        m == .compact ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left"
+    }
+
+    /// VoiceOver names the button by what a tap does (SPEC 8.11).
+    static func modeButtonLabel(_ m: NewsDisplayMode) -> String { m == .compact ? "Expand" : "Collapse" }
+
+    /// ANIMATIONS 2.3: a TAP on the mode button is ignored while search is up or the shutter runs.
+    static func modeTapAllowed(searchActive: Bool, transitioning: Bool) -> Bool {
+        !searchActive && !transitioning
+    }
+
+    /// ANIMATIONS 2.3: a MENU choice still applies then, but without the morph (and so without the
+    /// haptic, 2.4: the haptic belongs to animated changes only).
+    static func menuModeAnimates(searchActive: Bool, transitioning: Bool) -> Bool {
+        !searchActive && !transitioning
+    }
+
+    /// SPEC 8.6: menu actions run this long after the menu has closed.
+    static let menuActionDelay: TimeInterval = 0.25
+
+    /// What the News menu holds, in order (SPEC 8.6). "Mark All as Read" is Added only; "Hidden
+    /// Channels" (For you only) waits for stage 3 with the For you segment itself.
+    static func menuActions(segment: NewsSegment) -> [NewsMenuAction] {
+        var out: [NewsMenuAction] = [.reload]
+        if segment == .added { out.append(.markAllRead) }
+        out.append(.mode(.compact))
+        out.append(.mode(.expanded))
+        return out
+    }
+}
+
+/// One entry of the News menu (SPEC 8.6).
+enum NewsMenuAction: Hashable {
+    case reload
+    case markAllRead
+    case mode(NewsDisplayMode)
 }
