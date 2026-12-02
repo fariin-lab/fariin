@@ -1311,7 +1311,12 @@ struct ChatSearchPage: View {
         }
         // Then the people I named but have no chat with, A-Z, at the end of the same section (the
         // reference app lists its contacts without a chat there too).
-        let withChat = Set(repo.conversations.filter { !$0.isGroup }.map { $0.otherUid(me) })
+        // ⚠️ A CHAT ON THIS PAGE IS ALREADY IN `seen`; only that one replaces the contact row. A
+        // saved contact whose chat the list hides (cleared, deleted for me, never written in) is
+        // found by the name I gave them here, and a tap opens that same chat (`openPerson`).
+        // Somebody's pending request stays on Message Requests, never a contact row here.
+        let withChat = Set(repo.conversations.filter { !$0.isGroup && MessageRequests.stance($0, myUid: me) == .incoming }
+            .map { $0.otherUid(me) })
         let named = ContactNames.shared.named.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
