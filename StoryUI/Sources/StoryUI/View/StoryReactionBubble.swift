@@ -229,11 +229,22 @@ struct StoryReactionLive: View {
         .rotationEffect(.radians(rotation))
         .allowsHitTesting(false)
         .onAppear {
-            guard !askedForMoving else { return }
-            askedForMoving = true
-            moving = StoryReactionEffectSeam.animated?(reaction.emoji, w * StoryReactionBubble.emojiBox)
+            askForMoving()
+            // The app's emoji names can land a moment after a cold start: ask once more.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { askForMoving() }
         }
+        .onChange(of: size) { _ in askForMoving() }
         .onChange(of: taps) { _ in press() }
+    }
+
+    /// Until there is an answer, and only with a real size: a zero box would make a zero player.
+    private func askForMoving() {
+        guard !askedForMoving else { return }
+        let w = min(size.width, size.height)
+        guard w > 1 else { return }
+        guard let next = StoryReactionEffectSeam.animated?(reaction.emoji, w * StoryReactionBubble.emojiBox) else { return }
+        askedForMoving = true
+        moving = next
     }
 
     private func press() {

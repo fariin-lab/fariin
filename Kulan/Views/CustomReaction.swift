@@ -334,3 +334,106 @@ struct ReactionGlyph: View {
         }
     }
 }
+
+// MARK: - The story reaction sticker's looping emoji
+
+/// ⛔ THE REACTION STICKER'S MOVING EMOJI, DRIVEN BY SWIFTUI'S OWN CLOCK (2026-12-02, owner: "still
+/// no animation", build 1294). The bubble used `CustomReactionTile`, a UIKit view that plays only
+/// while it believes it is in a window and on screen, through the shared display link. Inside the
+/// story editor and viewer (overlays, transforms, a pager and a flight) it showed its still and never
+/// moved. This one has no UIKit at all: the loop is drawn once, off the main thread, into a short
+/// strip of frames, and a `TimelineView(.animation)` picks the frame for the time. It moves wherever
+/// SwiftUI draws, and it starts from the first frame each time it is made (a tap gives it a new id).
+///
+/// Behaviour as the reference app: the emoji's own animation, looping without a pause, inside its
+/// box in the bubble. Until the frames are ready the panel's still stands in, so it never blinks.
+struct LoopingCustomEmoji: View {
+    let key: String
+    let side: CGFloat
+
+    @Environment(\.displayScale) private var displayScale
+    @StateObject private var strip = LoopingEmojiStrip()
+    @State private var start = Date()
+
+    var body: some View {
+        ZStack {
+            if strip.frames.isEmpty {
+                CustomReactionTile(key: key, side: side, motion: .still)
+            } else {
+                TimelineView(.animation) { ctx in
+                    let n = strip.frames.count
+                    let t = max(0, ctx.date.timeIntervalSince(start))
+                    let i = Int(t * strip.fps) % max(1, n)
+                    Image(decorative: strip.frames[min(max(0, i), n - 1)], scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                }
+            }
+        }
+        .frame(width: side, height: side)
+        .allowsHitTesting(false)
+        .onAppear {
+            start = Date()
+            strip.load(key: key, px: Int((side * displayScale).rounded()))
+        }
+    }
+}
+
+/// The frames of one custom emoji's loop at one pixel size, drawn on a background queue. Kept in a
+/// small cache (main thread only), so the editor and the viewer draw a given emoji once between them.
+final class LoopingEmojiStrip: ObservableObject {
+    @Published private(set) var frames: [CGImage] = []
+    private(set) var fps: Double = 30
+    private var wanted = ""
+
+    private final class Entry {
+        let frames: [CGImage]; let fps: Double
+        init(_ frames: [CGImage], _ fps: Double) { self.frames = frames; self.fps = fps }
+    }
+    private static let cache: NSCache<NSString, Entry> = {
+        let c = NSCache<NSString, Entry>()
+        c.totalCostLimit = 24 << 20
+        return c
+    }()
+    private static let queue = DispatchQueue(label: "LoopingEmojiStrip", qos: .userInitiated)
+    /// One loop's frames stay under this many bytes: a long file plays at a lower frame rate.
+    private static let budget = 6 << 20
+
+    func load(key: String, px requested: Int) {
+        // Never past 240 px: the bubble's box is under 100 pt, and the strip holds the whole loop.
+        let px = min(240, max(16, requested))
+        let id = "\(key)#\(px)"
+        guard id != wanted else { return }
+        wanted = id
+        if let hit = Self.cache.object(forKey: id as NSString) {
+            fps = hit.fps
+            frames = hit.frames
+            return
+        }
+        // Asked for on the main thread: an uploaded emoji's file may not be here yet.
+        guard let url = CustomReaction.url(key) else { return }
+        Self.queue.async { [weak self] in
+            guard let raw = try? Data(contentsOf: url), let doc = TGSDoc(raw) else { return }
+            let (w, h) = doc.box(px)
+            let perFrame = max(1, w * h * 4)
+            var step = 1
+            while (doc.frameCount + step - 1) / step * perFrame > Self.budget { step += 1 }
+            var out: [CGImage] = []
+            var f = 0
+            while f < doc.frameCount {
+                if let image = doc.render(f, px: px) { out.append(image) }
+                f += step
+            }
+            let rate = doc.frameRate / Double(step)
+            let cost = out.count * perFrame
+            DispatchQueue.main.async {
+                guard !out.isEmpty else { return }
+                Self.cache.setObject(Entry(out, rate), forKey: id as NSString, cost: cost)
+                guard let self, self.wanted == id else { return }
+                self.fps = rate
+                self.frames = out
+            }
+        }
+    }
+}

@@ -178,6 +178,8 @@ struct StoryStickerSheet: View {
     @State private var weatherNotice: String?
     /// Which tap the running timeout belongs to, so an old timer cannot end a newer attempt.
     @State private var weatherAttempt = 0
+    /// How many times the timer has waited on an unanswered permission prompt (capped, see below).
+    @State private var weatherPromptWaits = 0
     /// ⚠️ ALWAYS POPULAR, NOT "RECENT IF THERE IS ONE" — his 2026-08-17 correction, second time of
     /// asking: "always default tab is popular".
     ///
@@ -261,6 +263,17 @@ struct StoryStickerSheet: View {
                                             guard weatherWanted else { return }
                                             weatherWanted = false
                                             flashWeatherNotice("Allow location for Fariin in Settings to add the weather.")
+                                        },
+                                        onFixFailed: {
+                                            guard weatherFixPending else { return }
+                                            weatherFixPending = false
+                                            // The phone's last fix, when it has one, is close enough
+                                            // for the weather; otherwise stop now, not on the timer.
+                                            if let c = weatherFix.cached {
+                                                Task { await loadWeather(c) }
+                                            } else {
+                                                endWeatherWait()
+                                            }
                                         }))
     }
 
@@ -320,19 +333,30 @@ struct StoryStickerSheet: View {
     /// ⛔ NEVER A SPINNER FOR EVER. A fix can fail with no callback we act on (indoors, airplane
     /// mode), and the server can hang; after 12 seconds the fetch is given up on, the chip goes back
     /// to plain and the next tap starts a new one. A late server answer still fills the chip.
-    private func armWeatherTimeout() {
+    private func armWeatherTimeout(promptWait: Bool = false) {
         weatherAttempt += 1
+        if !promptWait { weatherPromptWaits = 0 }
         let attempt = weatherAttempt
         DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
-            guard attempt == weatherAttempt, weatherLoading else { return }
-            // The permission prompt is still up: reading it is not a failure, keep waiting.
-            if weatherFix.undecided { armWeatherTimeout(); return }
-            weatherLoading = false
-            weatherFixPending = false
-            guard weatherWanted else { return }
-            weatherWanted = false
-            flashWeatherNotice("Couldn't get the weather. Try again.")
+            guard attempt == weatherAttempt, weatherLoading || weatherWanted else { return }
+            // The permission prompt is still up: reading it is not a failure, keep waiting, but
+            // not for ever (2026-12-02: a status that never leaves notDetermined kept it spinning).
+            if weatherFix.undecided && weatherPromptWaits < 5 {
+                weatherPromptWaits += 1
+                armWeatherTimeout(promptWait: true)
+                return
+            }
+            endWeatherWait()
         }
+    }
+
+    /// The fetch is given up on: the chip goes back to plain, and a tap that was waiting is told.
+    private func endWeatherWait() {
+        weatherLoading = false
+        weatherFixPending = false
+        guard weatherWanted else { return }
+        weatherWanted = false
+        flashWeatherNotice("Couldn't get the weather. Try again.")
     }
 
     private func loadWeather(_ c: CLLocationCoordinate2D) async {
@@ -487,7 +511,9 @@ struct StoryStickerSheet: View {
     private var weatherPill: some View {
         Button(action: weatherTapped) {
             HStack(spacing: 7) {
-                if weatherWanted && weather == nil {
+                // Both flags: a tap still marked as waiting after the fetch has ended can never
+                // hold the spinner up (2026-12-02, owner: it spun and never showed the weather).
+                if weatherWanted && weatherLoading && weather == nil {
                     ProgressView().tint(.white).scaleEffect(0.8).frame(width: 20, height: 20)
                         .padding(.horizontal, 12)
                 } else {
@@ -1198,12 +1224,16 @@ private struct StoryWeatherTrayHooks: ViewModifier {
     let notice: String?
     let onFix: (CLLocationCoordinate2D) -> Void
     let onDenied: () -> Void
+    let onFixFailed: () -> Void
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: fix.location?.latitude) { _, _ in
+            // Every fix, by count: a new fix at the same latitude as the last one is still an answer
+            // (watching the latitude missed it, and the pill waited for its timer).
+            .onChange(of: fix.fixCount) { _, _ in
                 if let c = fix.location { onFix(c) }
             }
+            .onChange(of: fix.failCount) { _, _ in onFixFailed() }
             .onChange(of: fix.denied) { _, denied in
                 if denied { onDenied() }
             }
