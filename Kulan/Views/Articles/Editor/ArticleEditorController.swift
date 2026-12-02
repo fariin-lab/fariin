@@ -494,6 +494,7 @@ struct ArticleEditorContext {
             refreshUploads()
         case .pictureFailed:
             refreshUploads()
+            refreshChrome()
         case .conflict(let c):
             showConflict(c)
         case .reloaded:
@@ -865,6 +866,10 @@ struct ArticleEditorContext {
         var isError = false
         if session.conflict != nil {
             statusText = "Changed on another device. Tap to choose"
+            isError = true
+        } else if !session.picturesFailed.isEmpty {
+            // A failed picture never lands on its own: say so and let a tap retry it (statusTapped).
+            statusText = "A picture didn't upload. Tap to retry"
             isError = true
         } else {
             switch session.status {

@@ -486,6 +486,12 @@ extension ArticleEditorController {
 
     func statusTapped() {
         if let c = session.conflict { return showConflict(c) }
+        let failed = session.picturesFailed
+        if !failed.isEmpty {
+            for k in failed { session.retryPicture(key: k) }
+            refreshUploads()
+            refreshChrome()
+        }
         if case .cantSave(let reason, let blockId) = session.status {
             if let blockId, reason?.jumpsToBlock == true { jump(to: blockId) }
             if let reason { ToastNotice.show(reason.text()) }
