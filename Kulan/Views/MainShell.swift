@@ -2248,6 +2248,7 @@ struct ChatsView: View {
                 // the whole chat list too and sat on a skeleton). Older chats still arriving are the
                 // page's own small spinner (`ChatSearchPage`, `repo.loadingWholeList`).
                 searching: remoteWaiting,
+                remoteAnswered: remoteAnswered,
                 chats: { visible },
                 people: { newPeople },
                 myPeople: { myHits },
@@ -2318,6 +2319,14 @@ struct ChatsView: View {
         )
     }
 
+    /// Whether `key` only adds letters to the query the rows on screen answer (a leading "@" on
+    /// either side ignored), so those rows may stay while it is looked up.
+    private static func narrows(_ key: String, answered: String) -> Bool {
+        let bare = { (s: String) in String(s.drop(while: { $0 == "@" })) }
+        let a = bare(answered)
+        return !a.isEmpty && bare(key).hasPrefix(a)
+    }
+
     /// Ask the server who owns this username. Debounced by the trailing-edge check rather than by a
     /// timer: a stale answer is discarded when it lands, so a fast typist never sees the result of a
     /// query they have moved on from.
@@ -2341,6 +2350,13 @@ struct ChatsView: View {
             globalOrder = cached.order
             remoteLoading = false; remoteAnswered = key
             return
+        }
+        // A different word, not more letters of the one answered: its people, groups and `my`
+        // chats answer nothing typed now, so they go at once instead of sitting under the new text
+        // for the wait and the round trip (counted as results, they also held off the placeholder).
+        // Typing on ("abd" to "abdi") keeps them; the page drops the ones that stop matching.
+        if !Self.narrows(key, answered: remoteAnswered) {
+            userHits = []; myHits = []; groupHits = []; globalOrder = []
         }
         remoteLoading = true
         let session = searchSession

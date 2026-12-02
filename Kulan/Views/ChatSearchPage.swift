@@ -42,6 +42,9 @@ struct ChatSearchOverlay: View {
     let me: String
     let dark: Bool
     var searching: Bool
+    /// The lowercased query the server rows (`people`, `myPeople`, `groups`) answer. Differs from
+    /// `query` while a new one is out: rows kept from the old one must still match what is typed.
+    var remoteAnswered: String = ""
     var chats: () -> [Conversation]
     var people: () -> [UserProfile]
     /// People the server found that I already chat with (its `my` list).
@@ -77,6 +80,7 @@ struct ChatSearchOverlay: View {
     /// above — makes Swift's memberwise initialiser private too, and the call site in another file
     /// then cannot see it. That has cost this app a CI round before; it is in the build notes.
     init(query: String, me: String, dark: Bool, searching: Bool,
+         remoteAnswered: String = "",
          chats: @escaping () -> [Conversation],
          people: @escaping () -> [UserProfile],
          myPeople: @escaping () -> [UserProfile] = { [] },
@@ -97,6 +101,7 @@ struct ChatSearchOverlay: View {
         self.me = me
         self.dark = dark
         self.searching = searching
+        self.remoteAnswered = remoteAnswered
         self.chats = chats
         self.people = people
         self.myPeople = myPeople
@@ -127,6 +132,7 @@ struct ChatSearchOverlay: View {
         }
         if isSearching {
             ChatSearchPage(query: query, me: me, dark: dark, searching: searching,
+                           remoteAnswered: remoteAnswered,
                            chats: chats, people: people, myPeople: myPeople, groups: groups,
                            globalOrder: globalOrder, chatMenu: chatMenu, chatPeek: chatPeek,
                            personRow: personRow,
@@ -760,6 +766,9 @@ struct ChatSearchPage: View {
     /// True while the server lookup for THIS query is out (or has not started yet). It is the only
     /// thing the full-page placeholder waits for (owner 2026-12-01, "akrea").
     var searching: Bool
+    /// The lowercased query `people`, `myPeople` and `groups` answer. While it differs from
+    /// `query` (a new lookup is out) only rows that still match the text typed now may show.
+    var remoteAnswered: String = ""
 
     /// ⚠️ CLOSURES, NOT ARRAYS, AND THE REASON IS THIS FILE'S NEIGHBOUR. `visible` filters and sorts
     /// every conversation on each read and `newPeople` reads it again; the chat list's own note says
@@ -842,6 +851,7 @@ struct ChatSearchPage: View {
     static let messagesNextPage = 80
 
     init(query: String, me: String, dark: Bool, searching: Bool,
+         remoteAnswered: String = "",
          chats: @escaping () -> [Conversation],
          people: @escaping () -> [UserProfile],
          myPeople: @escaping () -> [UserProfile] = { [] },
@@ -859,6 +869,7 @@ struct ChatSearchPage: View {
         self.me = me
         self.dark = dark
         self.searching = searching
+        self.remoteAnswered = remoteAnswered
         self.chats = chats
         self.people = people
         self.myPeople = myPeople
