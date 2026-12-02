@@ -207,7 +207,7 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertEqual(noThumb[3].rect.height, 11)
         XCTAssertEqual(noThumb[5].rect.minY, 75.5)
         XCTAssertEqual(thumb[6].rect, NewsRowMetrics.thumbFrame(width: 393))
-        XCTAssertEqual(NewsSkeletonMetrics.rowHeight, 98)
+        XCTAssertEqual(NewsSkeletonMetrics.rowHeight, 120)
     }
 
     // MARK: Status rows (8.4)
@@ -345,14 +345,14 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertEqual(NewsCount.short(2_000_000), "2M")
     }
 
-    func testTopReactionSkipsCustomAndBreaksTiesByKey() {
-        let top = NewsTopReaction.pick(["\u{2764}\u{FE0F}": 3, "\u{1F525}": 5, "ce_1": 9, "cu_abc": 12])
-        XCTAssertEqual(top?.emoji, "\u{1F525}")
-        XCTAssertEqual(top?.count, 5)
-        let tie = NewsTopReaction.pick(["b": 2, "a": 2])
-        XCTAssertEqual(tie?.emoji, "a")
-        XCTAssertNil(NewsTopReaction.pick([:]))
-        XCTAssertNil(NewsTopReaction.pick(["\u{1F44D}": 0]))
+    func testViewsLineDrawsOnlyTextReactions() {
+        let fire = NewsReactionPick.forViewsLine(NewsTopReaction(emoji: "\u{1F525}", count: 88, total: 90))
+        XCTAssertEqual(fire?.emoji, "\u{1F525}")
+        XCTAssertEqual(fire?.count, 88)
+        XCTAssertNil(NewsReactionPick.forViewsLine(nil))
+        XCTAssertNil(NewsReactionPick.forViewsLine(NewsTopReaction(emoji: "ce_1", count: 9, total: 9)))
+        XCTAssertNil(NewsReactionPick.forViewsLine(NewsTopReaction(emoji: "cu_abc", count: 12, total: 12)))
+        XCTAssertNil(NewsReactionPick.forViewsLine(NewsTopReaction(emoji: "\u{1F44D}", count: 0, total: 0)))
     }
 
     func testViewsLineIsSpoken() {

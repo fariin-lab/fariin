@@ -86,6 +86,9 @@ enum NewsListRow: Hashable {
     // MARK: State
 
     private var observeToken = 0
+    /// The live read mark has its own chain: it moves on every row read, and only the pill counts by
+    /// it (the rows draw from the frozen window mark), so it never rebuilds the rows.
+    private var markObserveToken = 0
     private var lastGeneration: Int?
     private var lastWidth: CGFloat = 0
     /// The user moved the list since the last programmatic reposition (SPEC 6.2 opening position).
@@ -121,12 +124,16 @@ enum NewsListRow: Hashable {
     private var morphing = false
     private var morphToken = 0
     private var morphOverlay: UIView?
+    /// The pinch scale the crossfade's picture was taken at: the picture follows the fingers from it.
+    private var morphSnapScale: CGFloat = 1
     private let modeHaptic = UIImpactFeedbackGenerator(style: .medium)
 
     // Pinch (SPEC 8.5 [M50], ANIMATIONS 3).
     private lazy var pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
     private var pinchArmed = true
     private var pinchFolded = false
+    /// Where the pinch's fold left the list: the field comes back only if the list still rests there.
+    private var pinchFoldY: CGFloat?
     private var pinchScale: CGFloat = 1
     private var pinchLink: CADisplayLink?
     private var pinchReleaseStart: CFTimeInterval = 0
@@ -330,6 +337,13 @@ enum NewsListRow: Hashable {
         if container === host { updateTopHeight() }
     }
 
+    /// The page's search field is open (focused, even with no text yet): no pill, no pinch (SPEC 6.3,
+    /// 8.5; ANIMATIONS 2.3). The page's `.searchable` sits on the controller beneath the navigation
+    /// controller, the same one the bar consults for this list.
+    private var searchFieldActive: Bool {
+        pageController().navigationItem.searchController?.isActive == true
+    }
+
     /// The page the navigation controller consults: the controller directly beneath it.
     private func pageController() -> UIViewController {
         var page: UIViewController = self
@@ -379,6 +393,7 @@ enum NewsListRow: Hashable {
         finishMorph()
         if case .feed(.added) = content { NewsAddedStore.shared.flushMark() }
         observeToken += 1
+        markObserveToken += 1
     }
 
     // MARK: Inputs from the page
@@ -399,6 +414,8 @@ enum NewsListRow: Hashable {
         // A change the page makes while the list is on screen animates (button, menu); one read from
         // settings or made off screen switches at once (ANIMATIONS 2.2).
         if newMode != mode { switchMode(newMode, animated: collectionView.window != nil) }
+        // The search field may have opened or closed (the page re-renders): the pill follows at once.
+        updatePill()
         guard newContent != content else { return }
         // A segment change the shutter is already carrying out swaps under the shutter, not here.
         if case .feed(let seg) = newContent, let target = shutterTarget, target == seg { return }
@@ -477,6 +494,7 @@ enum NewsListRow: Hashable {
     private func observe() {
         observeToken += 1
         let token = observeToken
+        observeMark()
         withObservationTracking {
             touchSources()
         } onChange: { [weak self] in
@@ -491,6 +509,22 @@ enum NewsListRow: Hashable {
     private func observeAgain(_ token: Int) {
         guard observeToken == token else { return }
         observe()
+    }
+
+    /// Re-armed by every `observe()`, so exactly one chain is live and it follows the current content.
+    private func observeMark() {
+        markObserveToken += 1
+        let token = markObserveToken
+        guard case .feed(.added) = content else { return }
+        withObservationTracking {
+            _ = NewsAddedStore.shared.readMark
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.markObserveToken == token else { return }
+                self.updatePill()
+                self.observeMark()
+            }
+        }
     }
 
     private func touchSources() {
@@ -511,7 +545,6 @@ enum NewsListRow: Hashable {
             _ = s.emptyStatus
             _ = s.windowGeneration
             _ = s.anchor
-            _ = s.readMark
             _ = s.windowReadMark
             _ = s.newestKnown
         case .feed(.forYou):
@@ -729,7 +762,7 @@ enum NewsListRow: Hashable {
             if mode == .expanded {
                 let c = cv.dequeueReusableCell(withReuseIdentifier: NewsExpandedCell.reuse, for: ip) as! NewsExpandedCell
                 let m = expandedMeasure(p, width: cv.bounds.width)
-                c.configure(post: p, shape: m.shape, text: m.text, nowMs: NewsClock.nowMs(),
+                c.configure(post: p, shape: m.shape, text: m.text, nowMs: NewsClock.nowMs(), unread: unread,
                             separatorFull: !followedByPost(ip.item, in: ids, rows), protected: protected)
                 wireExpanded(c, post: p)
                 c.accessibilityCustomActions = accessibilityActions(for: p, cell: c, cut: m.shape.isCut)
@@ -738,7 +771,7 @@ enum NewsListRow: Hashable {
             let c = cv.dequeueReusableCell(withReuseIdentifier: NewsCompactCell.reuse, for: ip) as! NewsCompactCell
             let m = measure(p, width: cv.bounds.width)
             c.configure(post: p, lines: m.lines, display: m.display, nowMs: NewsClock.nowMs(), unread: unread,
-                        reaction: NewsTopReaction.pick(NewsReactionSource.display(for: p)), protected: protected)
+                        reaction: NewsReactionPick.forViewsLine(p.topReaction), protected: protected)
             c.accessibilityCustomActions = accessibilityActions(for: p, cell: c, cut: false)
             return c
         case .divider:
@@ -871,15 +904,11 @@ enum NewsListRow: Hashable {
         cell?.reveal(shape: m.shape)
         cell?.accessibilityCustomActions = cell.map { accessibilityActions(for: p, cell: $0, cut: false) }
         layout.invalidateLayout()
-        if NewsMotion.reduceMotion {
-            showMorePass(cell)
-            cell?.revealEnded()
-        } else {
-            UIView.animate(withDuration: NewsMotion.systemSpringDuration, delay: 0,
-                           options: [NewsMotion.systemSpringOptions, .allowUserInteraction, .beginFromCurrentState],
-                           animations: { [weak self] in self?.showMorePass(cell) },
-                           completion: { _ in cell?.revealEnded() })
-        }
+        // The same spring under Reduce Motion (ANIMATIONS 13.1): a clip growing is not motion to cut.
+        UIView.animate(withDuration: NewsMotion.systemSpringDuration, delay: 0,
+                       options: [NewsMotion.systemSpringOptions, .allowUserInteraction, .beginFromCurrentState],
+                       animations: { [weak self] in self?.showMorePass(cell) },
+                       completion: { _ in cell?.revealEnded() })
         UIAccessibility.post(notification: .layoutChanged, argument: cell)
     }
 
@@ -1190,6 +1219,9 @@ enum NewsListRow: Hashable {
             snap.isUserInteractionEnabled = false
             view.insertSubview(snap, aboveSubview: cv)
             overlay = snap
+            // Taken at the pinch's current scale (it is in the picture): `setPinchScale` scales it on
+            // from there about the same centre, so it does not freeze while the live rows move.
+            morphSnapScale = pinchScale > 0 ? pinchScale : 1
         }
 
         mode = newMode
@@ -1247,7 +1279,7 @@ enum NewsListRow: Hashable {
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard g === pinch else { return true }
         // No pinch over search results, during the shutter, or with nothing to scale.
-        guard case .feed = content, shutterTarget == nil, postCount > 0 else { return false }
+        guard case .feed = content, shutterTarget == nil, postCount > 0, !searchFieldActive else { return false }
         return true
     }
 
@@ -1261,6 +1293,7 @@ enum NewsListRow: Hashable {
             detachPull()
             cancelLongPresses()
             pinchFolded = false
+            pinchFoldY = nil
             foldSearchForPinch()
         case .changed:
             let p = NewsPinchMath.progress(ratio: g.scale)
@@ -1289,6 +1322,10 @@ enum NewsListRow: Hashable {
         let cv = collectionView
         cv.layer.sublayerTransform = abs(s - 1) < 0.0001 ? CATransform3DIdentity : CATransform3DMakeScale(s, s, 1)
         counterScaleTop()
+        if let o = morphOverlay {
+            let r = s / max(0.0001, morphSnapScale)
+            o.transform = abs(r - 1) < 0.0001 ? .identity : CGAffineTransform(scaleX: r, y: r)
+        }
     }
 
     private func counterScaleTop() {
@@ -1338,10 +1375,36 @@ enum NewsListRow: Hashable {
 
     private func pinchReleased() {
         guard pinchFolded else { return }
-        pinchFolded = false
         let cv = collectionView
-        guard !cv.isTracking else { return }
-        cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: -(restingTop() + hold)), animated: true)
+        // Fingers still down or momentum running: tried again when the list rests (`retryPinchReturn`).
+        if cv.isTracking || cv.isDecelerating {
+            // A finger resting without a drag ends with no scroll callback: look again shortly.
+            if !cv.isDragging, !cv.isDecelerating {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.retryPinchReturn() }
+            }
+            return
+        }
+        pinchFolded = false
+        // Only if the list still rests where the fold left it (the reader did not scroll on).
+        guard let y = pinchFoldY, abs(cv.contentOffset.y - y) < 2 else {
+            pinchFoldY = nil
+            return
+        }
+        pinchFoldY = nil
+        let target = CGPoint(x: cv.contentOffset.x, y: -(restingTop() + hold))
+        UIView.animate(withDuration: NewsMotion.systemSpringDuration, delay: 0,
+                       options: [NewsMotion.systemSpringOptions, .allowUserInteraction, .beginFromCurrentState],
+                       animations: { cv.contentOffset = target },
+                       completion: { [weak self] _ in self?.noteVisibleRows() })
+    }
+
+    /// The list came to rest: a field the pinch folded comes back now if the pinch is over.
+    private func retryPinchReturn() {
+        guard pinchFolded, pinchLink == nil else { return }
+        switch pinch.state {
+        case .began, .changed: return
+        default: pinchReleased()
+        }
     }
 
     /// With the list resting at its top and the field open, the field folds under the top row first
@@ -1356,7 +1419,11 @@ enum NewsListRow: Hashable {
         let y = min(cv.contentOffset.y + distance, max(cv.contentOffset.y, maxY))
         guard y > cv.contentOffset.y + 0.5 else { return }
         pinchFolded = true
-        cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: y), animated: true)
+        pinchFoldY = y
+        let target = CGPoint(x: cv.contentOffset.x, y: y)
+        UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState],
+                       animations: { cv.contentOffset = target },
+                       completion: { [weak self] _ in self?.noteVisibleRows() })
     }
 
     /// A pinch cancels a long press in progress.
@@ -1575,7 +1642,8 @@ enum NewsListRow: Hashable {
         var spoken = ""
         var avatars: [NewsChannelRef] = []
         var key = "none"
-        if case .feed(.added) = content, shutterTarget == nil, pullPhase == .idle, !holdChanges, !needsOpening {
+        if case .feed(.added) = content, shutterTarget == nil, pullPhase == .idle, !holdChanges, !needsOpening,
+           !searchFieldActive {
             let s = NewsAddedStore.shared
             if !s.isJumping, !s.isLoadingInitial, !ids.isEmpty {
                 if s.hasNewer {
@@ -1716,13 +1784,20 @@ enum NewsListRow: Hashable {
 
     @objc private func ageTick() {
         let now = NewsClock.nowMs()
-        for case let c as NewsCompactCell in collectionView.visibleCells { c.refreshAge(nowMs: now) }
+        for c in collectionView.visibleCells {
+            if let c = c as? NewsCompactCell {
+                c.refreshAge(nowMs: now)
+            } else if let c = c as? NewsExpandedCell {
+                c.refreshAge(nowMs: now)
+            }
+        }
     }
 
     // MARK: Scrolling
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         userScrolledSinceReposition = true
+        if case .feed(.added) = content { NewsAddedStore.shared.noteUserScrolled() }
         needsOpening = false
         Haptics.prepare(.medium)
         pullHaptic.prepare()
@@ -1730,11 +1805,15 @@ enum NewsListRow: Hashable {
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         pullNeedsRelease = false
-        if !decelerate { noteVisibleRows() }
+        if !decelerate {
+            noteVisibleRows()
+            retryPinchReturn()
+        }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         noteVisibleRows()
+        retryPinchReturn()
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {

@@ -24,32 +24,17 @@ enum NewsCount {
     }
 }
 
-/// The views line's second half: the post's most used reaction. Custom (animated) reactions are not
-/// text, so they are skipped; ties go to the key that sorts first, so the pick never flickers.
-enum NewsTopReaction {
-    static func pick(_ counts: [String: Int]) -> (emoji: String, count: Int)? {
-        var best: (emoji: String, count: Int)?
-        for (k, c) in counts where c > 0 && !k.isEmpty && !isCustom(k) {
-            if let b = best, c < b.count || (c == b.count && k >= b.emoji) { continue }
-            best = (k, c)
-        }
-        return best
+/// The views line's second half (owner pick "Views C"). The data layer picks the post's top reaction
+/// (`NewsPost.topReaction`: one rule with the chat's chips); this only decides whether it can be drawn.
+/// Custom (animated) reactions are not text, so the line leaves them out rather than print a key.
+enum NewsReactionPick {
+    static func forViewsLine(_ top: NewsTopReaction?) -> (emoji: String, count: Int)? {
+        guard let top, top.count > 0, !top.emoji.isEmpty, !isCustom(top.emoji) else { return nil }
+        return (emoji: top.emoji, count: top.count)
     }
 
     static func isCustom(_ key: String) -> Bool {
         key.hasPrefix("ce_") || key.hasPrefix("cu_") || CustomReaction.isCustom(key)
-    }
-}
-
-/// Where a post's reaction counts come from. `NewsPost` (lane L1, SPEC 6.1) has no reactions field
-/// yet, so the list asks through this hook; L1 fills it (the message doc's `reactionCounts`) without
-/// either lane editing the other's file. Until then the views line shows the eye and count only.
-@MainActor enum NewsReactionSource {
-    static var counts: (NewsPost) -> [String: Int] = { _ in [:] }
-
-    /// The counts to draw: my own fresh pick from the server while it holds, else the post's.
-    static func display(for post: NewsPost) -> [String: Int] {
-        ChannelFollows.shared.displayCounts(post.channel.cid, post.pos.mid, post: counts(post))
     }
 }
 

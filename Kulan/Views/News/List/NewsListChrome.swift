@@ -248,9 +248,11 @@ final class NewsNewPostsPill: UIView {
         arrow.tintColor = .fariinAction
         arrow.contentMode = .center
         glass.contentView.addSubview(arrow)
-        label.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
-        label.textColor = .fariinAction
-        // Capped at accessibility2 (SPEC 6.3 [m21]).
+        // 15 semibold at the default size, scaling with Dynamic Type up to accessibility2 (SPEC 6.3 [m21]);
+        // the capsule grows taller with it (`pillHeight`).
+        label.font = UIFontMetrics(forTextStyle: .subheadline)
+            .scaledFont(for: UIFont.systemFont(ofSize: 15, weight: .semibold))
+        label.adjustsFontForContentSizeCategory = true
         label.maximumContentSizeCategory = .accessibilityLarge
         glass.contentView.addSubview(label)
         for _ in 0..<Self.maxAvatars {
@@ -272,6 +274,11 @@ final class NewsNewPostsPill: UIView {
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         _ = registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: NewsNewPostsPill, _: UITraitCollection) in
             view.updateBorders()
+        }
+        // A text size change resizes the capsule: the list places it again on its next layout.
+        _ = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: NewsNewPostsPill, _: UITraitCollection) in
+            view.setNeedsLayout()
+            view.superview?.setNeedsLayout()
         }
         updateBorders()
     }
@@ -332,11 +339,19 @@ final class NewsNewPostsPill: UIView {
         return n > 0 ? n * Self.avatar - (n - 1) * Self.avatarOverlap : 0
     }
 
+    /// 36 at the default text size; taller when Dynamic Type makes the label taller (8 pt above and below).
+    private var pillHeight: CGFloat {
+        max(Self.height, ceil(label.font.lineHeight) + 16)
+    }
+
     override func sizeThatFits(_ size: CGSize) -> CGSize {
-        let lw = ceil(label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: Self.height)).width)
+        let h = pillHeight
+        let lw = ceil(label.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: h)).width)
         let aw = ceil(arrow.image?.size.width ?? 12)
         let lead = shownAvatars > 0 ? Self.avatarPadding + avatarsWidth + Self.arrowGap : Self.sidePadding
-        return CGSize(width: lead + lw + Self.arrowGap + aw + Self.sidePadding, height: Self.height)
+        let w = lead + lw + Self.arrowGap + aw + Self.sidePadding
+        // Never wider than the screen allows (16 pt each side); the label truncates inside.
+        return CGSize(width: size.width > 32 ? min(w, size.width - 32) : w, height: h)
     }
 
     override func layoutSubviews() {

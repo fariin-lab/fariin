@@ -295,8 +295,9 @@ enum NewsSkeletonMetrics {
     static let tails: [CGFloat] = [0.56, 0.72, 0.44, 0.64, 0.5, 0.68, 0.38]
     /// The name bar's share of the header width (ours: the reference measures placeholder text).
     static let nameBars: [CGFloat] = [0.42, 0.3, 0.5, 0.36, 0.46, 0.33]
-    /// The skeleton keeps the stage 1 row (no views line): 3 text lines, 98 tall.
-    static let rowHeight: CGFloat = NewsRowMetrics.textTop + 3 * NewsRowMetrics.linePitch + NewsRowMetrics.bottomInset
+    /// As tall as a real 3-line compact row (the views line's room included, 120), so the rows that
+    /// replace the skeleton land where its bars were.
+    static let rowHeight: CGFloat = NewsRowMetrics.compactHeight(lines: 3, hasThumb: false)
 
     static func hasThumb(index: Int) -> Bool { index % 3 != 0 }
 

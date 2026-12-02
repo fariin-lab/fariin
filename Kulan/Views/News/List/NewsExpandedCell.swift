@@ -22,6 +22,10 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     private let forwardLabel = UILabel()
     private let textLabel = UILabel()
     private let showMoreLabel = UILabel()
+    /// Show more's tap target: the whole column wide, at least 44 tall from the line down (into the
+    /// gap before the gallery, which sits above it and keeps its own taps), so it never covers a link
+    /// on the last text line.
+    private let showMoreHit = UIView()
     private let gallery = UIScrollView()
     private var items: [NewsGalleryItemView] = []
     private let card = NewsCardView()
@@ -33,6 +37,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     private var ageText = ""
     private var spokenText = ""
     private var viewsSpoken = ""
+    private var unread = false
 
     /// Show more tapped (the controller grows the row on its spring).
     var onShowMore: (() -> Void)?
@@ -82,15 +87,20 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         root.addSubview(forwardLabel)
 
         textLabel.numberOfLines = 0
+        // Show more: the label takes its full height at once and the row's clip reveals it
+        // (ANIMATIONS 13.1); top-left so a frame change never stretches the drawn text.
+        textLabel.contentMode = .topLeft
         textLabel.isUserInteractionEnabled = true
         textLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(textTapped(_:))))
         root.addSubview(textLabel)
 
         showMoreLabel.text = "Show more"
         showMoreLabel.textColor = .fariinAction
-        showMoreLabel.isUserInteractionEnabled = true
-        showMoreLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(showMoreTapped)))
+        showMoreLabel.isUserInteractionEnabled = false
         root.addSubview(showMoreLabel)
+        showMoreHit.backgroundColor = .clear
+        showMoreHit.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(showMoreTapped)))
+        root.addSubview(showMoreHit)
 
         gallery.showsHorizontalScrollIndicator = false
         gallery.showsVerticalScrollIndicator = false
@@ -135,11 +145,13 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
 
     /// `shape` and `text` come from the controller's measurement. `text` is the body (links coloured)
     /// or, for a post with nothing else to show, its summary.
+    /// `unread`: Added only, newer than where the reader stopped (spoken; the dot is Compact's).
     func configure(post: NewsPost, shape: NewsExpandedLayout, text: NSAttributedString?, nowMs: Int64,
-                   separatorFull: Bool, protected: Bool) {
+                   unread: Bool, separatorFull: Bool, protected: Bool) {
         let samePost = self.post?.id == post.id
         self.post = post
         self.shape = shape
+        self.unread = unread
         self.separatorFull = separatorFull
         shield.set(protected, root: root, host: contentView)
 
@@ -166,6 +178,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         spokenText = text?.string ?? ""
         showMoreLabel.font = BubbleMetrics.bodyFont
         showMoreLabel.isHidden = shape.showMore == nil
+        showMoreHit.isHidden = showMoreLabel.isHidden
 
         configureGallery(post, samePost: samePost)
 
@@ -180,20 +193,35 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         setNeedsLayout()
     }
 
-    /// Show more: the whole text, crossfading the cut's last lines (0.2 s); the row's own height grows
-    /// on the controller's spring pass.
+    /// Show more: the whole text, crossfading the cut's last lines (0.2 s, kept under Reduce Motion,
+    /// ANIMATIONS 13.2). The label takes its full frame now, outside any animation, so the text never
+    /// stretches; the row's own height grows on the controller's spring pass and its clip reveals it.
     func reveal(shape newShape: NewsExpandedLayout) {
         shape = newShape
         showMoreLabel.isHidden = true
-        if UIAccessibility.isReduceMotionEnabled {
-            showAllText()
-        } else {
-            UIView.transition(with: textLabel, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction],
-                              animations: { [weak self] in self?.showAllText() }, completion: nil)
-        }
+        showMoreHit.isHidden = true
         clipsToBounds = true
+        UIView.performWithoutAnimation {
+            if let t = newShape.text { textLabel.frame = t }
+        }
+        UIView.transition(with: textLabel, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction],
+                          animations: { [weak self] in self?.showAllText() }, completion: nil)
         updateAccessibility()
         setNeedsLayout()
+    }
+
+    /// The live time on the channel line and the spoken age (the controller's 0.5 s tick).
+    @discardableResult
+    func refreshAge(nowMs: Int64) -> Bool {
+        guard let post else { return false }
+        let t = NewsExpandedTime.string(postMs: post.pos.ms, nowMs: nowMs)
+        let a = NewsAge.string(postMs: post.pos.ms, nowMs: nowMs)
+        guard t != timeLabel.text || a != ageText else { return false }
+        timeLabel.text = t
+        ageText = a
+        updateAccessibility()
+        setNeedsLayout()
+        return true
     }
 
     private func showAllText() {
@@ -263,10 +291,11 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
 
     @objc private func showMoreTapped() { onShowMore?() }
 
-    /// A link opens; any other text is a row tap (mentions, hashtags and code do nothing of their own).
+    /// A link opens; any other text of a cut post shows the rest (ANIMATIONS 13.1), of a whole one is a
+    /// row tap (mentions, hashtags and code do nothing of their own).
     @objc private func textTapped(_ g: UITapGestureRecognizer) {
         guard let post, !shape.isSummary, !post.links.isEmpty, let a = textLabel.attributedText, a.length > 0 else {
-            onRowTap?()
+            plainTextTapped()
             return
         }
         let p = g.location(in: textLabel)
@@ -288,7 +317,15 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
                 return
             }
         }
-        onRowTap?()
+        plainTextTapped()
+    }
+
+    private func plainTextTapped() {
+        if shape.isCut, !showMoreLabel.isHidden {
+            onShowMore?()
+        } else {
+            onRowTap?()
+        }
     }
 
     static func url(_ s: String) -> URL? {
@@ -317,6 +354,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
             parts.append(post.media[0].kind == .video ? "Video" : "Photo")
         }
         parts.append(viewsSpoken)
+        if unread { parts.append("unread") }
         accessibilityValue = parts.joined(separator: ", ")
     }
 
@@ -346,6 +384,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         if let s = shape.showMore {
             let sw = ceil(showMoreLabel.sizeThatFits(CGSize(width: s.width, height: s.height)).width)
             showMoreLabel.frame = CGRect(x: s.minX, y: s.minY, width: min(sw, s.width), height: s.height)
+            showMoreHit.frame = CGRect(x: s.minX, y: s.minY, width: s.width, height: max(s.height, 44))
         }
         if let g = shape.gallery {
             gallery.frame = CGRect(x: 0, y: g.minY, width: w, height: g.height)
@@ -411,33 +450,29 @@ final class NewsGalleryItemView: UIView {
         ref = m.ref
         image.image = nil
         let size = bounds.size == .zero ? CGSize(width: 270, height: 270) : bounds.size
-        // The thumbnail first (always loads, SPEC 6.9); then, for a photo or GIF with its own file, the
-        // full picture when the app's photo auto-download policy allows it on this network.
+        // The thumbnail first (always loads, SPEC 6.9); then the loader's gallery picture, which
+        // follows News's one media policy (NewsMediaPolicy: a photo's full file when the app's photo
+        // auto-download allows it on this network; a GIF or video keeps its poster).
         let thumbKey: String? = m.thumbRef ?? (m.kind == .video ? nil : m.ref)
         if let k = thumbKey, !k.isEmpty, let hit = NewsMediaLoader.shared.cached(ref: k, size: size) {
             image.image = hit
         }
-        var full: NewsMedia?
-        if m.kind != .video, m.thumbRef != nil, AutoDownloadPrefs.allowedNow(.photos) {
-            full = NewsMedia(ref: m.ref, url: m.url, exp: m.exp, thumbRef: nil, thumbUrl: nil, w: m.w, h: m.h,
-                             kind: m.kind, durationSec: m.durationSec)
-        }
-        if let f = full, let hit = NewsMediaLoader.shared.cached(ref: f.ref, size: size) {
+        let wantsFull = m.kind == .photo && m.thumbRef != nil && NewsMediaPolicy.fullAllowed(.photo)
+        if wantsFull, let hit = NewsMediaLoader.shared.cached(ref: m.ref, size: size) {
             image.image = hit
             return
         }
-        if full == nil, image.image != nil { return }
+        if !wantsFull, image.image != nil { return }
         let want = m.ref
         let needThumb = image.image == nil
-        let fullMedia = full
         task = Task { @MainActor [weak self] in
             if needThumb {
                 let img = await NewsMediaLoader.shared.image(for: m, size: size, cid: cid, mid: mid)
                 guard !Task.isCancelled, let self, self.ref == want else { return }
                 if let img { self.image.image = img }
             }
-            guard let fullMedia else { return }
-            let big = await NewsMediaLoader.shared.image(for: fullMedia, size: size, cid: cid, mid: mid)
+            guard wantsFull else { return }
+            let big = await NewsMediaLoader.shared.galleryImage(for: m, size: size, cid: cid, mid: mid)
             guard !Task.isCancelled, let self, self.ref == want, let big else { return }
             self.image.image = big
         }
