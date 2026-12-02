@@ -1195,6 +1195,14 @@ struct ChatSearchPage: View {
         return m
     }
 
+    /// A chat the search page may show as a chat: not somebody's pending request to me (it lives on
+    /// Message Requests only, and a blocked stranger's with it), not one I cleared. The same rules
+    /// `MainShell.visible` and `recentModel` apply.
+    private func listable(_ c: Conversation) -> Bool {
+        MessageRequests.stance(c, myUid: me) != .incoming && !c.isCleared(me)
+            && !(MessageRequests.rawStance(c, myUid: me) == .incoming && c.isBlockedByMe(me))
+    }
+
     /// A public group remembered in Recent, rebuilt from what was saved.
     private static func savedGroup(_ e: RecentSearches.Entry) -> PublicGroupHit? {
         PublicGroupHit(["kind": "group", "cid": e.key, "handle": e.handle,
@@ -1324,6 +1332,10 @@ struct ChatSearchPage: View {
             let cid = ChatService.convId(me, u.id)
             guard !seen.contains(cid) else { continue }
             if let c = repo.conversations.first(where: { $0.id == cid }) {
+                // The server counts any 1:1 doc as a shared chat, a pending request and a chat I
+                // cleared too. Those stay off the page here as they do in the chat list, and no
+                // person row stands in for them (a tap would open the request past Requests).
+                guard listable(c) else { continue }
                 m.chats[cid] = c
                 mark(c)
                 localRows.append(SearchPageRow(kind: .chat, key: cid))
