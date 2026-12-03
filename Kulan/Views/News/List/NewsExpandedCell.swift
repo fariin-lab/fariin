@@ -516,8 +516,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         if let q = shape.quote { quoteCard.frame = q }
 
         let hair = 1 / max(1, traitCollection.displayScale)
-        let sx: CGFloat = separatorFull ? NewsRowMetrics.side : m.column
-        separator.frame = CGRect(x: sx, y: root.bounds.height - hair, width: max(0, w - sx - m.trailing), height: hair)
+        // Owner 2026-12-03: the line under a full post runs edge to edge, left to right.
+        separator.frame = CGRect(x: 0, y: root.bounds.height - hair, width: w, height: hair)
     }
 }
 
