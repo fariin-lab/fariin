@@ -2028,6 +2028,11 @@ struct StoryEditorView: View {
 
             videoMark
 
+            // A tap on empty canvas closes the reaction sticker's emoji row (or its Flip menu) and
+            // keeps the emoji. UNDER the stickers, so the sticker itself still drags, pinches,
+            // turns and takes its tap while the row is up. See `stickerPopupCatcher`.
+            stickerPopupCatcher.zIndex(drawingOnTop ? 0.5 : 2.5)
+
             // Stickers — above the photo, UNDER the text. A caption is the thing you want readable
             // when the two land on each other, and the same order is baked in `flatten`.
             ForEach($stickers) { $s in
@@ -2036,7 +2041,16 @@ struct StoryEditorView: View {
                     canvasSize: canvasSize,
                     interactive: !isDrawing && editingID == nil,
                     // A chip cycles its colour; the reposted post's card switches light / dark.
-                    onTapChip: { if s.id == postCardStickerID { togglePostCard() } else { cycleChipColour(s.id) } },
+                    // The reaction sticker: a tap opens its emoji row (see `tapReactionSticker`).
+                    onTapChip: {
+                        // A tap on ANOTHER sticker closes the reaction sticker's row or menu.
+                        if s.reaction == nil, stickerMenuID != nil || reactionPickerID != nil {
+                            closeStickerPopups()
+                        }
+                        if s.id == postCardStickerID { togglePostCard() }
+                        else if s.reaction != nil { tapReactionSticker(s.id) }
+                        else { cycleChipColour(s.id) }
+                    },
                     tapsAsCard: s.id == postCardStickerID,
                     onDragChange: { live in
                         beginOverlayDrag(s.id)
@@ -2116,8 +2130,12 @@ struct StoryEditorView: View {
                     isSelected: selectedID == o.id,
                     canvasSize: canvasSize,
                     interactive: !isDrawing && editingID == nil,
-                    onTap: { selectedID = o.id; editingID = o.id },
+                    onTap: {
+                        if stickerMenuID != nil || reactionPickerID != nil { closeStickerPopups() }
+                        selectedID = o.id; editingID = o.id
+                    },
                     onDragChange: { live in
+                        if stickerMenuID != nil || reactionPickerID != nil { closeStickerPopups() }
                         beginOverlayDrag(o.id)
                         Self.lastOverlayDrag = Date()
                         let hot = isOverTrash(live)
@@ -4292,6 +4310,22 @@ struct StoryEditorView: View {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
+    /// ⛔ A TAP ON THE PLACED REACTION STICKER (owner 2026-12-03: "after choosing an emoji I cannot
+    /// change it again"). The reference app's way: a tap opens the emoji row again so another can be
+    /// picked. With the row already open over it, the tap switches white / dark, which is what a
+    /// tap did before, so that choice is still one tap away.
+    @MainActor private func tapReactionSticker(_ id: UUID) {
+        if reactionPickerID == id {
+            cycleChipColour(id)
+            return
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            stickerMenuID = nil
+            reactionPickerID = id
+        }
+    }
+
     /// Hold on the reaction sticker: its options (Flip), over it.
     @MainActor private func openStickerMenu(_ id: UUID) {
         reactionPickerID = nil
@@ -4339,14 +4373,25 @@ struct StoryEditorView: View {
         showChipHint()
     }
 
-    /// The emoji row over a just-added reaction sticker, and the hold-menu's Flip.
+    /// ⛔ THE TAP-ELSEWHERE CATCHER FOR THE TWO POPUPS BELOW (owner 2026-12-03: "when the emoji row
+    /// is showing I cannot move the sticker"). It used to be part of `reactionStickerPopups`, which
+    /// sits ABOVE the stickers, so this full-canvas layer took every touch meant for the sticker
+    /// under it. It is its own layer now, laid UNDER the stickers: a tap on empty canvas still lands
+    /// here and closes the row (keeping the emoji), while the sticker gets its own drag, pinch,
+    /// turn and tap. Starting a drag closes the row (`onDragChange`), the reference app's way.
+    @ViewBuilder private var stickerPopupCatcher: some View {
+        if reactionPickerID != nil || stickerMenuID != nil {
+            Color.black.opacity(0.001)
+                .contentShape(Rectangle())
+                .onTapGesture { closeStickerPopups() }
+        }
+    }
+
+    /// The emoji row over a reaction sticker, and the hold-menu's Flip. Only the controls themselves
+    /// take touches here; the tap-elsewhere layer is `stickerPopupCatcher`, under the stickers.
     @ViewBuilder private var reactionStickerPopups: some View {
         if let id = reactionPickerID, let s = stickers.first(where: { $0.id == id }) {
             ZStack {
-                // A tap anywhere else closes the row and keeps the heart.
-                Color.black.opacity(0.001)
-                    .contentShape(Rectangle())
-                    .onTapGesture { closeStickerPopups() }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         ForEach(EmojiCatalog.channelReactions, id: \.char) { item in
@@ -4369,9 +4414,6 @@ struct StoryEditorView: View {
             }
         } else if let id = stickerMenuID, let s = stickers.first(where: { $0.id == id }) {
             ZStack {
-                Color.black.opacity(0.001)
-                    .contentShape(Rectangle())
-                    .onTapGesture { closeStickerPopups() }
                 Button { flipReaction(id) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.left.and.right").font(.system(size: 15, weight: .semibold))
@@ -4462,7 +4504,8 @@ struct StoryEditorView: View {
     @MainActor private func cycleChipColour(_ id: UUID) {
         // The reaction sticker: white <-> dark (the 0.93 dip is `bounce`, already playing).
         if let i = stickers.firstIndex(where: { $0.id == id }), var r = stickers[i].reaction {
-            if stickerMenuID != nil || reactionPickerID != nil { closeStickerPopups() }
+            // The emoji row stays open over its own sticker (`tapReactionSticker`); the Flip menu goes.
+            if stickerMenuID != nil { closeStickerPopups() }
             r.dark.toggle()
             withAnimation(.easeInOut(duration: 0.2)) { stickers[i].reaction = r }
             if let img = Self.reactionStill(r, side: stickers[i].baseWidth) { stickers[i].image = img }
