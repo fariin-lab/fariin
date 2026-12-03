@@ -1601,7 +1601,7 @@ struct ThreadView: View {
         // card came late). A channel under a page of posts has nothing older to wait for, so it does
         // not wait for the rows or the server. An old channel's count may be short of its real
         // history; a full page then takes the card away again, so it never sits between pages.
-        if let conv = conversation, conv.isChannel, !preview,
+        if let conv = conversation, conv.isChannel, !preview, !channelCardWaitsForRows,
            (repo.didInitialLoad && repo.historyStartReached)
             || (repo.items.count < 20 && conv.postCount < 20) {
             if conv.admins.contains(me) || conv.isOwner(me) {
@@ -1620,6 +1620,21 @@ struct ThreadView: View {
         let key = [conv.id, conv.title, conv.avatarUrl ?? "", "\(conv.users.count)", "\(conv.admins.count)",
                    conv.createdBy, "\(dark)", "\(conv.hashValue)"].joined(separator: "|")
         return (AnyView(GroupWelcomeCard(conv: conv, me: me, dark: dark).padding(.vertical, 20)), key)
+    }
+
+    /// ⛔ NO CHANNEL CARD OVER THE SKELETON (owner 2026-12-03, a channel opened from News: the grey
+    /// placeholder bubbles and the channel's card drawn together, the card on top). The short-channel
+    /// rule above (`postCount < 20`) put the card up before a single row was here. With no rows the
+    /// card waits until the history load has finished: no skeleton, and the server has answered (or
+    /// cannot: failed, locked, cleared). Otherwise the skeleton would go, the card would show alone,
+    /// and the posts landing a moment later would push it up. Once rows are here this is false, so
+    /// the card comes in with them (the list fades it in once placed) and a cached channel keeps its
+    /// card from the first frame.
+    private var channelCardWaitsForRows: Bool {
+        guard repo.items.isEmpty else { return false }
+        if showsSkeleton || !repo.didInitialLoad { return true }
+        return !(repo.serverWindowSettled || repo.listenerFailed || repo.clearExplainsEmpty
+                 || repo.lockedGuest || repo.moderationLocked)
     }
 
     @ViewBuilder private var encryptionNotice: some View {
@@ -1641,7 +1656,9 @@ struct ThreadView: View {
         } else if repo.didInitialLoad, isGroup, !notAMember, !preview, let conv = conversation,
            repo.items.isEmpty, !conv.isChannel, !repo.historyTopUpRunning {
             GroupWelcomeCard(conv: conv, me: me, dark: dark)
-        } else if repo.didInitialLoad, repo.items.isEmpty, !notAMember, !isGroup {
+        } else if repo.didInitialLoad, repo.items.isEmpty, !notAMember, !isGroup, !showsSkeleton {
+            // `!showsSkeleton` (owner 2026-12-03): never the empty chat's line over the loading
+            // placeholders; a thin history still paging in is loading, not empty.
             // Groups are NOT end-to-end encrypted (owner 2026-10-19 / 2026-10-23), so a group never
             // wears the lock line; and since 2026-10-28 no "not encrypted" line either (owner: it made
             // people doubt the group). 1:1 chats keep theirs word for word.
