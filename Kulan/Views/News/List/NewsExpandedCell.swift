@@ -438,17 +438,19 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         let m = NewsExpandedMetrics.self
         let line = shape.channelLine
 
-        // Right side of the channel line, from the trailing edge: chevron, time, eye + views.
+        // Channel line (owner 2026-12-03): name with the time right after it on the left;
+        // eye + views, then the chevron, on the right.
         let cs = chevron.image?.size ?? CGSize(width: 6, height: 10)
         chevron.frame = CGRect(x: w - m.trailing - ceil(cs.width), y: line.minY, width: ceil(cs.width), height: line.height)
-        let tw = ceil(timeLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: line.height)).width)
-        timeLabel.frame = CGRect(x: chevron.frame.minX - m.metaGap - tw, y: line.minY, width: tw, height: line.height)
         let vw = ceil(viewsLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: line.height)).width)
-        viewsLabel.frame = CGRect(x: timeLabel.frame.minX - m.metaGap - vw, y: line.minY, width: vw, height: line.height)
+        viewsLabel.frame = CGRect(x: chevron.frame.minX - m.metaGap - vw, y: line.minY, width: vw, height: line.height)
         let es = ceil(eyeView.image?.size.width ?? 14)
         eyeView.frame = CGRect(x: viewsLabel.frame.minX - 3 - es, y: line.minY, width: es, height: line.height)
-        nameLabel.frame = CGRect(x: m.column, y: line.minY,
-                                 width: max(0, eyeView.frame.minX - m.metaGap - m.column), height: line.height)
+        let tw = ceil(timeLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: line.height)).width)
+        let room = max(0, eyeView.frame.minX - m.metaGap - m.column - m.metaGap - tw)
+        let nw = min(room, ceil(nameLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: line.height)).width))
+        nameLabel.frame = CGRect(x: m.column, y: line.minY, width: nw, height: line.height)
+        timeLabel.frame = CGRect(x: nameLabel.frame.maxX + m.metaGap, y: line.minY, width: tw, height: line.height)
 
         if let f = shape.forward { forwardLabel.frame = f }
         if let t = shape.text { textLabel.frame = t }
