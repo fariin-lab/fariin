@@ -112,8 +112,9 @@ enum NewsDividerMetrics {
 enum NewsExpandedMetrics {
     /// Owner's "Full" picture (2026-12-03): a round 46 pt avatar 14 pt in, its top level with the
     /// name's capitals; the text column starts 8 pt past it.
-    static let avatar: CGFloat = 46
-    static let avatarX: CGFloat = 14
+    /// Owner 2026-12-03 (build 1304): 44, not 46. Moved 1 pt right so its centre stays at 37.
+    static let avatar: CGFloat = 44
+    static let avatarX: CGFloat = 15
     static let avatarY: CGFloat = 8
     /// The content column starts here and ends 16 pt from the right edge.
     static let column: CGFloat = 68
