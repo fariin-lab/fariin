@@ -246,10 +246,11 @@ struct DiscoverChannelsView: View {
     /// Explore's two tabs (owner 2026-11-10): Channels, then public Groups.
     enum Tab: String, CaseIterable { case channels = "Channels", groups = "Groups" }
     @State private var tab: Tab = .channels
-    /// The page's width, for the bar's switch.
-    @State private var barWidth: CGFloat = 0
-    /// What the back button takes at each side of the bar: 16 margin, a 44 circle, 10 air.
-    static let barSide: CGFloat = 70
+    /// The compose button's page (owner 2026-12-03): New Channel on the Channels tab, New Group on Groups.
+    enum Create: String, Identifiable { case channel, group; var id: String { rawValue } }
+    @State private var creating: Create?
+    /// The channel whose "Following" was tapped, waiting on the Leave Channel alert.
+    @State private var unfollowAsk: ChannelService.Discovered?
     @State private var groupRows: [GroupDirectory.Discovered] = ExploreCache.cachedGroups() ?? []
     @State private var groupsLoading = true
     @State private var groupsFailed = false
@@ -280,64 +281,13 @@ struct DiscoverChannelsView: View {
         if embedded { content } else { NavigationStack { content } }
     }
 
+    // ⛔ EXPLORE REDESIGN (owner 2026-12-03, his picture): the centred "Explore" title in the bar,
+    // Back on the left, a filled round compose button on the right; under the bar the full-width
+    // search field, then the full-width "Channels | Groups" switch; rows with no lines, squircle
+    // photos, bold name + seal + grey "Official", "N followers", a Follow / Following capsule.
+    // Split in two pieces (AnyView between them) so no single modifier chain grows long.
     private var content: some View {
-            List {
-                // The tabs moved up into the bar (design C, owner 2026-11-11): the list starts right
-                // under the search field.
-                if tab == .groups {
-                    groupsSection
-                } else if loading && rows.isEmpty {
-                    // Rows shaped like the channels on their way, not a spinner (owner 2026-10-31).
-                    ForEach(0..<8, id: \.self) { i in
-                        DiscoverRowSkeleton(nameWidth: [130, 100, 160, 115][i % 4], delayed: true)
-                            .listRowSeparator(.hidden)
-                    }
-                } else if failed && rows.isEmpty {
-                    Text("Couldn't load channels. Check your connection and try again.")
-                        .foregroundStyle(.secondary).listRowBackground(Color.clear)
-                } else if rows.isEmpty {
-                    Text("No public channels yet. Only public channels show here: to list yours, open it, tap its name, then Channel Settings > Channel Type > Public.")
-                        .foregroundStyle(.secondary).listRowBackground(Color.clear)
-                } else if shown.isEmpty {
-                    Text("No channels match \u{201C}\(query.trimmingCharacters(in: .whitespaces))\u{201D}.")
-                        .foregroundStyle(.secondary).listRowSeparator(.hidden)
-                } else {
-                    ForEach(shown) { row($0) }
-                }
-            }
-            // ⛔ DESIGN A (owner 2026-11-10, picked from 4 mockups): a plain list, round photos,
-            // name + tick + follower count, a solid Follow pill that turns grey "Following".
-            // No card, no descriptions, a search field under the title.
-            .listStyle(.plain)
-            // ⛔ AT THE TOP, ALWAYS SHOWN (owner 2026-11-10, his mockup): the grey field under the title,
-            // as the chat list's and Add People's, not iOS 26's default bar at the bottom.
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: tab == .groups ? "Search groups" : "Search channels")
-            // The title stays for VoiceOver and the back menu; the bar shows the switch in its place.
-            .navigationTitle("Explore")
-            .navigationBarTitleDisplayMode(.inline)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
-            .toolbar {
-                // ⛔ DESIGN C (owner 2026-11-11): "Channels | Groups" in the bar where the title was,
-                // filling it, with the back button's width left free on the right too so it sits centred.
-                // ⛔ THE iOS SWITCH, NOT A DRAWN ONE (owner 2026-11-12: "someone removed the iOS pill
-                // tab?"). Design C's hand-drawn capsule (`ExploreTabSwitch`, kept below, unused) read
-                // as flat text and a white pill; the system segmented control is the liquid glass
-                // pill he means. Same place in the bar, same width.
-                ToolbarItem(placement: .principal) {
-                    Picker("Show", selection: $tab) {
-                        ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: max(160, barWidth - 2 * Self.barSide))
-                }
-                .sharedBackgroundVisibility(.hidden)   // the switch is its own glass; no second capsule
-                if !embedded {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel("Close")
-                    }
-                }
-            }
+            AnyView(pageLook)
             .refreshable { if tab == .groups { await loadGroups(force: true) } else { await load(force: true) } }
             // Channels first, then the Groups tab behind it, so switching tabs finds it ready.
             .task {
@@ -403,6 +353,131 @@ struct DiscoverChannelsView: View {
             }
     }
 
+    /// The list with its bar, search field and switch.
+    private var pageLook: some View {
+        List {
+            // The switch sits under the search field (owner 2026-12-03), the rows right under it.
+            if tab == .groups {
+                groupsSection
+            } else if loading && rows.isEmpty {
+                // Rows shaped like the channels on their way, not a spinner (owner 2026-10-31).
+                ForEach(0..<8, id: \.self) { i in
+                    DiscoverRowSkeleton(nameWidth: [130, 100, 160, 115][i % 4], delayed: true)
+                        .listRowSeparator(.hidden)
+                }
+            } else if failed && rows.isEmpty {
+                Text("Couldn't load channels. Check your connection and try again.")
+                    .foregroundStyle(.secondary).listRowBackground(Color.clear)
+            } else if rows.isEmpty {
+                Text("No public channels yet. Only public channels show here: to list yours, open it, tap its name, then Channel Settings > Channel Type > Public.")
+                    .foregroundStyle(.secondary).listRowBackground(Color.clear)
+            } else if shown.isEmpty {
+                Text("No channels match \u{201C}\(query.trimmingCharacters(in: .whitespaces))\u{201D}.")
+                    .foregroundStyle(.secondary).listRowSeparator(.hidden)
+            } else {
+                ForEach(shown) { row($0) }
+            }
+        }
+        // ⛔ DESIGN A (owner 2026-11-10, picked from 4 mockups): a plain list, no lines, no cards,
+        // no descriptions. Photos are squircles for channels since 2026-11-10.
+        .listStyle(.plain)
+        // ⛔ AT THE TOP, ALWAYS SHOWN (owner 2026-11-10; 2026-12-03 picture: one word, "Search").
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        .navigationTitle("Explore")
+        .navigationBarTitleDisplayMode(.inline)
+        // The switch rides under the search field, pinned while the rows scroll under it (the
+        // system's scroll edge effect fades them).
+        .safeAreaBar(edge: .top, spacing: 0) { tabSwitch }
+        .toolbar { exploreToolbar }
+        // Pushed on this page's stack, not a sheet (owner 2026-10-31: the big apps slide New Channel
+        // in from the right); its X is the system's Back.
+        .navigationDestination(item: $creating) { createPage($0) }
+        .alert("Leave Channel?", isPresented: unfollowAlertShown, presenting: unfollowAsk) { c in
+            Button("Leave Channel", role: .destructive) { unfollow(c) }
+            Button("Cancel", role: .cancel) {}
+        } message: { c in
+            Text("Are you sure you want to leave \u{201C}\(c.title)\u{201D}? You'll stop getting its posts.")
+        }
+    }
+
+    /// ⛔ THE iOS SWITCH, NOT A DRAWN ONE (owner 2026-11-12): the system segmented control, which
+    /// iOS 26 draws as liquid glass. Out of the bar since 2026-12-03: full width under the search field.
+    private var tabSwitch: some View {
+        Picker("Show", selection: $tab) {
+            ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.large)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+    }
+
+    @ToolbarContentBuilder private var exploreToolbar: some ToolbarContent {
+        // The title in the picture's regular weight, centred; `navigationTitle` stays for VoiceOver
+        // and the back menu.
+        ToolbarItem(placement: .principal) {
+            Text("Explore").font(.body).foregroundStyle(.primary).lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .sharedBackgroundVisibility(.hidden)
+        if !embedded {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { dismiss() } label: { Image(systemName: "xmark") }.accessibilityLabel("Close")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) { composeButton }
+    }
+
+    /// The chat list's compose look (filled circle in the action colour, the pen in its opposite):
+    /// opens New Channel on the Channels tab, New Group on Groups.
+    private var composeButton: some View {
+        Button { creating = tab == .groups ? .group : .channel } label: {
+            // Nudged up as the chat list's: the pencil's tip sits the square low in its box.
+            Image(systemName: "square.and.pencil").foregroundStyle(Color.onFariinAction).offset(y: -1.5)
+        }
+        .buttonStyle(.glassProminent)
+        .tint(Color.fariinAction)
+        .foregroundStyle(Color.onFariinAction)
+        .accessibilityLabel(tab == .groups ? "New Group" : "New Channel")
+    }
+
+    @ViewBuilder private func createPage(_ kind: Create) -> some View {
+        switch kind {
+        case .channel: NewChannelView(onOpen: { t in openCreated(t) }, embedded: true)
+        case .group: NewGroupView(embedded: true) { t in openCreated(t) }
+        }
+    }
+
+    /// The new channel or group opens once its pages are popped: on this page's stack when it opens
+    /// things in place (Back returns here), otherwise the way Create a Similar Group opens it.
+    private func openCreated(_ t: ChatTarget) {
+        creating = nil
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if opensInPlace {
+                door = .chat(t)
+            } else {
+                let router = AppRouter.shared
+                router.pendingChatName = t.name
+                router.pendingChatPhoto = t.photo
+                router.pendingChatId = t.id
+            }
+        }
+    }
+
+    private var unfollowAlertShown: Binding<Bool> {
+        Binding(get: { unfollowAsk != nil }, set: { if !$0 { unfollowAsk = nil } })
+    }
+
+    /// Leave with the app's Undo bar (`GroupInfoView.unfollowNow`): the row reads Follow at once, the
+    /// server unfollows after 5 s unless Undo comes first.
+    private func unfollow(_ c: ChannelService.Discovered) {
+        unfollowAsk = nil
+        LeaveGroupUndo.shared.start(cid: c.cid, title: c.title, kind: .unfollow)
+    }
+
     /// The Groups tab: public groups, round photos (groups are round, channels squircle), "N members",
     /// Join. Tapping a row opens the group: its chat if I'm in it, else its join page.
     @ViewBuilder private var groupsSection: some View {
@@ -445,10 +520,10 @@ struct DiscoverChannelsView: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    AvatarView(name: g.title, photoUrl: g.photoUrl, size: 52)
+                    AvatarView(name: g.title, photoUrl: g.photoUrl, size: Self.photoSize)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
-                            Text(g.title).font(.body.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                            Text(g.title).font(.body.weight(.bold)).foregroundStyle(.primary).lineLimit(1)
                                 .layoutPriority(1)
                             GroupVerifiedMark(on: g.verified, size: 14, label: g.label)
                         }
@@ -518,6 +593,9 @@ struct DiscoverChannelsView: View {
     /// Find Channels pushed from the chat list's compass (owner 2026-11-10: slides in from the right).
     struct Route: Hashable {}
 
+    /// Row photo size (owner 2026-12-03 picture), the same in both tabs and in `DiscoverRowSkeleton`.
+    static let photoSize: CGFloat = 48
+
     private func row(_ c: ChannelService.Discovered) -> some View {
         HStack(spacing: 12) {
             Button {
@@ -532,10 +610,10 @@ struct DiscoverChannelsView: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    AvatarView(name: c.title, photoUrl: c.photoUrl, size: 52).avatarSquircle(true)   // channels wear the squircle (owner 2026-11-10)
+                    AvatarView(name: c.title, photoUrl: c.photoUrl, size: Self.photoSize).avatarSquircle(true)   // channels wear the squircle (owner 2026-11-10)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
-                            Text(c.title).font(.body.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                            Text(c.title).font(.body.weight(.bold)).foregroundStyle(.primary).lineLimit(1)
                                 .layoutPriority(1)
                             GroupVerifiedMark(on: c.verified, size: 14, label: c.label)
                             // The official channel says so (owner 2026-10-30), in the app's grey. It gives
@@ -561,7 +639,8 @@ struct DiscoverChannelsView: View {
             followButton(c)
         }
         // Closer rows (owner 2026-11-10: the gap between channels was too big): the list's own row
-        // padding replaced by 8 pt above and below, so 52 pt faces sit 16 pt apart.
+        // padding replaced by 8 pt above and below. 48 pt photos since the 2026-12-03 picture
+        // (rows 64 pt apart there).
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         // No lines between rows (owner 2026-11-10).
         .listRowSeparator(.hidden)
@@ -582,12 +661,26 @@ struct DiscoverChannelsView: View {
     /// holds "Following" until the follow list catches up (owner 2026-10-30: it flickered back).
     private func followButton(_ c: ChannelService.Discovered) -> some View {
         ExploreJoinPill(idleTitle: "Follow", doneTitle: "Following",
-                        isDone: isMine(c.cid) || justFollowed.contains(c.cid)) {
+                        isDone: isMine(c.cid) || justFollowed.contains(c.cid),
+                        onDoneTap: canUnfollow(c.cid) ? { unfollowAsk = c } : nil) {
+            // Follow again inside the leave's 5 s: that is the bar's Undo (nothing reached the
+            // server yet); a fresh follow would be undone by the waiting unfollow.
+            let undo = LeaveGroupUndo.shared
+            if undo.barCid == c.cid, undo.barKind == .unfollow { undo.undo(); return .done }
             if try await ChannelService.follow(cid: c.cid) == "requested" { return .requested }
             justFollowed.insert(c.cid)
             return .done
         }
         .id(c.cid)
+    }
+
+    /// "Following" taps to leave (owner 2026-12-03) for a follower only. The channel's own admins are
+    /// members, not followers: their pill stays as it is, leaving is on the channel's page.
+    private func canUnfollow(_ cid: String) -> Bool {
+        guard !LeaveGroupUndo.shared.hiddenIds.contains(cid) else { return false }
+        let me = AuthService.shared.uid ?? ""
+        let member = ConversationsRepository.shared.conversations.contains { $0.id == cid && $0.users.contains(me) }
+        return !member && (follows.follows(cid) || justFollowed.contains(cid))
     }
 
     /// The kept channels stay on screen while the server answers; a fresh-enough answer is not asked
@@ -635,8 +728,21 @@ struct ExploreJoinPill: View {
     let doneTitle: String
     /// Already in / following, from the live lists (or the caller's stand-in after `act`).
     let isDone: Bool
+    /// A tap on the done state (Explore's "Following" asks to leave, owner 2026-12-03). nil: the done
+    /// pill takes no tap, as before.
+    let onDoneTap: (() -> Void)?
     /// Joins or follows. Throws on refusal. The caller marks itself "done" before returning `.done`.
     let act: () async throws -> Outcome
+
+    /// Written out so the trailing closure is always `act`, whatever `onDoneTap` holds.
+    init(idleTitle: String, doneTitle: String, isDone: Bool, onDoneTap: (() -> Void)? = nil,
+         act: @escaping () async throws -> Outcome) {
+        self.idleTitle = idleTitle
+        self.doneTitle = doneTitle
+        self.isDone = isDone
+        self.onDoneTap = onDoneTap
+        self.act = act
+    }
 
     @State private var working = false
     @State private var requested = false
@@ -647,6 +753,8 @@ struct ExploreJoinPill: View {
     @State private var shakes = 0
 
     private var grey: Bool { isDone || requested }
+    /// Done, and the caller takes a tap on it.
+    private var doneTappable: Bool { isDone && !requested && onDoneTap != nil }
 
     var body: some View {
         Button { tap() } label: {
@@ -687,10 +795,11 @@ struct ExploreJoinPill: View {
         }
         .modifier(PillShake(travel: CGFloat(shakes)))
         .animation(.linear(duration: 0.36), value: shakes)
-        .disabled(grey || working)
+        .disabled((grey && !doneTappable) || working)
     }
 
     private func tap() {
+        if doneTappable, !working, let onDoneTap { onDoneTap(); return }
         guard !grey, !working else { return }
         working = true
         Task {

@@ -488,7 +488,7 @@ struct DiscoverRowSkeleton: View {
     }
     private var rowShape: some View {
         HStack(spacing: 12) {
-            SkeletonBlock(width: 52, height: 52, radius: 15)
+            SkeletonBlock(width: DiscoverChannelsView.photoSize, height: DiscoverChannelsView.photoSize, radius: 14)
             VStack(alignment: .leading, spacing: 8) {
                 SkeletonBlock(width: nameWidth, height: 13)
                 SkeletonBlock(width: 80, height: 10)
