@@ -12494,7 +12494,11 @@ struct ThreadView: View {
         // coming, so it is the empty chat with its card, never the loading state.
         if repo.clearExplainsEmpty { return false }
         if repo.historyTopUpRunning { return true }
-        guard conversation?.isChannel == true, !repo.previewOnly, !repo.lockedGuest, !repo.moderationLocked else { return false }
+        // A visitor (`previewOnly`) waits too (owner 2026-12-03, a channel opened from News): its
+        // window listener always hears the server (`ServerAnswerGate`) or fails (`listenerFailed`),
+        // so an empty first cache window is still loading, never a blank screen or the card alone.
+        // Locked and moderated pages have no listener to answer, so they settle at once.
+        guard conversation?.isChannel == true, !repo.lockedGuest, !repo.moderationLocked else { return false }
         return !repo.serverWindowSettled && !repo.listenerFailed
     }
 
