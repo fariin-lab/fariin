@@ -154,6 +154,9 @@ struct ArticleEditorContext {
             MainActor.assumeIsolated {
                 guard let self, !self.session.readOnly else { return }
                 if let s = self.focusedSegment, s.markedTextRange != nil { s.unmarkText() }
+                // The title too, as closeEditor does: an open composition there keeps
+                // `isComposing` true and flushToSession would skip the save (bughunt-1203 M4).
+                if self.titleView.markedTextRange != nil { self.titleView.unmarkText() }
                 self.flushToSession(now: true)
                 self.session.flushNow()
             }
