@@ -257,6 +257,24 @@ final class NewsLayoutTests: XCTestCase {
         XCTAssertEqual(NewsPullMath.iconAlpha(gap: 300), 1)
     }
 
+    func testDropIconPlaysWithThePull() {
+        // ANIMATIONS 5.3: smooth(ramp(p, 0.3, 1)), p = g / 76.
+        XCTAssertEqual(NewsPullMath.iconProgress(gap: 0), 0)
+        XCTAssertEqual(NewsPullMath.iconProgress(gap: 76 * 0.3), 0, accuracy: 0.0001)
+        XCTAssertEqual(NewsPullMath.iconProgress(gap: 76 * 0.65), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(NewsPullMath.iconProgress(gap: 76), 1, accuracy: 0.0001)
+        XCTAssertEqual(NewsPullMath.arcLength(progress: 0), 0.08, accuracy: 0.0001)
+        XCTAssertEqual(NewsPullMath.arcLength(progress: 1), 0.72, accuracy: 0.0001)
+        XCTAssertEqual(NewsPullMath.arcTurn(progress: 2), .pi, accuracy: 0.0001)
+    }
+
+    func testRetractIsSmoothstepOverPointThree() {
+        XCTAssertEqual(NewsPullMath.retractProgress(0), 0)
+        XCTAssertEqual(NewsPullMath.retractProgress(0.15), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(NewsPullMath.retractProgress(0.3), 1)
+        XCTAssertEqual(NewsPullMath.retractProgress(1), 1)
+    }
+
     func testSmoothstep() {
         XCTAssertEqual(NewsPullMath.smoothstep(0), 0)
         XCTAssertEqual(NewsPullMath.smoothstep(0.5), 0.5, accuracy: 0.0001)

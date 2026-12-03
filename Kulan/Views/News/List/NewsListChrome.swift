@@ -69,8 +69,19 @@ enum NewsPullMath {
         return restTop + (g - t) * 0.45
     }
 
-    /// The spinner fades in between 12 % and 45 % of the threshold.
+    /// The icon fades in between 12 % and 45 % of the threshold.
     static func iconAlpha(gap g: CGFloat) -> CGFloat { ramp(g / threshold, 0.12, 0.45) }
+
+    /// How far the icon has played with the pull (ANIMATIONS 5.3): smooth(ramp(p, 0.3, 1)), p = g / 76.
+    static func iconProgress(gap g: CGFloat) -> CGFloat { smoothstep(ramp(g / threshold, 0.3, 1)) }
+
+    /// Our loader's arc: its length (a share of the ring) grows from 0.08 to 0.72 with the progress,
+    /// and it turns half a turn on the way, so the icon visibly plays with the finger.
+    static func arcLength(progress p: CGFloat) -> CGFloat { mix(0.08, 0.72, min(1, max(0, p))) }
+    static func arcTurn(progress p: CGFloat) -> CGFloat { .pi * min(1, max(0, p)) }
+
+    /// The retract (ANIMATIONS 5.10, 5.11): `e` = smooth(ramp(t, 0, 0.3)).
+    static func retractProgress(_ t: CGFloat) -> CGFloat { smoothstep(ramp(t, 0, 0.3)) }
 }
 
 // MARK: - Skeleton (SPEC 8.4, ANIMATIONS 9.1-9.4)
@@ -192,7 +203,8 @@ final class NewsSkeletonView: UIView {
 
 // MARK: - Pull-to-refresh drop (SPEC 8.5, ANIMATIONS 5)
 
-/// The 44 pt glass drop under the search field. The controller poses it every frame.
+/// The 44 pt glass drop under the search field, an overlay on the page (never part of the list). The
+/// controller poses it on every scroll and display-link frame; it never moves the list itself.
 final class NewsPullDropView: UIView {
     private let glass: UIVisualEffectView = {
         let g = UIGlassEffect(style: .regular)
@@ -201,7 +213,7 @@ final class NewsPullDropView: UIView {
         v.cornerConfiguration = .capsule()
         return v
     }()
-    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let glyph = NewsPullLoaderGlyph()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -209,27 +221,111 @@ final class NewsPullDropView: UIView {
         isAccessibilityElement = false
         accessibilityElementsHidden = true
         addSubview(glass)
-        spinner.hidesWhenStopped = false
-        spinner.color = .secondaryLabel
-        addSubview(spinner)
+        addSubview(glyph)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// `center x`, top (in the superview), diameter and spinner alpha.
-    func pose(centerX: CGFloat, top: CGFloat, diameter d: CGFloat, iconAlpha: CGFloat, rotation: CGFloat = 0) {
+    /// `center x`, top (in the superview), diameter, icon alpha, the icon's pull progress (0...1,
+    /// ANIMATIONS 5.3) and its wobble (radians, 5.8). The icon box is 28 pt, scaled by d / 44.
+    func pose(centerX: CGFloat, top: CGFloat, diameter d: CGFloat, iconAlpha: CGFloat,
+              iconProgress: CGFloat = 1, rotation: CGFloat = 0) {
         frame = CGRect(x: centerX - d / 2, y: top, width: d, height: d)
         glass.frame = bounds
         let s = d / NewsMotion.dropDiameter
-        spinner.bounds = CGRect(x: 0, y: 0, width: 28, height: 28)
-        spinner.center = CGPoint(x: d / 2, y: d / 2)
-        spinner.transform = CGAffineTransform(rotationAngle: rotation).scaledBy(x: max(0.01, s), y: max(0.01, s))
-        spinner.alpha = iconAlpha
+        glyph.bounds = CGRect(x: 0, y: 0, width: NewsPullLoaderGlyph.box, height: NewsPullLoaderGlyph.box)
+        glyph.center = CGPoint(x: d / 2, y: d / 2)
+        glyph.transform = CGAffineTransform(rotationAngle: rotation).scaledBy(x: max(0.01, s), y: max(0.01, s))
+        glyph.alpha = iconAlpha
+        glyph.setProgress(iconProgress)
         isHidden = d <= NewsMotion.dropMinDiameter + 0.01 && iconAlpha <= 0.001 && top < 0
     }
 
+    func setSpinning(_ on: Bool) { glyph.setSpinning(on) }
+}
+
+/// Our own loader, drawn in code: a round-capped arc in the secondary label colour. While pulling the
+/// arc grows and turns with the pull (ANIMATIONS 5.3); while loading it keeps its length and turns
+/// once every 0.9 s (5.9).
+final class NewsPullLoaderGlyph: UIView {
+    static let box: CGFloat = 28
+    private static let ring: CGFloat = 17
+    private static let line: CGFloat = 2.5
+    /// One full turn while loading (ANIMATIONS 5.9).
+    static let loopPeriod: CFTimeInterval = 0.9
+    private static let spinKey = "news.pull.spin"
+
+    private let arc = CAShapeLayer()
+    private var spinning = false
+
+    override init(frame: CGRect) {
+        super.init(frame: CGRect(x: 0, y: 0, width: Self.box, height: Self.box))
+        isUserInteractionEnabled = false
+        arc.fillColor = nil
+        arc.lineWidth = Self.line
+        arc.lineCap = .round
+        arc.strokeStart = 0
+        arc.strokeEnd = NewsPullMath.arcLength(progress: 0)
+        layer.addSublayer(arc)
+        updateColors()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: NewsPullLoaderGlyph, _: UITraitCollection) in
+            v.updateColors()
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = CGRect(x: 0, y: 0, width: Self.box, height: Self.box)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        arc.bounds = b
+        arc.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        let r = Self.ring / 2
+        // Starts at 12 o'clock and runs clockwise.
+        arc.path = UIBezierPath(arcCenter: CGPoint(x: b.midX, y: b.midY), radius: r,
+                                startAngle: -.pi / 2, endAngle: 1.5 * .pi, clockwise: true).cgPath
+        CATransaction.commit()
+    }
+
+    private func updateColors() {
+        arc.strokeColor = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
+    }
+
+    /// Pull progress 0...1: the arc's length and its turn follow it 1:1 (no implicit animation).
+    func setProgress(_ p: CGFloat) {
+        guard !spinning else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        arc.strokeEnd = NewsPullMath.arcLength(progress: p)
+        arc.setAffineTransform(CGAffineTransform(rotationAngle: NewsPullMath.arcTurn(progress: p)))
+        CATransaction.commit()
+    }
+
     func setSpinning(_ on: Bool) {
-        if on { spinner.startAnimating() } else { spinner.stopAnimating() }
+        guard on != spinning else { return }
+        spinning = on
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if on {
+            // From the pull pose: full length, turning on from where the pull left it.
+            let from = NewsPullMath.arcTurn(progress: 1)
+            arc.strokeEnd = NewsPullMath.arcLength(progress: 1)
+            arc.setAffineTransform(.identity)
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = from
+            spin.toValue = from + 2 * .pi
+            spin.duration = Self.loopPeriod
+            spin.repeatCount = .infinity
+            spin.isRemovedOnCompletion = false
+            arc.add(spin, forKey: Self.spinKey)
+        } else {
+            arc.removeAnimation(forKey: Self.spinKey)
+            arc.strokeEnd = NewsPullMath.arcLength(progress: 0)
+            arc.setAffineTransform(.identity)
+        }
+        CATransaction.commit()
     }
 }
 
