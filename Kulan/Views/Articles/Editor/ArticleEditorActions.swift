@@ -792,6 +792,15 @@ extension ArticleEditorController {
     /// (ArticleService.sendTimeout); this one ends the busy state whatever the network layer does.
     private static let publishDeadline: UInt64 = 30_000_000_000
 
+    /// While a Publish / Update is out (it can run past the 30 s deadline), the text can't change:
+    /// a late success closes the editor, and words typed meanwhile would be neither sent nor kept.
+    private func lockForSend(_ locked: Bool) {
+        guard !session.readOnly else { return }
+        titleView.isEditable = !locked
+        for seg in textSegments { seg.isEditable = !locked }
+        if locked { view.endEditing(true) }
+    }
+
     private func sendPublish(_ model: ArticlePublishModel) {
         let isEdit = session.mode == .edit
         let aid = session.aid
@@ -808,6 +817,7 @@ extension ArticleEditorController {
                 return try await session.publish(silent: silent)
             }
             publishTask = task
+            lockForSend(true)
             DiagLog.add("ARTICLE# publish sent cid=\(context.cid.suffix(5)) edit=\(isEdit)")
         }
         publishAttempt += 1
@@ -830,7 +840,11 @@ extension ArticleEditorController {
             let result: Result<Int, Error>
             do { result = .success(try await task.value) } catch { result = .failure(error) }
             guard let self else { return }
-            if self.publishTask == task { self.publishTask = nil }
+            if self.publishTask == task {
+                self.publishTask = nil
+                // A failed send gives the text back; a success closes the editor anyway.
+                if case .failure = result { self.lockForSend(false) }
+            }
             // Only the newest tap's waiter acts (a tap after the deadline waits for the same send):
             // one close, one onPublished, one error line.
             guard self.publishAttempt == attempt else { return }
