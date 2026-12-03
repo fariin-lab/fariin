@@ -166,9 +166,6 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     override func prepareForReuse() {
         super.prepareForReuse()
         for i in items { i.reset() }
-        // An album row starts at its first tile again (a reused row never keeps another's scroll).
-        gallery.layer.removeAllAnimations()
-        gallery.setContentOffset(CGPoint(x: -gallery.contentInset.left, y: 0), animated: false)
         onShowMore = nil
         onLink = nil
         onMedia = nil
@@ -178,6 +175,12 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         quoteCard.reset()
         onRowTap = nil
         onGalleryScroll = nil
+        // An album row starts at its first tile again (a reused row never keeps another's scroll).
+        // After the callbacks are cleared: the offset change calls the gallery's scroll callback, and
+        // the list's (floating avatars) must not run from inside a dequeue.
+        gallery.layer.removeAllAnimations()
+        let home = CGPoint(x: -gallery.contentInset.left, y: 0)
+        if gallery.contentOffset != home { gallery.setContentOffset(home, animated: false) }
         accessibilityCustomActions = nil
         post = nil
         layer.removeAllAnimations()
