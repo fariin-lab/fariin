@@ -117,9 +117,16 @@ import StoryUI
     /// INSIDE the card, not outside ... exactly like the list story top card". The News page used to
     /// hang the circle half below the card (cd8ed5951 / 0137acc7a, `cornerOverlaps`); that is gone.
     /// Every strip draws the card exactly as the chat list does: circle 8 pt in, 8 pt up, inside the
-    /// picture, name right under the card. The News page differs ONLY in width (`fourAcross`).
+    /// picture, name right under the card. The News page differs ONLY in size (`fourAcross`).
     static func rowH(rowWidth: CGFloat, fourAcross: Bool) -> CGFloat {
-        vPad * 2 + cardH(cardW: cardW(rowWidth: rowWidth, fourAcross: fourAcross)) + labelGap + labelH
+        let w = cardW(rowWidth: rowWidth, fourAcross: fourAcross)
+        return vPad * 2 + cardH(cardW: w, fourAcross: fourAcross) + labelGap + labelH
+    }
+
+    /// NEWS PAGE: the card is 1.55 tall for its width, the owner's design (his 2026-12-03 picture of
+    /// the News strip). The chat list and the Stories grid keep 1.46 (`cardH(cardW:)`).
+    static func cardH(cardW w: CGFloat, fourAcross: Bool) -> CGFloat {
+        fourAcross ? w * 1.55 : cardH(cardW: w)
     }
 
     /// ⛔ NEWS PAGE: FOUR WHOLE CARDS ACROSS — owner 2026-12-03, "use my design, make 4, you already
@@ -999,6 +1006,9 @@ final class StoryCardUIView: UIControl {
     /// The width the row gave this card (`StoryRowMetrics.cardW(rowWidth:)`); before it has one,
     /// the window-based answer.
     private var cardWidth: CGFloat { bounds.width > 0 ? bounds.width : StoryRowMetrics.cardW }
+    /// News page only: the taller 1.55 card (`StoryRowMetrics.cardH(cardW:fourAcross:)`). The circle
+    /// and the name keep their places relative to the picture.
+    var fourAcross = false { didSet { if fourAcross != oldValue { setNeedsLayout() } } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1240,7 +1250,7 @@ final class StoryCardUIView: UIControl {
     override func layoutSubviews() {
         super.layoutSubviews()
         let w = cardWidth
-        let h = StoryRowMetrics.cardH(cardW: w)
+        let h = StoryRowMetrics.cardH(cardW: w, fourAcross: fourAcross)
         heroBox.frame = CGRect(x: 0, y: 0, width: w, height: h)
         clip.frame = heroBox.bounds
         cover.frame = clip.bounds
@@ -1355,6 +1365,9 @@ final class StoryUploadingCardUIView: UIView {
     private let spinHost = UIView()
     private let label = UILabel()
     private var onTap: (() -> Void)?
+    /// Same as `StoryCardUIView.fourAcross`, so the uploading card hands over to the posted one
+    /// at the same height.
+    var fourAcross = false { didSet { if fourAcross != oldValue { setNeedsLayout() } } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1434,7 +1447,7 @@ final class StoryUploadingCardUIView: UIView {
         super.layoutSubviews()
         // The width the row gave this card (see `StoryCardUIView.cardWidth`).
         let w = bounds.width > 0 ? bounds.width : StoryRowMetrics.cardW
-        let h = StoryRowMetrics.cardH(cardW: w)
+        let h = StoryRowMetrics.cardH(cardW: w, fourAcross: fourAcross)
         heroBox.frame = CGRect(x: 0, y: 0, width: w, height: h)
         clip.frame = heroBox.bounds
         imageView.frame = clip.bounds
@@ -1511,10 +1524,13 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
     /// as drawn"). nil everywhere else, and then `onOpen` runs exactly as before.
     var onOpenInOrder: ((StoryGroup, [StoryGroup]) -> Void)?
     /// NEWS PAGE ONLY: four whole cards across (see `StoryRowMetrics.cardW(rowWidth:fourAcross:)`).
-    /// The cards themselves are drawn exactly as on the chat list; only their width changes.
+    /// The cards are drawn as on the chat list; only their size changes (4 across, 1.55 tall).
     var fourAcross: Bool = false {
         didSet {
             guard fourAcross != oldValue else { return }
+            myCard.fourAcross = fourAcross
+            uploadingCard.fourAcross = fourAcross
+            for card in friendCards.values { card.fourAcross = fourAcross }
             setNeedsLayout()
         }
     }
@@ -1715,6 +1731,7 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
             live.insert(g.id)
             let card = friendCards[g.id] ?? {
                 let c = StoryCardUIView()
+                c.fourAcross = fourAcross
                 c.alpha = 0
                 fresh.insert(g.id)
                 friendCards[g.id] = c
@@ -1812,7 +1829,8 @@ final class StoriesRowUIView: UIView, UIScrollViewDelegate {
 
     private func layoutCards(removing gone: [String], fresh: Set<String> = [], animated: Bool) {
         let w = StoryRowMetrics.cardW(rowWidth: rowWidth, fourAcross: fourAcross)
-        let h = StoryRowMetrics.cardH(cardW: w) + StoryRowMetrics.labelGap + StoryRowMetrics.labelH
+        let h = StoryRowMetrics.cardH(cardW: w, fourAcross: fourAcross) + StoryRowMetrics.labelGap
+            + StoryRowMetrics.labelH
         let y = StoryRowMetrics.vPad
 
         func place(_ v: UIView, at index: Int) {
