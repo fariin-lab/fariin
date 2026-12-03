@@ -275,7 +275,8 @@ struct NewsToast: Identifiable, Equatable {
             } catch {}
             guard let self, self.epoch == ep, self.feedGen == fg, self.uid == me else { return }
             self.isLoadingMore = false
-            if let page, page.topic != asked {
+            // Only a chip's call can be refused; All ignores whatever the answer echoes.
+            if asked != nil, let page, page.topic != asked {
                 self.topicRefused()
                 return
             }
@@ -334,7 +335,9 @@ struct NewsToast: Identifiable, Equatable {
             guard epoch == ep, feedGen == fg else { break }
         }
         guard epoch == ep, feedGen == fg, uid == me, Auth.auth().currentUser?.uid == me else { return .failed }
-        if let page, page.topic != asked {
+        // Only a chip's call can be refused; All ignores whatever the answer echoes (a stray echo
+        // must never leave All without its rows).
+        if asked != nil, let page, page.topic != asked {
             isRefreshing = false
             topicRefused()
             return .failed
