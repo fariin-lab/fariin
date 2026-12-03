@@ -521,6 +521,9 @@ struct DiscoverChannelsView: View {
     /// server unfollows after 5 s unless Undo comes first.
     private func unfollow(_ c: ChannelService.Discovered) {
         unfollowAsk = nil
+        // A follow made on this page a moment ago is still held as "Following" (`justFollowed`) until
+        // the follow list confirms it: let go of it, or the row would keep reading "Following".
+        justFollowed.remove(c.cid)
         LeaveGroupUndo.shared.start(cid: c.cid, title: c.title, kind: .unfollow)
     }
 
