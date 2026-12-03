@@ -66,6 +66,9 @@ enum NewsListRow: Hashable {
     private let host: UIHostingController<AnyView>
     private let skeleton = NewsSkeletonView()
     private let pill = NewsNewPostsPill()
+    /// The pull-to-refresh drop (ANIMATIONS 5): an overlay on the page, clipped at the search field.
+    private let dropClip = UIView()
+    private let drop = NewsPullDropView()
     private let shutter = UIView()
     /// The floating avatars of Expanded (one per run of same-channel posts), above the rows.
     private let avatarLayer = UIView()
@@ -184,29 +187,47 @@ enum NewsListRow: Hashable {
     private var shutterToken = 0
     private var shutterTarget: NewsSegment?
 
-    // Pull to refresh (SPEC 8.5). ⛔ THE SYSTEM'S REFRESH CONTROL (owner 2026-12-03, "when I pull
-    // to refresh the page jumps down, not smooth"): the hand-made drop held the list down by
-    // writing `contentInset.top` UNDER THE FINGER the moment the pull crossed its threshold, and
-    // the scroll view re-based its rubber band on the new inset, so the list leapt ~30 pt; the
-    // let-go then wrote inset and offset every frame from a display link. `UIRefreshControl` is
-    // what the reference app and every system list use: the list follows the finger 1:1, the
-    // spinner sits under the search field, the list rests at the spinner while it loads and glides
-    // back when it ends, all inside UIKit's own scroll physics.
+    // Pull to refresh (SPEC 8.5, ANIMATIONS 5): our drop, an overlay on the page.
+    // ⛔ NO JUMP (owner 2026-12-03, "when I pull to refresh the page jumps down, not smooth"). The first
+    // drop wrote `contentInset.top` UNDER THE FINGER at the threshold (the rubber band re-based on the
+    // new inset and the list leapt ~30 pt), and its let-go wrote inset and offset every frame while
+    // UIKit's own bounce was still running (the two fought). Now:
+    // - while the finger is down nothing touches the list's inset or offset: the drop only reads them;
+    // - the 60 pt hold goes on when the finger lifts (`applyHoldAtLift`): the offset is not touched,
+    //   UIKit's own bounce carries the list from where the finger left it down to the held top;
+    // - the hold lets go (0.3 s smoothstep) only on frames where nothing else moves the list: at rest
+    //   the offset is moved with the inset in the same frame, so the list glides up glued to it; a
+    //   finger or a fling inside the held zone pauses the release (`releaseTick`).
     private enum PullPhase { case idle, loading, retracting }
     private var pullPhase: PullPhase = .idle
-    private let refresh = UIRefreshControl()
-    /// The list's own extra top inset. Always 0 now: the refresh control keeps its own.
-    private let hold: CGFloat = 0
+    /// The extra top inset that holds the list down while loading. NOT part of the zero point.
+    private var hold: CGFloat = 0
     private var pullStartedAt: CFTimeInterval = 0
     /// One refresh per pull: the finger has to lift before another can start.
     private var pullNeedsRelease = false
     private var pullTask: Task<Void, Never>?
-    /// Store changes wait while the spinner is out, and go in once it has gone (5.12).
+    /// Store changes wait while the drop is out, and go in once it has gone (5.12).
     private var holdChanges = false
     private var pendingApply = false
     private let pullHaptic = UIImpactFeedbackGenerator(style: .medium)
     /// The last pull's answer, read when its posts go in (a fresh block only when posts came).
     private var pullOutcome: NewsPullOutcome?
+    private var dropTop: CGFloat = 0
+    private var dropDiameter: CGFloat = NewsPullMath.dropMinDiameter
+    private var dropAlpha: CGFloat = 0
+    private var dropProgress: CGFloat = 0
+    private var dropRotation: CGFloat = 0
+    /// Loading (5.6-5.8): the drop moves to its place, bobs and wobbles on time. `loadingFromTop` =
+    /// its pull pose when loading began.
+    private var loadingLink: CADisplayLink?
+    private var loadingFromTop: CGFloat = 0
+    /// The retract (5.10) runs on its own clock; the hold release (5.11) advances only on free frames.
+    private var retractLink: CADisplayLink?
+    private var retractStart: CFTimeInterval = 0
+    private var retractFrom: (top: CGFloat, diameter: CGFloat, alpha: CGFloat) = (0, 0, 0)
+    private var releaseFrom: CGFloat = 0
+    private var releaseDone: CGFloat = 0
+    private var releaseLast: CFTimeInterval = 0
 
     // Stage 5: fresh block after a pull (ANIMATIONS 7) and the loaded-rows cascade (9.5).
     private var freshBlock: NewsFreshBlockView?
@@ -312,8 +333,12 @@ enum NewsListRow: Hashable {
         pinch.delegate = self
         cv.addGestureRecognizer(pinch)
 
-        // The system refresh control (see `refresh`): only the feed offers it (`updateRefreshControl`).
-        refresh.addTarget(self, action: #selector(refreshPulled), for: .valueChanged)
+        // The pull drop: over the list, under the pill and the shutter; it never takes a touch.
+        dropClip.clipsToBounds = true
+        dropClip.isUserInteractionEnabled = false
+        dropClip.isHidden = true
+        dropClip.addSubview(drop)
+        view.addSubview(dropClip)
 
         pill.isHidden = true
         // Added: to the top of Added (a jump when newer posts wait); For you: scroll to row 0.
@@ -342,7 +367,6 @@ enum NewsListRow: Hashable {
         }
         applyRows(animated: false, preserve: false)
         observe()
-        updateRefreshControl()
         // A text size change re-measures the rows whose height follows Dynamic Type (the hidden
         // panel's choices clipped until the list re-measured).
         NotificationCenter.default.addObserver(self, selector: #selector(contentSizeChanged),
@@ -507,6 +531,10 @@ enum NewsListRow: Hashable {
         releaseContentScrollView()
         ageTimer?.invalidate()
         ageTimer = nil
+        retractLink?.invalidate()
+        retractLink = nil
+        loadingLink?.invalidate()
+        loadingLink = nil
         endFreshBlock()
         pullTask?.cancel()
         restoreGraceWork?.cancel()
@@ -579,7 +607,7 @@ enum NewsListRow: Hashable {
         // the swap's own scroll is not read as one.
         searchLock = nil
         lastSearchLive = searchLiveNow
-        detachPull()
+        detachPull(instant: true)
         endFreshBlock()
         cascadeAt = nil
         pullOutcome = nil
@@ -592,7 +620,6 @@ enum NewsListRow: Hashable {
         if let a = captureAnchor() { savedAnchors[Self.key(content)] = a } else { savedAnchors[Self.key(content)] = nil }
         let wasSearch: Bool = { if case .search = content { return true } else { return false } }()
         content = newContent
-        updateRefreshControl()
         atTopEdge = false
         atBottomEdge = false
         if case .feed(.added) = newContent { lastGeneration = NewsAddedStore.shared.windowGeneration }
@@ -1762,8 +1789,8 @@ enum NewsListRow: Hashable {
 
     private func noteRestingTop() {
         let cv = collectionView
-        // The refresh control's own inset is not the search field: nothing is noted while it is out.
-        guard cv.window != nil, shutterTarget == nil, pullPhase == .idle, !refresh.isRefreshing else { return }
+        // The pull's hold is not the search field: nothing is noted while a pull is out.
+        guard cv.window != nil, shutterTarget == nil, pullPhase == .idle, hold == 0 else { return }
         let base = cv.adjustedContentInset.top - hold
         foldedTopInset = min(foldedTopInset ?? base, base)
         guard abs(cv.contentOffset.y + cv.adjustedContentInset.top) < 1 else { return }
@@ -2581,6 +2608,7 @@ enum NewsListRow: Hashable {
         shutter.frame = view.bounds
         layoutFreshBlock()
         layoutPill()
+        layoutDrop()
     }
 
     /// 8 pt under the header's current bottom edge, every frame (it rides the folding search field,
@@ -2927,7 +2955,13 @@ enum NewsListRow: Hashable {
         pullHaptic.prepare()
     }
 
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        applyHoldAtLift(target: targetContentOffset)
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        applyHoldAtLift()
         pullNeedsRelease = false
         if !decelerate {
             noteVisibleRows()
@@ -2959,6 +2993,7 @@ enum NewsListRow: Hashable {
         noteRestingTop()
         layoutChrome()
         if pinchScale != 1 { counterScaleTop() }
+        trackPull()
         updateFloatingAvatars()
         updatePill()
         reportRead()
@@ -3066,51 +3101,108 @@ enum NewsListRow: Hashable {
         atTopEdge = nearTop
     }
 
-    // MARK: Pull to refresh (SPEC 8.5 [M49]; the system refresh control, owner 2026-12-03)
+    // MARK: Pull to refresh (SPEC 8.5 [M49], ANIMATIONS 5; see the note at `PullPhase`)
 
-    /// No pull: search content, no posts, shutter running.
+    /// No pull: search content, no posts, shutter running, field folded or mid-fold.
     private var canPull: Bool {
         guard case .feed = content, shutterTarget == nil, postCount > 0 else { return false }
-        return true
+        return fieldOpen
     }
 
-    /// Only the feed carries the refresh control (search results never refresh). One left spinning
-    /// is ended first (`detachPull`), and it stays on until its glide back is over (`finishRetract`
-    /// calls this again), so it never goes away mid-animation and leaves its inset behind.
-    private func updateRefreshControl() {
+    /// The drop's clip starts at the search field's bottom edge (the list's top without the hold), so
+    /// the drop grows out from under the field; it follows the field as it folds.
+    private func layoutDrop() {
         guard isViewLoaded else { return }
         let cv = collectionView
-        let wanted: Bool
-        if case .feed = content { wanted = true } else { wanted = false }
-        if wanted {
-            if cv.refreshControl !== refresh { cv.refreshControl = refresh }
-        } else if cv.refreshControl != nil, !refresh.isRefreshing, pullPhase == .idle {
-            cv.refreshControl = nil
+        let fieldBottom = cv.frame.minY + cv.adjustedContentInset.top - hold
+        let f = CGRect(x: 0, y: fieldBottom, width: view.bounds.width, height: 240)
+        guard dropClip.frame != f else { return }
+        dropClip.frame = f
+        if !dropClip.isHidden { poseDrop() }
+    }
+
+    /// Reads the pull from the list and poses the drop. Never writes the list's inset or offset.
+    private func trackPull() {
+        let cv = collectionView
+        let g = NewsPullMath.gap(offsetY: cv.contentOffset.y, restingTop: cv.adjustedContentInset.top - hold)
+        switch pullPhase {
+        case .idle:
+            if canPull, g > 0.5 {
+                // 5.1-5.3 (and 5.15: a fling's bounce shows the same pose, it just never starts a pull).
+                let d = NewsPullMath.diameter(gap: g)
+                setDrop(top: NewsPullMath.top(gap: g, diameter: d), diameter: d,
+                        alpha: NewsPullMath.iconAlpha(gap: g), progress: NewsPullMath.iconProgress(gap: g))
+                // 5.5: finger down, past 76 pt, one refresh per pull, no reveal still pending.
+                if cv.isTracking, cv.isDragging, !pullNeedsRelease, !holdChanges, g >= NewsPullMath.threshold {
+                    startPull()
+                }
+            } else if !dropClip.isHidden {
+                setDrop(top: -NewsPullMath.dropMinDiameter, diameter: NewsPullMath.dropMinDiameter, alpha: 0, progress: 0)
+            }
+        case .loading:
+            poseLoadingDrop(gap: g)
+        case .retracting:
+            break   // the retract clock poses the drop
         }
     }
 
-    /// The control crossed its threshold under the finger (UIKit decides when, as everywhere).
-    @objc private func refreshPulled() {
-        guard pullPhase == .idle, !pullNeedsRelease, canPull else {
-            // Nothing to refresh now (or the last one still settling): the spinner goes straight back.
-            refresh.endRefreshing()
+    /// Loading (5.6-5.8): the place is 8 pt under the field, centred in the 60 pt hold, and follows the
+    /// list when it moves (equal to the pull pose at the threshold, 1:1 below the hold). The drop
+    /// travels there from its pull pose over 0.3 s inOutCubic, then bobs 1.5 pt on 1.6 s while the
+    /// icon wobbles 4 deg on 1.5 s.
+    private func poseLoadingDrop(gap g: CGFloat) {
+        let place = g >= NewsPullMath.hold
+            ? NewsPullMath.restTop + max(0, g - NewsPullMath.threshold) * 0.45
+            : NewsPullMath.restTop + (g - NewsPullMath.hold)
+        let t = CGFloat(CACurrentMediaTime() - pullStartedAt)
+        // Reduce Motion: no bob and no wobble; the drop rests in its place while it loads.
+        let still = NewsMotion.reduceMotion
+        let top = NewsPullMath.mix(loadingFromTop, place, NewsPullMath.centreProgress(t)) + (still ? 0 : NewsPullMath.bob(t))
+        dropRotation = still ? 0 : NewsPullMath.wobble(t)
+        setDrop(top: top, diameter: NewsPullMath.dropDiameter, alpha: 1, progress: 1)
+    }
+
+    @objc private func loadingTick(_ link: CADisplayLink) {
+        guard pullPhase == .loading else {
+            link.invalidate()
+            if loadingLink === link { loadingLink = nil }
             return
         }
-        startPull()
+        let cv = collectionView
+        poseLoadingDrop(gap: NewsPullMath.gap(offsetY: cv.contentOffset.y, restingTop: cv.adjustedContentInset.top - hold))
+    }
+
+    private func setDrop(top: CGFloat, diameter: CGFloat, alpha: CGFloat, progress: CGFloat) {
+        dropTop = top
+        dropDiameter = diameter
+        dropAlpha = alpha
+        dropProgress = progress
+        let visible = alpha > 0.001 || top > -diameter + 0.5
+        dropClip.isHidden = !visible
+        if visible { poseDrop() }
+    }
+
+    private func poseDrop() {
+        drop.pose(centerX: dropClip.bounds.midX, top: dropTop, diameter: dropDiameter, iconAlpha: dropAlpha,
+                  iconProgress: dropProgress, rotation: dropRotation)
     }
 
     private func startPull() {
-        guard case .feed(let seg) = content else {
-            refresh.endRefreshing()
-            return
-        }
+        guard case .feed(let seg) = content else { return }
         pullPhase = .loading
         pullNeedsRelease = true
         holdChanges = true
         pullStartedAt = CACurrentMediaTime()
+        loadingFromTop = dropTop
         pullOutcome = nil
         searchLock = nil
         pullHaptic.impactOccurred(intensity: NewsMotion.pullHapticIntensity)
+        // The finger is down: the list is NOT held here (see `applyHoldAtLift`).
+        drop.setSpinning(true)
+        loadingLink?.invalidate()
+        let link = CADisplayLink(target: self, selector: #selector(loadingTick(_:)))
+        link.add(to: .main, forMode: .common)
+        loadingLink = link
         updatePill()
         pullTask?.cancel()
         pullTask = Task { @MainActor [weak self] in
@@ -3123,6 +3215,25 @@ enum NewsListRow: Hashable {
         }
     }
 
+    /// The finger lifts while loading: the 60 pt hold goes on. Only the inset is written, never the
+    /// offset, and the finger no longer maps to the offset, so nothing moves this frame: UIKit's own
+    /// bounce then carries the list from where the finger left it to the held top (pulled further
+    /// than 60 pt) or the list simply stays where it is (less than 60 pt, inside the held zone).
+    private func applyHoldAtLift(target: UnsafeMutablePointer<CGPoint>) {
+        guard isViewLoaded, pullPhase == .loading, hold == 0 else { return }
+        let cv = collectionView
+        let base = cv.adjustedContentInset.top
+        let g = NewsPullMath.gap(offsetY: cv.contentOffset.y, restingTop: base)
+        hold = NewsPullMath.hold
+        cv.contentInset.top = hold
+        // UIKit worked out where the list ends before this call, against the old top: its own edge
+        // when the list is pulled down. That edge is now the held top (pulled 60 pt or more) or the
+        // place the finger left (less): the list settles there, never jumps past it.
+        if target.pointee.y < -base + 1 {
+            target.pointee.y = -(base + min(g, NewsPullMath.hold))
+        }
+    }
+
     private func pullFinished(_ outcome: NewsPullOutcome) {
         guard pullPhase == .loading else { return }   // detached: already retracting
         pullOutcome = outcome
@@ -3130,26 +3241,89 @@ enum NewsListRow: Hashable {
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.beginRetract() }
     }
 
-    /// Tab, search or segment change while loading: the spinner goes back at once, the fetch carries on.
-    private func detachPull() {
+    /// Tab, search or segment change while loading: the drop goes back at once, the fetch carries on.
+    /// `instant`: the list's content is swapped this frame anyway, so the hold goes at once too.
+    private func detachPull(instant: Bool = false) {
         if pullPhase == .loading { beginRetract() }
+        guard instant, pullPhase == .retracting, hold > 0 else { return }
+        let cv = collectionView
+        let g = NewsPullMath.gap(offsetY: cv.contentOffset.y, restingTop: cv.adjustedContentInset.top - hold)
+        setHold(0, glide: g > 0 && !cv.isTracking)
+        releaseFrom = 0
     }
 
-    /// The spinner ends: the control glides the list back up on its own animation, then the held
-    /// rows go in (5.12) once it has settled.
+    /// Writes the hold. `glide`: the list keeps its place under the field's edge, moved in the SAME
+    /// frame as the inset (only when nothing else moves the list).
+    private func setHold(_ h: CGFloat, glide: Bool) {
+        let cv = collectionView
+        let base = cv.adjustedContentInset.top - hold
+        hold = h
+        cv.contentInset.top = h
+        if glide { cv.contentOffset = CGPoint(x: cv.contentOffset.x, y: -(base + h)) }
+    }
+
     private func beginRetract() {
         guard pullPhase == .loading else { return }
         pullPhase = .retracting
-        refresh.endRefreshing()
-        DispatchQueue.main.asyncAfter(deadline: .now() + NewsMotion.retract + 0.1) { [weak self] in
-            self?.finishRetract()
+        loadingLink?.invalidate()
+        loadingLink = nil
+        let now = CACurrentMediaTime()
+        retractFrom = (dropTop, dropDiameter, dropAlpha)
+        retractStart = now
+        releaseFrom = hold
+        releaseDone = 0
+        releaseLast = now
+        retractLink?.invalidate()
+        let link = CADisplayLink(target: self, selector: #selector(retractTick(_:)))
+        link.add(to: .main, forMode: .common)
+        retractLink = link
+    }
+
+    /// The drop shrinks back up into the field (5.10, its own 0.3 s smoothstep clock) and the hold
+    /// lets go (5.11, `releaseTick`). Idle once both are done.
+    @objc private func retractTick(_ link: CADisplayLink) {
+        guard pullPhase == .retracting else {
+            link.invalidate()
+            if retractLink === link { retractLink = nil }
+            return
         }
+        let now = CACurrentMediaTime()
+        let e = NewsPullMath.retractProgress(CGFloat(now - retractStart))
+        let d = NewsPullMath.mix(retractFrom.diameter, NewsPullMath.dropMinDiameter, e)
+        setDrop(top: NewsPullMath.mix(retractFrom.top, -d, e), diameter: d, alpha: retractFrom.alpha * (1 - e),
+                progress: 1)
+        releaseTick(now: now)
+        if e >= 1, hold == 0 {
+            link.invalidate()
+            retractLink = nil
+            finishRetract()
+        }
+    }
+
+    /// The hold's release: hold = from * (1 - smoothstep(progress)), 0.3 s of progress. Progress moves
+    /// only on FREE frames: the list at rest (it is then moved with the inset, glued, if the shrinking
+    /// hold reaches it), or the list out of the held zone (the inset change is not seen). A finger or
+    /// a fling inside the held zone pauses it: an inset change under the finger re-bases the rubber
+    /// band (the first drop's jump), and one during UIKit's bounce fights it.
+    private func releaseTick(now: CFTimeInterval) {
+        let dt = max(0, now - releaseLast)
+        releaseLast = now
+        guard hold > 0 else { return }
+        let cv = collectionView
+        let g = NewsPullMath.gap(offsetY: cv.contentOffset.y, restingTop: cv.adjustedContentInset.top - hold)
+        let atRest = !cv.isTracking && !cv.isDecelerating
+        guard atRest || g <= 0.5 else { return }
+        releaseDone = min(1, releaseDone + CGFloat(dt / NewsMotion.retract))
+        let h = releaseDone >= 1 ? 0 : releaseFrom * (1 - NewsPullMath.smoothstep(releaseDone))
+        setHold(h, glide: atRest && g > h)
     }
 
     private func finishRetract() {
         guard pullPhase == .retracting else { return }
         pullPhase = .idle
-        updateRefreshControl()
+        drop.setSpinning(false)
+        dropRotation = 0
+        setDrop(top: -NewsPullMath.dropMinDiameter, diameter: NewsPullMath.dropMinDiameter, alpha: 0, progress: 0)
         // New posts wait until the list has rested at its edge (finger up) 0.38 s, at most 0.9 s.
         DispatchQueue.main.asyncAfter(deadline: .now() + NewsMotion.insertWait) { [weak self] in
             guard let self else { return }
