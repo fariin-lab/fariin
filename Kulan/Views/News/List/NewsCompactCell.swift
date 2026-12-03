@@ -114,6 +114,7 @@ final class NewsCompactCell: UICollectionViewCell {
         root.addSubview(viewsLine)
 
         quoteView.isHidden = true
+        quoteView.plainLine = true
         quoteView.onTap = { [weak self] in self?.onQuote?() }
         root.addSubview(quoteView)
 

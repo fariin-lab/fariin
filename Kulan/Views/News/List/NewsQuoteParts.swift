@@ -260,6 +260,8 @@ final class NewsQuoteStripView: UIView {
         didSet { tap.isEnabled = onTap != nil }
     }
     private lazy var tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+    /// Compact rows: the thin-line look (owner pick 5), no fill. Full rows keep the chat's strip.
+    var plainLine = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -275,6 +277,7 @@ final class NewsQuoteStripView: UIView {
     func configure(_ plan: NewsStripPlan) {
         box.frame = CGRect(origin: .zero, size: plan.size)
         box.configure(plan.chrome, plan: plan.inner, textColor: NewsQuoteParts.ink, cid: plan.cid)
+        if plainLine { box.usePlainLine() }
         box.apply(plan.inner)
     }
 
