@@ -1116,6 +1116,28 @@ struct AnnouncementRow: View {
     private var onWallpaper: Bool { WallpaperStore.shared.hasWallpaper(for: OfficialChannel.cid) }
 
     var body: some View {
+        Group {
+            // The Plus gift card (owner 2026-12-03), centred and with no forward button. A Plus
+            // message without the card fields, or with values this build does not know, stays a post.
+            if let card = announcement.plusCard {
+                plusCardRow(card)
+            } else {
+                postRow
+            }
+        }
+        .padding(.vertical, 6)
+        .onAppear { if countsAsRead { AnnouncementStats.countRead(announcement) } }
+    }
+
+    private func plusCardRow(_ card: PlusGiftCardInfo) -> some View {
+        PlusGiftCard(info: card, sentAt: announcement.sortAt, dark: dark, wallpaperBlur: wallpaperBlur,
+                     playKey: menuId.map { "plusGift." + $0 }, reaction: shownReaction,
+                     onReactionTap: onReactionTap)
+            .modifier(OptionalRectReporter(id: menuId, overhang: 0, radius: PlusGiftCard.radius))
+            .frame(maxWidth: .infinity)
+    }
+
+    private var postRow: some View {
         HStack(alignment: .center, spacing: 14) {
             post
             if let onForward {
@@ -1132,8 +1154,6 @@ struct AnnouncementRow: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 6)
-        .onAppear { if countsAsRead { AnnouncementStats.countRead(announcement) } }
     }
 
     private var post: some View {
@@ -1277,9 +1297,11 @@ struct AnnouncementRow: View {
 private struct OptionalRectReporter: ViewModifier {
     let id: String?
     let overhang: CGFloat
+    /// The outline's corners: the posts' 18, the Plus gift card's own 24.
+    var radius: CGFloat = 18
     @ViewBuilder func body(content: Content) -> some View {
         if let id {
-            content.modifier(CMBubbleRectReporter(id: id, radius: 18, bottomOverhang: overhang))
+            content.modifier(CMBubbleRectReporter(id: id, radius: radius, bottomOverhang: overhang))
         } else {
             content
         }

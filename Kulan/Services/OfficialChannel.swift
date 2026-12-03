@@ -380,6 +380,10 @@ struct Announcement: Identifiable, Equatable {
     /// 2026-09-24 decision D-admin-fanout: how many private copies of a chosen send are known to
     /// have been written. Admin-only record. Nil on records older than this field: read as complete.
     var deliveredCount: Int?
+    /// The Plus gift card (owner 2026-12-03): set when the server added the card fields to a Plus
+    /// message (a team grant, a friend's gift, a purchase). Nil on everything else and on any
+    /// message whose fields are missing or unknown, which then draws as the normal post.
+    var plusCard: PlusGiftCardInfo?
 
     /// A chosen send whose private copies did not all get written (a batch failed part way).
     var isPartlyDelivered: Bool {
@@ -406,6 +410,7 @@ struct Announcement: Identifiable, Equatable {
         self.isPersonal = personal
         self.recipients = data["recipients"] as? [String] ?? []
         self.deliveredCount = (data["deliveredCount"] as? NSNumber)?.intValue
+        self.plusCard = PlusGiftCardInfo(data: data)
     }
 
     /// One-line version for the chat list. Deliberately the TITLE, not the body: a release note opens
