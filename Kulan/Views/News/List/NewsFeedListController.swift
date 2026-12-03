@@ -159,6 +159,11 @@ enum NewsListRow: Hashable {
     private var flight: NewsMorphFlight?
     /// Floating avatars a flying avatar stands in for, and where that flyer lands (ANIMATIONS 2.8, 2.9).
     private var flightAvatars: [String: CGPoint] = [:]
+    /// An animated mode change asked for while one is still running: played when that one lands
+    /// (owner 2026-12-03, a second tap mid-morph left both layouts drawn).
+    private var pendingMode: NewsDisplayMode?
+    /// Set once a live cell of the other mode is seen: one full reload puts every row right.
+    private var modeReloadQueued = false
     private let modeHaptic = UIImpactFeedbackGenerator(style: .medium)
 
     // Pinch (SPEC 8.5 [M50], ANIMATIONS 3).
@@ -342,6 +347,16 @@ enum NewsListRow: Hashable {
         // panel's choices clipped until the list re-measured).
         NotificationCenter.default.addObserver(self, selector: #selector(contentSizeChanged),
                                                name: UIContentSizeCategory.didChangeNotification, object: nil)
+        // A mode change running when the app leaves lands at once: animations stop in the background
+        // and a half-drawn morph must never be what the app comes back to.
+        NotificationCenter.default.addObserver(self, selector: #selector(appLeftForeground),
+                                               name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appLeftForeground),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
+    }
+
+    @objc private func appLeftForeground() {
+        if morphing || flight != nil || morphOverlay != nil { finishMorph() }
     }
 
     @objc private func contentSizeChanged() {
@@ -350,10 +365,11 @@ enum NewsListRow: Hashable {
         guard let ds = dataSource else { return }
         var snap = ds.snapshot()
         guard !snap.itemIdentifiers.isEmpty else { return }
-        if flight != nil { finishMorph() }
+        if morphing || flight != nil || morphOverlay != nil { finishMorph() }
         snap.reconfigureItems(snap.itemIdentifiers)
         layout.invalidateLayout()
         ds.apply(snap, animatingDifferences: false)
+        sweepMorphLeftovers()
     }
 
     // ⛔ SEARCH FOLD: THE BAR WATCHES THIS COLLECTION VIEW (SPEC 8.5 [M60]). Copied from
@@ -396,6 +412,8 @@ enum NewsListRow: Hashable {
         super.viewWillDisappear(animated)
         coveredByPush = true
         NewsSwipeController.openController?.close(animated: false)
+        // Leaving the screen lands a running mode change (it must not come back half drawn).
+        if morphing || flight != nil || morphOverlay != nil { finishMorph() }
         // The read mark goes out at once when News leaves the screen (SPEC 6.2).
         if case .feed(.added) = content { NewsAddedStore.shared.flushMark() }
         guard !isMovingFromParent, !isBeingDismissed else { return }
@@ -420,9 +438,11 @@ enum NewsListRow: Hashable {
             if let ds = dataSource {
                 var snap = ds.snapshot()
                 if !snap.itemIdentifiers.isEmpty {
+                    if morphing || flight != nil || morphOverlay != nil { finishMorph() }
                     snap.reconfigureItems(snap.itemIdentifiers)
                     layout.invalidateLayout()
                     ds.apply(snap, animatingDifferences: false)
+                    sweepMorphLeftovers()
                 }
             }
         }
@@ -493,6 +513,7 @@ enum NewsListRow: Hashable {
         restoreGraceWork = nil
         pinchLink?.invalidate()
         pinchLink = nil
+        pendingMode = nil
         finishMorph()
         if case .feed(.added) = content { NewsAddedStore.shared.flushMark() }
         observeToken += 1
@@ -888,8 +909,9 @@ enum NewsListRow: Hashable {
                 changed.append(id)
             }
         }
-        // A data change lands a running flight first: its pictures belong to the rows being replaced.
-        if flight != nil { finishMorph() }
+        // A data change lands a running mode change first (the flight or the crossfade): its pictures
+        // belong to the rows being replaced.
+        if morphing || flight != nil || morphOverlay != nil { finishMorph() }
         let anchor = preserve ? captureAnchor() : nil
         // Stage 5 (ANIMATIONS 9.5): the skeleton's first rows cascade in. Only a skeleton that was on
         // screen (a network load, a reload, a jump); a cached open just shows its rows (8.5).
@@ -924,6 +946,7 @@ enum NewsListRow: Hashable {
         noteVisibleRows()
         refreshFreshItems()
         if postCount > oldPosts { checkEdgesSoon() }
+        sweepMorphLeftovers()
     }
 
     private func followedByPost(_ i: Int, in list: [String], _ map: [String: NewsListRow]) -> Bool {
@@ -979,11 +1002,11 @@ enum NewsListRow: Hashable {
         case .divider:
             let c = cv.dequeueReusableCell(withReuseIdentifier: NewsDividerCell.reuse, for: ip)
             // A row a flight slid and the list reused at once starts home.
-            if flight != nil { c.contentView.transform = .identity }
+            if c.contentView.transform != .identity { c.contentView.transform = .identity }
             return c
         case .status(let s):
             let c = cv.dequeueReusableCell(withReuseIdentifier: NewsStatusCell.reuse, for: ip) as! NewsStatusCell
-            if flight != nil { c.contentView.transform = .identity }
+            if c.contentView.transform != .identity { c.contentView.transform = .identity }
             c.configure(s)
             c.onButton = { [weak self] in self?.statusAction(s) }
             c.onSecondButton = { [weak self] in self?.statusSecondAction(s) }
@@ -1827,6 +1850,14 @@ enum NewsListRow: Hashable {
     /// views restyle and travel, the text scales into the bubble, the thumbnail becomes gallery photo 1
     /// (and back), leaving parts fade and blur out, arriving parts fade and blur in.
     func switchMode(_ newMode: NewsDisplayMode, animated: Bool) {
+        // ⛔ ONE MODE CHANGE AT A TIME (owner 2026-12-03, second report): a second tap while the
+        // morph still runs waits for it to land, then plays (the last one asked wins; asking for the
+        // mode already showing drops the wait). A change that does not animate lands the morph now.
+        if morphing, animated, isViewLoaded {
+            pendingMode = newMode == mode ? nil : newMode
+            return
+        }
+        pendingMode = nil
         guard newMode != mode else { return }
         guard isViewLoaded, dataSource != nil else {
             mode = newMode
@@ -1858,6 +1889,7 @@ enum NewsListRow: Hashable {
         var overlay: UIView?
         if canAnimate, !useFlight, let snap = cv.snapshotView(afterScreenUpdates: false) {
             snap.frame = cv.frame
+            snap.tag = NewsMorphRender.overlayTag
             snap.isUserInteractionEnabled = false
             view.insertSubview(snap, aboveSubview: cv)
             overlay = snap
@@ -1893,6 +1925,7 @@ enum NewsListRow: Hashable {
             morphing = true
             morphToken += 1
             startFlight(before, token: morphToken)
+            armMorphWatchdog(morphToken)
             return
         }
         guard canAnimate, let overlay else { return }
@@ -1901,6 +1934,7 @@ enum NewsListRow: Hashable {
         morphToken += 1
         let token = morphToken
         morphOverlay = overlay
+        armMorphWatchdog(token)
         let reduce = NewsMotion.reduceMotion
         UIView.animate(withDuration: reduce ? 0.2 : NewsMotion.systemSpringDuration, delay: 0,
                        options: reduce ? [.curveEaseInOut, .allowUserInteraction]
@@ -1915,6 +1949,10 @@ enum NewsListRow: Hashable {
     private func morphLanded(_ token: Int) {
         guard morphToken == token else { return }
         morphing = false
+        if let o = morphOverlay {
+            o.layer.removeAllAnimations()
+            o.removeFromSuperview()
+        }
         morphOverlay = nil
         if let f = flight {
             flight = nil
@@ -1926,10 +1964,12 @@ enum NewsListRow: Hashable {
                 self.checkEdges(recheck: true)
             }
         }
-        hideOtherModeCells()
+        sweepMorphLeftovers()
+        playPendingMode(animated: true)
     }
 
-    /// A mode change still running: end it at once (a new change, a data update, teardown).
+    /// A mode change still running: end it at once (a new change, a data update, a drag, the app or
+    /// the screen leaving, teardown). Safe to call any number of times, with or without a change.
     private func finishMorph() {
         if let o = morphOverlay {
             o.layer.removeAllAnimations()
@@ -1941,21 +1981,88 @@ enum NewsListRow: Hashable {
             f.finish()
             landFlightAvatars(catchUp: false)
         }
+        let wasMorphing = morphing
         morphing = false
         morphToken += 1
-        hideOtherModeCells()
+        sweepMorphLeftovers()
+        // A change asked for during the cut-short one comes next, without animating (its caller may
+        // be in the middle of its own update: it plays on the next turn of the run loop).
+        if wasMorphing, pendingMode != nil {
+            DispatchQueue.main.async { [weak self] in self?.playPendingMode(animated: false) }
+        }
+    }
+
+    private func playPendingMode(animated: Bool) {
+        guard let p = pendingMode, !morphing else { return }
+        pendingMode = nil
+        guard p != mode else { return }
+        switchMode(p, animated: animated && isViewLoaded && collectionView.window != nil)
+    }
+
+    /// A mode change that has not landed well after its pass is landed by force (its completion
+    /// never came: the list left the window, the animation was dropped).
+    private func armMorphWatchdog(_ token: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + NewsMotion.systemSpringDuration + 0.6) { [weak self] in
+            guard let self, self.morphToken == token, self.morphing else { return }
+            self.finishMorph()
+        }
     }
 
     /// Only the current mode's rows are ever drawn: a post cell of the other mode still sitting in the
     /// list (not one of its visible cells) is hidden, as UIKit hides a cell waiting for reuse. UIKit
-    /// shows a cell again from its layout attributes when it hands it out, so nothing is lost.
+    /// shows a cell again from its layout attributes when it hands it out, so nothing is lost. A
+    /// VISIBLE cell of the other mode means the list's cells no longer match its data: one full
+    /// reload rebuilds them.
     private func hideOtherModeCells() {
         guard isViewLoaded else { return }
         let cv = collectionView
         let live = Set(cv.visibleCells.map { ObjectIdentifier($0) })
-        for case let c as UICollectionViewCell in cv.subviews where !c.isHidden && !live.contains(ObjectIdentifier(c)) {
+        var liveWrong = false
+        for case let c as UICollectionViewCell in cv.subviews {
             let otherMode = mode == .expanded ? c is NewsCompactCell : c is NewsExpandedCell
-            if otherMode { c.isHidden = true }
+            guard otherMode else { continue }
+            if live.contains(ObjectIdentifier(c)) {
+                liveWrong = true
+            } else if !c.isHidden {
+                c.isHidden = true
+            }
+        }
+        if liveWrong, !modeReloadQueued {
+            modeReloadQueued = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.modeReloadQueued = false
+                guard !self.morphing, let ds = self.dataSource else { return }
+                self.layout.invalidateLayout()
+                ds.applySnapshotUsingReloadData(ds.snapshot())
+                self.collectionView.layoutIfNeeded()
+                self.sweepMorphLeftovers()
+                self.updateFloatingAvatars()
+            }
+        }
+    }
+
+    /// Belt and braces after every mode change and every data apply (owner 2026-12-03, a Compact
+    /// row's pieces stayed half drawn over the Full rows): with no change running, nothing a change
+    /// adds may be left: no tagged picture or overlay over the list, no row of the other mode
+    /// showing, no piece of a row still faded, masked or covered by the flight.
+    private func sweepMorphLeftovers() {
+        guard isViewLoaded else { return }
+        hideOtherModeCells()
+        guard !morphing, flight == nil else { return }
+        let cv = collectionView
+        for v in cv.subviews where v.tag == NewsMorphRender.overlayTag { v.removeFromSuperview() }
+        if morphOverlay == nil {
+            for v in view.subviews where v.tag == NewsMorphRender.overlayTag { v.removeFromSuperview() }
+        }
+        for c in cv.visibleCells {
+            guard let row = c as? NewsMorphRow else {
+                // Dividers, status rows, panels: only the flight's slide moves their content (a post
+                // row's content is the swipe's, never touched here).
+                if c.contentView.transform != .identity { c.contentView.transform = .identity }
+                continue
+            }
+            row.endMorph()
         }
     }
 
@@ -2813,6 +2920,9 @@ enum NewsListRow: Hashable {
         userScrolledSinceReposition = true
         if case .feed(.added) = content { NewsAddedStore.shared.noteUserScrolled() }
         needsOpening = false
+        // A drag lands a running mode change at once: rows scrolled off mid-flight are reused for
+        // other posts while the flight's pictures still stand for the old ones.
+        if morphing || flight != nil || morphOverlay != nil { finishMorph() }
         Haptics.prepare(.medium)
         pullHaptic.prepare()
     }
@@ -2842,6 +2952,9 @@ enum NewsListRow: Hashable {
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // Only the current mode's rows are drawn, whatever UIKit still holds (cheap: the list's own
+        // subviews, no drawing).
+        if !morphing { hideOtherModeCells() }
         keepPlaceThroughSearch()
         noteRestingTop()
         layoutChrome()

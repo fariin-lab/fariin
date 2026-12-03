@@ -68,6 +68,9 @@ struct NewsMorphOldRow {
 @MainActor enum NewsMorphRender {
     /// The blurred cover a row carries while it arrives.
     static let coverTag = 0x4E_4D_46
+    /// Tags every view a mode change adds over the list (the crossfade picture, the flight's overlay):
+    /// one still there with no change running is a leftover, and the list removes it.
+    static let overlayTag = 0x4E_4D_4F
     /// ANIMATIONS 2.13: leaving parts blur 0 to 8 pt, arriving parts 8 to 0.
     static let blurRadius: CGFloat = 8
     /// min(pass, 0.45) at the 0.5 s pass.
@@ -183,6 +186,7 @@ struct NewsMorphOldRow {
             v.frame = CGRect(x: 0, y: 0, width: cv.bounds.width, height: 1)
         }
         overlay.accessibilityElementsHidden = true
+        overlay.tag = NewsMorphRender.overlayTag
         // Under the floating avatars (10), over every row.
         overlay.layer.zPosition = 9
         overlay.addSubview(ghostLayer)
