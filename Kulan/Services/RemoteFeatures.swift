@@ -47,9 +47,20 @@ final class RemoteFeatures {
     func start() {
         stop()
         watchSwaps()
+        // ⛔ SERVER ANSWERS ONLY, NEVER THE DISK CACHE (owner 2026-12-03: "sometimes I see the old
+        // Stories page, then after some seconds News appears"). The first snapshot of a listener is
+        // the client's cached copy of this doc, and that copy can be DAYS old: after a FirestoreHub
+        // swap the server's updates land in the fresh client's cache, not the default one, and the
+        // fresh client's own cache ("kulan-fresh-1", reused by name every launch) holds whatever it
+        // saw at its last swap. That old copy had no `newsFeedUsers`, so it switched News off (and
+        // wrote "off" to UserDefaults) until the server's copy arrived and switched it back on.
+        // UserDefaults already holds the last SERVER answer from the first frame, so a cached
+        // snapshot can only be the same or older: skip it. `includeMetadataChanges` so the server's
+        // "nothing changed" confirmation (cache -> server, same data) still reaches us and applies.
         listener = FirestoreHub.db.collection("config").document("features")
-            .addSnapshotListener { snap, _ in
-                guard let snap, snap.exists else { return }
+            .addSnapshotListener(includeMetadataChanges: true) { snap, _ in
+                guard let snap, snap.exists, !snap.metadata.isFromCache,
+                      !snap.metadata.hasPendingWrites else { return }
                 var out: [String: Bool] = [:]
                 for (k, v) in snap.data() ?? [:] { if let b = v as? Bool { out[k] = b } }
                 UserDefaults.standard.set(out, forKey: Self.storeKey)
