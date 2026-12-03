@@ -56,6 +56,11 @@ final class FeatureRolloutTests: XCTestCase {
         XCTAssertEqual(MyCountry.countryFromLocation("Nairobi, Kenya"), "KE")
         XCTAssertEqual(MyCountry.countryFromLocation("London, United Kingdom"), "GB")
         XCTAssertEqual(MyCountry.countryFromLocation("City, SO"), "SO")
+        // Current codes, never the withdrawn ones (server fix 2026-12-03).
+        XCTAssertEqual(MyCountry.countryFromLocation("Berlin, Germany"), "DE")
+        XCTAssertEqual(MyCountry.countryFromLocation("Belgrade, Serbia"), "RS")
+        XCTAssertEqual(MyCountry.countryFromLocation("Hanoi, Vietnam"), "VN")
+        XCTAssertEqual(MyCountry.countryFromLocation("Sana'a, Yemen"), "YE")
         XCTAssertNil(MyCountry.countryFromLocation("City, ZZ"))
         XCTAssertNil(MyCountry.countryFromLocation("Somewhere, Atlantis"))
         XCTAssertNil(MyCountry.countryFromLocation(""))
