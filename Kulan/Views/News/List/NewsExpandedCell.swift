@@ -487,7 +487,7 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         // bar-chart icon + views at the right end. Everything centred on the line.
         let vm = NewsViewsLineMetrics.self
         let vw = ceil(viewsLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: line.height)).width)
-        viewsLabel.frame = CGRect(x: w - m.trailing - vw, y: line.minY, width: vw, height: line.height)
+        viewsLabel.frame = CGRect(x: w - m.viewsTrailing - vw, y: line.minY, width: vw, height: line.height)
         eyeView.frame = CGRect(x: viewsLabel.frame.minX - vm.iconGap - vm.icon, y: line.midY - vm.icon / 2,
                                width: vm.icon, height: vm.icon)
         // The 15 / 16 pt name and age are a little taller than the 18 pt line: centre them in a

@@ -118,6 +118,9 @@ enum NewsExpandedMetrics {
     /// The content column starts here and ends 16 pt from the right edge.
     static let column: CGFloat = 68
     static let trailing: CGFloat = 16
+    /// The views ("ılıl 30K") end 32 pt from the right edge, not at the column's end (the owner's
+    /// "Full" picture: measured 31-33 pt on his 430 pt screen).
+    static let viewsTrailing: CGFloat = 32
     /// The photo gallery runs from the column to 8 pt from the right edge (the picture).
     static let galleryTrailing: CGFloat = 8
     static let channelLineY: CGFloat = 6
