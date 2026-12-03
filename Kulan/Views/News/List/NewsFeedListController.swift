@@ -234,6 +234,8 @@ enum NewsListRow: Hashable {
     private var insertCheckWork: DispatchWorkItem?
     /// Store changes wait while the drop is out, and go in once it has gone (5.12).
     private var holdChanges = false
+    /// The Added top row the last at-rest newer load started from (`loadNewerAtRest`).
+    private var autoNewerTop: String?
     private var pendingApply = false
     private let pullHaptic = UIImpactFeedbackGenerator(style: .medium)
     /// The last pull's answer, read when its posts go in (a fresh block only when posts came).
@@ -1011,7 +1013,11 @@ enum NewsListRow: Hashable {
         guard case .feed(.added) = content, !needsOpening, restingAtTop else { return }
         let s = NewsAddedStore.shared
         guard s.hasNewer, !s.isLoadingNewer, !s.loadNewerFailed, !s.isLoadingInitial, !s.isJumping,
-              !s.entries.isEmpty else { return }
+              let top = s.entries.first?.pk else { return }
+        // Once per top row: a read that brought nothing (filtered rows behind a cap) is not repeated
+        // on every store tick; the next one waits for the top row to change (or a scroll's edge).
+        guard top != autoNewerTop else { return }
+        autoNewerTop = top
         s.loadNewer(force: false)
     }
 
