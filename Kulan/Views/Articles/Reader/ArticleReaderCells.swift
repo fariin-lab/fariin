@@ -58,10 +58,51 @@ final class ArticleDecorView: UIView {
     }
 }
 
+/// The reader's text view. On a protected channel the selection menu already drops Copy and Share
+/// (`readerEditMenu`), but a hardware keyboard's Cmd-C and Cmd-X go through the responder chain and
+/// an iPad drag carries the selection into another app (bughunt-1203 M3). Both are refused here,
+/// asked live, so a channel that turns protected while the article is open is covered at once.
+/// Look Up and Translate stay.
+final class ArticleReaderTextView: UITextView, UITextDragDelegate {
+    /// Whether the article is protected now. Set by the cell; closed until then.
+    var isProtected: () -> Bool = { true }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if isProtected() {
+            if action == #selector(UIResponderStandardEditActions.copy(_:))
+                || action == #selector(UIResponderStandardEditActions.cut(_:))
+                || NSStringFromSelector(action).lowercased().contains("share") {
+                return false
+            }
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func copy(_ sender: Any?) {
+        guard !isProtected() else { return }
+        super.copy(sender)
+    }
+
+    override func cut(_ sender: Any?) {
+        guard !isProtected() else { return }
+        super.cut(sender)
+    }
+
+    /// Drag on or off for the protection as it is now (called on every configure).
+    func applyProtection() {
+        textDragInteraction?.isEnabled = !isProtected()
+    }
+
+    func textDraggableView(_ textDraggableView: UIView & UITextDraggable,
+                           itemsForDrag dragRequest: UITextDragRequest) -> [UIDragItem] {
+        isProtected() ? [] : dragRequest.suggestedItems
+    }
+}
+
 /// The reader's text view: TextKit 2, no insets, no padding, not editable, selectable.
 @MainActor enum ArticleReaderText {
-    static func makeTextView() -> UITextView {
-        let tv = UITextView(usingTextLayoutManager: true)
+    static func makeTextView() -> ArticleReaderTextView {
+        let tv = ArticleReaderTextView(usingTextLayoutManager: true)
         tv.isEditable = false
         tv.isSelectable = true
         tv.isScrollEnabled = false
@@ -73,6 +114,7 @@ final class ArticleDecorView: UIView {
         tv.showsVerticalScrollIndicator = false
         tv.showsHorizontalScrollIndicator = false
         tv.isAccessibilityElement = false
+        tv.textDragDelegate = tv
         return tv
     }
 
@@ -126,6 +168,7 @@ final class ArticleTextBlockCell: UICollectionViewCell, UITextViewDelegate {
         attribution.numberOfLines = 0
         contentView.addSubview(attribution)
         textView.delegate = self
+        textView.isProtected = { [weak self] in self?.host?.readerProtected ?? true }
         isAccessibilityElement = true
     }
 
@@ -202,6 +245,7 @@ final class ArticleTextBlockCell: UICollectionViewCell, UITextViewDelegate {
         }
         textView.frame = L.textFrame.offsetBy(dx: origin.x, dy: origin.y)
         textView.tintColor = c.theme.accent
+        textView.applyProtection()
         attribution.attributedText = L.attribution
         attribution.isHidden = L.attribution == nil
         attribution.frame = L.attributionFrame.offsetBy(dx: origin.x, dy: origin.y)
@@ -294,6 +338,7 @@ final class ArticleCodeBlockCell: UICollectionViewCell, UITextViewDelegate {
         panel.addSubview(scroller)
         scroller.addSubview(textView)
         textView.delegate = self
+        textView.isProtected = { [weak self] in self?.host?.readerProtected ?? true }
         isAccessibilityElement = true
         accessibilityTraits = .staticText
     }
@@ -315,6 +360,7 @@ final class ArticleCodeBlockCell: UICollectionViewCell, UITextViewDelegate {
         let tw = L.textFrame.width + 4
         textView.attributedText = L.text ?? NSAttributedString()
         textView.tintColor = c.theme.accent
+        textView.applyProtection()
         textView.frame = CGRect(x: L.textFrame.minX, y: L.textFrame.minY, width: tw, height: L.textFrame.height)
         scroller.contentSize = CGSize(width: max(panel.bounds.width, L.contentWidth + 4), height: panel.bounds.height)
         accessibilityLabel = ArticleReaderText.spokenLabel(c.laid.block, listLabel: nil)
