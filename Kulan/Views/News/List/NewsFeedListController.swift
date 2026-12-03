@@ -1680,6 +1680,42 @@ enum NewsListRow: Hashable {
             })
     }
 
+    /// Long press lifts the row, but a Full row's avatar lives in `avatarLayer` above the rows, so the
+    /// lifted row had an empty hole where the avatar is (owner 2026-12-03, said twice). The lift is a
+    /// snapshot of the row with a copy of its run's avatar put back at the row's avatar spot.
+    func collectionView(_ collectionView: UICollectionView, contextMenuConfiguration configuration: UIContextMenuConfiguration,
+                        highlightPreviewForItemAt indexPath: IndexPath) -> UITargetedPreview? {
+        rowLiftPreview(at: indexPath)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, contextMenuConfiguration configuration: UIContextMenuConfiguration,
+                        dismissalPreviewForItemAt indexPath: IndexPath) -> UITargetedPreview? {
+        rowLiftPreview(at: indexPath)
+    }
+
+    private func rowLiftPreview(at ip: IndexPath) -> UITargetedPreview? {
+        guard let cell = collectionView.cellForItem(at: ip) else { return nil }
+        let params = UIPreviewParameters()
+        params.visiblePath = UIBezierPath(roundedRect: cell.bounds, cornerRadius: 24)
+        guard cell is NewsExpandedCell, let head = runHead(of: ip.item), let face = avatarViews[head],
+              let image = face.image, let snap = cell.snapshotView(afterScreenUpdates: false) else {
+            return UITargetedPreview(view: cell, parameters: params)
+        }
+        let box = UIView(frame: cell.bounds)
+        box.backgroundColor = .clear
+        snap.frame = box.bounds
+        box.addSubview(snap)
+        let m = NewsExpandedMetrics.self
+        let copy = UIImageView(image: image)
+        NewsChannelFace.shape(copy, side: m.avatar)
+        // The floating avatar's x; the row's own avatar line (it floats down a run of posts).
+        let x = collectionView.convert(face.center, from: face.superview).x - cell.frame.minX - m.avatar / 2
+        copy.frame = CGRect(x: x, y: m.avatarY, width: m.avatar, height: m.avatar)
+        box.addSubview(copy)
+        let target = UIPreviewTarget(container: collectionView, center: cell.center)
+        return UITargetedPreview(view: box, parameters: params, target: target)
+    }
+
     /// A tap on the card opens the post the ordinary way, once the menu is down.
     func collectionView(_ collectionView: UICollectionView,
                         willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
