@@ -1,94 +1,145 @@
 import SwiftUI
 import UIKit
+import Observation
 
-// THE CHANNEL INFO ROWS FOR ARTICLES (SPEC 4.3.2, 4.4 table: "Articles" row and list for everyone,
-// "Drafts (n)" for admins).
+// A CHANNEL'S ARTICLES LIVE IN ITS ALL MEDIA PAGE, AS THE "ARTICLES" TAB (owner 2026-12-03: the
+// Articles and Drafts (0) rows came off the channel info page; "in the media bar add a new tab
+// called Articles; when the user taps that tab show the Articles posts").
 //
-// Shown only while articles are on for the channel (`ArticleFeature.writerOn`). The list reads the
-// server's `articleList` page by page (20 at a time, `before` = the last row's publish time) and
-// opens each article through the one reader door. Drafts open the editor's own drafts sheet.
+// `ChannelArticlesModel` is loaded by the channel info page (so the tab is known before All Media
+// opens) and handed to `MediaGalleryView`, which shows the tab only while `showsTab` holds: the
+// channel has at least one published article, or I am one of its admins and articles are on for
+// it. A channel without articles shows no extra tab and no empty page.
+//
+// The list reads the server's `articleList` page by page (20 at a time, `before` = the last row's
+// publish time) and opens each article through the one reader door. Admins get "Drafts (n)" at the
+// top of the tab (hidden at 0), opening the editor's own drafts sheet.
 
-/// The rows, each after a divider, placed inside the channel info's settings card.
-struct ArticleChannelInfoRows: View {
-    let conv: Conversation
-    let me: String
-    var separator: Color?
+/// A channel's published articles, newest first, and my draft count when I may write there.
+@MainActor @Observable final class ChannelArticlesModel {
+    /// The channel as its info page last saw it (admins can change while the page is open).
+    var conv: Conversation
+    private(set) var rows: [ArticleListItem] = []
+    private(set) var drafts = 0
+    private(set) var loaded = false
+    private(set) var loading = false
+    private(set) var failed = false
+    private(set) var reachedEnd = false
 
-    @State private var showList = false
-    @State private var drafts: Int?
+    static let pageSize = 20
 
-    private var canWrite: Bool { ArticleFeature.canWrite(conv, me: me) }
-
-    var body: some View {
-        if conv.isChannel, ArticleFeature.writerOn(cid: conv.id) {
-            VStack(spacing: 0) {
-                divider
-                ProfileInfoRow(title: "Articles", icon: "ic_article") { showList = true }
-                if canWrite {
-                    divider
-                    ProfileInfoRow(title: drafts.map { "Drafts (\($0))" } ?? "Drafts", icon: "ic_article_drafts") {
-                        ArticleEditor.showDrafts(conv: conv, me: me, accent: ArticleWiring.accent(for: conv))
-                    }
-                }
-            }
-            .navigationDestination(isPresented: $showList) { ArticleChannelListView(conv: conv) }
-            .task(id: conv.id) { await loadDraftCount() }
-        }
+    init(conv: Conversation) {
+        self.conv = conv
     }
 
-    @ViewBuilder private var divider: some View {
-        if let separator {
-            separator.frame(height: 0.5).padding(.leading, 56)
+    var cid: String { conv.id }
+
+    func canWrite(me: String) -> Bool { ArticleFeature.canWrite(conv, me: me) }
+
+    /// The All Media tab: a channel with articles on, and something to show or the right to write.
+    func showsTab(me: String) -> Bool {
+        guard conv.isChannel, ArticleFeature.writerOn(cid: conv.id) else { return false }
+        return !rows.isEmpty || canWrite(me: me)
+    }
+
+    /// Whether the channel info page should offer All Media for the articles alone (no media yet).
+    func hasContent(me: String) -> Bool {
+        guard conv.isChannel, ArticleFeature.writerOn(cid: conv.id) else { return false }
+        return !rows.isEmpty || (canWrite(me: me) && drafts > 0)
+    }
+
+    /// The first page again, and the draft count for an admin.
+    func reload(me: String) async {
+        guard !loading else { return }
+        loading = true
+        do {
+            let page = try await ArticleService.list(cid: cid, before: nil, limit: Self.pageSize)
+            rows = page
+            reachedEnd = page.count < Self.pageSize
+            failed = false
+        } catch {
+            // A failed load keeps what is on screen.
+            failed = rows.isEmpty
+        }
+        if canWrite(me: me) {
+            let model = ArticleDraftsModel(cid: cid, uid: me)
+            await model.load()
+            drafts = model.rows.count
         } else {
-            Divider().padding(.leading, 56)
+            drafts = 0
         }
+        loaded = true
+        loading = false
     }
 
-    private func loadDraftCount() async {
-        guard canWrite else { return }
-        let model = ArticleDraftsModel(cid: conv.id, uid: me)
-        await model.load()
-        drafts = model.rows.count
+    /// The next page, after the last row's publish time.
+    func loadMore() async {
+        guard loaded, !reachedEnd, !loading, let last = rows.last?.publishedAt else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let page = try await ArticleService.list(cid: cid, before: last, limit: Self.pageSize)
+            let known = Set(rows.map(\.aid))
+            rows.append(contentsOf: page.filter { !known.contains($0.aid) })
+            reachedEnd = page.count < Self.pageSize
+        } catch {
+            reachedEnd = true
+        }
     }
 }
 
-/// The channel's published articles, newest first.
-struct ArticleChannelListView: View {
-    let conv: Conversation
+/// The Articles page of All Media: "Drafts (n)" for admins, then the published articles.
+struct ArticleGalleryPage: View {
+    let model: ChannelArticlesModel
+    let me: String
 
-    @State private var rows: [ArticleListItem] = []
-    @State private var loading = false
-    @State private var failed = false
-    @State private var reachedEnd = false
-
-    private var accent: Color { Color(uiColor: ArticleWiring.accent(for: conv) ?? ArticleColor.fariinAccent) }
+    private var accent: Color {
+        Color(uiColor: ArticleWiring.accent(for: model.conv) ?? ArticleColor.fariinAccent)
+    }
 
     var body: some View {
-        Group {
-            if rows.isEmpty, !loading {
-                Text(failed ? "Articles couldn't be loaded. Check your connection." : "No articles yet.")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List {
-                    ForEach(rows) { item in
-                        Button { open(item) } label: { row(item) }
-                            .buttonStyle(.plain)
-                            .onAppear { if item.aid == rows.last?.aid { Task { await loadMore() } } }
-                    }
-                    if loading {
-                        HStack { Spacer(); ProgressView(); Spacer() }
-                            .listRowSeparator(.hidden)
-                    }
+        ScrollView {
+            AnyView(list)
+        }
+        .contentMargins(.top, MediaTabBar.slotHeight, for: .scrollContent)
+        .refreshable { await model.reload(me: me) }
+        .task { if !model.loaded { await model.reload(me: me) } }
+    }
+
+    private var list: some View {
+        LazyVStack(spacing: 0) {
+            if model.canWrite(me: me), model.drafts > 0 {
+                ProfileInfoRow(title: "Drafts (\(model.drafts))", icon: "ic_article_drafts") {
+                    ArticleEditor.showDrafts(conv: model.conv, me: me, accent: ArticleWiring.accent(for: model.conv))
                 }
-                .listStyle(.plain)
-                .refreshable { await reload() }
+                Divider().padding(.leading, 16)
+            }
+            if model.rows.isEmpty, model.loaded, !model.loading {
+                empty
+            }
+            ForEach(model.rows) { item in
+                Button { open(item) } label: { row(item) }
+                    .buttonStyle(.plain)
+                    .onAppear {
+                        if item.aid == model.rows.last?.aid { Task { await model.loadMore() } }
+                    }
+                Divider().padding(.leading, 84)
+            }
+            if model.loading {
+                ProgressView().padding(.vertical, 16)
             }
         }
-        .navigationTitle("Articles")
-        .navigationBarTitleDisplayMode(.inline)
-        .task { if rows.isEmpty { await reload() } }
+    }
+
+    private var empty: some View {
+        VStack(spacing: 10) {
+            Image("ic_article").renderingMode(.template).resizable().scaledToFit()
+                .frame(width: 40, height: 40)
+                .foregroundStyle(.secondary)
+            Text(model.failed ? "Articles couldn't be loaded" : "No articles yet")
+                .font(.headline).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity).padding(.top, 80)
     }
 
     private func row(_ item: ArticleListItem) -> some View {
@@ -97,19 +148,20 @@ struct ArticleChannelListView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title.isEmpty ? "Untitled" : item.title)
                     .font(.system(size: 16, weight: .semibold, design: .serif))
+                    .foregroundStyle(.primary)
                     .lineLimit(2)
-                Text(meta(item))
+                Text(Self.meta(item))
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 6)
+        .padding(.horizontal, 16).padding(.vertical, 10)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
-    private func meta(_ item: ArticleListItem) -> String {
+    private static func meta(_ item: ArticleListItem) -> String {
         var parts: [String] = []
         if let d = item.publishedAt {
             let sameYear = Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year)
@@ -122,35 +174,6 @@ struct ArticleChannelListView: View {
     }
 
     private func open(_ item: ArticleListItem) {
-        ArticleOpener.open(cid: conv.id, aid: item.aid, from: nil, card: nil, conversation: conv)
-    }
-
-    private func reload() async {
-        reachedEnd = false
-        await fetch(before: nil)
-    }
-
-    private func loadMore() async {
-        guard !reachedEnd, !loading, let last = rows.last?.publishedAt else { return }
-        await fetch(before: last)
-    }
-
-    private func fetch(before: Date?) async {
-        loading = true
-        defer { loading = false }
-        do {
-            let page = try await ArticleService.list(cid: conv.id, before: before, limit: 20)
-            if before == nil {
-                rows = page
-            } else {
-                let known = Set(rows.map(\.aid))
-                rows.append(contentsOf: page.filter { !known.contains($0.aid) })
-            }
-            reachedEnd = page.count < 20
-            failed = false
-        } catch {
-            if before == nil { failed = true }
-            reachedEnd = true
-        }
+        ArticleOpener.open(cid: model.cid, aid: item.aid, from: nil, card: nil, conversation: model.conv)
     }
 }
