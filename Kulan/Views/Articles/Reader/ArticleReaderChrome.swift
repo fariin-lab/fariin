@@ -349,8 +349,18 @@ final class ArticleReaderChrome: UIView {
         applyVisibility(animated: animated)
     }
 
+    /// The capsule's row is empty (tucked, or not revealed yet): the minutes pill drops into it.
+    private var rowFree = true
+
     private func applyVisibility(animated: Bool) {
+        let free = tucked || reveal < 0.5
+        let relayout = free != rowFree
+        rowFree = free
         let apply = {
+            if relayout {
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+            }
             let shown = self.reveal * (self.tucked ? 0 : 1)
             self.capsule.alpha = shown
             self.capsule.transform = self.tucked ? CGAffineTransform(translationX: 0, y: 20) : .identity
@@ -493,7 +503,9 @@ final class ArticleReaderChrome: UIView {
 
         // The capsule sits at the bottom; the X stays top right over the hero.
         let capsuleY = bounds.height - Self.capsuleBottomOffset(safeBottom: safe.bottom) - h
-        capsule.frame = CGRect(x: left, y: capsuleY, width: max(0, right - left), height: h)
+        // bounds + center, not frame: the capsule carries a slide transform while tucked.
+        capsule.bounds = CGRect(x: 0, y: 0, width: max(0, right - left), height: h)
+        capsule.center = CGPoint(x: left + max(0, right - left) / 2, y: capsuleY + h / 2)
         let cw = capsule.bounds.width
         backButton.frame = CGRect(x: 0, y: 0, width: 44, height: h)
         let ringSide = ring.side
@@ -514,7 +526,8 @@ final class ArticleReaderChrome: UIView {
         let pillBase = capsuleY - 10
         let mw = ceil(minutesLabel.intrinsicContentSize.width) + 28
         minutesPill.bounds = CGRect(x: 0, y: 0, width: mw, height: 32)
-        minutesPill.center = CGPoint(x: w / 2, y: pillBase - 16)
+        // While the capsule is away the pill sits in its row (next to the lone ring), not up in the text.
+        minutesPill.center = CGPoint(x: w / 2, y: rowFree ? capsuleY + h / 2 : pillBase - 16)
         minutesLabel.frame = minutesPill.bounds
 
         let maxPill = min(w - 2 * Self.sideInset - safe.left - safe.right, 420)
