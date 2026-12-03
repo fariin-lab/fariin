@@ -768,6 +768,10 @@ final class GiftWrapView: UIView {
     /// Whether the bubble is on screen (`ScratchBubbleCover.setOnScreen`): the idle runs only then.
     var onScreen = true
 
+    /// How many 4 s cycles the idle plays each time it starts. The Scratch Card bubble keeps 5; the
+    /// official chat's Plus gift card plays it once (`PlusGiftCard`, owner 2026-12-03).
+    var idleCycles: Float = 5
+
     /// The idle (the owner's "A + B"), one 4 s cycle repeated 5 times after the bubble comes on
     /// screen or changes, then it rests: an endless animation would keep a still chat redrawing.
     /// Only on screen, in a window; never with Reduce Motion or Low Power Mode. (The name is the
@@ -786,7 +790,7 @@ final class GiftWrapView: UIView {
             let g = CAAnimationGroup()
             g.animations = anims
             g.duration = cycle
-            g.repeatCount = 5
+            g.repeatCount = idleCycles
             return g
         }
         func times(_ t: [Double]) -> [NSNumber] { t.map { NSNumber(value: $0 / cycle) } }
