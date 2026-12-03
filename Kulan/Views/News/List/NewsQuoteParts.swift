@@ -106,7 +106,9 @@ enum NewsQuoteParts {
         let nameAttr = MessageRowLayout.quoteTitleAttr(q.card.heading, verified: q.verified, font: nameFont,
                                                        color: ink, width: nameW)
         let name = CGRect(x: nameX, y: pad + floor((side - nameH) / 2), width: nameW, height: nameH)
-        let words = cardWords(q)
+        // A picture with no words: the card's stand-in word is "Photo", and the grey line already
+        // says it, so the words are left out (else "Photo" twice).
+        let words = quotedPhoto && q.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : cardWords(q)
         var lines = 0
         var bodyAttr: NSAttributedString?
         var body: CGRect?
@@ -177,8 +179,11 @@ enum NewsQuoteParts {
 
     /// What VoiceOver reads for a quote.
     static func spoken(_ q: NewsQuote) -> String {
-        let c = q.card
-        return "Quoted from \(c.heading): \(c.body)"
+        // What the card shows, in order: its words, then the grey "Photo" line for a picture.
+        let photo = q.image != nil
+        let words = photo && q.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : cardWords(q)
+        let said = [words, photo ? "Photo" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        return "Quoted from \(q.card.heading): \(said)"
     }
 }
 
