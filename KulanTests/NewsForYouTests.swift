@@ -214,6 +214,37 @@ final class NewsForYouTests: XCTestCase {
         XCTAssertNil(bad?.quote)
     }
 
+    /// 2026-12-03 (design 3): `fwp`, the forward source channel's photo, rides only beside a kept
+    /// source; other forms are dropped; a disk copy written before the field still decodes.
+    func testWirePostForwardPhoto() throws {
+        let base: [String: Any] = ["cid": "c1", "mid": "m1", "t": 5, "text": "x", "fw": "Origin", "fwc": "src", "fwm": "p9"]
+        func post(_ extra: [String: Any]) -> NewsPost? {
+            NewsWire.post(base.merging(extra) { _, new in new }, recId: nil, rank: nil)
+        }
+        XCTAssertEqual(post(["fwp": "fariin-photo://src/face.jpg"])?.forwardPhoto, "fariin-photo://src/face.jpg")
+        XCTAssertEqual(post(["fwp": "https://x/face.jpg"])?.forwardPhoto, "https://x/face.jpg")
+        XCTAssertNil(post([:])?.forwardPhoto, "an older server sends none")
+        XCTAssertNil(post(["fwp": "http://x/face.jpg"])?.forwardPhoto)
+        XCTAssertNil(post(["fwp": 7])?.forwardPhoto)
+        XCTAssertNil(post(["fwp": "https://" + String(repeating: "a", count: 2048)])?.forwardPhoto)
+        // No source (the server dropped it): no photo either.
+        let noSource = NewsWire.post(["cid": "c1", "mid": "m1", "t": 5, "fw": "Origin", "fwp": "https://x/f.jpg"] as [String: Any],
+                                     recId: nil, rank: nil)
+        XCTAssertNil(noSource?.forwardRef)
+        XCTAssertNil(noSource?.forwardPhoto)
+
+        // An older disk copy (no forwardPhoto key) decodes; a new one round-trips.
+        let p = try XCTUnwrap(post(["fwp": "https://x/face.jpg"]))
+        let data = try JSONEncoder().encode(p)
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let removed = obj.removeValue(forKey: "forwardPhoto")
+        XCTAssertNotNil(removed)
+        let old = try JSONDecoder().decode(NewsPost.self, from: JSONSerialization.data(withJSONObject: obj))
+        XCTAssertNil(old.forwardPhoto)
+        XCTAssertEqual(old.forwardRef, NewsPostRef(cid: "src", mid: "p9"))
+        XCTAssertEqual(try JSONDecoder().decode(NewsPost.self, from: data).forwardPhoto, "https://x/face.jpg")
+    }
+
     func testWirePostRefusesBadIds() {
         XCTAssertNil(NewsWire.post(["cid": "a!b", "mid": "m", "t": 1] as [String: Any], recId: nil, rank: nil))
         XCTAssertNil(NewsWire.post(["cid": "a", "mid": "m"], recId: nil, rank: nil), "no time")

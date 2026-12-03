@@ -111,6 +111,12 @@ struct NewsPost: Codable, Hashable, Identifiable {
     /// Where a forwarded post first appeared (wire `fwc` / `fwm`, or the message's `fwd`), so
     /// "Forwarded from X" opens it. nil = the line is not a door (older rows, a person's forward).
     var forwardRef: NewsPostRef? = nil
+    /// The forward source channel's photo (wire `fwp`, 2026-12-03: owner's design 3, a small photo
+    /// on the "Forwarded from" line), or for Added the message's `fwd.p`: an https link, a
+    /// `fariin-photo://` name or a channel's R2 file (`NewsWire.forwardPhoto`). nil = none sent (older server, no photo, a source the reader may not open);
+    /// the row then asks the chat list's copy of that channel (`NewsChannelFace.forwardPhoto`).
+    /// Optional with a default, so older disk copies still decode.
+    var forwardPhoto: String? = nil
     /// The post replies to another post: the replied post's words, at most 120 characters (wire
     /// `rp.x`, or the message's `replyTo`). nil = not a reply. Drawn as the chat's reply strip.
     var replyText: String? = nil

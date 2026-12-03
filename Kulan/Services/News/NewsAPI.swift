@@ -219,9 +219,20 @@ enum NewsWire {
         out.quote = quote(d["q"])
         if out.forwardedFrom != nil, let fc = string(d["fwc"]), let fm = string(d["fwm"]) {
             out.forwardRef = NewsPostRef(cid: fc, mid: fm)
+            // The source channel's photo (`fwp`), only beside a source the server kept.
+            if out.forwardRef != nil { out.forwardPhoto = forwardPhoto(d["fwp"]) }
         }
         if let rp = d["rp"] as? [String: Any] { out.replyText = NewsReplyText.clean(string(rp["x"])) }
         return out
+    }
+
+    /// `fwp`: the forward source channel's photo, an https link or a `fariin-photo://` name (the
+    /// server's quote `ph` form); a message's own forward copy may also hold the channel's R2 file
+    /// (`QuoteCard.isMediaRef`). Anything else, or past 2048 characters: nil.
+    static func forwardPhoto(_ v: Any?) -> String? {
+        guard let s = v as? String, !s.isEmpty, s.count <= 2048,
+              s.hasPrefix("https://") || s.hasPrefix("fariin-photo://") || QuoteCard.isMediaRef(s) else { return nil }
+        return s
     }
 
     /// `q`: `{cid, mid, t, u?, ph?, x?, img?, v?}`, the quoted post. nil when it lacks its ids.

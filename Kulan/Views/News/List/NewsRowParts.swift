@@ -304,6 +304,78 @@ final class NewsCardView: UIView {
         v.layer.mask = mask
     }
 
+    // MARK: The forward source's small face (owner 2026-12-03, design 3)
+
+    /// The 16 pt photo on the "Forwarded from" line.
+    static let forwardSide: CGFloat = 16
+
+    /// The forward source channel's photo: the copy the app holds now (my chats, the channels I
+    /// follow, the public previews seen this run: memory only, never the network), else the row's
+    /// own (`NewsPost.forwardPhoto`: the server's `fwp`, or the message's copy from forward time).
+    /// The chat's forward header reads it in the same order. nil = the placeholder.
+    static func forwardPhoto(_ post: NewsPost) -> String? {
+        if let cid = post.forwardRef?.cid {
+            let some: (String?) -> String? = { ($0?.isEmpty ?? true) ? nil : $0 }
+            if let held = some(ConversationsRepository.shared.conversations.first(where: { $0.id == cid })?.avatarUrl)
+                ?? some(ChannelFollows.shared.liveDoc(cid)?.avatarUrl)
+                ?? some(GroupDirectory.cachedPreview(name: nil, cid: cid)?.photoUrl) {
+                return held
+            }
+        }
+        return post.forwardPhoto
+    }
+
+    private static let smallFaces: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 120
+        return c
+    }()
+
+    /// `img` cut to the channel squircle at `forwardSide` (aspect fill).
+    private static func squircled(_ img: UIImage) -> UIImage {
+        let side = forwardSide
+        let box = CGRect(x: 0, y: 0, width: side, height: side)
+        return UIGraphicsImageRenderer(size: box.size).image { ctx in
+            ctx.cgContext.addPath(AvatarShape.cgPath(in: box))
+            ctx.cgContext.clip()
+            let s = img.size
+            let k = s.width > 0 && s.height > 0 ? max(side / s.width, side / s.height) : 1
+            let w = s.width * k, h = s.height * k
+            img.draw(in: CGRect(x: (side - w) / 2, y: (side - h) / 2, width: w, height: h))
+        }
+    }
+
+    /// The small face in memory now (nil: not loaded yet, or no photo). A channel's R2 file
+    /// ("r2:chat/{cid}/...") goes through the News media loader as a row's own photo does; any
+    /// other photo through the chat list's avatar loader.
+    static func cachedForwardFace(_ url: String?) -> UIImage? {
+        guard let url, !url.isEmpty else { return nil }
+        if let hit = smallFaces.object(forKey: url as NSString) { return hit }
+        let side = forwardSide
+        let big = url.hasPrefix("r2:") ? NewsMediaLoader.shared.cached(ref: url, size: CGSize(width: side, height: side))
+                                       : ProfilePhotoLoader.shared.cachedAvatar(url)
+        guard let big else { return nil }
+        let img = squircled(big)
+        smallFaces.setObject(img, forKey: url as NSString)
+        return img
+    }
+
+    /// The small face from memory, disk or network. `cid`: the source channel (an R2 file's folder).
+    static func loadForwardFace(_ url: String, cid: String) async -> UIImage? {
+        if let hit = cachedForwardFace(url) { return hit }
+        let side = forwardSide
+        let big: UIImage?
+        if url.hasPrefix("r2:") {
+            big = await NewsMediaLoader.shared.avatar(ref: url, size: CGSize(width: side, height: side), cid: cid)
+        } else {
+            big = await ProfilePhotoLoader.shared.avatar(url)
+        }
+        guard let big else { return nil }
+        let img = squircled(big)
+        smallFaces.setObject(img, forKey: url as NSString)
+        return img
+    }
+
     /// Puts the channel's face in `v`: a photo already in memory at once, else the placeholder and
     /// the photo over it when it lands, if `still()` says the view still shows this channel. The
     /// returned task is the load (nil when nothing loads); the caller cancels it on reuse.

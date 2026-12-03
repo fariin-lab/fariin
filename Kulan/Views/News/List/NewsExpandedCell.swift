@@ -23,6 +23,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
     /// " · 2h": the post's age right after the name (the morph's `.age` piece).
     private let timeLabel = UILabel()
     private let forwardLabel = UILabel()
+    /// The forward source's small photo loading (owner 2026-12-03, design 3); cancelled on reuse.
+    private var forwardFaceTask: Task<Void, Never>?
     private let textLabel = UILabel()
     private let showMoreLabel = UILabel()
     /// Show more's tap target: the whole column wide, at least 44 tall from the line down (into the
@@ -179,6 +181,8 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         onCard = nil
         onQuote = nil
         onForward = nil
+        forwardFaceTask?.cancel()
+        forwardFaceTask = nil
         quoteCard.reset()
         onRowTap = nil
         onGalleryScroll = nil
@@ -256,11 +260,13 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         ageText = NewsAge.string(postMs: post.pos.ms, nowMs: nowMs)
         viewsSpoken = NewsViewsLineMetrics.spoken(views: post.views, reaction: nil)
 
+        forwardFaceTask?.cancel()
+        forwardFaceTask = nil
         if let f = post.forwardedFrom, !f.isEmpty, shape.forward != nil {
-            forwardLabel.text = "Forwarded from " + f
+            showForwardLine(post, title: f)
             forwardLabel.isHidden = false
         } else {
-            forwardLabel.text = nil
+            forwardLabel.attributedText = nil
             forwardLabel.isHidden = true
         }
 
@@ -400,6 +406,57 @@ final class NewsExpandedCell: UICollectionViewCell, UIScrollViewDelegate {
         // A finger on the gallery is input for the read metrics; an offset the code set is not.
         if scrollView.isTracking || scrollView.isDecelerating { NewsReadMetrics.shared.noteInput() }
         onGalleryScroll?()
+    }
+
+    // MARK: Forwarded from
+
+    /// Owner 2026-12-03, design 3: "Forwarded from" in grey, the source channel's 16 pt squircle
+    /// photo (the placeholder until it loads, or when it has none), then its name brighter. One line
+    /// in the same frame, cut at the end; the whole line stays the door to the source. A forward
+    /// with no known source channel (a person's, an older row) keeps the plain grey line.
+    private func showForwardLine(_ post: NewsPost, title: String) {
+        guard let source = post.forwardRef else {
+            forwardLabel.attributedText = Self.forwardLine(title: title, face: nil)
+            return
+        }
+        let url = NewsChannelFace.forwardPhoto(post)
+        let side = NewsChannelFace.forwardSide
+        if let hit = NewsChannelFace.cachedForwardFace(url) {
+            forwardLabel.attributedText = Self.forwardLine(title: title, face: hit)
+            return
+        }
+        // A text attachment draws its image as given: the placeholder's light / dark copy picked here.
+        let ph = AvatarPalette.channelPlaceholder(size: side)
+        let placeholder = ph?.imageAsset?.image(with: traitCollection) ?? ph
+        forwardLabel.attributedText = Self.forwardLine(title: title, face: placeholder)
+        guard let url, !url.isEmpty else { return }
+        let id = post.id
+        forwardFaceTask = Task { @MainActor [weak self] in
+            let img = await NewsChannelFace.loadForwardFace(url, cid: source.cid)
+            guard !Task.isCancelled, let self, let img, self.post?.id == id, !self.forwardLabel.isHidden else { return }
+            self.forwardLabel.attributedText = Self.forwardLine(title: title, face: img)
+        }
+    }
+
+    static let forwardNameFont = UIFont.systemFont(ofSize: 14, weight: .semibold)
+
+    /// The line's words: grey "Forwarded from ", then (with a face) the face 4 pt before the name in
+    /// the label colour, semibold; without one, the old all-grey line.
+    static func forwardLine(title: String, face: UIImage?) -> NSAttributedString {
+        let m = NewsExpandedMetrics.self
+        let grey: [NSAttributedString.Key: Any] = [.font: m.forwardFont, .foregroundColor: UIColor.secondaryLabel]
+        guard let face else { return NSAttributedString(string: "Forwarded from " + title, attributes: grey) }
+        let out = NSMutableAttributedString(string: "Forwarded from ", attributes: grey)
+        let side = NewsChannelFace.forwardSide
+        let att = NSTextAttachment()
+        att.image = face
+        // Centred on the small letters' middle, inside the line's 16 pt.
+        att.bounds = CGRect(x: 0, y: ((m.forwardFont.capHeight - side) / 2).rounded(), width: side, height: side)
+        let pic = NSMutableAttributedString(attachment: att)
+        pic.addAttributes([.kern: 4, .font: m.forwardFont], range: NSRange(location: 0, length: pic.length))
+        out.append(pic)
+        out.append(NSAttributedString(string: title, attributes: [.font: forwardNameFont, .foregroundColor: UIColor.label]))
+        return out
     }
 
     // MARK: Taps

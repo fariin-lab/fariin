@@ -256,7 +256,12 @@ enum NewsPostBuilder {
         // Quote, forward source and reply (2026-12-03), from the message itself, the way the chat
         // reads them. A forward opens only a channel's post (a group's may not be mine to open).
         post.quote = quote(d["quote"])
-        if let f = forwardSource, f.isChannel { post.forwardRef = NewsPostRef(cid: f.cid, mid: f.mid) }
+        if let f = forwardSource, f.isChannel {
+            post.forwardRef = NewsPostRef(cid: f.cid, mid: f.mid)
+            // The source's photo as it was at forward time (the chat's fallback too); the row
+            // prefers the copy the app holds now (`NewsChannelFace.forwardPhoto`).
+            if post.forwardRef != nil { post.forwardPhoto = NewsWire.forwardPhoto(f.photo) }
+        }
         post.replyText = reply(d["replyTo"])
         return post
     }
