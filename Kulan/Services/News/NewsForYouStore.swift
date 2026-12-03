@@ -61,6 +61,8 @@ struct NewsToast: Identifiable, Equatable {
     static let channelFadeMax = 8
     static let panelStay: Double = 1.7
     static let toastSeconds: Double = 5
+    /// A pull's call gives up sooner than an open's: the list's drop stops at 12 s anyway.
+    static let pullCallTimeout: TimeInterval = 12
 
     var items: [NewsItem] = []
     var didLoadSnapshot = false
@@ -113,6 +115,10 @@ struct NewsToast: Identifiable, Equatable {
     @ObservationIgnored private var reloadStash: [NewsItem]?
     @ObservationIgnored private var giveBackTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
+    /// The refresh running now (open, pull or reload): a pull that comes while it runs waits for it
+    /// and takes its answer; a reload goes after it (refresh check 2026-12-03, B6).
+    @ObservationIgnored private var runningRefresh: Task<NewsPullOutcome, Never>?
+    @ObservationIgnored private var refreshToken = 0
     @ObservationIgnored private var fullCache: [String: NewsPost] = [:]
     @ObservationIgnored private var hiddenKeyOrder: [String] = []
     @ObservationIgnored private var voteOrder: [String] = []
@@ -210,6 +216,8 @@ struct NewsToast: Identifiable, Equatable {
         reloadStash = nil
         topic = key
         isRefreshing = false
+        // The running refresh belongs to the feed that is leaving: nothing waits for it.
+        runningRefresh = nil
         isLoadingMore = false
         isFillingFallback = false
         leavingIds = []
@@ -296,9 +304,37 @@ struct NewsToast: Identifiable, Equatable {
 
     /// Refresh (open / pull / reload). With no posts it is the first load. The answer says how many
     /// new posts came; a pull that finds none shows "No new posts right now".
+    /// One refresh at a time. While one runs: open does nothing, a pull waits for it and answers with
+    /// its outcome (the drop keeps loading until it lands), a reload waits and then runs.
     func refresh(reason: NewsRefreshReason) async -> NewsPullOutcome {
+        guard ensureAccount() != nil, didLoadSnapshot else { return .nothing }
+        while let running = runningRefresh {
+            if reason == .open { return .nothing }
+            let outcome = await running.value
+            if reason == .pull { return outcome }
+        }
+        refreshToken += 1
+        let token = refreshToken
+        let task = Task { @MainActor [weak self] () -> NewsPullOutcome in
+            guard let self else { return .nothing }
+            let outcome = await self.runRefresh(reason: reason)
+            if self.refreshToken == token { self.runningRefresh = nil }
+            return outcome
+        }
+        runningRefresh = task
+        return await task.value
+    }
+
+    /// A pull's posts went in while the list was scrolled away from them: they count as fresh, so
+    /// the "New posts" pill shows until they are seen (refresh check 2026-12-03, B12).
+    func markPulledFresh(_ pks: [String]) {
+        guard !pks.isEmpty else { return }
+        freshKeys = pks
+        seenFresh = []
+    }
+
+    private func runRefresh(reason: NewsRefreshReason) async -> NewsPullOutcome {
         guard let me = ensureAccount(), didLoadSnapshot else { return .nothing }
-        if isRefreshing { return .nothing }
         // Rows the phone picked itself (`fillFallback`) are not the server's: ask as a first load.
         // They stay on screen while the server is asked, and give way only to a real answer.
         let wasFallback = fallbackActive
@@ -324,7 +360,8 @@ struct NewsToast: Identifiable, Equatable {
             do {
                 // A chip keeps no disk copy: its first page is always a restore (its recent posts again).
                 page = try await NewsAPI.forYou(refresh: !first, restore: first && (!hadCache || asked != nil),
-                                                limit: NewsForYouStore.pageSize, topic: asked)
+                                                limit: NewsForYouStore.pageSize, topic: asked,
+                                                timeout: reason == .pull ? NewsForYouStore.pullCallTimeout : 60)
                 failure = nil
             } catch {
                 failure = NewsError(error)
@@ -725,6 +762,7 @@ struct NewsToast: Identifiable, Equatable {
         items = []
         didLoadSnapshot = false
         isRefreshing = false
+        runningRefresh = nil
         isLoadingMore = false
         exhausted = false
         caughtUp = false

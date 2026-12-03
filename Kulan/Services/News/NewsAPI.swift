@@ -361,7 +361,7 @@ enum NewsWire {
     /// Feed calls carry the phone's 2-letter region for the server's country bonus.
     /// `topic`: a topic chip's feed (2026-12-03); the answer's `topic` says whether the server used it.
     static func forYou(refresh: Bool, restore: Bool, query: String? = nil, limit: Int,
-                       topic: NewsTopicKey? = nil) async throws -> NewsForYouPage {
+                       topic: NewsTopicKey? = nil, timeout: TimeInterval = 60) async throws -> NewsForYouPage {
         var data: [String: Any] = [:]
         if let query {
             data["query"] = query
@@ -373,7 +373,7 @@ enum NewsWire {
             if let topic { data["topic"] = topic.wire }
             if let region = Locale.current.region?.identifier, region.count == 2 { data["country"] = region }
         }
-        let d = try await call("newsForYou", data, timeout: 60)
+        let d = try await call("newsForYou", data, timeout: timeout)
         NewsCoverLinks.note(NewsWire.coverLinks(d))
         return NewsWire.forYouPage(d)
     }
