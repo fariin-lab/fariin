@@ -669,6 +669,9 @@ struct ChatLoadingSkeleton: View {
 /// Its own state lives here, not on ThreadView (stack budget).
 struct PublicJoinBar: View {
     let guest: PublicGroupGuest
+    /// A channel's right round button (owner 2026-12-03, `ChannelViewerBar`): the chat's search.
+    /// Nil = the posts are not readable from outside (drawn faded).
+    var onSearch: (() -> Void)? = nil
     @State private var joining = false
     @State private var requestSent = false
     @State private var joinError: String?
@@ -693,7 +696,7 @@ struct PublicJoinBar: View {
                 // The Follow button's hand-over: the follower's chat in one frame (`join`).
                 var t = Transaction(); t.disablesAnimations = true
                 withTransaction(t) { guest.joined = true }
-            })
+            }, onSearch: onSearch)
         } else {
             todayBody
         }
@@ -711,8 +714,30 @@ struct PublicJoinBar: View {
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
             }
-            // The reference app's join panel: ONE centred accent glass pill (min 166 wide, 19pt side
-            // inset, medium 17), "Join Group" / "Apply to Join Group" (owner 2026-10-23).
+            if p.isChannel {
+                // ⛔ A CHANNEL: THREE BUTTONS (owner 2026-12-03, `ChannelViewerBar`): "add chat" left
+                // (the same follow), Follow in the centre, Search right.
+                HStack(spacing: ChannelViewerBar.spacing) {
+                    Button(action: join) { ChannelViewerBar.round(symbol: ChannelViewerBar.addIcon) }
+                        .buttonStyle(.plain)
+                        .disabled(!enabled)
+                        .opacity(enabled ? 1 : 0.45)
+                        .accessibilityLabel("Add to Chats")
+                    joinButton
+                    ChannelBarSearchButton(action: onSearch)
+                }
+                .padding(.horizontal, 16)
+            } else {
+                joinButton.padding(.horizontal, 16)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .systemBarChrome()
+    }
+
+    /// The reference app's join panel: ONE centred accent glass pill (min 166 wide, 19pt side
+    /// inset, medium 17), "Join Group" / "Apply to Join Group" (owner 2026-10-23).
+    private var joinButton: some View {
             Button(action: join) {
                 // Joining keeps the blue and spins, like the sheets' button (owner 2026-10-24).
                 ZStack {
@@ -734,10 +759,6 @@ struct PublicJoinBar: View {
             .buttonStyle(.plain)
             .disabled(!enabled && !joining)
             .allowsHitTesting(!joining)
-            .padding(.horizontal, 16)
-        }
-        .frame(maxWidth: .infinity)
-        .systemBarChrome()
     }
 
     private var enabled: Bool { !joining && !waiting && guest.refusal == nil }
