@@ -181,7 +181,7 @@ enum NewsExpandedMetrics {
 
     /// Every part's frame in row coordinates. `textLines` is the full text's line count (0 = no text
     /// block); `summary` draws one 20 pt summary line instead of the text. `reply` / `quote`: the
-    /// heights of the reply box above the text and the quoted post's card under it (2026-12-03),
+    /// heights of the reply box above the text and the quoted post's card under the text and photos (2026-12-03),
     /// 0 for none.
     static func layout(width: CGFloat, forwarded: Bool, textLines: Int, summary: Bool, expanded: Bool,
                        pitch: CGFloat, media: [CGSize], hasCard: Bool, reply: CGFloat = 0,
@@ -222,12 +222,6 @@ enum NewsExpandedMetrics {
             }
             above = true
         }
-        if quote > 0 {
-            if above { y += galleryGap }
-            l.quote = CGRect(x: column, y: y, width: col, height: quote)
-            y += quote
-            above = true
-        }
         if !media.isEmpty {
             let sizes = NewsGalleryMath.sizes(media, column: galleryWidth(width))
             if above { y += mediaGap }
@@ -242,6 +236,14 @@ enum NewsExpandedMetrics {
             l.galleryContentWidth = max(0, x - galleryItemGap)
             l.gallery = CGRect(x: 0, y: y, width: width, height: h)
             y += h
+            above = true
+        }
+        // The quoted post's box goes under the poster's own photos (owner's "B for everything"
+        // picture, 2026-12-03: your photo big, then the box).
+        if quote > 0 {
+            if above { y += galleryGap }
+            l.quote = CGRect(x: column, y: y, width: col, height: quote)
+            y += quote
             above = true
         }
         if hasCard {

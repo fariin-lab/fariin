@@ -572,7 +572,7 @@ final class NewsLayoutTests: XCTestCase {
     }
 
     /// 2026-12-03: the reply box above the text, the quote card under it, 6 pt apart; no overlap.
-    func testExpandedReplyAndQuote() {
+    func testExpandedReplyAndQuote() throws {
         let l = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: false, expanded: false,
                                            pitch: 22, media: [], hasCard: false, reply: 44, quote: 100)
         XCTAssertEqual(l.reply, CGRect(x: 68, y: 25, width: 309, height: 44))
@@ -584,6 +584,13 @@ final class NewsLayoutTests: XCTestCase {
                                               pitch: 22, media: [], hasCard: false, quote: 100)
         XCTAssertEqual(bare.quote?.minY, 25)
         XCTAssertNil(bare.reply)
+        // Owner's "B for everything" picture: the poster's own photo big, then the quote box under it.
+        let withPhoto = NewsExpandedMetrics.layout(width: 393, forwarded: false, textLines: 1, summary: false,
+                                                   expanded: false, pitch: 22, media: [CGSize(width: 400, height: 300)],
+                                                   hasCard: false, quote: 100)
+        let gallery = try XCTUnwrap(withPhoto.gallery)
+        XCTAssertEqual(withPhoto.quote?.minY, gallery.maxY + NewsExpandedMetrics.galleryGap)
+        XCTAssertEqual(withPhoto.height, (withPhoto.quote?.maxY ?? 0) + NewsExpandedMetrics.bottomInset)
         // Compact: the box 6 pt under the text, the views line under the box.
         XCTAssertEqual(NewsRowMetrics.compactHeight(lines: 1, hasThumb: false, quote: 40), 126)
         XCTAssertEqual(NewsRowMetrics.quoteFrame(width: 393, hasThumb: false, lines: 1, quote: 40).minY, 57)
